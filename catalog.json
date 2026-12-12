@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-12T08:01:38.921Z",
+  "updatedAt": "2026-12-12T20:37:55.039Z",
   "repo": "LeisureLake/agy-hakimipara",
   "branch": "sticker-packs",
   "packs": [
@@ -41,6 +41,23 @@
       "archiveBytes": 30873458,
       "rawBytes": 30907153,
       "sha256": "b19a2a6fbd8d7aea6772067fb84e7f980e78cc9a0b874c99bc494b2e94693a38"
+    }
+  ],
+  "petArtPacks": [
+    {
+      "id": "crosspet-hagemi-art",
+      "name": "CrossPet 哈基米猫娘分层立绘包",
+      "version": "0.2.5",
+      "poseCount": 55,
+      "webpCount": 238,
+      "imageCount": 239,
+      "description": "CrossPet 哈基米猫娘 55 主姿态 / 238 张分层 WebP 立绘包（含眨眼/耳朵/尾巴分层、香蕉生图、看屏幕思考、压缩上下文坐行李箱与托盘图标）",
+      "license": "CC-BY-NC-SA-4.0",
+      "attribution": "CrossPet (© lokicorvus 及贡献者, CC BY-NC-SA 4.0) · 猫娘人设原作：B站 @ZipZipPipe",
+      "archivePath": "packs/crosspet-hagemi-art.tar.gz",
+      "archiveBytes": 6697174,
+      "rawBytes": 6684304,
+      "sha256": "6a86ebe9912c0d98227914e7712d506e9f1dc06d878b89ba5d4510ac983bd766"
     }
   ]
 }
