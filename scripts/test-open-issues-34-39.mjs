@@ -3108,3 +3108,64 @@ test('Liquid Glass v3.5.0-beta.43: 子页面内部按钮与动态状态全面单
   monoApi.normalizeElement(flatBtn);
   assert.equal(flatBtn.textContent, '🔄 刷新状态', '省电扁平模式下动态按钮应保留原始文本');
 });
+
+test('Liquid Glass v3.5.0-beta.44: 桌宠内嵌舞台与桌面悬浮窗液态玻璃化、新合入侧栏/商店/图谱零白边深色精修与新增下拉框玻璃弹层布局对齐', () => {
+  const pubStyles = path.join(REPO_ROOT, 'public', 'styles');
+  const baseCss = fs.readFileSync(path.join(pubStyles, 'base.css'), 'utf8');
+  const compCss = fs.readFileSync(path.join(pubStyles, 'components.css'), 'utf8');
+  const liquidCss = fs.readFileSync(path.join(pubStyles, 'liquid-glass.css'), 'utf8');
+  const googleCss = fs.readFileSync(path.join(pubStyles, 'google-dark.css'), 'utf8');
+  const petHtml = fs.readFileSync(path.join(REPO_ROOT, 'public', 'pet.html'), 'utf8');
+  const petStageJs = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'pet-stage.js'), 'utf8');
+  const petSidecarCss = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'pet', 'renderer', 'styles.js'), 'utf8');
+
+  checkBalancedCssBraces(baseCss, 'base.css');
+  checkBalancedCssBraces(compCss, 'components.css');
+  checkBalancedCssBraces(liquidCss, 'liquid-glass.css');
+  checkBalancedCssBraces(googleCss, 'google-dark.css');
+
+  // 1) 桌宠内嵌舞台 (public/pet.html) 与桌面悬浮小窗 (sidecars/pet/renderer/styles.js) 液态玻璃化、零虚线框、宝石蓝主色与父级明暗同步
+  assert.match(petHtml, /html\.is-embed,\s*html\.is-embed\s+body\s*\{\s*background:\s*transparent\s*!important/, 'pet.html 内嵌于控制台时必须透明透出底层极光/壁纸');
+  assert.match(petHtml, /--accent:\s*#2563eb/, 'pet.html 激活主色必须统一为冰晶宝石蓝 #2563eb');
+  assert.match(petHtml, /id="petFocusBtn"[\s\S]{0,260}class="lg-sf-ico"/, 'pet.html 顶部工具胶囊按钮必须升级为单色 .lg-sf-ico 矢量图标');
+  assert.match(petStageJs, /classList\.add\('is-embed'\)/, 'pet-stage.js 内嵌模式必须标记 html.is-embed');
+  assert.match(petStageJs, /syncParentTheme/, 'pet-stage.js 内嵌模式必须实时同步父控制台 data-theme 明暗切换');
+  assert.match(petSidecarCss, /--lg-accent:\s*#2563eb/, '桌面悬浮窗 HAGEMI.css 必须统一为宝石蓝主色');
+  assert.match(petSidecarCss, /backdrop-filter:\s*blur\(22px\)/, '桌面悬浮窗气泡与面板必须启用高透液态玻璃模糊');
+  assert.equal(/(?<![-\w])dashed(?![-\w])/i.test(petSidecarCss), false, '桌面悬浮窗 HAGEMI.css 不得残留任何静态 dashed 虚线框');
+  assert.equal(/Consolas|Microsoft YaHei UI/i.test(petSidecarCss), false, '桌面悬浮窗字体栈应统一对齐 SF Pro / SF Mono / PingFang SC');
+
+  // 2) 新合入主线组件（.ms-scope-sidebar / #officialStickerPacksBox / .official-pack-card / .mem-starmap-inspector）零白边精修
+  assert.match(liquidCss, /\.ms-scope-sidebar\s*\{[\s\S]*?border:\s*0\s*!important/, '独立模型侧栏必须剥离实线白边改用内嵌透光膜');
+  assert.match(liquidCss, /#officialStickerPacksBox\s*\{[\s\S]*?border:\s*0\s*!important/, '官方扩展表情包商店外框必须升级为零白边内嵌玻璃膜');
+  assert.match(liquidCss, /\.official-pack-card\s*\{[\s\S]*?border:\s*0\s*!important/, '官方扩展表情包卡片必须升级为零白边内嵌玻璃膜');
+  assert.match(liquidCss, /\.mem-starmap-inspector\s*\{[\s\S]*?border:\s*0\s*!important/, '喵星图谱右侧检视栏必须升级为零白边内嵌玻璃膜');
+
+  // 3) 新增分组行内 <select> 下拉框 (.aq-select) 继承布局类名与动态 hidden 同步
+  let selEl = null;
+  let rowEl = null;
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    rowEl = attach(makeElement('div', { classes: ['lg-inset-row'] }));
+    selEl = attach(makeElement('select', { id: 'petSkinSelect', classes: ['u-flex-1-min180'] }));
+    const opt1 = attach(makeElement('option', { value: 'crosspet-hagemi' }));
+    opt1.textContent = 'CrossPet 哈基米猫娘原版 47 姿态立绘';
+    opt1.selected = true;
+    const opt2 = attach(makeElement('option', { value: 'gemini-rig' }));
+    opt2.textContent = '轻量离线矢量猫耳骨骼';
+    selEl.options = [opt1, opt2];
+    selEl.selectedIndex = 0;
+    selEl.value = 'crosspet-hagemi';
+    selEl.append(opt1, opt2);
+    rowEl.appendChild(selEl);
+    body.appendChild(rowEl);
+  });
+
+  h.window.upgradeAuroraSelect(selEl);
+  const aqWrap = rowEl.children[0];
+  assert.ok(aqWrap && aqWrap.classList.contains('aq-select'), 'petSkinSelect 必须挂载为 .aq-select 液态玻璃下拉框');
+  assert.equal(aqWrap.classList.contains('u-flex-1-min180'), true, '.aq-select 外层必须继承原 <select> 的布局类名以防在分组行中折行塌缩');
+  selEl.hidden = true;
+  selEl.__aqSync();
+  assert.equal(aqWrap.hidden, true, '原 <select> 动态隐藏时 .aq-select 触发器必须同步隐藏');
+});

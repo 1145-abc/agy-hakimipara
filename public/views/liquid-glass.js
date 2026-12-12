@@ -2857,6 +2857,11 @@
 
     var wrapper = document.createElement('div');
     wrapper.className = 'aq-select';
+    ['u-flex-1', 'u-flex-1-min180', 'u-flex-1-min220', 'u-flex-2', 'u-w-auto'].forEach(function (cls) {
+      if (selectEl.classList && selectEl.classList.contains(cls)) {
+        wrapper.classList.add(cls);
+      }
+    });
     ['width', 'minWidth', 'maxWidth', 'flex', 'flexGrow', 'flexShrink', 'flexBasis'].forEach(function (k) {
       if (selectEl.style[k]) wrapper.style[k] = selectEl.style[k];
     });
@@ -2875,15 +2880,28 @@
     var labelEl = document.createElement('span');
     labelEl.className = 'aq-select-label';
     trigger.appendChild(labelEl);
-    trigger.insertAdjacentHTML('beforeend', '<svg class="aq-select-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg>');
+    if (typeof trigger.insertAdjacentHTML === 'function') {
+      trigger.insertAdjacentHTML('beforeend', '<svg class="aq-select-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg>');
+    } else {
+      var chev = document.createElement('svg');
+      chev.className = 'aq-select-chevron';
+      trigger.appendChild(chev);
+    }
 
-    selectEl.parentNode.insertBefore(wrapper, selectEl);
+    if (typeof selectEl.parentNode.insertBefore === 'function') {
+      selectEl.parentNode.insertBefore(wrapper, selectEl);
+    } else if (typeof selectEl.parentNode.prepend === 'function') {
+      selectEl.parentNode.prepend(wrapper);
+    } else {
+      selectEl.parentNode.appendChild(wrapper);
+    }
     wrapper.appendChild(trigger);
     wrapper.appendChild(selectEl);
     selectEl.classList.add('aq-native-select');
     selectEl.tabIndex = -1;
 
     var syncFn = function () {
+      wrapper.hidden = Boolean(selectEl.hidden);
       syncTriggerFromSelect(selectEl, wrapper, trigger, labelEl);
     };
     selectEl.__aqSync = syncFn;

@@ -9928,3 +9928,188 @@
     line-height: 1.55;
     font-size: 13px;
   }
+
+  /* ═══════════════════════════════════════════════════════════════════════════
+     v3.5.0-beta.44 — 新合入主线组件（独立模型侧栏 / 表情包商店 / 喵星图谱）零白边精修 & 下拉弹层对齐
+     ═══════════════════════════════════════════════════════════════════════════ */
+
+  /* 1) 模型工作室右侧「接入聊天 · 独立模型」侧栏 (.ms-scope-sidebar) 零白边内嵌透光膜与宝石蓝选中态 */
+  html:not([data-theme-variant^="google-"]) .ms-scope-sidebar {
+    border: 0 !important;
+    background: var(--lg-subcard-bg, rgba(255, 255, 255, 0.22));
+    box-shadow:
+      inset 0 0.75px 0.5px rgba(255, 255, 255, 0.45),
+      inset 0 0 0 0.5px rgba(15, 23, 42, 0.07);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .ms-scope-sidebar {
+    background: rgba(8, 12, 24, 0.36);
+    box-shadow:
+      inset 0 0.75px 0.5px rgba(255, 255, 255, 0.10),
+      inset 0 0 0 0.5px rgba(255, 255, 255, 0.07);
+  }
+  html:not([data-theme-variant^="google-"]) button.ms-scope-item {
+    border: 0 !important;
+    background: rgba(255, 255, 255, 0.26);
+    box-shadow:
+      inset 0 0.75px 0.5px rgba(255, 255, 255, 0.52),
+      inset 0 0 0 0.5px rgba(15, 23, 42, 0.06);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) button.ms-scope-item {
+    background: rgba(15, 23, 42, 0.34);
+    box-shadow:
+      inset 0 0.75px 0.5px rgba(255, 255, 255, 0.09),
+      inset 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+  }
+  html:not([data-theme-variant^="google-"]) button.ms-scope-item:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.42);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) button.ms-scope-item:hover:not(:disabled) {
+    background: rgba(30, 41, 59, 0.48);
+  }
+  html:not([data-theme-variant^="google-"]) button.ms-scope-item.is-active {
+    border: 0 !important;
+    background: linear-gradient(155deg, rgba(37, 99, 235, 0.18) 0%, rgba(59, 130, 246, 0.11) 100%) !important;
+    box-shadow:
+      inset 0 0.75px 0.6px rgba(255, 255, 255, 0.75),
+      inset 0 0 0 1px rgba(37, 99, 235, 0.42),
+      0 8px 18px -6px rgba(37, 99, 235, 0.20) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) button.ms-scope-item.is-active {
+    border: 0 !important;
+    background: linear-gradient(155deg, rgba(59, 130, 246, 0.28) 0%, rgba(37, 99, 235, 0.16) 100%) !important;
+    box-shadow:
+      inset 0 0.75px 0.6px rgba(255, 255, 255, 0.24),
+      inset 0 0 0 1px rgba(96, 165, 250, 0.45),
+      0 10px 22px -6px rgba(0, 0, 0, 0.46) !important;
+  }
+  html:not([data-theme-variant^="google-"]) .ms-scope-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  html:not([data-theme-variant^="google-"]) .ms-scope-name > .lg-sf-ico {
+    width: 13.5px;
+    height: 13.5px;
+    flex-shrink: 0;
+    opacity: 0.85;
+  }
+  html:not([data-theme-variant^="google-"]) .ms-scope-badge {
+    border: 0 !important;
+    box-shadow: inset 0 0 0 0.5px rgba(148, 163, 184, 0.22);
+  }
+
+  /* 2) 官方扩展表情包商店 (#officialStickerPacksBox / .official-pack-card) 与喵星图谱 (#memPaneStarmap) 零白边透光膜 */
+  html:not([data-theme-variant^="google-"]) #officialStickerPacksBox {
+    border: 0 !important;
+    border-radius: 18px !important;
+    padding: 14px 18px !important;
+    background: var(--lg-subcard-bg, rgba(255, 255, 255, 0.22)) !important;
+    box-shadow:
+      inset 0 0.75px 0.5px rgba(255, 255, 255, 0.44),
+      inset 0 0 0 0.5px rgba(15, 23, 42, 0.07) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) #officialStickerPacksBox {
+    background: rgba(8, 12, 24, 0.34) !important;
+    box-shadow:
+      inset 0 0.75px 0.5px rgba(255, 255, 255, 0.10),
+      inset 0 0 0 0.5px rgba(255, 255, 255, 0.07) !important;
+  }
+  html:not([data-theme-variant^="google-"]) .official-pack-card {
+    border: 0 !important;
+    border-radius: 15px !important;
+    padding: 13px 15px !important;
+    background: rgba(255, 255, 255, 0.30) !important;
+    box-shadow:
+      inset 0 0.75px 0.5px rgba(255, 255, 255, 0.56),
+      inset 0 0 0 0.5px rgba(15, 23, 42, 0.06) !important;
+    transition: transform 160ms cubic-bezier(.22, 1, .36, 1), background 160ms ease;
+  }
+  html:not([data-theme-variant^="google-"]) .official-pack-card:hover {
+    transform: translateY(-1px);
+    background: rgba(255, 255, 255, 0.42) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .official-pack-card {
+    background: rgba(15, 23, 42, 0.40) !important;
+    box-shadow:
+      inset 0 0.75px 0.5px rgba(255, 255, 255, 0.10),
+      inset 0 0 0 0.5px rgba(255, 255, 255, 0.065) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .official-pack-card:hover {
+    background: rgba(30, 41, 59, 0.52) !important;
+  }
+
+  html:not([data-theme-variant^="google-"]) .mem-starmap-canvas-wrap {
+    border: 0 !important;
+    border-radius: 18px;
+    background: radial-gradient(circle at 50% 35%, rgba(255, 255, 255, 0.76) 0%, rgba(239, 246, 255, 0.68) 66%, rgba(224, 236, 255, 0.62) 100%);
+    box-shadow:
+      inset 0 0.75px 0.6px rgba(255, 255, 255, 0.72),
+      inset 0 0 0 0.5px rgba(15, 23, 42, 0.08);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .mem-starmap-canvas-wrap {
+    background: radial-gradient(circle at 50% 38%, rgba(15, 26, 52, 0.84) 0%, rgba(8, 14, 29, 0.88) 68%, rgba(4, 8, 18, 0.92) 100%);
+    box-shadow:
+      inset 0 0.75px 0.6px rgba(255, 255, 255, 0.11),
+      inset 0 0 0 0.5px rgba(255, 255, 255, 0.075),
+      inset 0 0 36px rgba(2, 6, 23, 0.62);
+  }
+  html:not([data-theme-variant^="google-"]) .mem-starmap-inspector {
+    border: 0 !important;
+    border-radius: 18px;
+    background: var(--lg-subcard-bg, rgba(255, 255, 255, 0.24));
+    box-shadow:
+      inset 0 0.75px 0.5px rgba(255, 255, 255, 0.48),
+      inset 0 0 0 0.5px rgba(15, 23, 42, 0.07);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .mem-starmap-inspector {
+    background: rgba(8, 12, 24, 0.38);
+    box-shadow:
+      inset 0 0.75px 0.5px rgba(255, 255, 255, 0.10),
+      inset 0 0 0 0.5px rgba(255, 255, 255, 0.07);
+  }
+  html:not([data-theme-variant^="google-"]) .mem-starmap-tooltip {
+    border: 0 !important;
+    border-radius: 14px;
+    backdrop-filter: blur(20px) saturate(175%);
+    -webkit-backdrop-filter: blur(20px) saturate(175%);
+    box-shadow:
+      inset 0 0.75px 0.5px rgba(255, 255, 255, 0.65),
+      inset 0 0 0 0.5px rgba(15, 23, 42, 0.08),
+      0 10px 26px rgba(15, 23, 42, 0.16);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .mem-starmap-tooltip {
+    background: rgba(12, 18, 34, 0.84);
+    box-shadow:
+      inset 0 0.75px 0.5px rgba(255, 255, 255, 0.14),
+      inset 0 0 0 0.5px rgba(255, 255, 255, 0.08),
+      0 12px 28px rgba(0, 0, 0, 0.52);
+  }
+
+  /* 3) 全站新增分组行内 <select> 液态玻璃下拉框 (.aq-select) 紧凑右对齐与零白边弹层 */
+  html:not([data-theme-variant^="google-"]) :is(.lg-inset-row, .setting-row, .setting-row-ctrl) > .aq-select {
+    width: auto;
+    min-width: 176px;
+    max-width: min(360px, 100%);
+    flex: 0 1 auto;
+  }
+  html:not([data-theme-variant^="google-"]) .lg-inset-row > .aq-select.u-flex-1-min180 {
+    flex: 1 1 200px;
+    max-width: 380px;
+  }
+  html:not([data-theme-variant^="google-"]) .aq-select-trigger {
+    border-color: transparent !important;
+    background: rgba(255, 255, 255, 0.34);
+    box-shadow:
+      inset 0 0.75px 0.5px rgba(255, 255, 255, 0.62),
+      inset 0 0 0 0.5px rgba(15, 23, 42, 0.085);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .aq-select-trigger {
+    border-color: transparent !important;
+    background: rgba(15, 23, 42, 0.42);
+    box-shadow:
+      inset 0 0.75px 0.5px rgba(255, 255, 255, 0.12),
+      inset 0 0 0 0.5px rgba(255, 255, 255, 0.085);
+  }
+  html:not([data-theme-variant^="google-"]) .aq-select-menu {
+    border-color: transparent !important;
+  }
