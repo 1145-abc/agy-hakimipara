@@ -668,7 +668,7 @@
     return val;
   }
 
-  var SAFE_VISUAL_CHILD_CLASSES = ['nav-icon', 'nav-count', 'nav-note', 'ms-effort-head', 'ms-effort-badge', 'lg-sf-ico', 'mem-tab-badge', 'v2-op-tab-pill', 'pill', 'meta'];
+  var SAFE_VISUAL_CHILD_CLASSES = ['nav-icon', 'nav-count', 'nav-note', 'ms-effort-head', 'ms-effort-badge', 'ob-mode-head', 'lg-sf-ico', 'mem-tab-badge', 'v2-op-tab-pill', 'pill', 'meta'];
   function cloneDropletVisualSubtree(node) {
     if (!node) return null;
     if (node.nodeType === 3) {

@@ -2834,3 +2834,124 @@ test('Liquid Glass v3.5.0-beta.41: 单色 SF 矢量光学图标、零静态 dash
   const badgeEl = highPill.querySelector('.ms-effort-badge');
   assert.ok(badgeEl && badgeEl.textContent === '慢速', '高档位应包含精简「慢速」微胶囊徽标');
 });
+
+test('Liquid Glass v3.5.0-beta.42 (P1): 苹果 HIG 空间呼吸感、无框行内遥测条、渐进披露降噪、顶栏重复明暗入口收敛与全站二级分段滑轨单色 SF 矢量图标对齐', () => {
+  const pubStyles = path.join(REPO_ROOT, 'public', 'styles');
+  const baseCss = fs.readFileSync(path.join(pubStyles, 'base.css'), 'utf8');
+  const compCss = fs.readFileSync(path.join(pubStyles, 'components.css'), 'utf8');
+  const liquidCss = fs.readFileSync(path.join(pubStyles, 'liquid-glass.css'), 'utf8');
+  const googleCss = fs.readFileSync(path.join(pubStyles, 'google-dark.css'), 'utf8');
+  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public', 'console.html'), 'utf8');
+  const modelsJs = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'models.js'), 'utf8');
+  const liquidJs = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'liquid-glass.js'), 'utf8');
+
+  checkBalancedCssBraces(baseCss, 'base.css');
+  checkBalancedCssBraces(compCss, 'components.css');
+  checkBalancedCssBraces(liquidCss, 'liquid-glass.css');
+  checkBalancedCssBraces(googleCss, 'google-dark.css');
+
+  // 1) P1-A1/A2/A3: 空间呼吸感 + 实时监控无框行内遥测带 + 模型工作室渐进披露降噪
+  assert.match(liquidCss, /\.overview-summary\s*\{[^}]*gap:\s*16px/, '顶部指标网格间距应提气至 16px');
+  assert.match(liquidCss, /section\.card\s*\{[^}]*padding:\s*20px\s+24px/, '主卡片内边距应提升至 20px 24px 释放边缘留白');
+  assert.match(liquidCss, /#ovActivityInline\s*>\s*\.ov-stat-chip\s*\{[\s\S]*?background:\s*transparent\s*!important[\s\S]*?border:\s*0\s*!important/, '实时监控预览遥测条必须升级为无框行内排版带');
+  assert.match(liquidCss, /#ovPresetTile\s+\.ov-flag:not\(\.is-on\)[\s\S]*?opacity:\s*0\.42/, '未启用发言档位微标签应降噪淡化并移除独立胶囊框');
+  assert.match(liquidCss, /#section-engine\s+\.ms-step-num\s*\{\s*display:\s*none/, '液态玻璃模式下模型工作室应隐藏向导式数字圆圈 1/2');
+  assert.equal(consoleHtml.includes('Reasoning Effort'), false, '模型工作室小标题不应再残留冗余英文括号（Reasoning Effort）');
+  assert.match(modelsJs, /已聚合 \$\{msFamilies\.length\} 款基座模型 · 应用后自动热同步全部活跃会话/, '模型工作室底部提示语应收敛为平静单句');
+
+  // 2) P1-B: 顶栏语义瘦身（合并重复 #themeToggle 至主题设置浮层，保持 2+2+2 三胶囊簇平衡，同时保留 DOM 节点兼容省电模式）
+  assert.match(liquidCss, /html:not\(\[data-theme-variant\^="google-"\]\)\s+\.topbar-actions\s+#themeToggle\s*\{\s*display:\s*none/, '液态玻璃模式下顶栏应隐藏与主题浮层重复的 #themeToggle 按钮');
+  assert.match(consoleHtml, /id="themeToggle"/, '#themeToggle 必须保留在 DOM 中以兼容省电扁平与经典磨砂模式');
+  assert.match(consoleHtml, /id="openFeedbackBtn"[\s\S]{0,420}class="lg-sf-ico"/, '顶栏反馈按钮应统一为 .lg-sf-ico 单色光学线宽');
+  assert.match(consoleHtml, /id="simpleModeToggle"[\s\S]{0,420}class="lg-sf-ico"/, '顶栏主题设置按钮应统一为 .lg-sf-ico 单色光学线宽');
+  assert.match(consoleHtml, /id="bgColorToneTabs"[\s\S]{0,900}data-color-tone="dark"[\s\S]{0,360}class="lg-sf-ico"/, '主题浮层明暗色调分段滑轨必须使用单色 .lg-sf-ico 矢量图标');
+
+  // 3) 全站 13 条二级分段滑轨单色 SF 矢量图标全覆盖 + 零残留彩色位图 Emoji + 液滴折射克隆层 (.ob-mode-head / .lg-sf-ico) 1:1 像素对齐
+  const secondarySegmentedNavIds = [
+    'opsJumpNav',
+    'obJumpNav',
+    'obModeTabs',
+    'biliJumpNav',
+    'douyinJumpNav',
+    'ncmJumpNav',
+    'sessionsJumpNav',
+    'personaMainTabs',
+    'memoryJumpNav',
+    'memMainTabs',
+    'v2MainTabs',
+    'v2OpTabs',
+    'accessJumpNav',
+  ];
+  const bannedTabEmojiRe = /[⚡🧭🚀📱💬📺🎵🗂✨🐱🐾🧠🕸💬🎲🛡🔑🛠🌙☀]/u;
+  for (const navId of secondarySegmentedNavIds) {
+    const startIdx = consoleHtml.lastIndexOf('<', consoleHtml.indexOf(`id="${navId}"`));
+    assert.ok(startIdx > 0, `console.html 必须包含二级分段滑轨 #${navId}`);
+    let depth = 0;
+    let cursor = startIdx;
+    let endIdx = -1;
+    const tagRe = /<\/?div\b[^>]*>/gi;
+    tagRe.lastIndex = startIdx;
+    let m;
+    while ((m = tagRe.exec(consoleHtml)) !== null) {
+      if (m[0].startsWith('</')) depth -= 1;
+      else depth += 1;
+      cursor = tagRe.lastIndex;
+      if (depth === 0) {
+        endIdx = cursor;
+        break;
+      }
+    }
+    assert.ok(endIdx > startIdx, `#${navId} 外层 div 标签必须正确闭合`);
+    const block = consoleHtml.slice(startIdx, endIdx);
+    assert.match(block, /class="lg-sf-ico"/, `#${navId} 内每个分段按钮必须升级为单色 .lg-sf-ico 矢量图标`);
+    assert.equal(bannedTabEmojiRe.test(block), false, `#${navId} 不得残留彩色位图 Emoji`);
+  }
+  assert.match(liquidJs, /'ob-mode-head'/, 'cloneDropletVisualSubtree 白名单必须纳入 ob-mode-head 以保证双行分段滑轨折射透镜对齐');
+
+  // 在 DOM 沙箱中验证双行分段按钮 (.ob-mode-head + .lg-sf-ico) 在水滴折射前景层中被完整 1:1 克隆
+  let modeTrack = null;
+  const modeBtns = [];
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    modeTrack = attach(makeElement('div', {
+      id: 'obModeTabsHarness',
+      classes: ['v2-main-tabs', 'ob-mode-tabs'],
+      width: 360, height: 54,
+      rect: { left: 20, top: 20, width: 360, height: 54 },
+    }));
+    ['反向 WebSocket（最省心）', '正向 WebSocket（单端口）'].forEach((title, i) => {
+      const btn = attach(makeElement('button', {
+        classes: i === 0 ? ['v2-main-tab', 'ob-mode-tab', 'is-active'] : ['v2-main-tab', 'ob-mode-tab'],
+        offsetLeft: 6 + i * 174, offsetTop: 5, width: 170, height: 44,
+        rect: { left: 26 + i * 174, top: 25, width: 170, height: 44 },
+      }));
+      const head = attach(makeElement('div', { classes: ['ob-mode-head'] }));
+      const svg = attach(makeElement('svg', { classes: ['lg-sf-ico'] }));
+      svg.setAttribute('aria-hidden', 'true');
+      const txt = attach(makeElement('span'));
+      txt.textContent = title;
+      head.append(svg, txt);
+      btn.appendChild(head);
+      modeTrack.appendChild(btn);
+      modeBtns.push(btn);
+    });
+    body.appendChild(modeTrack);
+  });
+
+  const seg = vm.runInContext('mountLiquidSegmented', h.context)(modeTrack, {
+    itemSelector: '.ob-mode-tab',
+    activeClass: 'is-active',
+  });
+  seg.sync({ immediate: true });
+  modeBtns[0].classList.remove('is-active');
+  modeBtns[1].classList.add('is-active');
+  seg.sync();
+  h.stepFrames(2, 16);
+  const optics = vm.runInContext('window.__lgDropletTextOptics', h.context);
+  const rec = optics.getTrackRecord(modeTrack);
+  assert.ok(rec && rec.scene, 'obModeTabs 应挂载光学水滴折射层');
+  const clonedHeads = rec.scene.querySelectorAll('.ob-mode-head');
+  const clonedIcons = rec.scene.querySelectorAll('.lg-sf-ico');
+  assert.equal(clonedHeads.length, 2, '水滴折射前景层应完整保留 .ob-mode-head 双行标题容器');
+  assert.equal(clonedIcons.length, 2, '水滴折射前景层应完整保留单色 .lg-sf-ico 矢量节点');
+});

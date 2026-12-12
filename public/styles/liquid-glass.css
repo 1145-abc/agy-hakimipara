@@ -9331,3 +9331,164 @@
   html:not([data-theme-variant^="google-"]) :is(.meta, small) {
     letter-spacing: 0.004em;
   }
+
+  /* ── v3.5.0-beta.42 (P1): 苹果 HIG 空间呼吸感、渐进披露信息减负、顶栏胶囊语义瘦身与全站二级滑轨单色光学对齐 ── */
+  /* 1) 运行总览与全站网格呼吸留白提气（20px–24px Apple macOS Tahoe 卡片内边距与 16px Bento 间距） */
+  html:not([data-theme-variant^="google-"]) .overview-summary {
+    gap: 16px;
+    margin-bottom: 16px;
+  }
+  html:not([data-theme-variant^="google-"]) .overview-summary .metric {
+    min-height: 86px !important;
+    padding: 14px 18px !important;
+    border-radius: 22px;
+  }
+  html:not([data-theme-variant^="google-"]) main.grid,
+  html:not([data-theme-variant^="google-"]) .grid {
+    gap: 16px;
+  }
+  html:not([data-theme-variant^="google-"]) section.card {
+    padding: 20px 24px;
+    border-radius: 24px;
+  }
+  @media (max-width: 720px) {
+    html:not([data-theme-variant^="google-"]) section.card {
+      padding: 16px 18px;
+      border-radius: 20px;
+    }
+  }
+  html:not([data-theme-variant^="google-"]) #section-observability .ov-live-list {
+    gap: 12px;
+    margin-top: 2px;
+  }
+  html:not([data-theme-variant^="google-"]) #section-observability .ov-live-item {
+    padding: 12px 14px;
+    border-radius: 16px;
+  }
+
+  /* 2) 实时监控预览遥测条去边框化 (#ovActivityInline)：由 6 个密排胶囊框升级为 Apple Activity Monitor 无框行内排版遥测带 */
+  html:not([data-theme-variant^="google-"]) #ovActivityInline.ov-stat-bar {
+    gap: 0;
+    row-gap: 4px;
+    margin-top: 6px;
+    align-items: center;
+  }
+  html:not([data-theme-variant^="google-"]) #ovActivityInline > .ov-stat-chip {
+    background: transparent !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    border-radius: 0;
+    padding: 1px 0;
+    font-size: 11.5px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  html:not([data-theme-variant^="google-"]) #ovActivityInline > .ov-stat-chip > .lg-sf-ico {
+    width: 13px;
+    height: 13px;
+    opacity: 0.72;
+  }
+  html:not([data-theme-variant^="google-"]) #ovActivityInline > .ov-stat-chip + .ov-stat-chip::before {
+    content: "·";
+    margin: 0 8px;
+    opacity: 0.36;
+    font-weight: 600;
+  }
+  html:not([data-theme-variant^="google-"]) #ovActivityInline > #ovStatFfmpegChip:not(.is-warn):not(.is-err) {
+    opacity: 0.74;
+  }
+
+  /* 3) 发言档位微标签与模型工作室渐进披露降噪：淡化未启用能力框、移除向导步骤圆圈 1/2、收敛低频技术元信息与尾部双卡 */
+  html:not([data-theme-variant^="google-"]) #ovPresetTile .ov-flag:not(.is-on) {
+    background: transparent !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+    opacity: 0.42;
+    padding-inline: 3px;
+  }
+  html:not([data-theme-variant^="google-"]) #section-engine .ms-step-num {
+    display: none;
+  }
+  html:not([data-theme-variant^="google-"]) #section-engine .ms-step-head {
+    margin: 6px 0 8px;
+  }
+  html:not([data-theme-variant^="google-"]) #section-engine .ms-step-title {
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--muted);
+  }
+  html:not([data-theme-variant^="google-"]) #section-engine .ms-provider-meta,
+  html:not([data-theme-variant^="google-"]) #section-engine .ms-route-id-meta {
+    font-size: 11.5px;
+    opacity: 0.66;
+  }
+  html:not([data-theme-variant^="google-"]) #dshEffortNote {
+    font-size: 11.5px;
+    opacity: 0.72;
+    margin-top: 6px !important;
+  }
+  html:not([data-theme-variant^="google-"]) #section-silent,
+  html:not([data-theme-variant^="google-"]) #section-feedback {
+    padding: 15px 19px;
+  }
+  html:not([data-theme-variant^="google-"]) #feedbackQrThumbBtn img {
+    width: 52px !important;
+  }
+
+  /* 4) 顶栏胶囊簇语义瘦身与面包屑/状态指示器降噪：合并重复明暗切换入口至主题浮层，保持 2+2+2 三簇平衡 */
+  html:not([data-theme-variant^="google-"]) .topbar-actions #themeToggle {
+    display: none;
+  }
+  html:not([data-theme-variant^="google-"]) .topbar .breadcrumb {
+    color: color-mix(in srgb, var(--muted) 78%, transparent);
+    font-weight: 500;
+  }
+  html:not([data-theme-variant^="google-"]) .topbar .breadcrumb #breadcrumbPage {
+    color: var(--text-strong);
+    font-weight: 600;
+  }
+  html:not([data-theme-variant^="google-"]) .topbar-actions > .status-badge {
+    border-color: transparent;
+    background: rgba(255, 255, 255, 0.22);
+    box-shadow: inset 0 0.5px 0.5px rgba(255, 255, 255, 0.55);
+    font-size: 12px;
+    font-weight: 540;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .topbar-actions > .status-badge {
+    border-color: transparent;
+    background: rgba(15, 23, 42, 0.28);
+    box-shadow: inset 0 0.5px 0.6px rgba(255, 255, 255, 0.12);
+  }
+
+  /* 5) 全站二级分段滑轨 (.v2-main-tab / .v2-op-tab / .ob-mode-head) 与水滴透镜克隆层 (.lg-di-seg) 单色 SF 矢量图标 1:1 像素对齐 */
+  :is(.v2-main-tab, .v2-op-tab, .bg-tone-tab) > .lg-sf-ico,
+  .lg-droplet-item.lg-di-seg > .lg-sf-ico {
+    width: 14px;
+    height: 14px;
+    margin-right: 0;
+    vertical-align: middle;
+    opacity: 0.86;
+  }
+  :is(.v2-main-tab.is-active, .v2-op-tab.is-active, .bg-tone-tab[aria-pressed="true"]) > .lg-sf-ico,
+  .lg-droplet-item.lg-di-seg > .lg-sf-ico {
+    opacity: 1;
+  }
+  .v2-op-tab,
+  .bg-tone-tab,
+  .ob-mode-head {
+    display: inline-flex;
+    align-items: center;
+    gap: 5.5px;
+  }
+  .ob-mode-head > .lg-sf-ico {
+    width: 14px;
+    height: 14px;
+    margin-right: 0;
+  }
+  :is(#updateBannerTitle, #onboardingBannerTitle) > .lg-sf-ico {
+    width: 15px;
+    height: 15px;
+    margin-right: 5px;
+    vertical-align: -2.5px;
+  }

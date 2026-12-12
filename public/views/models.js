@@ -1009,14 +1009,11 @@ async function refreshDshModel(force = false, opts = {}) {
     }
     updateLiveModelChip(r.model || '', normalizedEff);
 
-    const parts = [];
-    parts.push(`已聚合为 ${msFamilies.length} 款独立基座大模型（底层共 ${models.length} 个档位路由）`);
-    parts.push('切换后自动写入配置并热更新全部 QQ 会话，互不干扰客户端日常工作区');
-    document.getElementById('dshEffortNote').textContent = parts.join('；') + '。';
+    document.getElementById('dshEffortNote').textContent = `已聚合 ${msFamilies.length} 款基座模型 · 应用后自动热同步全部活跃会话`;
     document.getElementById('dshEffortSideEffect').textContent = '';
 
     if (!opts.keepMsg && msgEl) {
-      msgEl.textContent = force ? `✅ 已刷新模型库（${msFamilies.length} 款基座模型）` : '';
+      msgEl.textContent = force ? `已刷新模型库（${msFamilies.length} 款基座模型）` : '';
       msgEl.className = force ? 'meta ok' : 'meta';
     }
     if (isAgy && currentConsolePage === 'live' && !document.hidden && typeof ensureLiveStream === 'function') ensureLiveStream();
