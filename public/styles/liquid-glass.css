@@ -129,7 +129,7 @@
   }
 
   body {
-    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Display", "Segoe UI", "Microsoft YaHei", sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", sans-serif;
     letter-spacing: -0.01em;
     background: var(--bg);
   }
@@ -2986,7 +2986,7 @@
     color: var(--text-strong);
   }
   .mem-detail-uid {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-family: var(--font-mono, ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, "PingFang SC", Consolas, monospace);
     font-size: 12.5px;
     color: var(--muted);
   }
@@ -3164,7 +3164,7 @@
     border: 1px solid rgba(148, 163, 184, 0.26);
     background: rgba(15, 23, 42, 0.06);
     color: var(--text);
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-family: var(--font-mono, ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, "PingFang SC", Consolas, monospace);
     font-size: 12.5px;
     line-height: 1.6;
     white-space: pre-wrap;
@@ -3328,7 +3328,7 @@
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 8px;
     padding-top: 8px;
-    border-top: 1px dashed rgba(148, 163, 184, 0.28);
+    border-top: 0.5px solid rgba(148, 163, 184, 0.22);
   }
   @media (max-width: 760px) {
     .mem-fact-meta-box { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -3402,67 +3402,65 @@
   @supports not selector(::-webkit-scrollbar) {
     * {
       scrollbar-width: thin;
-      scrollbar-color: rgba(124, 146, 255, 0.36) transparent;
+      scrollbar-color: rgba(148, 163, 184, 0.34) transparent;
     }
   }
+  /* v3.5.0-beta.41: macOS Tahoe 原生无槽悬浮隐匿滚动条（零常驻底槽、静止全隐、悬停/聚焦/滚动时浮现 4px~5px 内缩细胶囊） */
   *::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
+    width: 8px;
+    height: 8px;
+    background: transparent;
   }
   *::-webkit-scrollbar-button {
     display: none;
     width: 0;
     height: 0;
   }
-  *::-webkit-scrollbar-track {
+  *::-webkit-scrollbar-track,
+  [data-theme="dark"] *::-webkit-scrollbar-track {
     margin: 4px 0;
     border-radius: 9999px;
-    background: rgba(148, 163, 184, 0.08);
-  }
-  [data-theme="dark"] *::-webkit-scrollbar-track {
-    background: rgba(10, 15, 30, 0.22);
+    background: transparent !important;
+    border: 0 !important;
+    box-shadow: none !important;
   }
   *::-webkit-scrollbar-corner {
     background: transparent;
   }
-  *::-webkit-scrollbar-thumb {
+  *::-webkit-scrollbar-thumb,
+  [data-theme="dark"] *::-webkit-scrollbar-thumb {
     border-radius: 9999px;
     border: 2px solid transparent;
-    background-clip: padding-box;
-    background-color: rgba(124, 146, 255, 0.32);
-    background-image: linear-gradient(145deg, rgba(255, 255, 255, 0.72) 0%, rgba(165, 180, 252, 0.45) 48%, rgba(124, 146, 255, 0.38) 100%);
-    box-shadow:
-      inset 0 1px 1px rgba(255, 255, 255, 0.72),
-      0 2px 8px rgba(77, 107, 254, 0.16);
+    background-clip: content-box;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+  }
+  *:hover::-webkit-scrollbar-thumb,
+  *:focus-within::-webkit-scrollbar-thumb,
+  html.is-lg-scrolling *::-webkit-scrollbar-thumb {
+    background-color: rgba(15, 23, 42, 0.26);
   }
   *::-webkit-scrollbar-thumb:hover {
-    background-color: rgba(77, 107, 254, 0.52);
-    background-image: linear-gradient(145deg, rgba(255, 255, 255, 0.86) 0%, rgba(124, 146, 255, 0.62) 50%, rgba(168, 85, 247, 0.52) 100%);
-    box-shadow:
-      inset 0 1px 1px rgba(255, 255, 255, 0.85),
-      0 2px 12px rgba(77, 107, 254, 0.28);
+    border-width: 1.5px;
+    background-color: rgba(15, 23, 42, 0.44);
   }
   *::-webkit-scrollbar-thumb:active {
-    background-color: rgba(77, 107, 254, 0.68);
-    background-image: linear-gradient(145deg, rgba(255, 255, 255, 0.92) 0%, rgba(96, 165, 250, 0.76) 50%, rgba(168, 85, 247, 0.68) 100%);
+    border-width: 1.5px;
+    background-color: rgba(15, 23, 42, 0.58);
   }
-  [data-theme="dark"] *::-webkit-scrollbar-thumb {
-    background-color: rgba(148, 163, 184, 0.26);
-    background-image: linear-gradient(145deg, rgba(255, 255, 255, 0.42) 0%, rgba(124, 146, 255, 0.32) 48%, rgba(168, 85, 247, 0.28) 100%);
-    box-shadow:
-      inset 0 1px 1px rgba(255, 255, 255, 0.42),
-      0 2px 10px rgba(4, 8, 22, 0.36);
+  [data-theme="dark"] *:hover::-webkit-scrollbar-thumb,
+  [data-theme="dark"] *:focus-within::-webkit-scrollbar-thumb,
+  html[data-theme="dark"].is-lg-scrolling *::-webkit-scrollbar-thumb {
+    background-color: rgba(226, 235, 255, 0.24);
   }
   [data-theme="dark"] *::-webkit-scrollbar-thumb:hover {
-    background-color: rgba(124, 146, 255, 0.46);
-    background-image: linear-gradient(145deg, rgba(255, 255, 255, 0.62) 0%, rgba(124, 146, 255, 0.56) 48%, rgba(192, 132, 252, 0.48) 100%);
-    box-shadow:
-      inset 0 1px 1px rgba(255, 255, 255, 0.62),
-      0 0 12px rgba(124, 146, 255, 0.34);
+    border-width: 1.5px;
+    background-color: rgba(226, 235, 255, 0.44);
   }
   [data-theme="dark"] *::-webkit-scrollbar-thumb:active {
-    background-color: rgba(124, 146, 255, 0.64);
-    background-image: linear-gradient(145deg, rgba(255, 255, 255, 0.74) 0%, rgba(96, 165, 250, 0.68) 48%, rgba(192, 132, 252, 0.60) 100%);
+    border-width: 1.5px;
+    background-color: rgba(226, 235, 255, 0.62);
   }
   .sidebar {
     scrollbar-width: none;
@@ -3712,7 +3710,7 @@
   .sess-search-input { flex:1 1 180px; min-width:min(180px, 100%); max-width:340px; padding:7px 12px; font-size:13px; }
   tr.sess-row.is-disabled td:not(:first-child):not(:last-child) { opacity:.76; }
   tr.sess-row.is-disabled:hover td { opacity:1; }
-  .cg-val-editable { cursor:text; padding:1px 6px; border-radius:6px; border-bottom:1px dashed rgba(96,165,250,.45); transition:background .15s ease; }
+  .cg-val-editable { cursor:text; padding:1px 6px; border-radius:6px; border-bottom:1px solid rgba(96,165,250,.34); transition:background .15s ease; }
   .cg-val-editable:hover, .cg-val-editable:focus-visible { background:rgba(96,165,250,.14); outline:none; }
   .cg-inline-num-input { width:84px !important; padding:2px 6px !important; font-size:12.5px !important; font-weight:700; text-align:right; border-radius:7px !important; line-height:1.3; }
   @keyframes saveBarIn { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:none; } }
@@ -4234,7 +4232,7 @@
   .v2-op-logs {
     max-height: 220px; overflow-y: auto; padding: 10px 12px; border-radius: 10px;
     border: 1px solid var(--border-subtle, var(--card-border));
-    background: var(--surface); font-family: var(--font-mono, ui-monospace, monospace);
+    background: var(--surface); font-family: var(--font-mono, ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, "PingFang SC", Consolas, monospace);
     font-size: 12px; line-height: 1.65; color: var(--text-secondary, var(--text)); white-space: pre-wrap;
   }
   .v2-hub-empty { padding: 22px 0 6px; text-align: center; font-size: 12.5px; color: var(--muted); }
@@ -9176,4 +9174,160 @@
   ) {
     background: linear-gradient(165deg, rgba(16, 28, 62, 0.44) 0%, rgba(12, 20, 46, 0.32) 100%) !important;
     border-color: rgba(120, 175, 255, 0.34) !important;
+  }
+
+  /* ── v3.5.0-beta.41: Apple SF Symbols 单色等线光学图标、无虚线框微雕空状态、思考档位微胶囊角标与 Semibold 中文字重护栏 ── */
+  .lg-sf-ico {
+    display: inline-block;
+    width: 1.05em;
+    height: 1.05em;
+    flex: 0 0 auto;
+    vertical-align: -0.16em;
+    stroke: currentColor;
+    fill: none;
+    opacity: 0.92;
+  }
+  .icon-button > .lg-sf-ico {
+    width: 17px;
+    height: 17px;
+    vertical-align: middle;
+    opacity: 0.94;
+  }
+  .update-pill-btn > .lg-sf-ico {
+    width: 13.5px;
+    height: 13.5px;
+    margin-right: 4px;
+    vertical-align: -0.15em;
+    opacity: 0.90;
+  }
+  .ov-tile-kicker .lg-sf-ico,
+  .ov-stat-chip .lg-sf-ico,
+  .live-outcome-chip .lg-sf-ico,
+  .v2-main-tab .lg-sf-ico {
+    margin-right: 4px;
+    opacity: 0.86;
+  }
+  .ms-effort-head {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5.5px;
+    flex-wrap: wrap;
+  }
+  .ms-effort-head > .lg-sf-ico {
+    width: 14px;
+    height: 14px;
+    opacity: 0.88;
+  }
+  .ms-effort-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 550;
+    line-height: 1.35;
+    letter-spacing: 0.01em;
+    color: var(--muted);
+    background: rgba(148, 163, 184, 0.16);
+    border: 0.5px solid rgba(148, 163, 184, 0.24);
+  }
+  [data-theme="dark"] .ms-effort-badge {
+    color: #cbd8f4;
+    background: rgba(148, 163, 184, 0.14);
+    border-color: rgba(255, 255, 255, 0.12);
+  }
+  .ms-effort-pill.is-selected .ms-effort-badge {
+    color: var(--accent);
+    background: rgba(59, 118, 255, 0.14);
+    border-color: rgba(59, 118, 255, 0.28);
+  }
+  [data-theme="dark"] .ms-effort-pill.is-selected .ms-effort-badge {
+    color: #dbeafe;
+    background: rgba(96, 165, 250, 0.20);
+    border-color: rgba(147, 197, 253, 0.30);
+  }
+
+  /* #consoleToast 单色/语义 SF 矢量前置徽标（替代彩色位图 ✅/⚠️/❌ Emoji） */
+  html:not([data-theme-variant^="google-"]) .toast {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  html:not([data-theme-variant^="google-"]) .toast[hidden] {
+    display: none !important;
+  }
+  html:not([data-theme-variant^="google-"]) .toast::before {
+    content: "";
+    width: 15px;
+    height: 15px;
+    flex: 0 0 15px;
+    background-color: var(--accent, #3b66f5);
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    -webkit-mask-position: center;
+    mask-position: center;
+    -webkit-mask-size: contain;
+    mask-size: contain;
+    -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 16v-4M12 8h.01'/%3E%3C/svg%3E");
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 16v-4M12 8h.01'/%3E%3C/svg%3E");
+  }
+  html:not([data-theme-variant^="google-"]) .toast[data-toast-kind="ok"]::before {
+    background-color: #10b981;
+    -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='m8.5 12.3 2.4 2.4 4.8-5'/%3E%3C/svg%3E");
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='m8.5 12.3 2.4 2.4 4.8-5'/%3E%3C/svg%3E");
+  }
+  html:not([data-theme-variant^="google-"]) .toast[data-toast-kind="err"]::before {
+    background-color: #ef4444;
+    -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='m15 9-6 6M9 9l6 6'/%3E%3C/svg%3E");
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='m15 9-6 6M9 9l6 6'/%3E%3C/svg%3E");
+  }
+  html:not([data-theme-variant^="google-"]) .toast[data-toast-kind="warn"]::before {
+    background-color: #f59e0b;
+    -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m10.3 3.9-8.1 14a2 2 0 0 0 1.7 3h16.2a2 2 0 0 0 1.7-3l-8.1-14a2 2 0 0 0-3.4 0Z'/%3E%3Cpath d='M12 9v4M12 17h.01'/%3E%3C/svg%3E");
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m10.3 3.9-8.1 14a2 2 0 0 0 1.7 3h16.2a2 2 0 0 0 1.7-3l-8.1-14a2 2 0 0 0-3.4 0Z'/%3E%3Cpath d='M12 9v4M12 17h.01'/%3E%3C/svg%3E");
+  }
+
+  /* 无虚线框微浮雕空状态 (.empty-state)：剥离 CAD 虚线矩形，采用呼吸留白 + 半透磨砂光学圆徽 */
+  html:not([data-theme-variant^="google-"]) .empty-state {
+    border: 0 !important;
+    border-radius: var(--lg-r-card-inner, 16px);
+    padding: 36px 22px;
+    background: radial-gradient(120% 100% at 50% 0%, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.04) 100%);
+    box-shadow: inset 0 1px 1.5px rgba(255, 255, 255, 0.24), inset 0 0 0 0.5px rgba(15, 23, 42, 0.06);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .empty-state {
+    background: radial-gradient(120% 100% at 50% 0%, rgba(255, 255, 255, 0.042) 0%, rgba(4, 8, 20, 0.22) 100%);
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.30), inset 0 0 0 0.5px rgba(255, 255, 255, 0.065);
+  }
+  html:not([data-theme-variant^="google-"]) .empty-state-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    margin: 0 auto 10px;
+    border-radius: 12px;
+    color: var(--muted);
+    background: rgba(148, 163, 184, 0.12);
+    box-shadow: inset 0 1px 0.8px rgba(255, 255, 255, 0.42), inset 0 0 0 0.5px rgba(148, 163, 184, 0.20);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .empty-state-icon {
+    color: #cbd8f4;
+    background: rgba(255, 255, 255, 0.055);
+    box-shadow: inset 0 1px 0.8px rgba(255, 255, 255, 0.14), inset 0 0 0 0.5px rgba(255, 255, 255, 0.09);
+  }
+  .empty-state-icon > .lg-sf-ico {
+    width: 20px;
+    height: 20px;
+    opacity: 0.88;
+  }
+
+  /* 深色玻璃中文字重收敛至 Apple Semibold (600) + 小号说明字微松字距，杜绝发光背景下粗笔画粘连 */
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(.page-heading h1, .card h2, .modal h3, .lg-tuner-pop h4) {
+    font-weight: 600;
+    letter-spacing: -0.022em;
+  }
+  html:not([data-theme-variant^="google-"]) :is(.meta, small) {
+    letter-spacing: 0.004em;
   }

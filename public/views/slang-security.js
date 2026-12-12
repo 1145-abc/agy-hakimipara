@@ -319,7 +319,8 @@ function renderSlangPanel(opts) {
     const emptyDesc = list.length
       ? '试试清空搜索关键词或切换到其他状态页签。'
       : (status === 'candidate' ? '等待自动提取、AI 提交，或在下方手动添加黑话词条。' : '当前分类还没有记录。');
-    box.innerHTML = `<div class="empty-state is-compact"><div class="empty-state-icon">📖</div><strong>${esc(emptyTitle)}</strong><div class="empty-state-desc">${esc(emptyDesc)}</div></div>`;
+    const sfBook = '<svg class="lg-sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/></svg>';
+    box.innerHTML = `<div class="empty-state is-compact"><div class="empty-state-icon">${sfBook}</div><strong>${esc(emptyTitle)}</strong><div class="empty-state-desc">${esc(emptyDesc)}</div></div>`;
     updateSlangSelectAll(status);
     return;
   }

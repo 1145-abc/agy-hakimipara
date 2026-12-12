@@ -7,6 +7,14 @@ function inferConsoleToastKind(msg) {
   if (s.startsWith('⚠️') || s.includes('警告')) return 'warn';
   return 'info';
 }
+function stripLeadingToastEmoji(msg) {
+  const raw = String(msg ?? '');
+  const root = typeof document !== 'undefined' ? document.documentElement : null;
+  const variant = root?.dataset?.themeVariant || '';
+  if (variant === 'google-dark' || variant === 'google-light') return raw;
+  const cleaned = raw.replace(/^(?:[✅❌⚠ℹ🔔💡✨🎉]|⚠️|ℹ️)\s*/u, '');
+  return cleaned || raw;
+}
 function showConsoleToast(message) {
   const toast = document.getElementById('consoleToast');
   if (!toast) return;
@@ -14,8 +22,9 @@ function showConsoleToast(message) {
   clearTimeout(toastTimer);
   clearTimeout(toastHideTimer);
   toast.classList.remove('is-toast-closing');
-  toast.textContent = message;
-  if (toast.dataset) toast.dataset.toastKind = inferConsoleToastKind(message);
+  const kind = inferConsoleToastKind(message);
+  if (toast.dataset) toast.dataset.toastKind = kind;
+  toast.textContent = stripLeadingToastEmoji(message);
   toast.hidden = false;
   if (wasOpen) {
     toast.classList.remove('is-toast-bump');
@@ -2044,7 +2053,7 @@ async function refreshOverviewLivePreview() {
           didReply: false,
           replyPreview: '',
           replyText: '',
-          displayLine: '🤔 正在思考…',
+          displayLine: '正在思考…',
         };
         byTurn.set(turnKey, item);
       }
@@ -2056,7 +2065,7 @@ async function refreshOverviewLivePreview() {
         item.state = 'running';
         item.stateLabel = '思考中';
         if (!item.replyText && !item.replyPreview) {
-          item.displayLine = '🤔 正在思考…';
+          item.displayLine = '正在思考…';
         }
       } else if (type === 'text_delta') {
         const delta = String(ev.delta ?? '');
@@ -2066,7 +2075,7 @@ async function refreshOverviewLivePreview() {
           item.replyText = (item.replyText + delta).slice(-180);
           const cleaned = cleanOvLiveSnippet(item.replyText);
           if (cleaned) item.replyPreview = cleaned;
-          item.displayLine = `💬 ${cleaned || '正在组织回复…'}`;
+          item.displayLine = cleaned || '正在组织回复…';
         }
       } else if (type === 'tool_call') {
         item.state = 'running';
@@ -2078,41 +2087,41 @@ async function refreshOverviewLivePreview() {
           const argText = extractOvToolReplyText(ev.args);
           if (argText) item.replyPreview = argText;
         }
-        item.displayLine = `🛠 正在${toolLabel}…`;
+        item.displayLine = `正在${toolLabel}…`;
       } else if (type === 'tool_result') {
         const evTool = ev.toolName || ev.tool;
         const toolLabel = translateOvLiveTool(evTool);
         if (ev.isError) {
-          item.displayLine = `⚠️ ${toolLabel}出错`;
+          item.displayLine = `${toolLabel}出错`;
         } else if (item.state === 'running') {
           item.stateLabel = '思考中';
-          item.displayLine = item.replyPreview ? `💬 ${item.replyPreview}` : '🤔 正在思考…';
+          item.displayLine = item.replyPreview ? item.replyPreview : '正在思考…';
         }
       } else if (type === 'turn_end') {
         item.state = 'done';
         if (ev.status === 'ABORTED') {
           item.stateLabel = '已中止';
-          item.displayLine = '⏹ 本轮已中止';
+          item.displayLine = '本轮已中止';
         } else {
           const respClean = cleanOvLiveSnippet(ev.response);
           const candidate = item.replyPreview || cleanOvLiveSnippet(item.replyText) || respClean;
           if (item.didReply || (candidate && !isOvDivingReceipt(candidate))) {
             item.stateLabel = '已回复';
-            item.displayLine = `💬 ${candidate && !isOvDivingReceipt(candidate) ? candidate : '已完成本轮回复'}`;
+            item.displayLine = candidate && !isOvDivingReceipt(candidate) ? candidate : '已完成本轮回复';
           } else {
             item.stateLabel = '潜水';
-            item.displayLine = '🌊 本轮选择潜水';
+            item.displayLine = '本轮选择潜水';
           }
         }
       } else if (type === 'turn_error') {
         item.state = 'error';
         item.stateLabel = '出错';
         const errClean = cleanOvLiveSnippet(ev.error, 50);
-        item.displayLine = `⚠️ ${errClean || '回合执行出错'}`;
+        item.displayLine = errClean || '回合执行出错';
       } else if (type === 'turn_aborted') {
         item.state = 'error';
         item.stateLabel = '已中止';
-        item.displayLine = '⏹ 回合已被中止';
+        item.displayLine = '回合已被中止';
       }
     }
 
@@ -2136,7 +2145,7 @@ async function refreshOverviewLivePreview() {
           didReply: false,
           replyPreview: '',
           replyText: '',
-          displayLine: toolLabel ? `🛠 正在${toolLabel}…` : '🤔 正在思考…',
+          displayLine: toolLabel ? `正在${toolLabel}…` : '正在思考…',
         });
       }
     }
@@ -2147,10 +2156,10 @@ async function refreshOverviewLivePreview() {
         const candidate = it.replyPreview || cleanOvLiveSnippet(it.replyText);
         if (it.didReply || (candidate && !isOvDivingReceipt(candidate))) {
           it.stateLabel = '已回复';
-          it.displayLine = `💬 ${candidate && !isOvDivingReceipt(candidate) ? candidate : '已完成本轮回复'}`;
+          it.displayLine = candidate && !isOvDivingReceipt(candidate) ? candidate : '已完成本轮回复';
         } else {
           it.stateLabel = '潜水';
-          it.displayLine = '🌊 本轮选择潜水';
+          it.displayLine = '本轮选择潜水';
         }
       }
     }
@@ -2168,6 +2177,7 @@ async function refreshOverviewLivePreview() {
       headBadge.textContent = activeCount > 0 ? `思考中 (${activeCount})` : '待命中';
     }
 
+    const liveKickerIcon = '<svg class="lg-sf-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.6 3.5h10.8a1.4 1.4 0 0 1 1.4 1.4v5.4a1.4 1.4 0 0 1-1.4 1.4H6.2L3.1 14v-2.3H2.6a1.4 1.4 0 0 1-1.4-1.4V4.9a1.4 1.4 0 0 1 1.4-1.4Z"/></svg>';
     const nextHtml = items.length
       ? items.map((it) => {
           const name = summarizeOvLiveSessionName(it.sessionKey, sessionNames);
@@ -2176,13 +2186,13 @@ async function refreshOverviewLivePreview() {
             ? 'ov-dot is-active is-pulse'
             : (it.state === 'error' ? 'ov-dot is-err' : 'ov-dot is-ok');
           return `<button type="button" class="ov-live-item${itemCls}" data-live-key="${esc(it.sessionKey)}" title="点击进入实时围观（${esc(it.stateLabel)}）">`
-            + `<div class="ov-tile-kicker"><span>💬 最新动态</span><span class="ov-tile-kicker-right"><span class="ov-tile-time">${esc(formatOvLiveClock(it.ts))}</span><span class="ov-tile-arrow" aria-hidden="true">↗</span></span></div>`
+            + `<div class="ov-tile-kicker"><span>${liveKickerIcon} 最新动态</span><span class="ov-tile-kicker-right"><span class="ov-tile-time">${esc(formatOvLiveClock(it.ts))}</span><span class="ov-tile-arrow" aria-hidden="true">↗</span></span></div>`
             + `<div class="ov-tile-main"><i class="${dotCls}"></i><span class="ov-tile-val">${esc(name)}</span><span class="ov-tile-state">${esc(it.stateLabel)}</span></div>`
             + `<div class="ov-tile-sub"><span class="ov-tile-ellipsis">${esc(it.displayLine || '—')}</span></div>`
             + `</button>`;
         }).join('')
       : '<button type="button" class="ov-live-item is-idle" data-live-open="1" title="点击进入实时围观">'
-        + '<div class="ov-tile-kicker"><span>💬 最新动态</span><span class="ov-tile-kicker-right"><span class="ov-tile-time">—</span><span class="ov-tile-arrow" aria-hidden="true">↗</span></span></div>'
+        + `<div class="ov-tile-kicker"><span>${liveKickerIcon} 最新动态</span><span class="ov-tile-kicker-right"><span class="ov-tile-time">—</span><span class="ov-tile-arrow" aria-hidden="true">↗</span></span></div>`
         + '<div class="ov-tile-main"><i class="ov-dot is-idle"></i><span class="ov-tile-val">安静待命中</span></div>'
         + '<div class="ov-tile-sub"><span class="ov-tile-ellipsis">收到消息后在此实时预览最新动态</span></div>'
         + '</button>';
@@ -2395,7 +2405,7 @@ function updateOverview(status, modeLabel) {
     const updLabel = document.getElementById('updateBtnLabel');
     const openUpdBtn = document.getElementById('openUpdaterBtn');
     if (updLabel && !openUpdBtn?.classList.contains('has-update')) {
-      updLabel.textContent = `⬆ ${verTxt}`;
+      updLabel.textContent = verTxt;
     }
   }
   if (status.backend) currentBackend = String(status.backend);

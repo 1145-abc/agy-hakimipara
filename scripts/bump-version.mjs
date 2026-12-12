@@ -111,7 +111,7 @@ export function bumpProjectVersion(semver, root = defaultRoot) {
   if (fs.existsSync(consoleHtmlPath)) {
     let html = fs.readFileSync(consoleHtmlPath, 'utf8');
     html = html.replace(/(id="brandVerBadge">)v[0-9A-Za-z.·β-]+(<\/span>)/g, `$1v${display}$2`);
-    html = html.replace(/(id="updateBtnLabel">)⬆ v[0-9A-Za-z.·β-]+(<\/span>)/g, `$1⬆ v${display}$2`);
+    html = html.replace(/(id="updateBtnLabel">)(?:⬆\s*)?v[0-9A-Za-z.·β-]+(<\/span>)/g, `$1v${display}$2`);
     html = html.replace(/(id="footerVerBadge">)v[0-9A-Za-z.·β-]+(<\/b>)/g, `$1v${display}$2`);
     fs.writeFileSync(consoleHtmlPath, html, 'utf8');
   }

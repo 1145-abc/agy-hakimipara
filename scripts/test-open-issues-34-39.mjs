@@ -2753,3 +2753,84 @@ test('Liquid Glass v3.5.0-beta.40: 二级菜单滑块零布局重排与 120fps �
   h.stepFrames(85, 16);
   h.window.applySubTabDragTug = origTug;
 });
+
+test('Liquid Glass v3.5.0-beta.41: 单色 SF 矢量光学图标、零静态 dashed 虚线框、macOS 无槽悬浮隐匿滚动条与 SF Pro/SF Mono/PingFang SC 字体栈对齐', () => {
+  const pubStyles = path.join(REPO_ROOT, 'public', 'styles');
+  const baseCss = fs.readFileSync(path.join(pubStyles, 'base.css'), 'utf8');
+  const compCss = fs.readFileSync(path.join(pubStyles, 'components.css'), 'utf8');
+  const liquidCss = fs.readFileSync(path.join(pubStyles, 'liquid-glass.css'), 'utf8');
+  const googleCss = fs.readFileSync(path.join(pubStyles, 'google-dark.css'), 'utf8');
+  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public', 'console.html'), 'utf8');
+  const modelsJs = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'models.js'), 'utf8');
+
+  checkBalancedCssBraces(baseCss, 'base.css');
+  checkBalancedCssBraces(compCss, 'components.css');
+  checkBalancedCssBraces(liquidCss, 'liquid-glass.css');
+  checkBalancedCssBraces(googleCss, 'google-dark.css');
+
+  // 1) P0-B: 全站零静态 dashed 虚线框（base.css / components.css / liquid-glass.css / console.html，排除 --border-dashed 颜色变量名）
+  const stripCssComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '');
+  const dashedStyleRe = /(?<![-\w])dashed(?![-\w])/i;
+  assert.equal(dashedStyleRe.test(stripCssComments(baseCss)), false, 'base.css 不得残留任何静态 dashed 虚线边框');
+  assert.equal(dashedStyleRe.test(stripCssComments(compCss)), false, 'components.css 不得残留任何静态 dashed 虚线边框');
+  assert.equal(dashedStyleRe.test(stripCssComments(liquidCss)), false, 'liquid-glass.css 不得残留任何静态 dashed 虚线边框');
+  assert.equal(/border[^"']*dashed/i.test(consoleHtml), false, 'console.html 内联样式不得残留任何静态 dashed 虚线边框');
+
+  // 2) P2-B: 等宽与中文字体栈统一对齐 SF Pro / SF Mono / PingFang SC，彻底移除 Windows 优先 Consolas 首发字体声明
+  assert.match(baseCss, /--font-sans:\s*-apple-system,\s*BlinkMacSystemFont,\s*"SF Pro Text",\s*"SF Pro Display",\s*"PingFang SC"/, 'base.css --font-sans 必须优先对齐 Apple SF Pro 与 PingFang SC');
+  assert.match(baseCss, /--font-mono:\s*ui-monospace,\s*"SF Mono",\s*SFMono-Regular,\s*Menlo,\s*Monaco,\s*"PingFang SC"/, 'base.css --font-mono 必须优先对齐 Apple SF Mono 与 PingFang SC');
+  assert.equal(/font-family:\s*Consolas/i.test(baseCss), false, 'base.css 不得再将 Consolas 置于等宽字体栈首位');
+  assert.equal(/font-family:\s*Consolas/i.test(compCss), false, 'components.css 不得再将 Consolas 置于等宽字体栈首位');
+  assert.equal(/font-family:\s*Consolas/i.test(liquidCss), false, 'liquid-glass.css 不得再将 Consolas 置于等宽字体栈首位');
+
+  // 3) P2-A: macOS Tahoe 无槽 8px 悬浮胶囊滚动条（静止全透明 + 滚动期间 html.is-lg-scrolling 显影 + 650ms 自动隐匿）
+  assert.match(liquidCss, /\*::-webkit-scrollbar\s*\{[^}]*width:\s*8px/, '液态玻璃滚动条槽宽必须收窄为 8px 悬浮胶道');
+  assert.match(liquidCss, /\*::-webkit-scrollbar-track\s*\{[^}]*background:\s*transparent\s*!important/, '液态玻璃滚动条轨道必须全透明无底槽');
+  assert.match(liquidCss, /html\.is-lg-scrolling[\s\S]*?::-webkit-scrollbar-thumb/, 'liquid-glass.css 必须支持 html.is-lg-scrolling 活动态显影');
+
+  // 4) P0-A: 单色 SF 矢量光学图标、思考档位去重复括号（慢速微胶囊）与 Toast 状态位图 Emoji 自动剥离
+  assert.equal(/[⚡⚖🧠🌌🐢]/.test(modelsJs), false, 'models.js 思考档位滑轨不得再使用彩色位图 Emoji 或重复乌龟括号');
+  assert.match(modelsJs, /buildEffortSfGlyph/, 'models.js 必须通过 buildEffortSfGlyph 渲染单色 SF 矢量图标');
+  assert.match(modelsJs, /ms-effort-badge/, 'models.js 必须使用独立 .ms-effort-badge 渲染精简「慢速」微胶囊');
+  assert.match(consoleHtml, /id="openUpdaterBtn"[\s\S]{0,420}class="lg-sf-ico"/, '顶栏更新按钮必须内嵌单色 .lg-sf-ico 矢量图标');
+  assert.match(consoleHtml, /id="lgTunerBtn"[\s\S]{0,420}class="lg-sf-ico"/, '顶栏液态光学按钮必须内嵌单色 .lg-sf-ico 矢量图标');
+
+  let toastEl = null;
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    document.documentElement.dataset.theme = 'dark';
+    toastEl = attach(makeElement('div', { id: 'consoleToast', classes: ['toast'], width: 220, height: 40 }));
+    toastEl.hidden = true;
+    const grid = attach(makeElement('div', { id: 'msModelGrid', classes: ['ms-model-grid'], width: 640, height: 180 }));
+    const track = attach(makeElement('div', { id: 'msEffortTrack', classes: ['ms-effort-track'], width: 640, height: 64 }));
+    body.append(toastEl, grid, track);
+  });
+
+  // 验证滚动活动显影与 650ms 静默自动隐匿
+  assert.equal(h.docEl.classList.contains('is-lg-scrolling'), false);
+  h.window.dispatch('scroll', {});
+  assert.equal(h.docEl.classList.contains('is-lg-scrolling'), true, '触发滚动时应在根元素挂上 .is-lg-scrolling 显影悬浮滚动条');
+  h.advanceTime(620);
+  assert.equal(h.docEl.classList.contains('is-lg-scrolling'), true, '650ms 静默窗口内应保持滚动条可见');
+  h.advanceTime(60);
+  assert.equal(h.docEl.classList.contains('is-lg-scrolling'), false, '超过 650ms 静默窗口后应自动移除 .is-lg-scrolling 隐匿滚动条');
+
+  // 验证 Toast 先识别语义状态再剥离前置彩色 Emoji（而省电扁平模式保留原文）
+  h.window.showConsoleToast('✅ 配置已保存');
+  assert.equal(toastEl.dataset.toastKind, 'ok');
+  assert.equal(toastEl.textContent, '配置已保存', '液态玻璃模式下 Toast 应自动剥离前置彩色 ✅ Emoji 交由单色 SF 矢量伪元素承载');
+  h.docEl.dataset.themeVariant = 'google-dark';
+  h.window.showConsoleToast('✅ 配置已保存');
+  assert.equal(toastEl.textContent, '✅ 配置已保存', '省电扁平模式下 Toast 应原样保留文本前缀');
+  delete h.docEl.dataset.themeVariant;
+
+  // 验证思考档位胶囊渲染出单色 SVG (.lg-sf-ico) 与 .ms-effort-badge
+  const trackEl = h.document.getElementById('msEffortTrack');
+  const pills = trackEl.querySelectorAll('button.ms-effort-pill');
+  assert.ok(pills.length >= 4, '应渲染至少 4 个思考强度档位胶囊');
+  const highPill = pills.find((p) => p.dataset.effortId === 'high');
+  assert.ok(highPill, '应存在 high 思考档位胶囊');
+  assert.ok(highPill.querySelector('.lg-sf-ico'), '思考档位胶囊必须包含单色 .lg-sf-ico 矢量节点');
+  const badgeEl = highPill.querySelector('.ms-effort-badge');
+  assert.ok(badgeEl && badgeEl.textContent === '慢速', '高档位应包含精简「慢速」微胶囊徽标');
+});

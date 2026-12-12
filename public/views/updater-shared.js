@@ -1316,7 +1316,7 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
       dataDirEl.textContent = `📂 独立数据目录（更新期间自动保护）：${dataDir}`;
     }
     if (!openBtn.classList.contains('has-update')) {
-      btnLabel.textContent = `⬆ ${brandVerTxt}`;
+      btnLabel.textContent = brandVerTxt;
     }
   }
 
@@ -1381,8 +1381,8 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
         openBtn.classList.add('has-update');
         badgeDot.hidden = false;
         btnLabel.textContent = remDisp
-          ? (isBetaChan ? `🧪 发现 Beta v${remDisp}` : (r.versionBump ? `⬆ 发现新版 v${remDisp}` : `⬆ 发现更新 v${remDisp}`))
-          : `⬆ 发现${chanPrefix}更新 (${rem.shortSha || '新提交'})`;
+          ? (isBetaChan ? `发现 Beta v${remDisp}` : (r.versionBump ? `发现新版 v${remDisp}` : `发现更新 v${remDisp}`))
+          : `发现${chanPrefix}更新 (${rem.shortSha || '新提交'})`;
         applyBtn.textContent = remDisp
           ? `🚀 立即升级至 ${chanPrefix}v${remDisp} 并热重启`
           : `🚀 立即升级至最新 ${chanPrefix}版本并热重启`;
@@ -1428,7 +1428,7 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
         badgeDot.hidden = true;
         if (bannerEl) bannerEl.hidden = true;
         const isLocBeta = cachedLocal?.channel === 'beta' || /-(?:beta|alpha|rc|preview)\b/i.test(String(cachedLocal?.version || ''));
-        btnLabel.textContent = `⬆ ${isLocBeta && !locDisp.toLowerCase().includes('beta') ? `v${locDisp}·β` : `v${locDisp}`}`;
+        btnLabel.textContent = isLocBeta && !locDisp.toLowerCase().includes('beta') ? `v${locDisp}·β` : `v${locDisp}`;
         if (r.canSwitchToStable) {
           applyBtn.textContent = remDisp ? `↩ 切回正式版 v${remDisp} 并热重启` : '↩ 切回正式版并热重启';
           if (!silent) {
@@ -1654,7 +1654,7 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
             openBtn.classList.remove('has-update');
             badgeDot.hidden = true;
             if (bannerEl) bannerEl.hidden = true;
-            btnLabel.textContent = `⬆ v${verRes.local.version}${verRes.local.channel === 'beta' ? '·β' : ''}${verRes.local.shortSha ? ' (' + verRes.local.shortSha + ')' : ''}`;
+            btnLabel.textContent = `v${verRes.local.version}${verRes.local.channel === 'beta' ? '·β' : ''}${verRes.local.shortSha ? ' (' + verRes.local.shortSha + ')' : ''}`;
             setUpdateProgress(100, `热重启完成（v${verRes.local.version}），正在刷新界面…`, { state: 'done', step: 'restart' });
             statusMsgEl.textContent = `✅ 热重启完成！当前已运行最新版 v${verRes.local.version} (${verRes.local.shortSha || ''})，正在自动刷新控制台…`;
             showConsoleToast('🎉 插件已完成在线热更新，正在自动刷新界面…');

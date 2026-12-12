@@ -160,7 +160,7 @@ html.cat-window-idle .bg-decor::after {
   padding:9px 11px;
   border:1px solid transparent;
   border-radius:var(--radius-lg);
-  font-family:Consolas,"Microsoft YaHei",monospace;
+  font-family:var(--font-mono);
   font-size:12.5px;
   line-height:1.7;
   white-space:pre-wrap;
@@ -176,7 +176,7 @@ html.cat-window-idle .bg-decor::after {
   z-index:1
 }
 .role-editor-backdrop::-webkit-scrollbar {
-  width:10px
+  width:8px
 }
 .role-editor-backdrop::-webkit-scrollbar-thumb,
 .role-editor-backdrop::-webkit-scrollbar-track {
@@ -187,7 +187,7 @@ html.cat-window-idle .bg-decor::after {
   z-index:2;
   display:block;
   min-height:320px;
-  font-family:Consolas,"Microsoft YaHei",monospace;
+  font-family:var(--font-mono);
   font-size:12.5px;
   line-height:1.7;
   padding:9px 11px;
@@ -258,7 +258,7 @@ html.cat-window-idle .bg-decor::after {
   border:1px solid rgba(239,68,68,.25);
   background:rgba(239,68,68,.11);
   color:var(--text-primary);
-  font-family:Consolas,"Microsoft YaHei",monospace;
+  font-family:var(--font-mono);
   font-size:12px;
   line-height:1.5;
   cursor:pointer
@@ -392,7 +392,7 @@ html.cat-window-idle .bg-decor::after {
   overflow:auto;
   white-space:pre-wrap;
   overflow-wrap:anywhere;
-  font-family:Consolas,"Microsoft YaHei",monospace;
+  font-family:var(--font-mono);
   font-size:12px;
   line-height:1.75;
   background:var(--surface-sunken);
@@ -914,7 +914,7 @@ button:active:not(:disabled) {
   box-sizing:border-box;
   padding:5px 10px;
   border-radius:8px;
-  border:1px dashed var(--border-dashed);
+  border:1px solid var(--border-subtle);
   background:var(--surface-subtle);
   backdrop-filter:none;
   -webkit-backdrop-filter:none;
@@ -963,7 +963,7 @@ button:active:not(:disabled) {
   min-width:0
 }
 .live-block-thinking {
-  border:1px dashed var(--border-dashed);
+  border:1px solid var(--border-subtle);
   border-radius:var(--radius-sm);
   background:var(--surface-subtle);
   overflow:hidden;
@@ -1016,7 +1016,7 @@ button:active:not(:disabled) {
   color:var(--muted);
   white-space:pre-wrap;
   overflow-wrap:anywhere;
-  font-family:Consolas,"SFMono-Regular","Microsoft YaHei",monospace
+  font-family:var(--font-mono)
 }
 .live-decision-box {
   margin-top:2px;
@@ -1037,7 +1037,7 @@ button:active:not(:disabled) {
   background:color-mix(in srgb, rgba(34, 197, 94, .12) 60%, var(--surface-subtle))
 }
 .live-decision-box.is-silent {
-  border-color:var(--border-dashed);
+  border-color:var(--border-subtle);
   border-left:3px solid var(--muted-soft);
   background:var(--surface-subtle)
 }
@@ -1047,7 +1047,7 @@ button:active:not(:disabled) {
   background:color-mix(in srgb, rgba(239, 68, 68, .1) 55%, var(--surface-subtle))
 }
 .live-decision-box.is-pending {
-  border-color:var(--border-dashed);
+  border-color:var(--border-subtle);
   border-left:3px solid var(--accent);
   background:color-mix(in srgb, var(--accent-soft-bg) 28%, var(--surface-subtle))
 }
@@ -1400,7 +1400,7 @@ button:active:not(:disabled) {
   .ob-guide-box {
     padding: 14px 16px;
     border-radius: 12px;
-    border: 1px dashed var(--card-border);
+    border: 1px solid var(--border-subtle);
     background: rgba(127, 127, 127, 0.05);
     margin-bottom: 14px;
   }
@@ -1530,7 +1530,7 @@ button:active:not(:disabled) {
     margin-top: 12px;
     padding: 10px 12px;
     border-radius: var(--radius-md);
-    border: 1px dashed rgba(239, 68, 68, 0.45);
+    border: 1px solid rgba(239, 68, 68, 0.34);
     display: flex;
     align-items: center;
     gap: 10px;

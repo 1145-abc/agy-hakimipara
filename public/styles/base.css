@@ -1,4 +1,7 @@
 :root {
+  /* Apple SF Pro / SF Mono / PingFang SC 统一光学字体栈 */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", "Apple Color Emoji", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, "PingFang SC", Consolas, "Liberation Mono", monospace;
   /* 基础面 */
   --bg:#f7f8fb;
   --surface:#fff;
@@ -111,7 +114,7 @@ body {
   margin:0;
   background:var(--bg);
   color:var(--text);
-  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei","Segoe UI Emoji","Segoe UI Symbol","Apple Color Emoji",sans-serif;
+  font-family:var(--font-sans);
   font-size:14px;
   line-height:1.65
 }
@@ -176,7 +179,8 @@ button.small {
   padding:7px 11px
 }
 button.planned {
-  border-style:dashed;
+  border-style:solid;
+  opacity:.74;
   color:var(--muted)
 }
 .sidebar {
@@ -497,7 +501,7 @@ html.cat-window-idle .update-pill-btn.has-update {
   padding:8px 12px;
   margin:-2px 0 2px;
   border-radius:10px;
-  border:1px dashed var(--warn-border);
+  border:1px solid var(--warn-border);
   background:var(--warn-bg);
   font-size:12px;
   color:var(--warn-fg)
@@ -507,7 +511,7 @@ html.cat-window-idle .update-pill-btn.has-update {
   height:28px;
   padding:2px 8px;
   font-size:12px;
-  font-family:ui-monospace,SFMono-Regular,Consolas,monospace
+  font-family:var(--font-mono)
 }
 .update-info-grid {
   display:grid;
@@ -902,7 +906,7 @@ input[type=number] {
   font-variant-numeric:tabular-nums
 }
 code {
-  font-family:Consolas,"SFMono-Regular",monospace;
+  font-family:var(--font-mono);
   font-size:.94em;
   color:var(--code-fg)
 }
@@ -911,7 +915,7 @@ pre {
   border:1px solid var(--border-subtle);
   border-radius:var(--radius-md);
   padding:16px;
-  font-family:Consolas,"Microsoft YaHei",monospace;
+  font-family:var(--font-mono);
   font-size:12px;
   line-height:1.8;
   max-height:300px;
@@ -1070,7 +1074,7 @@ summary {
   margin-top:3px
 }
 .v2-tool-item b {
-  font-family:Consolas,monospace;
+  font-family:var(--font-mono);
   font-size:12px;
   font-weight:500;
   color:var(--code-fg-strong)
@@ -1246,7 +1250,8 @@ tr:last-child td {
 .empty-state {
   padding:38px 20px;
   text-align:center;
-  border:1px dashed var(--border-dashed);
+  border:1px solid var(--border-subtle);
+  background:var(--surface-subtle);
   border-radius:var(--radius-md);
   color:var(--muted-soft);
   font-size:var(--fs-xs)
@@ -2314,7 +2319,7 @@ pre.console-log-pre {
   border: 1px solid var(--log-border);
   background: var(--log-bg);
   color: var(--log-fg);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-family: var(--font-mono);
   font-size: var(--fs-xs);
   line-height: 1.55;
   max-height: 240px;
@@ -2440,7 +2445,7 @@ html.theme-switching *::after {
 
 /* 全站统一文字排版规范（中英文混排、等宽数字对齐、标签防拆字） */
 body {
-  font-family: "Google Sans", "Noto Sans SC", "PingFang SC", "Segoe UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
@@ -2810,7 +2815,7 @@ html[data-theme="light"] .theme-card-swatch.is-liquid {
 .bg-dropzone {
   position: relative;
   border-radius: 12px;
-  border: 1.5px dashed var(--border-input, var(--border));
+  border: 1px solid var(--border-subtle, var(--border));
   background: var(--surface-subtle);
   min-height: 108px;
   display: flex;

@@ -668,7 +668,7 @@
     return val;
   }
 
-  var SAFE_VISUAL_CHILD_CLASSES = ['nav-icon', 'nav-count', 'nav-note', 'ms-effort-head', 'mem-tab-badge', 'v2-op-tab-pill', 'pill', 'meta'];
+  var SAFE_VISUAL_CHILD_CLASSES = ['nav-icon', 'nav-count', 'nav-note', 'ms-effort-head', 'ms-effort-badge', 'lg-sf-ico', 'mem-tab-badge', 'v2-op-tab-pill', 'pill', 'meta'];
   function cloneDropletVisualSubtree(node) {
     if (!node) return null;
     if (node.nodeType === 3) {
@@ -3404,4 +3404,21 @@
     syncElement: syncHorizontalScrollElement,
     scanAll: scanHorizontalScrollMasks
   };
+
+  // 5) v3.5.0-beta.41: macOS Tahoe 无槽悬浮滚动条活动显影与 650ms 静默自动隐匿（零 rAF · 零 DOM 布局读取）
+  var lgScrollHideTimer = 0;
+  function pulseOverlayScrollbarActivity() {
+    var root = document.documentElement;
+    if (!root || !root.classList || isSimpleOrReducedMode(true)) return;
+    if (!root.classList.contains('is-lg-scrolling')) {
+      root.classList.add('is-lg-scrolling');
+    }
+    if (lgScrollHideTimer) clearTimeout(lgScrollHideTimer);
+    lgScrollHideTimer = setTimeout(function () {
+      lgScrollHideTimer = 0;
+      if (root.classList) root.classList.remove('is-lg-scrolling');
+    }, 650);
+  }
+  window.addEventListener('scroll', pulseOverlayScrollbarActivity, { passive: true });
+  document.addEventListener('scroll', pulseOverlayScrollbarActivity, { capture: true, passive: true });
 })();

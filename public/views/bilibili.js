@@ -680,7 +680,32 @@ window.addEventListener('beforeunload', () => {
     var modeLabel = frosted ? '清透磨砂' : (simple ? '省电简洁' : '液态玻璃');
     var toneLabel = dark ? '深色' : '浅色';
     if (button) {
-      button.textContent = dark ? '☀' : '☾';
+      var ns = 'http://www.w3.org/2000/svg';
+      var mk = function (tag) { return typeof document.createElementNS === 'function' ? document.createElementNS(ns, tag) : document.createElement(tag); };
+      var svg = mk('svg');
+      if (svg.classList && svg.classList.add) svg.classList.add('lg-sf-ico');
+      if (svg.setAttribute) {
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('fill', 'none');
+        svg.setAttribute('stroke', 'currentColor');
+        svg.setAttribute('stroke-width', '1.85');
+        svg.setAttribute('stroke-linecap', 'round');
+        svg.setAttribute('stroke-linejoin', 'round');
+        svg.setAttribute('aria-hidden', 'true');
+      }
+      if (dark) {
+        var sunC = mk('circle');
+        if (sunC.setAttribute) { sunC.setAttribute('cx', '12'); sunC.setAttribute('cy', '12'); sunC.setAttribute('r', '4'); }
+        var sunP = mk('path');
+        if (sunP.setAttribute) sunP.setAttribute('d', 'M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6');
+        if (svg.appendChild) { svg.appendChild(sunC); svg.appendChild(sunP); }
+      } else {
+        var moonP = mk('path');
+        if (moonP.setAttribute) moonP.setAttribute('d', 'M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z');
+        if (svg.appendChild) svg.appendChild(moonP);
+      }
+      if (typeof button.replaceChildren === 'function') button.replaceChildren(svg);
+      else { button.textContent = ''; if (button.appendChild) button.appendChild(svg); }
       button.setAttribute('aria-pressed', String(dark));
       button.setAttribute('aria-label', dark ? '切换浅色模式' : '切换深色模式');
       button.title = dark ? ('切换到' + modeLabel + '浅色') : ('切换到' + modeLabel + '深色');
