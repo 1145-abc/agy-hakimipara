@@ -3169,3 +3169,124 @@ test('Liquid Glass v3.5.0-beta.44: 桌宠内嵌舞台与桌面悬浮窗液态玻
   selEl.__aqSync();
   assert.equal(aqWrap.hidden, true, '原 <select> 动态隐藏时 .aq-select 触发器必须同步隐藏');
 });
+
+test('Liquid Glass v3.5.0-beta.45: 苹果 HIG 六项收官 — 标题去工程术语、macOS ⌘K 快捷键自适应、偏好开关即时自动落盘、编辑器阅读底衬、11px 字号底线与无横线内嵌横幅', () => {
+  const repoDir = fs.existsSync(path.join(process.cwd(), 'public', 'console.html'))
+    ? process.cwd()
+    : path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const pubStyles = path.join(repoDir, 'public', 'styles');
+  const baseCss = fs.readFileSync(path.join(pubStyles, 'base.css'), 'utf8');
+  const compCss = fs.readFileSync(path.join(pubStyles, 'components.css'), 'utf8');
+  const liquidCss = fs.readFileSync(path.join(pubStyles, 'liquid-glass.css'), 'utf8');
+  const googleCss = fs.readFileSync(path.join(pubStyles, 'google-dark.css'), 'utf8');
+  const consoleHtml = fs.readFileSync(path.join(repoDir, 'public', 'console.html'), 'utf8');
+  const petSidecarCss = fs.readFileSync(path.join(repoDir, 'sidecars', 'pet', 'renderer', 'styles.js'), 'utf8');
+
+  const assertBalancedBraces = (css, label) => {
+    const stripped = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    let depth = 0;
+    for (const ch of stripped) {
+      if (ch === '{') depth += 1;
+      else if (ch === '}') depth -= 1;
+      assert.ok(depth >= 0, `${label} 出现多余闭合花括号`);
+    }
+    assert.equal(depth, 0, `${label} CSS 花括号必须严格闭合`);
+  };
+
+  assertBalancedBraces(baseCss, 'base.css');
+  assertBalancedBraces(compCss, 'components.css');
+  assertBalancedBraces(liquidCss, 'liquid-glass.css');
+  assertBalancedBraces(googleCss, 'google-dark.css');
+
+  // 1) 主标题去工程术语（React Fiber / runtime.db WAL / 物理级分组热插拔 / client-ls 已从标题移除）
+  assert.equal(consoleHtml.includes('React Fiber 识别'), false, '标题中不应再暴露 React Fiber 底层实现术语');
+  assert.equal(consoleHtml.includes('runtime.db WAL'), false, '用量账单标题不应再暴露 runtime.db WAL 文件格式');
+  assert.equal(consoleHtml.includes('物理级分组热插拔'), false, 'QQ 空间标题不应再暴露内部架构术语');
+  assert.equal(consoleHtml.includes('免 CLI (client-ls)'), false, '链路监控标题不应再暴露 client-ls 内部句柄');
+
+  // 2) 5 级字号令牌、11px 底线、Content Scrim 阅读底衬与零 border-left / 零 <hr> 视觉分割线
+  assert.match(liquidCss, /--lg-type-caption:\s*11px/, '必须定义 5 级字号阶梯令牌且最小辅助字号锁定 11px');
+  assert.equal(/font-size:\s*(?:9\.5|10|10\.5)px/.test(petSidecarCss), false, '桌面悬浮窗样式不得再存在低于 11px 的微字');
+  assert.match(liquidCss, /#newRoleContent[\s\S]*?background:\s*rgba\(255,\s*255,\s*255,\s*0\.72\)/, '长文本编辑器必须配备高可读 Content Scrim 平静阅读底衬');
+  assert.match(liquidCss, /section\.card\s+hr\s*\{[\s\S]*?height:\s*0\s*!important/, '液态玻璃卡片内必须消除跨栏 <hr> 横线');
+  assert.match(consoleHtml, /id="stateDirWarn"\s+class="lg-callout-banner is-warn"/, '#stateDirWarn 必须升级为无左粗竖线的 .lg-callout-banner');
+  assert.match(consoleHtml, /id="dyActionFeedback"\s+class="meta lg-callout-banner"/, '#dyActionFeedback 必须升级为 .lg-callout-banner');
+
+  // 3) macOS ⌘K / ⌃⌥H 快捷键符号自适应与偏好开关 320ms 自动防抖落盘
+  let kbdEl = null;
+  let petScEl = null;
+  let secEl = null;
+  let chkEl = null;
+  let saveBtn = null;
+  let saveClicks = 0;
+  let capturedChangeHandler = null;
+  const virtualTimers = new Map();
+  let nextTimerId = 1;
+  let nowMs = 0;
+
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    const topbar = attach(makeElement('header', { classes: ['topbar'] }));
+    kbdEl = attach(makeElement('kbd', { id: 'searchKbdHint', classes: ['search-kbd'] }));
+    kbdEl.textContent = 'Ctrl K';
+    topbar.appendChild(kbdEl);
+
+    petScEl = attach(makeElement('code', { id: 'petShortcutBadge' }));
+    petScEl.textContent = 'Ctrl+Alt+H / ⌃⌥H';
+
+    secEl = attach(makeElement('section', { id: 'section-security', classes: ['card'] }));
+    const origAddEv = secEl.addEventListener ? secEl.addEventListener.bind(secEl) : null;
+    secEl.addEventListener = (type, fn, opts) => {
+      if (type === 'change') capturedChangeHandler = fn;
+      if (origAddEv) return origAddEv(type, fn, opts);
+    };
+
+    chkEl = attach(makeElement('input', { id: 'secInterceptNotify', type: 'checkbox' }));
+    saveBtn = attach(makeElement('button', { id: 'secSave', classes: ['primary', 'small'] }));
+    saveBtn.click = () => { saveClicks += 1; };
+    secEl.appendChild(chkEl);
+    secEl.appendChild(saveBtn);
+    body.appendChild(topbar);
+    body.appendChild(petScEl);
+    body.appendChild(secEl);
+  });
+
+  h.window.__lgSetTimeout = (fn, delay) => {
+    const id = nextTimerId++;
+    virtualTimers.set(id, { fn, due: nowMs + (Number(delay) || 0) });
+    return id;
+  };
+  h.window.__lgClearTimeout = (id) => {
+    virtualTimers.delete(id);
+  };
+  const advanceVirtualClock = (deltaMs) => {
+    nowMs += deltaMs;
+    for (const [id, entry] of Array.from(virtualTimers.entries())) {
+      if (entry.due <= nowMs) {
+        virtualTimers.delete(id);
+        entry.fn();
+      }
+    }
+  };
+
+  assert.ok(h.window.__lgAppleHig, 'liquid-glass.js 必须暴露 __lgAppleHig 平台与即时保存控制器');
+  h.window.__lgAppleHig.applyPlatformShortcutGlyphs(true);
+  assert.equal(kbdEl.textContent, '⌘K', 'macOS 平台下顶栏搜索快捷键角标必须自适应显示为 ⌘K');
+  assert.equal(petScEl.textContent, '⌃⌥H', 'macOS 平台下桌宠快捷键角标应精简为原生 ⌃⌥H');
+  h.window.__lgAppleHig.applyPlatformShortcutGlyphs(false);
+  assert.equal(kbdEl.textContent, 'Ctrl K', 'Windows/Linux 平台下应显示 Ctrl K');
+  assert.equal(petScEl.textContent, 'Ctrl+Alt+H', 'Windows/Linux 平台下桌宠快捷键应显示 Ctrl+Alt+H');
+
+  // 拨动安全设置开关后 320ms 自动防抖合并落盘
+  assert.equal(typeof capturedChangeHandler, 'function', 'section-security 必须挂载 change 自动保存监听器');
+  assert.equal(saveBtn.classList.contains('is-lg-autosave-managed'), true, '自动托管保存按钮应标记 is-lg-autosave-managed');
+  capturedChangeHandler({ type: 'change', target: chkEl });
+  advanceVirtualClock(200);
+  assert.equal(saveClicks, 0, '320ms 防抖窗口内不应立即重复触发保存');
+  capturedChangeHandler({ type: 'change', target: chkEl });
+  advanceVirtualClock(200);
+  assert.equal(saveClicks, 0, '连续拨动应重置 320ms 防抖计时器');
+  advanceVirtualClock(150);
+  assert.equal(saveClicks, 1, '停止拨动满 320ms 后应精确合并落盘保存 1 次');
+});

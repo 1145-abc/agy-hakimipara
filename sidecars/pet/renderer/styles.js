@@ -74,14 +74,14 @@ HAGEMI.css = `
 .fill[data-tone="info"] { background: #60a5fa; }
 .head {
   margin-top: 3px; padding-top: 7px; border-top: 0.5px solid rgba(255, 255, 255, 0.12); color: #94a3b8;
-  font-size: 9.5px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-size: 11px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .head:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 .rule { height: 0.5px; margin: 2px 0 1px; background: rgba(255, 255, 255, 0.12); }
 .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
 .tile { display: flex; flex-direction: column; align-items: center; padding: 5px 2px 4px; border-radius: 9px; background: rgba(255, 255, 255, 0.06); min-width: 0; }
 .tile-value { color: #fff; font-size: 13px; font-weight: 700; line-height: 1.25; font-variant-numeric: tabular-nums; }
-.tile-label { color: #94a3b8; font-size: 9.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.tile-label { color: #94a3b8; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 
 .menu {
   position: fixed; left: 0; top: 0; min-width: 216px; padding: 6px; background: var(--lg-surface); color: var(--lg-text);
@@ -118,7 +118,7 @@ HAGEMI.css = `
 .tabs { display: flex; gap: 3px; padding: 3px; margin: 2px 0 8px; background: var(--lg-surface-inset); border-radius: 12px; flex: 0 0 auto; }
 .tab {
   flex: 1 1 0; min-width: 0; position: relative; display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 4px 2px 3px;
-  border: 0; border-radius: 9px; background: transparent; color: var(--lg-muted); font: inherit; font-size: 10.5px; font-weight: 600; cursor: pointer; white-space: nowrap;
+  border: 0; border-radius: 9px; background: transparent; color: var(--lg-muted); font: inherit; font-size: 11px; font-weight: 600; cursor: pointer; white-space: nowrap;
   transition: background 0.15s, color 0.15s, transform 0.15s;
 }
 .tab:hover { background: var(--lg-accent-soft); }
@@ -146,7 +146,7 @@ HAGEMI.css = `
 .model-row.dragging { z-index: 1; cursor: grabbing; background: var(--lg-surface); box-shadow: var(--lg-rim), 0 6px 16px rgba(15, 23, 42, 0.18); }
 .model-grip { flex: 0 0 auto; color: var(--lg-muted); font-size: 13px; line-height: 1; }
 .model-row.unknown .model-name { color: #d97706; }
-.model-rank { flex: 0 0 16px; height: 16px; border-radius: 50%; background: var(--lg-accent-soft); color: var(--lg-accent); font-size: 10px; font-weight: 700; line-height: 16px; text-align: center; }
+.model-rank { flex: 0 0 16px; height: 16px; border-radius: 50%; background: var(--lg-accent-soft); color: var(--lg-accent); font-size: 11px; font-weight: 700; line-height: 16px; text-align: center; }
 .model-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-btn { flex: 0 0 auto; width: 22px; height: 22px; border: 0; border-radius: 6px; background: transparent; color: var(--lg-muted); font: inherit; line-height: 1; cursor: pointer; }
 .model-btn:hover:not(:disabled) { background: var(--lg-accent-soft); color: var(--lg-accent); }
@@ -158,7 +158,7 @@ HAGEMI.css = `
 .update-card, .desk-card { margin: 10px 0; padding: 11px; border: 0; box-shadow: var(--lg-rim); border-radius: 14px; background: var(--lg-surface-inset); }
 .update-title { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
 .update-paw { font-size: 16px; }
-.update-version { margin-left: auto; font-size: 10px; color: var(--lg-muted); font-variant-numeric: tabular-nums; }
+.update-version { margin-left: auto; font-size: 11px; color: var(--lg-muted); font-variant-numeric: tabular-nums; }
 .update-status { margin: 5px 0 8px; }
 .update-reason { margin-bottom: 8px; font-size: 11px; }
 .update-button { width: 100%; border: 0; border-radius: 999px; padding: 7px 12px; background: linear-gradient(135deg, var(--lg-accent), var(--lg-accent-2)); color: #fff; font: inherit; font-weight: 650; cursor: pointer; box-shadow: inset 0 0.75px 0.5px rgba(255, 255, 255, 0.42); }
@@ -170,11 +170,11 @@ HAGEMI.css = `
 .desk-progress { position: relative; height: 7px; margin: 4px 0 8px; border-radius: 99px; background: var(--lg-surface-inset); overflow: hidden; }
 .desk-progress > span { position: absolute; inset: 0 auto 0 0; border-radius: 99px; background: linear-gradient(90deg, var(--lg-accent), var(--lg-accent-2)); transition: width 0.3s ease; }
 .desk-cmd { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
-.desk-cmd code { flex: 1 1 auto; min-width: 0; padding: 5px 8px; border-radius: 8px; background: rgba(15, 23, 42, 0.88); color: #e2e8f0; font: 10.5px/1.4 var(--lg-mono); word-break: break-all; user-select: all; -webkit-user-select: all; }
+.desk-cmd code { flex: 1 1 auto; min-width: 0; padding: 5px 8px; border-radius: 8px; background: rgba(15, 23, 42, 0.88); color: #e2e8f0; font: 11px/1.45 var(--lg-mono); word-break: break-all; user-select: all; -webkit-user-select: all; }
 .desk-cmd button { flex: 0 0 auto; border: 0; box-shadow: inset 0 0 0 0.5px var(--lg-divider); background: var(--lg-surface); color: var(--lg-accent); font: inherit; font-size: 11px; font-weight: 650; padding: 4px 9px; border-radius: 8px; cursor: pointer; }
 .desk-cmd button:hover { background: var(--lg-accent-soft); }
-.desk-hint { margin-top: 6px; font-size: 10.5px; color: var(--lg-muted); }
-.desk-hint kbd { font: 600 10px/1 var(--lg-mono); padding: 2px 5px; border: 0.5px solid var(--lg-divider); border-radius: 5px; background: var(--lg-surface-soft); }
+.desk-hint { margin-top: 6px; font-size: 11px; color: var(--lg-muted); }
+.desk-hint kbd { font: 600 11px/1.15 var(--lg-mono); padding: 2px 5px; border: 0.5px solid var(--lg-divider); border-radius: 5px; background: var(--lg-surface-soft); }
 
 /* Chat with her: Apple Liquid Glass floating companion window */
 .chat {
@@ -193,7 +193,7 @@ HAGEMI.css = `
 .chat-dot[data-busy="true"] { background: #f59e0b; animation: hagemi-pulse 1s ease-in-out infinite; }
 .chat-who { flex: 1 1 auto; min-width: 0; }
 .chat-name { font-size: 13.5px; font-weight: 650; color: var(--lg-text); }
-.chat-model { position: relative; display: inline-flex; align-items: center; gap: 4px; max-width: 100%; margin-top: 2px; padding: 1.5px 8px 1.5px 7px; border-radius: 999px; background: var(--lg-accent-soft); color: var(--lg-accent); font-size: 10.5px; font-weight: 600; white-space: nowrap; overflow: hidden; box-sizing: border-box; cursor: pointer; }
+.chat-model { position: relative; display: inline-flex; align-items: center; gap: 4px; max-width: 100%; margin-top: 2px; padding: 1.5px 8px 1.5px 7px; border-radius: 999px; background: var(--lg-accent-soft); color: var(--lg-accent); font-size: 11px; font-weight: 600; white-space: nowrap; overflow: hidden; box-sizing: border-box; cursor: pointer; }
 .chat-model:hover, .chat-model:focus-within { background: rgba(37, 99, 235, 0.18); }
 .chat-model-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .chat-model-caret { flex: 0 0 auto; font-size: 9px; opacity: 0.75; }
@@ -208,14 +208,14 @@ HAGEMI.css = `
 .msg.her { align-self: flex-start; background: var(--lg-surface-soft); border: 0; box-shadow: inset 0 0 0 0.5px var(--lg-divider); border-bottom-left-radius: 5px; }
 .msg.you { align-self: flex-end; background: linear-gradient(135deg, var(--lg-accent), var(--lg-accent-2)); color: #fff; border-bottom-right-radius: 5px; box-shadow: inset 0 0.75px 0.5px rgba(255, 255, 255, 0.4), 0 4px 12px rgba(37, 99, 235, 0.24); }
 .msg.oops { align-self: flex-start; background: rgba(244, 63, 94, 0.10); border: 1px solid rgba(244, 63, 94, 0.28); color: #e11d48; border-bottom-left-radius: 5px; }
-.msg .badge { display: inline-block; margin-top: 4px; padding: 1px 7px; border-radius: 999px; background: rgba(255, 255, 255, 0.22); font-size: 10.5px; font-weight: 600; }
+.msg .badge { display: inline-block; margin-top: 4px; padding: 1px 7px; border-radius: 999px; background: rgba(255, 255, 255, 0.22); font-size: 11px; font-weight: 600; }
 .msg .badge:first-child { margin-top: 0; }
-.note { align-self: center; max-width: 92%; padding: 2.5px 10px; border-radius: 999px; background: var(--lg-surface-inset); color: var(--lg-muted); font-size: 10.5px; text-align: center; }
+.note { align-self: center; max-width: 92%; padding: 2.5px 10px; border-radius: 999px; background: var(--lg-surface-inset); color: var(--lg-muted); font-size: 11px; text-align: center; }
 .typing { align-self: flex-start; display: flex; align-items: center; gap: 4px; padding: 9px 12px; background: var(--lg-surface-soft); border: 0; box-shadow: inset 0 0 0 0.5px var(--lg-divider); border-radius: 15px; border-bottom-left-radius: 5px; }
 .typing span { width: 6px; height: 6px; border-radius: 50%; background: var(--lg-accent-2); animation: hagemi-hop 1s ease-in-out infinite; }
 .typing span:nth-child(2) { animation-delay: 0.15s; }
 .typing span:nth-child(3) { animation-delay: 0.3s; }
-.typing em { margin-left: 4px; font-style: normal; font-size: 10.5px; color: var(--lg-muted); }
+.typing em { margin-left: 4px; font-style: normal; font-size: 11px; color: var(--lg-muted); }
 .chat-empty { margin: auto 0; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 8px; padding: 4px 6px 0; color: var(--lg-muted); }
 .chat-empty canvas { width: 92px; height: 104px; animation: hagemi-float 3.2s ease-in-out infinite; }
 .chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
@@ -227,7 +227,7 @@ HAGEMI.css = `
 .look:hover:not(:disabled) { background: var(--lg-accent-soft); color: var(--lg-accent); }
 .look[aria-pressed="true"] { background: linear-gradient(135deg, var(--lg-accent), var(--lg-accent-2)); color: #fff; box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.26); animation: hagemi-glow 1.6s ease-in-out infinite; }
 .look:disabled { opacity: 0.5; cursor: not-allowed; }
-.chat-hint { margin-left: auto; font-size: 10px; color: var(--lg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-hint { margin-left: auto; font-size: 11px; color: var(--lg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chat-row { display: flex; align-items: flex-end; gap: 7px; }
 .chat-row textarea { flex: 1 1 auto; min-height: 20px; max-height: 110px; resize: none; padding: 8px 11px; border: 0; box-shadow: inset 0 0 0 0.5px var(--lg-divider); border-radius: 16px; background: var(--lg-surface-soft); color: inherit; font: inherit; line-height: 1.4; outline: none; transition: box-shadow .15s, background .15s; }
 .chat-row textarea:focus { background: var(--lg-surface); box-shadow: inset 0 0 0 1px var(--lg-accent), 0 0 0 3px rgba(59, 130, 246, 0.18); }

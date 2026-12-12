@@ -3603,4 +3603,101 @@
     normalizeSubtree: normalizeSubtreeMonochromeIcons,
     paths: SF_DYNAMIC_PATHS
   };
+
+  // 7) v3.5.0-beta.45: macOS 原生快捷键符号自适应与普通偏好即时自动落盘引擎
+  function detectApplePlatform() {
+    var nav = (typeof navigator !== "undefined" && navigator) ? navigator : {};
+    var plat = String(nav.platform || nav.userAgent || "");
+    return /Mac|iPhone|iPod|iPad/i.test(plat);
+  }
+
+  function applyPlatformShortcutGlyphs(forceMac) {
+    var isMac = typeof forceMac === "boolean" ? forceMac : detectApplePlatform();
+    if (typeof document.querySelectorAll === "function") {
+      var kbds = document.querySelectorAll(".topbar kbd, .topbar span, .search-kbd, #searchKbdHint");
+      for (var i = 0; i < kbds.length; i++) {
+        var k = kbds[i];
+        if (k && k.children && k.children.length > 0) continue;
+        var txt = String((k && k.textContent) || "").trim();
+        if (/^(?:Ctrl\s*\+?\s*K|⌘\s*K)$/i.test(txt)) {
+          k.textContent = isMac ? "⌘K" : "Ctrl K";
+        }
+      }
+    }
+    var searchInp = document.getElementById("consoleSearch") || document.getElementById("consoleSearchInput");
+    if (searchInp && typeof searchInp.placeholder === "string") {
+      searchInp.placeholder = isMac
+        ? searchInp.placeholder.replace(/Ctrl\s*\+?\s*K/gi, "⌘K")
+        : searchInp.placeholder.replace(/⌘\s*K/g, "Ctrl K");
+    }
+    var petSc = document.getElementById("petShortcutBadge");
+    if (petSc && typeof petSc.textContent === "string") {
+      var rawSc = petSc.textContent;
+      if (/Ctrl\+Alt\+H|⌃⌥H/i.test(rawSc)) {
+        petSc.textContent = isMac ? "⌃⌥H" : "Ctrl+Alt+H";
+      }
+    }
+    return isMac;
+  }
+  applyPlatformShortcutGlyphs();
+
+  // 普通偏好分区「拨动即自动防抖落盘（Instant Auto-Apply）」
+  var AUTO_SAVE_SECTIONS = [
+    { sectionId: "section-security", saveBtnId: "secSave" },
+    { sectionId: "section-desktop-pet", saveBtnId: "petSaveConfigBtn" },
+    { sectionId: "section-companion-state", saveBtnId: "agySchSaveCfgBtn" },
+    { sectionId: "section-social-v2", saveBtnId: "v2ConfigSave" },
+    { sectionId: "section-v2-factcheck", saveBtnId: "v2ConfigSave" },
+    { sectionId: "section-v2-trpg", saveBtnId: "v2ConfigSave" }
+  ];
+  var autoSaveTimers = new Map();
+
+  function scheduleSectionAutoSave(sectionId, saveBtnId, delayMs) {
+    if (isGoogleVariantMode()) return false;
+    var btn = document.getElementById(saveBtnId);
+    if (!btn || btn.disabled) return false;
+    var setTimer = (typeof window !== "undefined" && typeof window.__lgSetTimeout === "function")
+      ? window.__lgSetTimeout
+      : setTimeout;
+    var clearTimer = (typeof window !== "undefined" && typeof window.__lgClearTimeout === "function")
+      ? window.__lgClearTimeout
+      : clearTimeout;
+    var prev = autoSaveTimers.get(saveBtnId);
+    if (prev) clearTimer(prev);
+    var wait = typeof delayMs === "number" ? delayMs : 320;
+    var timer = setTimer(function () {
+      autoSaveTimers.delete(saveBtnId);
+      var liveBtn = document.getElementById(saveBtnId);
+      if (liveBtn && !liveBtn.disabled && typeof liveBtn.click === "function") {
+        liveBtn.click();
+      }
+    }, wait);
+    autoSaveTimers.set(saveBtnId, timer);
+    return true;
+  }
+
+  for (var si = 0; si < AUTO_SAVE_SECTIONS.length; si++) {
+    (function (spec) {
+      var sec = document.getElementById(spec.sectionId);
+      var sBtn = document.getElementById(spec.saveBtnId);
+      if (sBtn && sBtn.classList) sBtn.classList.add("is-lg-autosave-managed");
+      if (!sec || typeof sec.addEventListener !== "function") return;
+      sec.addEventListener("change", function (ev) {
+        if (isGoogleVariantMode()) return;
+        var t = ev && ev.target;
+        if (!t || !t.tagName) return;
+        var tag = String(t.tagName).toUpperCase();
+        var type = String(t.type || "").toLowerCase();
+        if (tag === "SELECT" || (tag === "INPUT" && (type === "checkbox" || type === "range"))) {
+          if (t.dataset && t.dataset.noAutosave === "1") return;
+          scheduleSectionAutoSave(spec.sectionId, spec.saveBtnId, 320);
+        }
+      });
+    })(AUTO_SAVE_SECTIONS[si]);
+  }
+
+  window.__lgAppleHig = {
+    applyPlatformShortcutGlyphs: applyPlatformShortcutGlyphs,
+    scheduleSectionAutoSave: scheduleSectionAutoSave
+  };
 })();
