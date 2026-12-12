@@ -2182,6 +2182,8 @@ export function createSqliteMemoryEngine({
         vector_json = excluded.vector_json,
         updated_at = excluded.updated_at
     `).run(fid, String(model || '').slice(0, 100), cleanVec.length, JSON.stringify(cleanVec), Number(nowMs) || Date.now());
+    // Timestamps may repeat when multiple updates land in the same millisecond.
+    factVectors.delete(fid);
     return true;
   }
 
@@ -3671,6 +3673,97 @@ export function createSqliteMemoryEngine({
   const RECENT_EMBED_QUERY_CACHE_MAX = 64;
   const RECENT_EMBED_QUERY_TTL_MS = 5 * 60_000;
   const recentEmbedQueryCache = new Map();
+  const pendingQueries = new Map();
+  const factVectors = new Map();
+  const profileHints = new Map();
+  const embedIds = new WeakMap();
+  let nextEmbedId = 0;
+
+  function normalizedVector(raw) {
+    if (!Array.isArray(raw) || !raw.length) return null;
+    const values = Float64Array.from(raw, x => Number(x) || 0);
+    let sum = 0;
+    for (let i = 0; i < values.length; i++) sum += values[i] ** 2;
+    const norm = Math.sqrt(sum);
+    if (!Number.isFinite(norm) || !norm) return null;
+    for (let i = 0; i < values.length; i++) values[i] /= norm;
+    return values;
+  }
+
+  // Keep the visibility query independent of the vector cache. A warm lookup
+  // should not transfer megabytes of JSON from SQLite just to compare strings.
+  const readVersion = db.prepare('PRAGMA data_version');
+  const readVectors = db.prepare(`
+    SELECT fact_id, vector_json FROM memory_embeddings
+    WHERE fact_id IN (SELECT value FROM json_each(?))
+  `);
+  const readMatchedFacts = db.prepare(`
+    SELECT f.* FROM json_each(?) ids JOIN memory_facts f ON f.id = ids.value
+    ORDER BY ids.key
+  `);
+  let vectorVersion;
+
+  function loadFactVectors(rows, timing) {
+    // Our only writer, upsertFactEmbedding, evicts by ID. A commit from another
+    // connection invalidates even a replacement with the same ID, model and time.
+    const version = readVersion.get().data_version;
+    if (version !== vectorVersion) {
+      factVectors.clear();
+      vectorVersion = version;
+    }
+    const vectors = new Map();
+    const missing = [];
+    for (const { id } of rows) {
+      const hit = factVectors.get(id);
+      if (hit) {
+        factVectors.delete(id);
+        factVectors.set(id, hit);
+        vectors.set(id, hit);
+      } else {
+        missing.push(id);
+      }
+    }
+    if (timing) {
+      timing.vectorHits = vectors.size;
+      timing.vectorReads = missing.length;
+    }
+    if (missing.length) {
+      for (const { fact_id: id, vector_json: raw } of readVectors.all(JSON.stringify(missing))) {
+        let vector;
+        try { vector = normalizedVector(JSON.parse(raw)); } catch { continue; }
+        if (!vector) continue;
+        const hit = { raw, vector };
+        vectors.set(id, hit);
+        if (raw.length <= 131072) {
+          factVectors.set(id, hit);
+          if (factVectors.size > 384) factVectors.delete(factVectors.keys().next().value);
+        }
+      }
+    }
+    return vectors;
+  }
+
+  function scoreFact(vector, query) {
+    if (query.length !== vector?.length) return 0;
+    let dot = 0;
+    for (let i = 0; i < query.length; i++) dot += query[i] * vector[i];
+    return dot;
+  }
+
+  function requestEmbedding(key, q, embedFn) {
+    const previous = pendingQueries.get(key);
+    if (previous && Date.now() - previous.at < 15000) return previous.task;
+    const task = Promise.resolve().then(() => embedFn(q)).then(vec => {
+      if (closed || !Array.isArray(vec) || !vec.length) return null;
+      if (pendingQueries.get(key)?.task === task) rememberQueryEmbedding(key, vec);
+      return vec;
+    }).finally(() => {
+      if (pendingQueries.get(key)?.task === task) pendingQueries.delete(key);
+    });
+    pendingQueries.set(key, { task, at: Date.now() });
+    if (pendingQueries.size > RECENT_EMBED_QUERY_CACHE_MAX) pendingQueries.delete(pendingQueries.keys().next().value);
+    return task;
+  }
 
   function getCachedQueryEmbedding(queryKey, nowMs = Date.now()) {
     const hit = recentEmbedQueryCache.get(queryKey);
@@ -3705,32 +3798,37 @@ export function createSqliteMemoryEngine({
     ownerInterop = null,
     embedFn = null,
     embedTimeoutMs = 0,
+    timing = null,
     vectorWeight = 0.35,
   } = {}) {
     if (closed) return [];
     const lim = Math.min(20, Math.max(1, Number(limit) || 6));
     const q = String(query ?? '').trim();
-    if (!q || typeof embedFn !== 'function') {
+    if (!q || typeof embedFn !== 'function' || (!includeNoInject && !passesMemoryQueryGate(q))) {
+      if (timing) timing.skipped = true;
       return recall({ scope, query, limit: lim, includeDm, includeNoInject, ownerUid, ownerInterop });
     }
 
     const poolSize = Math.max(12, lim * 3);
     const textHits = recall({ scope, query: q, limit: poolSize, includeDm, includeNoInject, ownerUid, ownerInterop });
-    let queryVec = getCachedQueryEmbedding(q);
+    if (!embedIds.has(embedFn)) embedIds.set(embedFn, ++nextEmbedId);
+    const cacheKey = embedIds.get(embedFn) + ':' + q;
+    let queryVec = getCachedQueryEmbedding(cacheKey);
+    if (timing) {
+      timing.cached = !!queryVec;
+      timing.joined = !queryVec && pendingQueries.has(cacheKey);
+    }
     if (!queryVec) {
-      const embedTask = Promise.resolve().then(() => embedFn(q)).then((vec) => {
-        if (Array.isArray(vec) && vec.length > 0) {
-          rememberQueryEmbedding(q, vec);
-          return vec;
-        }
-        return null;
-      });
+      const embedTask = requestEmbedding(cacheKey, q, embedFn);
       const budgetMs = Number(embedTimeoutMs);
       if (Number.isFinite(budgetMs) && budgetMs > 0) {
         let timer = null;
         try {
           const timeoutTask = new Promise((resolve) => {
-            timer = setTimeout(() => resolve(null), Math.max(20, Math.round(budgetMs)));
+            timer = setTimeout(() => {
+              if (timing) timing.expired = true;
+              resolve(null);
+            }, Math.max(1, Math.round(budgetMs)));
             timer.unref?.();
           });
           // 保底吞掉超时后才迟到失败的 Promise rejection，迟到成功则已由上方 rememberQueryEmbedding 缓存供下一轮 0ms 复用
@@ -3753,53 +3851,56 @@ export function createSqliteMemoryEngine({
       return textHits.slice(0, lim);
     }
 
-    const isPrivate = /^(?:(?:qq|wechat):)?private:/i.test(String(scope || ''));
+    if (closed) return [];
+    const unitQuery = normalizedVector(queryVec);
+    if (!unitQuery) return textHits.slice(0, lim);
+    const isPrivate = isPrivateMemoryScope(scope);
     const allowDm = Boolean(includeDm || isPrivate);
     const cleanOwner = String(ownerUid || '').trim();
-    const scopes = scope && scope !== 'global'
-      ? [...new Set([...expandQqCompatibleScopes(scope), 'global'])]
-      : ['global'];
-    const placeholders = scopes.map(() => '?').join(', ');
-    const visClause = allowDm ? '1 = 1' : "(COALESCE(f.visibility, 'public') <> 'dm' AND f.scope NOT LIKE 'private:%' AND f.scope NOT LIKE '%:private:%')";
-    const noInjectClauseF = includeNoInject ? '1 = 1' : 'COALESCE(f.no_inject, 0) = 0';
     const isWechatScope = /^wechat:/i.test(String(scope || ''));
-    const wcScopeFlag = isWechatScope ? 1 : 0;
-    const ownerClause = (isPrivate && cleanOwner)
-      ? `OR (f.owner_uid = ? AND ((? = 1 AND LOWER(f.scope) LIKE 'wechat:%') OR (? = 0 AND LOWER(f.scope) NOT LIKE 'wechat:%')) AND f.archived = 0 AND ${noInjectClauseF} AND ${visClause})`
-      : '';
-    const ownerArgs = (isPrivate && cleanOwner) ? [cleanOwner, wcScopeFlag, wcScopeFlag] : [];
-
-    const embRows = db.prepare(`
-      SELECT f.*, e.vector_json, e.dim FROM memory_facts f
-      JOIN memory_embeddings e ON f.id = e.fact_id
-      WHERE f.archived = 0 AND ${noInjectClauseF} AND ${visClause}
-        AND (f.scope IN (${placeholders}) ${ownerClause})
-        AND e.dim = ?
-      ORDER BY f.importance DESC, f.updated_at DESC
-      LIMIT 150
-    `).all(...scopes, ...ownerArgs, queryVec.length);
-
-    if (!embRows.length) {
-      return textHits.slice(0, lim);
-    }
-
-    const textRankScore = new Map();
-    for (let i = 0; i < textHits.length; i += 1) {
-      textRankScore.set(textHits[i].id, (textHits.length - i) / Math.max(1, textHits.length));
-    }
+    const interopPlan = buildOwnerInteropPlan(scope, isPrivate, cleanOwner, isWechatScope, ownerInterop);
+    const scopes = interopPlan.scopes;
+    const placeholders = scopes.map(() => '?').join(', ');
+    const visClause = allowDm ? '1 = 1' : "(COALESCE(f.visibility, 'public') <> 'dm' AND f.scope NOT LIKE 'private:%' AND f.scope NOT LIKE '%:private:%' AND LOWER(f.scope) <> 'desktop:pet')";
+    const noInjectClauseF = includeNoInject ? '1 = 1' : 'COALESCE(f.no_inject, 0) = 0';
+    const { crossScopeOwnerFts: ownerClause, crossOwnerArgs: ownerArgs } = interopPlan;
 
     const vecScoreMap = new Map();
-    const candidateMap = new Map(textHits.map((r) => [r.id, r]));
-    for (const row of embRows) {
-      let vec = null;
-      try { vec = JSON.parse(row.vector_json || '[]'); } catch { vec = null; }
-      const sim = cosineSimilarity(queryVec, vec);
-      if (sim > 0.05) {
-        vecScoreMap.set(row.id, sim);
-        if (!candidateMap.has(row.id)) {
+    const candidateMap = new Map(textHits.map(r => [r.id, r]));
+    // Read metadata, misses and matched facts from one snapshot. Never keep a
+    // transaction open across the asynchronous embedding request.
+    db.exec('SAVEPOINT vector_recall');
+    try {
+      const embRows = db.prepare(`
+        SELECT f.id FROM memory_facts f
+        JOIN memory_embeddings e ON f.id = e.fact_id
+        WHERE f.archived = 0 AND ${noInjectClauseF} AND ${visClause}
+          AND (f.scope IN (${placeholders}) ${ownerClause})
+          AND e.dim = ?
+        ORDER BY f.importance DESC, f.updated_at DESC
+        LIMIT 150
+      `).all(...scopes, ...ownerArgs, queryVec.length);
+      if (!embRows.length) return textHits.slice(0, lim);
+
+      const vectors = loadFactVectors(embRows, timing);
+      const extraIds = [];
+      for (const { id } of embRows) {
+        const sim = scoreFact(vectors.get(id)?.vector, unitQuery);
+        if (sim <= 0.05) continue;
+        vecScoreMap.set(id, sim);
+        if (!candidateMap.has(id)) extraIds.push(id);
+      }
+      // Preserve tie order from the ranked query, including pinned memories.
+      if (extraIds.length) {
+        const facts = readMatchedFacts.all(JSON.stringify(extraIds));
+        for (const row of facts) {
+          row.vector_json = vectors.get(row.id).raw;
+          row.dim = unitQuery.length;
           candidateMap.set(row.id, row);
         }
       }
+    } finally {
+      db.exec('RELEASE vector_recall');
     }
 
     const vw = Math.min(0.85, Math.max(0.05, Number(vectorWeight) || 0.35));
@@ -3830,6 +3931,58 @@ export function createSqliteMemoryEngine({
         getDecay: factDecay,
       },
     );
+  }
+
+  function renderProfileHint(prof, isPrivate, uid) {
+    const aliases = safeParseJsonArray(prof.aliases_json, 6);
+    const tags = safeParseJsonArray(prof.tags_json, 8);
+    const jokes = safeParseJsonArray(prof.jokes_json, 4);
+    const affScore = roundAffectionScore(prof.affinity);
+    const affTrust = roundDimensionScore(prof.trust);
+    const affIntimacy = roundDimensionScore(prof.intimacy);
+    const affImprint = safeParseJsonObj(prof.emotion_imprint_json);
+    const affMilestones = safeParseJsonArray(prof.milestones_json, 12);
+    const affLine = affCfg.enabled
+      ? formatMultiDimAffectionPrompt({
+        affinity: affScore,
+        trust: affTrust,
+        intimacy: affIntimacy,
+        locked: Boolean(prof.affinity_locked),
+        imprint: affImprint,
+        milestones: affMilestones,
+        streakDays: Number(prof.streak_days) || 0,
+        includeHint: affCfg.injectPromptStyle,
+      })
+      : `互动好感=${affScore}`;
+    const hasMeaningfulAffection = affScore < 0 || affScore >= 10 || affTrust >= 15 || affIntimacy >= 15 || Boolean(prof.affinity_locked);
+    if (isPrivate) {
+      const nick = prof.dm_nickname || prof.nickname || uid;
+      const rel = prof.dm_relation || prof.relation;
+      const sum = prof.dm_summary || prof.summary;
+      if (sum || rel || hasMeaningfulAffection || tags.length || aliases.length) {
+        const desc = [
+          nick,
+          aliases.length ? `称呼:${aliases.slice(0, 4).join('/')}` : '',
+          rel ? `关系:${rel}` : '',
+          affLine,
+          tags.length ? `兴趣:${tags.slice(0, 3).join('/')}` : '',
+          sum || '',
+        ].filter(Boolean).join(' · ');
+        return (`- [私聊画像] ${desc}`);
+      }
+    } else if (prof.summary || prof.relation || hasMeaningfulAffection || tags.length || jokes.length || aliases.length) {
+      const desc = [
+        prof.nickname || uid,
+        aliases.length ? `称呼:${aliases.slice(0, 4).join('/')}` : '',
+        prof.relation ? `关系:${prof.relation}` : '',
+        affLine,
+        tags.length ? `兴趣:${tags.slice(0, 3).join('/')}` : '',
+        prof.summary || '',
+        jokes.length ? `梗:${jokes.slice(0, 2).join('/')}` : '',
+      ].filter(Boolean).join(' · ');
+      return (`- [画像] ${desc}`);
+    }
+    return '';
   }
 
   function buildPromptInjection({
@@ -3914,54 +4067,17 @@ export function createSqliteMemoryEngine({
         if (crossProf) prof = crossProf;
       }
       if (prof) {
-        const aliases = safeParseJsonArray(prof.aliases_json, 6);
-        const tags = safeParseJsonArray(prof.tags_json, 8);
-        const jokes = safeParseJsonArray(prof.jokes_json, 4);
-        const affScore = roundAffectionScore(prof.affinity);
-        const affTrust = roundDimensionScore(prof.trust);
-        const affIntimacy = roundDimensionScore(prof.intimacy);
-        const affImprint = safeParseJsonObj(prof.emotion_imprint_json);
-        const affMilestones = safeParseJsonArray(prof.milestones_json, 12);
-        const affLine = affCfg.enabled
-          ? formatMultiDimAffectionPrompt({
-            affinity: affScore,
-            trust: affTrust,
-            intimacy: affIntimacy,
-            locked: Boolean(prof.affinity_locked),
-            imprint: affImprint,
-            milestones: affMilestones,
-            streakDays: Number(prof.streak_days) || 0,
-            includeHint: affCfg.injectPromptStyle,
-          })
-          : `互动好感=${affScore}`;
-        const hasMeaningfulAffection = affScore < 0 || affScore >= 10 || affTrust >= 15 || affIntimacy >= 15 || Boolean(prof.affinity_locked);
-        if (isPrivate) {
-          const nick = prof.dm_nickname || prof.nickname || uid;
-          const rel = prof.dm_relation || prof.relation;
-          const sum = prof.dm_summary || prof.summary;
-          if (sum || rel || hasMeaningfulAffection || tags.length || aliases.length) {
-            const desc = [
-              nick,
-              aliases.length ? `称呼:${aliases.slice(0, 4).join('/')}` : '',
-              rel ? `关系:${rel}` : '',
-              affLine,
-              tags.length ? `兴趣:${tags.slice(0, 3).join('/')}` : '',
-              sum || '',
-            ].filter(Boolean).join(' · ');
-            lines.push(`- [私聊画像] ${desc}`);
+        // Re-read the profile before reuse, including external edits and DM overrides.
+        const hintKey = JSON.stringify([sc, uid, isPrivate, affCfg.enabled, affCfg.injectPromptStyle, prof]);
+        let hint = profileHints.get(hintKey);
+        if (hint === undefined) {
+          hint = renderProfileHint(prof, isPrivate, uid);
+          if (hintKey.length < 16384) {
+            profileHints.set(hintKey, hint);
+            if (profileHints.size > 64) profileHints.delete(profileHints.keys().next().value);
           }
-        } else if (prof.summary || prof.relation || hasMeaningfulAffection || tags.length || jokes.length || aliases.length) {
-          const desc = [
-            prof.nickname || uid,
-            aliases.length ? `称呼:${aliases.slice(0, 4).join('/')}` : '',
-            prof.relation ? `关系:${prof.relation}` : '',
-            affLine,
-            tags.length ? `兴趣:${tags.slice(0, 3).join('/')}` : '',
-            prof.summary || '',
-            jokes.length ? `梗:${jokes.slice(0, 2).join('/')}` : '',
-          ].filter(Boolean).join(' · ');
-          lines.push(`- [画像] ${desc}`);
         }
+        if (hint) lines.push(hint);
       }
     }
     if (!lines.length) return '';
@@ -6353,6 +6469,7 @@ export function createSqliteMemoryEngine({
   function close() {
     if (closed) return;
     closed = true;
+    for (const cache of [pendingQueries, factVectors, recentEmbedQueryCache, profileHints]) cache.clear();
     try { db.close(); } catch {}
   }
 

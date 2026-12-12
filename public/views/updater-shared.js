@@ -1639,6 +1639,7 @@ document.getElementById('cgSaveBtn')?.addEventListener('click', async function (
       enabled: document.getElementById('cgEnabled').checked,
       qqGroupsOnly: !!document.getElementById('cgQQGroupsOnly')?.checked,
       warmGroupGrace: !!document.getElementById('cgWarmGroup')?.checked,
+      coldGroupRotation: !!document.getElementById('cgColdGroup')?.checked,
       maxContextTokens: Number(document.getElementById('cgMaxTokens').value) || 80000,
       maxTurnsPerConv: Number(document.getElementById('cgMaxTurns').value) || 25,
       idleResetMinutes: rawIdle === '' ? 55 : Number(rawIdle),

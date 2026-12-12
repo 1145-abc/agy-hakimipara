@@ -851,7 +851,7 @@ export function createSocialV2CoreRoutes(ctx) {
       if (isPlainObj(body.fastPath)) {
         const prevFp = isPlainObj(current.fastPath) ? current.fastPath : {};
         merged.fastPath = { ...prevFp, ...body.fastPath };
-        for (const bk of ['enabled', 'lazyToolGuides', 'asyncVisionBackfill', 'clientLsSlimMcp', 'streamFirstBubble', 'streamSentenceSplit', 'compactGroupLifePrompt', 'promptDiet', 'debouncePrewarm', 'punctFastDebounce', 'streamClosedShort', 'adaptiveQuestions']) {
+        for (const bk of ['enabled', 'lazyToolGuides', 'asyncVisionBackfill', 'clientLsSlimMcp', 'streamFirstBubble', 'streamSentenceSplit', 'compactGroupLifePrompt', 'promptDiet', 'debouncePrewarm', 'punctFastDebounce', 'streamClosedShort', 'adaptiveQuestions', 'adaptiveMerge']) {
           if (merged.fastPath[bk] !== undefined) merged.fastPath[bk] = merged.fastPath[bk] !== false;
         }
       }

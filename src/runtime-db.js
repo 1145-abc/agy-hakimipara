@@ -160,6 +160,7 @@ export function createRuntimeDb({
     } catch (err) {
       try { db.exec('ROLLBACK'); } catch {}
       log(`[runtime-db] 批量同步会话状态失败: ${err?.message ?? err}`);
+      return 0;
     }
     return count;
   }

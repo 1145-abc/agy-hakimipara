@@ -49,10 +49,12 @@ test('只读观察拒绝旧轮、错误输入、边界不明和日志回缩', as
 });
 
 test('归档失败走原有双通道，收尾仅补偿一次', async () => {
-  const result = await replay('retry', { archiveMerge: true });
-  assert.equal(result.writes, 3);
-  assert.equal(result.timeline.archiveFailures, 1);
-  assert.equal(result.timeline.archiveWrites, 2);
+  for (const backgroundArchive of [false, 'auto']) {
+    const result = await replay('retry', { archiveMerge: true, backgroundArchive });
+    assert.equal(result.writes, 3);
+    assert.equal(result.timeline.archiveFailures, 1);
+    assert.equal(result.timeline.archiveWrites, 2);
+  }
 });
 
 test('串行归档，跨会话独立，手动取消归档和审批优先于旧代重试', async () => {
@@ -94,8 +96,10 @@ test('串行归档，跨会话独立，手动取消归档和审批优先于旧�
 
 test('同轮差值先算后分位，迟到释放可回填，不保留账号、令牌或正文', () => {
   const m = createRuntimeMetrics();
-  const clock = { receivedAt: 20, enqueuedAt: 50, slotRequestedAt: 60, slotAt: 85, sentAt: 100,
-    confirmedAt: 130, textAt: 160, readyAt: 170, ackAt: 190, completedAt: 210, active: 2,
+  const clock = { receivedAt: 20, scheduledAt: 22, wakeAt: 30, inputsStartedAt: 35,
+    inputsReadyAt: 39, promptReadyAt: 45, recallMs: 13, imageMs: 0, embedJoined: true,
+    vectorHits: 145, vectorReads: 5, imageDeadline: true, prewarmReused: true, enqueuedAt: 50, dequeuedAt: 53, standbyWaitAt: 53, slotRequestedAt: 60, slotAt: 85, sentAt: 100,
+    confirmedAt: 130, textAt: 160, readyAt: 170, sendAt: 178, ackAt: 190, completedAt: 210, active: 2,
     backend: 'client-ls', model: 'flash', tools: true, chat: 'private', content: 'image', fresh: false };
   m.recordPerformance(clock, 'acknowledged');
   m.recordPerformance(clock, 'acknowledged');
@@ -108,6 +112,20 @@ test('同轮差值先算后分位，迟到释放可回填，不保留账号、�
   const data = snapshot();
   assert.equal(data.n, 5);
   assert.equal(data.stages.endToEndMs.n, 1);
+  assert.equal(data.stages.sessionQueueMs.p50, 3);
+  assert.equal(data.stages.textToAckMs.p50, 30);
+  assert.equal(data.stages.sendQueueMs.p50, 8);
+  assert.equal(data.stages.standbyWaitMs.p95, 7);
+  assert.equal(data.stages.prepareMs.p95, 20);
+  assert.equal(data.stages.recallMs.p50, 13);
+  assert.equal(data.stages.imageMs.p50, 0);
+  assert.equal(data.stages.inputWaitMs.p95, 4);
+  assert.equal(data.stages.promptBuildMs.p50, 6);
+  assert.equal(data.counts.vectorHits, 145);
+  assert.equal(data.counts.vectorReads, 5);
+  assert.equal(data.counts.embedJoined, 1);
+  assert.equal(data.counts.imageDeadline, 1);
+  assert.equal(data.counts.prewarmReused, 1);
   assert.equal(data.stages.confirmedToTextMs.p50, 20);
   assert.equal(data.stages.releaseLagMs.p95, 10);
   assert.equal(data.groups.tools.withTools.stages.slotWaitMs.p50, 25);
@@ -138,4 +156,297 @@ test('发送失败单独记录，名额等待取消不污染新任务', async ()
   slots._releaseGlobalSlot();
   assert.deepEqual(outcomes, ['cancelled']);
   assert.equal(slots._globalRunningSlots, 0);
+});
+
+test('准备中的新会话不占用执行槽，取消后不排队，准备失败仍可正常调度', async () => {
+  const slots = createSlots(1);
+  const standby = Promise.withResolvers();
+  const order = [];
+  const jobs = [];
+  const statuses = [];
+  Object.assign(slots, {
+    perf: performanceOptions({}),
+    getCircuitStatus: () => ({ open: false }),
+    recordPerformance: (_, status) => statuses.push(status),
+    _standbyClientLsInFlight: new Map([['cold', standby.promise], ['cancel', standby.promise]]),
+    _standbyClientLsCascades: new Map(),
+    _runTurnWithSlot: async (s, job) => { order.push(s.sessionId); jobs.push(job); },
+  });
+  const run = session => slots._runTurn(session, { enqueuedAt: Date.now(), priority: 'direct' });
+  const cold = run({ sessionId: 'cold' });
+  const other = run({ sessionId: 'online', conversationId: 'bound' });
+  const cancelled = { sessionId: 'cancel' };
+  const pending = run(cancelled);
+  cancelled.activeTurn.aborted = true;
+  cancelled.activeTurn.cancelSlotWait();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(order, ['online']);
+  assert.equal(slots._globalRunningSlots, 0);
+  assert.equal(slots._globalSlotWaiters.length, 0);
+  assert.deepEqual(statuses, ['cancelled']);
+  standby.resolve({ ok: false });
+  await Promise.all([cold, other, pending]);
+  assert.deepEqual(order, ['online', 'cold']);
+  assert.ok(jobs[1].clock.slotRequestedAt >= jobs[1].clock.standbyWaitAt);
+  assert.equal(slots._globalRunningSlots, 0);
+});
+
+test('代查续答保留静默展示与用户优先级，普通静默任务仍走后台', async () => {
+  const { AgyApiClient } = await import('../src/agy-client.js');
+  const client = new AgyApiClient({ warmPoolEnabled: false, performance: { metrics: true } });
+  client._drainSessionQueue = () => {};
+  const sessionId = 'test-lookup';
+  const input = { sessionId, silent: true, text: 'test', priority: 'direct' };
+  await client.sessions.prompt(input);
+  await client.sessions.prompt({ ...input, lookupContinuation: true,
+    wakeTiming: { receivedAt: 10, wakeAt: 20, originalEnqueuedAt: 50, lookupAt: 90, lookupDoneAt: 95 } });
+  const session = client._sessions.get(sessionId);
+  const [bg, lookup] = session.queue;
+  assert.equal(bg.priority, 'background');
+  assert.equal(lookup.priority, 'direct');
+  assert.equal(lookup.silent, true);
+  const slots = [];
+  client._acquireGlobalSlot = async (_, options) => { slots.push(options.isBackground); return false; };
+  const metrics = createRuntimeMetrics();
+  client.recordPerformance = metrics.recordPerformance;
+  await client._runTurn(session, bg);
+  await client._runTurn(session, lookup);
+  assert.deepEqual(slots, [true, false]);
+  const data = metrics.getSnapshot().clientLsSpeedup.performance;
+  assert.equal(data.counts.cancelled, 1);
+  assert.equal(data.stages.lookupMs.p50, 5);
+  assert.equal(data.stages.prepareMs.p50, 30);
+  assert.equal(data.stages.continuationQueueMs.n, 1);
+  assert.equal(data.stages.sessionQueueMs, undefined);
+});
+
+test('会话增量保存合并脏键，退出刷盘，同数量替换和重启不复活旧会话', async t => {
+  const { createSocialV2Persistence } = await import('../src/bridge/social-v2-persistence.js');
+  const { createRuntimeDb } = await import('../src/runtime-db.js');
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const os = await import('node:os');
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'perf5-state-'));
+  const file = path.join(stateDir, 'social-v2.json');
+  const prev = globalThis.__qqCatFlushSocialV2State;
+  let db = createRuntimeDb({ stateDir });
+  t.after(() => {
+    globalThis.__qqCatFlushSocialV2State = prev;
+    db.close();
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  });
+  const make = () => ({ recentMessages: [], unread: [], wakeTimes: [], sendTimes: [] });
+  const a = 'qq:group:1', b = 'qq:group:2', c = 'qq:group:3';
+  const conversations = new Map([[a, make()], [b, make()]]);
+  const calls = [];
+  const { saveSocialV2State: save } = createSocialV2Persistence({
+    socialV2: { paused: false, conversations }, socialV2File: file, seenForwardIds: new Map(),
+    runtimeDb: { upsertSessionStatesBatch(rows, meta, now, opts) {
+      calls.push([Object.keys(rows), opts.pruneMissing]);
+      return db.upsertSessionStatesBatch(rows, meta, now, opts);
+    } },
+    atomicWriteJson: (name, value) => fs.writeFileSync(name, JSON.stringify(value)),
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  save({ immediate: true });
+  conversations.get(a).lastUnreadSeq = 2;
+  save({ key: a });
+  save({ key: a });
+  t.mock.timers.tick(351);
+  assert.deepEqual(calls, [[[a,b], true], [[a], false]]);
+  db.close();
+  db = createRuntimeDb({ stateDir });
+  assert.equal(db.getSessionState(a).lastUnreadSeq, 2);
+  assert.ok(db.getSessionState(b));
+  globalThis.__qqCatFlushSocialV2State();
+  assert.equal(JSON.parse(fs.readFileSync(file)).conversations[a].lastUnreadSeq, 2);
+  save({ key: a });
+  conversations.delete(b);
+  conversations.set(c, make());
+  t.mock.timers.tick(351);
+  assert.equal(calls.length, 3);
+  globalThis.__qqCatFlushSocialV2State();
+  assert.deepEqual(calls.at(-1), [[a,c], true]);
+  db.close();
+  db = createRuntimeDb({ stateDir });
+  assert.equal(db.getSessionState(b), null);
+  assert.ok(db.getSessionState(c));
+});
+
+test('自动归档只在前台排队时提前放行，显式关闭优先', async () => {
+  const auto = await replay('archive', {});
+  const off = await replay('archive', { backgroundArchive: false });
+  assert.equal(auto.writes, 1);
+  assert.ok(auto.queued < 480);
+  assert.ok(off.queued >= 560);
+  const backgroundOnly = await replay('archive', {}, { backgroundWaiter: true });
+  assert.ok(backgroundOnly.queued >= 560);
+  console.log('[Perf7] queued ms', { auto: auto.queued, off: off.queued });
+});
+
+test('同条图片限两路并行，乱序完成仍按原顺序执行总字节与张数限制', async () => {
+  const { createMediaPipeline } = await import('../src/bridge/media-pipeline.js');
+  const bytes = Buffer.alloc(150 * 1024);
+  Buffer.from('89504e470d0a1a0a', 'hex').copy(bytes);
+  bytes.writeUInt32BE(16, 16);
+  bytes.writeUInt32BE(16, 20);
+  const calls = [], accepted = [];
+  let active = 0, peak = 0;
+  const pipeline = createMediaPipeline({
+    getCfg: () => ({ socialV2: { media: { normalize: false, maxBytes: 256 * 1024, maxCount: 3 } } }),
+    getBot: () => ({ getImage: async ({ file }) => {
+      calls.push(file);
+      peak = Math.max(peak, ++active);
+      await new Promise(resolve => setTimeout(resolve, file === '1.png' ? 60 : 5));
+      active--;
+      return { base64: bytes.toString('base64') };
+    } }),
+  });
+  const result = await pipeline.fetchMediaData([1,2,3,4].map(n => ({ kind: 'image', file: n + '.png' })),
+    { onImage: item => accepted.push(item.index) });
+  assert.equal(peak, 2);
+  assert.deepEqual(calls, ['1.png', '2.png', '3.png']);
+  assert.deepEqual(accepted, [1]);
+  assert.match(result[1].text, /总大小超限/);
+  assert.match(result[3].text, /超过单条上限/);
+});
+
+test('发送前只核验引用 ID，跨会话、撤回与超时均不引用', async () => {
+  const { createGroupMemberAndReplyResolver } = await import('../src/bridge/group-member-reply-resolver.js');
+  let parsed = 0, calls = 0;
+  const wait = Promise.withResolvers();
+  const resolver = createGroupMemberAndReplyResolver({
+    getBotForKey: key => ({ getMessage: async id => {
+      calls++;
+      if (id === 99) return wait.promise;
+      if (id === 88) return new Promise(() => {});
+      if (id === 77) return { user_id: 123, message_id: id };
+      return { group_id: 12, message_id: id, message: [], user_id: 34 };
+    } }),
+    segmentsToText: async () => { parsed++; return '正文'; }, extractMediaFromSegments: () => [],
+  });
+  const st = { recentMessages: [{ seq: 1, messageId: '99' }] };
+  const resolve = (ref, id = 12, kind = 'group') =>
+    resolver.resolveReplyTargetV2(st, kind, id, ref, 'qq', { idOnly: true });
+  const [a, b] = await Promise.all([resolve('55'), resolve('55')]);
+  assert.equal(a.messageId, '55');
+  assert.deepEqual(a,b);
+  assert.equal(calls, 1);
+  assert.equal(parsed, 0);
+  assert.equal(await resolve('55', 13), null);
+  assert.equal(await resolve('55', 34, 'private'), null);
+  assert.equal(await resolve('77', 456, 'private'), null);
+  assert.equal((await resolve('77', 123, 'private')).messageId, '77');
+  const pending = resolve('1');
+  st.recentMessages = [{ ...st.recentMessages[0], recalled: true }];
+  wait.resolve({ group_id: 12, message_id: 99 });
+  assert.equal(await pending, null);
+  assert.equal(await resolve('88'), null);
+  assert.equal((await resolver.resolveReplyTargetV2(st, 'group', 12, '55', 'qq')).info.text, '正文');
+  assert.equal(parsed, 1);
+});
+
+test('慢回复按单条首个回执归因，排除并行预热、归档和无回执任务', async () => {
+  const { createPerformanceWindow } = await import('../src/turn-performance.js');
+  const { percentileOfSorted } = await import('../src/runtime-metrics.js');
+  const metrics = createPerformanceWindow(8, percentileOfSorted);
+  const clock = { receivedAt: 10, scheduledAt: 20, wakeAt: 100, enqueuedAt: 150, dequeuedAt: 155,
+    slotRequestedAt: 155, slotAt: 180, sentAt: 200, textAt: 3000, readyAt: 3100, sendAt: 3150,
+    ackAt: 3200, releasedAt: 20000, imageMs: 9000, archiveMs: 8000, key: 'private:123456789' };
+  metrics.record(clock, 'acknowledged');
+  metrics.record(clock, 'acknowledged');
+  metrics.record({ receivedAt: 1, ackAt: 3000 }, 'acknowledged');
+  metrics.record({ receivedAt: 1, ackAt: 5555 }, 'failed');
+  metrics.record({ receivedAt: 1, ackAt: 3001 }, 'acknowledged');
+  const s = metrics.snapshot().slow;
+  assert.equal(s.n, 2);
+  assert.deepEqual(s.worst[0], { total: 3190, stage: 'requestToTextMs', ms: 2800 });
+  assert.equal(s.worst[1].stage, 'untracked');
+  assert.doesNotMatch(JSON.stringify(s), /123456789/);
+  for (let i = 0; i < 8; i++) metrics.record({ receivedAt: 5, sendAt: 10, ackAt: 5000 + i }, 'acknowledged');
+  const result = metrics.snapshot().slow;
+  assert.equal(result.worst.length, 5);
+  assert.equal(result.worst[0].total, 5002);
+  assert.equal(result.causes[0].stage, 'transportMs');
+  assert.equal(result.causes[0].n, 8);
+});
+
+test('前台拥堵后短暂保留名额，后台到期自动恢复，限流暂停额外并发', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+  const slots = Object.assign(createSlots(2), { perf: performanceOptions({}), log() {},
+    _circuitUntil: 0, rateLimitCooldownMs: 5000 });
+  assert.equal(slots._effectiveTotalSlotCap(), 3);
+  for (let i = 0; i < 3; i++) await slots._acquireGlobalSlot();
+  const front = slots._acquireGlobalSlot();
+  t.mock.timers.tick(160);
+  slots._releaseGlobalSlot();
+  assert.equal(await front, true);
+  assert.equal(slots._maxBackgroundSlots(), 0);
+  slots._releaseGlobalSlot();
+  slots._releaseGlobalSlot();
+  const bg = slots._acquireGlobalSlot(null, { isBackground: true });
+  assert.equal(slots._backgroundRunningSlots, 0);
+  t.mock.timers.tick(2001);
+  assert.equal(await bg, true);
+  assert.equal(slots._backgroundRunningSlots, 1);
+  assert.equal(slots._tripCircuitIfMatched('429 rate limit'), true);
+  assert.equal(slots._effectiveTotalSlotCap(), 2);
+  t.mock.timers.tick(65001);
+  assert.equal(slots._effectiveTotalSlotCap(), 3);
+  slots.perf = performanceOptions({ adaptiveConcurrency: false });
+  slots._reserveUntil = slots._burstPausedUntil = Date.now() + 100;
+  assert.equal(slots._maxBackgroundSlots(), 1);
+  assert.equal(slots._effectiveTotalSlotCap(), 3);
+  slots._releaseGlobalSlot({ isBackground: true });
+  slots._releaseGlobalSlot();
+  assert.equal(slots._globalRunningSlots, 0);
+});
+
+test('缓存与回执按首步和空闲时间分组，缺失不算零，排除首轮、重试与代查续答', async () => {
+  const { noteFirstInput } = await import('../src/agy-client.js');
+  const metrics = createRuntimeMetrics();
+  for (const extra of [{}, { fresh: true }, { retryCount: 1 }, { continuationAt: 100 },
+    { idle: 299999 }, { idle: 0, unknown: true }, { idle: 0, hit: 800 }]) {
+    const job = { clock: { receivedAt: 1, sentAt: 50, textAt: 250, ackAt: 451, idle: 300000, fresh: false, ...extra } };
+    noteFirstInput(job, { inputTokens: 200, cacheReadTokens: extra.hit || 0 }, !extra.unknown);
+    noteFirstInput(job, { inputTokens: 50, cacheReadTokens: 900 }, true);
+    metrics.recordPerformance(job.clock, 'acknowledged');
+  }
+  const stats = metrics.getSnapshot().clientLsSpeedup.performance.cacheLatency;
+  assert.equal(stats.long_miss.n, 1);
+  assert.equal(stats.short_miss.n, 1);
+  assert.equal(stats.short_unknown.n, 1);
+  assert.equal(stats.short_hit.n, 1);
+  assert.equal(stats.long_miss.requestToTextMs.p50, 200);
+  assert.equal(stats.short_hit.endToEndMs.p95, 450);
+});
+
+test('提前轮换只对开启策略的 QQ 大群上下文生效，不影响硬上限或关闭空闲轮换的会话', async () => {
+  const { AgyApiClient, finishInputSample } = await import('../src/agy-client.js');
+  const now = 10000000;
+  const session = { conversationId: 'bound', convTurns: 4, lastPromptTokens: 55000, lastTurnEndedAt: now - 300000 };
+  const client = Object.assign(Object.create(AgyApiClient.prototype), {
+    _sessions: new Map([['s',session]]), contextGuard: {}, _resolveSessionKey: () => 'qq:group:123',
+  });
+  const check = () => client.willRotateOnNextTurn('s',now).willRotate;
+  const sample = (hitRatio = 0) => finishInputSample(session, { firstInput: { inputSize: 55000, hitRatio } }, true);
+  sample(); sample();
+  assert.equal(check(), false);
+  client.contextGuard.coldGroupRotation = true;
+  assert.equal(check(), true);
+  sample(null); sample();
+  assert.equal(check(), false);
+  sample(); assert.equal(check(), true);
+  sample(0.7); assert.equal(check(), false);
+  sample(); sample();
+  session.lastTurnEndedAt++;
+  assert.equal(check(), false);
+  session.lastTurnEndedAt--;
+  client._resolveSessionKey = () => 'qq:private:123';
+  assert.equal(check(), false);
+  client._resolveSessionKey = () => 'qq:group:123';
+  client.contextGuard.idleResetMinutes = 0;
+  assert.equal(check(), false);
+  session.lastPromptTokens = 66000;
+  assert.equal(check(), true);
 });

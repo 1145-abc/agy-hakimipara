@@ -117,6 +117,36 @@ function recentCacheRatio(usage) {
   return cached / Math.max(1, cached + (Number(usage?.inputTokens) || 0));
 }
 
+// Only the first generation step describes the cache available at turn start.
+// Later tool steps may already be reading a freshly populated cache.
+export function noteFirstInput(job, usage, known) {
+  if (job.inputObserved) return;
+  job.inputObserved = true;
+  if (!usage) return;
+  const hit = usage.cacheReadTokens || 0;
+  const total = hit + (usage.inputTokens || 0) + (usage.cacheWriteTokens || 0);
+  if (!Number.isSafeInteger(total) || total <= 0) return;
+  job.firstInput = { inputSize: total, hitRatio: known ? hit / total : null };
+  if (job.clock) Object.assign(job.clock, job.firstInput);
+}
+
+export function finishInputSample(session, job, hadExistingConv) {
+  const cold = hadExistingConv && session.convTurns > 0 && job.firstInput?.hitRatio === 0
+    && job.firstInput.inputSize >= 50000;
+  session.coldInputStreak = cold ? (session.coldConversation === session.conversationId
+    ? (session.coldInputStreak || 0) + 1 : 1) : 0;
+  session.coldConversation = session.conversationId;
+}
+
+function startInputSample(job, session, model, startedAt) {
+  job.inputObserved = false;
+  job.firstInput = null;
+  if (!job.clock) return;
+  const fresh = !session.conversationId || !session.convTurns;
+  const idle = !fresh && session.lastTurnEndedAt > 0 ? startedAt - session.lastTurnEndedAt : -1;
+  Object.assign(job.clock, { model, fresh, idle, hitRatio: null, inputSize: null });
+}
+
 export function normalizeContextGuardConfig(raw = {}) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const clampInt = (val, def, min, max) => {
@@ -133,6 +163,7 @@ export function normalizeContextGuardConfig(raw = {}) {
     enabled: src.enabled !== undefined ? Boolean(src.enabled) : DEFAULT_CONTEXT_GUARD.enabled,
     ...(src.qqGroupsOnly === true ? { qqGroupsOnly: true } : {}),
     ...(src.warmGroupGrace === true ? { warmGroupGrace: true } : {}),
+    ...(src.coldGroupRotation === true ? { coldGroupRotation: true } : {}),
     maxContextTokens: clampInt(src.maxContextTokens, DEFAULT_CONTEXT_GUARD.maxContextTokens, 15000, 500000),
     maxTurnsPerConv: clampInt(src.maxTurnsPerConv, DEFAULT_CONTEXT_GUARD.maxTurnsPerConv, 3, 500),
     idleResetMinutes: clampInt(src.idleResetMinutes, DEFAULT_CONTEXT_GUARD.idleResetMinutes, 0, 1440),
@@ -1465,6 +1496,7 @@ export class AgyApiClient {
     s._standbyCascadeConfig = null;
     s.convTurns = 0;
     s.lastCacheRatio = 0;
+    s.coldInputStreak = 0;
     s.lastPromptTokens = 0;
     s.rotationCount = (Number(s.rotationCount) || 0) + 1;
     s.lastRotationReason = String(reason || 'manual_compact');
@@ -1501,9 +1533,8 @@ export class AgyApiClient {
       }
     }
 
-    const lsStandby = this._standbyClientLsCascades.get(sid);
+    const lsStandby = this._takeLsStandby(sid);
     if (lsStandby) {
-      this._standbyClientLsCascades.delete(sid);
       const freshEnough = (Date.now() - (Number(lsStandby.createdAt) || 0)) < 25 * 60_000;
       if (!standbyPromoted && lsStandby.cascadeId && freshEnough && (!lsStandby.requestedModel || lsStandby.requestedModel === turnModel)) {
         s.conversationId = lsStandby.cascadeId;
@@ -1571,6 +1602,11 @@ export class AgyApiClient {
         reason: `${cg.isPrivateOverride ? '私聊长会话' : '连续对话'}达 ${turns} 轮 ≥ 上限 ${cg.maxTurnsPerConv} 轮`,
       };
     }
+    if (cg.coldGroupRotation && cg.idleResetMinutes > 0 && idleMin >= 5 && idleMin < cg.idleResetMinutes
+      && s.lastTurnEndedAt > 0 && s.coldInputStreak >= 2 && s.coldConversation === s.conversationId
+      && promptTokens >= Math.max(50000, cg.idleMinTokens) && /^(?:qq:)?group:\d+$/.test(sessionKey)) {
+      return { willRotate: true, reason: '群聊连续两轮大上下文零命中，空闲后换新' };
+    }
     if (cg.idleResetMinutes > 0 && idleMin >= cg.idleResetMinutes && promptTokens >= cg.idleMinTokens) {
       return {
         willRotate: true,
@@ -1597,6 +1633,9 @@ export class AgyApiClient {
     const session = this._sessions.get(sessionId);
     if (!session) return { removed: 0, stopped: false };
 
+    // Invalidate the preparation ticket before a late completion can repopulate
+    // a cancelled or recreated session. A started standby is already archived.
+    this._standbyClientLsInFlight.delete(sessionId);
     const removed = session.queue.length;
     session.queue.length = 0;
 
@@ -1936,6 +1975,12 @@ export class AgyApiClient {
       modelsSource: this._modelsSource,
       activeTurns,
       backgroundRunningSlots: this._backgroundRunningSlots,
+      slotPressure: {
+        foregroundCap: this._effectiveTotalSlotCap(),
+        backgroundCap: this._maxBackgroundSlots(),
+        waiting: this._globalSlotWaiters.filter(w => !w.settled && !w.isBackground).length,
+        waitingBackground: this._globalSlotWaiters.filter(w => !w.settled && w.isBackground).length,
+      },
       warmPoolSize: this._warmPool.size,
       maxConcurrentTurns: this.maxConcurrentTurns,
       circuitBreaker: this.getCircuitStatus(),
@@ -1969,6 +2014,11 @@ export class AgyApiClient {
     if (!cls.isRateLimit && !cls.isFatalAuth) return false;
     const dur = cls.isFatalAuth ? this.fatalAuthCooldownMs : this.rateLimitCooldownMs;
     this._circuitUntil = Math.max(this._circuitUntil, Date.now() + dur);
+    if (this._adaptiveSlotsEnabled()) {
+      // Keep the normal cap for one extra minute after upstream cooldown.
+      this._burstPausedUntil = this._circuitUntil + 60_000;
+      this._scheduleSlotReview();
+    }
     this._circuitKind = cls.isFatalAuth ? 'fatal_auth' : 'rate_limit';
     this._circuitReason = String(errText || '').slice(0, 180);
     this.log(
@@ -1977,10 +2027,29 @@ export class AgyApiClient {
     return true;
   }
 
+  _adaptiveSlotsEnabled() {
+    return this.perf?.adaptiveConcurrency === true && this.maxConcurrentTurns >= 2 && !this._hasCustomSpawn
+      && (this.backendMode === 'client-ls' || (this.backendMode === 'auto' && this._clientLsStatus?.connected));
+  }
+
+  _scheduleSlotReview() {
+    clearTimeout(this._slotReviewTimer);
+    const now = Date.now();
+    const next = Math.min(...[this._reserveUntil, this._burstPausedUntil].filter(t => t > now));
+    if (!Number.isFinite(next)) return;
+    this._slotReviewTimer = setTimeout(() => {
+      this._drainEligibleSlotWaiters();
+      this._scheduleSlotReview();
+    }, next - now);
+    this._slotReviewTimer.unref?.();
+  }
+
   _maxBackgroundSlots() {
     if (this.maxConcurrentTurns <= 0) return 0;
     if (this.maxConcurrentTurns === 1) return 1;
-    return Math.max(1, this.maxConcurrentTurns - 1);
+    const reserve = this._adaptiveSlotsEnabled() && this._reserveUntil > Date.now()
+      && this._globalRunningSlots > this._backgroundRunningSlots ? 2 : 1;
+    return this.maxConcurrentTurns - reserve;
   }
 
   _effectiveTotalSlotCap(isBackground = false) {
@@ -1988,6 +2057,7 @@ export class AgyApiClient {
     const isLiveClientLs = !this._hasCustomSpawn
       && (this.backendMode === 'client-ls' || (this.backendMode === 'auto' && Boolean(this._clientLsStatus?.connected)));
     if (!isBackground && isLiveClientLs && this.maxConcurrentTurns >= 2) {
+      if (this._adaptiveSlotsEnabled() && this._burstPausedUntil > Date.now()) return this.maxConcurrentTurns;
       return Math.min(16, this.maxConcurrentTurns + 1);
     }
     return this.maxConcurrentTurns;
@@ -2028,7 +2098,7 @@ export class AgyApiClient {
 
   _acquireGlobalSlot(onCancelHook, { isBackground = false, priority = 'interactive' } = {}) {
     const bg = Boolean(isBackground);
-    if (this._canGrantSlot(bg)) {
+    if (!this._globalSlotWaiters.length && this._canGrantSlot(bg)) {
       this._globalRunningSlots += 1;
       if (bg) this._backgroundRunningSlots += 1;
       return Promise.resolve(true);
@@ -2037,6 +2107,7 @@ export class AgyApiClient {
       const waiter = {
         settled: false,
         isBackground: bg,
+        queuedAt: Date.now(),
         orderAt: Date.now() - (SLOT_HEAD_START_MS.get(priority) ?? 0),
         grant: () => {
           if (waiter.settled) return;
@@ -2053,6 +2124,7 @@ export class AgyApiClient {
       };
       this._globalSlotWaiters.push(waiter);
       if (typeof onCancelHook === 'function') onCancelHook(waiter.cancel);
+      if (this._canGrantSlot(bg)) this._drainEligibleSlotWaiters();
     });
   }
 
@@ -2071,6 +2143,14 @@ export class AgyApiClient {
       if (!next) break;
       this._globalRunningSlots += 1;
       if (next.isBackground) this._backgroundRunningSlots += 1;
+      // Reserve one more place for follow-up traffic after a real foreground
+      // wait. Never preempt active jobs or indefinitely extend a reservation.
+      const now = Date.now();
+      if (!next.isBackground && this._adaptiveSlotsEnabled()
+        && now - next.queuedAt >= 150 && !(this._reserveUntil + 2000 > now)) {
+        this._reserveUntil = now + 2000;
+        this._scheduleSlotReview();
+      }
       next.grant();
     }
   }
@@ -2115,11 +2195,28 @@ export class AgyApiClient {
     this._disposeWarmEntry(entry, { forceKill });
   }
 
-  _closeStandbyWarmProcess(sessionId, { forceKill = false } = {}) {
-    const sid = String(sessionId || '');
-    const lsStandby = this._standbyClientLsCascades.get(sid);
-    if (lsStandby) {
+  _takeLsStandby(sid) {
+    const entry = this._standbyClientLsCascades.get(sid);
+    if (entry) {
+      clearTimeout(entry.idleTimer);
       this._standbyClientLsCascades.delete(sid);
+    }
+    return entry;
+  }
+
+  _storeLsStandby(sid, created) {
+    const entry = { ...created };
+    const ttl = Math.min(this.warmIdleTtlMs, 25 * 60_000);
+    entry.idleTimer = setTimeout(() => {
+      if (this._standbyClientLsCascades.get(sid) === entry) this._closeLsStandby(sid);
+    }, ttl);
+    entry.idleTimer.unref?.();
+    this._standbyClientLsCascades.set(sid, entry);
+  }
+
+  _closeLsStandby(sid) {
+    const lsStandby = this._takeLsStandby(sid);
+    if (lsStandby) {
       if (lsStandby.cascadeId && !this._hasCustomSpawn) {
         void archiveClientConversationQuietly(lsStandby.cascadeId, {
           fetchImpl: this._fetch,
@@ -2127,6 +2224,11 @@ export class AgyApiClient {
         });
       }
     }
+  }
+
+  _closeStandbyWarmProcess(sessionId, { forceKill = false } = {}) {
+    const sid = String(sessionId || '');
+    this._closeLsStandby(sid);
     const entry = this._standbyWarmPool.get(sid);
     if (!entry) return;
     this._standbyWarmPool.delete(sid);
@@ -2134,6 +2236,8 @@ export class AgyApiClient {
   }
 
   closeAllWarmProcesses() {
+    this._lsEnvWarm = null;
+    this._standbyClientLsInFlight.clear();
     for (const sid of [...this._warmPool.keys()]) {
       this._closeWarmProcess(sid, { forceKill: true });
     }
@@ -2272,6 +2376,22 @@ export class AgyApiClient {
    * - 或当前会话即将触发上下文轮换（如空闲 55 分钟过期、达到轮数/Token 上限）
    * 立即后台并发预建 Standby Cascade（或预探测 LS 端口/MCP），把冷启动隐藏在用户防抖等待期内。
    */
+  _prewarmLsEnvironment() {
+    // One client environment is shared by all its sessions. Only cache success.
+    const prior = this._lsEnvWarm;
+    if (prior && (prior.pending || prior.until > Date.now())) return prior.promise;
+    const ticket = { pending: true, until: 0 };
+    ticket.promise = prewarmClientLsSessionEnv({ fetchImpl: this._fetch, homeDir: this._homeDir, log: this.log })
+      .catch(() => ({ ok: false }))
+      .then(result => {
+        ticket.pending = false;
+        if (result?.ok && result.mcpReady) ticket.until = Date.now() + 3000;
+        return result;
+      });
+    this._lsEnvWarm = ticket;
+    return ticket.promise;
+  }
+
   prewarmSessionForUpcomingTurn(sessionId, { nowMs = Date.now(), reason = 'debounce_prewarm' } = {}) {
     const sid = String(sessionId || '');
     if (!sid) return { prewarmed: false, reason: 'missing_session_id' };
@@ -2288,8 +2408,7 @@ export class AgyApiClient {
       };
     }
     if (!this._hasCustomSpawn && this.backendMode !== 'agy-cli') {
-      const envPromise = prewarmClientLsSessionEnv({ fetchImpl: this._fetch, homeDir: this._homeDir, log: this.log })
-        .catch(() => ({ ok: false }));
+      const envPromise = this._prewarmLsEnvironment();
       return { prewarmed: true, kind: 'ls_env_only', envPromise, reason };
     }
     return { prewarmed: false, reason: 'already_bound_conv' };
@@ -2307,7 +2426,9 @@ export class AgyApiClient {
     if (!s.conversationId && !s.convTurns && !allowFreshSession) {
       return { prepared: false, reason: 'already_fresh' };
     }
-    if (this.warmPoolEnabled && this.backendMode !== 'client-ls') {
+    const autoLs = this.backendMode === 'auto' && !this._hasCustomSpawn && this._clientLsStatus?.connected;
+    if (autoLs && this._standbyWarmPool.has(sid)) this._closeStandbyWarmProcess(sid);
+    if (this.warmPoolEnabled && this.backendMode !== 'client-ls' && !autoLs) {
       const turnModel = String(s.model || this.defaultModel).trim();
       const turnEffort = normalizeEffortValue(s.effort || this.defaultEffort, this.defaultEffort);
       const { boundKey, boundToken, mcpProfile, configSig } = this._buildWarmConfigSig(sid, { turnModel, turnEffort });
@@ -2357,6 +2478,9 @@ export class AgyApiClient {
         && existingLs.requestedModel === turnModel
         && (Date.now() - (Number(existingLs.createdAt) || 0)) < 25 * 60_000
       ) {
+        // Move recently used entries to the back without extending absolute expiry.
+        this._standbyClientLsCascades.delete(sid);
+        this._standbyClientLsCascades.set(sid, existingLs);
         return {
           prepared: true,
           reused: true,
@@ -2365,13 +2489,17 @@ export class AgyApiClient {
           reason,
         };
       }
+      if (existingLs) this._closeLsStandby(sid);
       let inFlight = this._standbyClientLsInFlight.get(sid);
       if (!inFlight) {
         const stateDir = this.stateFile ? path.dirname(this.stateFile) : '';
         const sessionKey = this._resolveSessionKey(sid);
         inFlight = (async () => {
           try {
-            await prewarmClientLsSessionEnv({ fetchImpl: this._fetch, homeDir: this._homeDir, log: this.log });
+            await this._prewarmLsEnvironment();
+            if (this._standbyClientLsInFlight.get(sid) !== inFlight || this._sessions.get(sid) !== s) {
+              return { ok: false, reason: 'superseded', cascadeId: '' };
+            }
             const created = await createStandbyClientLsCascade({
               stateDir,
               sessionKey,
@@ -2380,14 +2508,17 @@ export class AgyApiClient {
               homeDir: this._homeDir,
               log: this.log,
             });
-            if (created?.ok && created.cascadeId && this._sessions.has(sid)) {
+            if (this._standbyClientLsInFlight.get(sid) !== inFlight || this._sessions.get(sid) !== s) {
+              return { ok: false, reason: 'superseded', cascadeId: '' };
+            }
+            if (created?.ok && created.cascadeId) {
               const maxLsStandby = Math.max(4, this.maxWarmProcesses * 2);
               while (this._standbyClientLsCascades.size >= maxLsStandby) {
                 const oldestSid = this._standbyClientLsCascades.keys().next().value;
                 if (!oldestSid) break;
-                this._closeStandbyWarmProcess(oldestSid);
+                this._closeLsStandby(oldestSid);
               }
-              this._standbyClientLsCascades.set(sid, created);
+              this._storeLsStandby(sid, created);
               this.log(`[client-ls] 🔥 会话 ${sessionKey || sid} 已预建备用空会话 cascadeId=${created.cascadeId} (${reason})`);
             }
             return created;
@@ -2772,13 +2903,14 @@ export class AgyApiClient {
       const requestId = typeof payload?.requestId === 'string' && payload.requestId
         ? payload.requestId
         : randomUUID();
-      const isBg = payload?.priority === 'background' || Boolean(payload?.silent);
+      const lookupContinuation = payload.lookupContinuation === true && SLOT_HEAD_START_MS.has(payload.priority);
+      const isBg = payload?.priority === 'background' || (Boolean(payload?.silent) && !lookupContinuation);
       const session = this._ensureSessionRecord(sessionId);
       session.queue.push({
         requestId,
         promptText,
         promptPreview,
-        silent: Boolean(payload?.silent),
+        silent: Boolean(payload?.silent), lookupContinuation,
         priority: isBg ? 'background' : (SLOT_HEAD_START_MS.has(payload.priority) ? payload.priority : 'interactive'),
         enqueuedAt: Date.now(),
         wakeTiming: payload.wakeTiming,
@@ -2928,10 +3060,21 @@ export class AgyApiClient {
   }
 
   async _runTurn(session, job, isRetryWithoutConversation = false) {
-    if (this.perf?.metrics && !job.silent && !job.clock) {
+    if (this.perf?.metrics && (!job.silent || job.lookupContinuation) && !job.clock) {
       const wake = job.wakeTiming;
       job.clock = {
-        receivedAt: wake?.receivedAt, enqueuedAt: job.enqueuedAt, retryWaitMs: wake?.retryWaitMs,
+        scheduledAt: wake?.scheduledAt, wakeAt: wake?.wakeAt,
+        sessionStartAt: wake?.sessionStartAt, sessionReadyAt: wake?.sessionReadyAt,
+        inputsStartedAt: wake?.inputsStartedAt, inputsReadyAt: wake?.inputsReadyAt,
+        vectorHits: wake?.vectorHits, vectorReads: wake?.vectorReads,
+        promptReadyAt: wake?.promptReadyAt, recallMs: wake?.recallMs,
+        imageMs: wake?.imageMs, recallDeadline: wake?.recallDeadline,
+        imageDeadline: wake?.imageDeadline, embedCacheHit: wake?.embedCacheHit,
+        embedJoined: wake?.embedJoined, embedSkipped: wake?.embedSkipped,
+        prewarmReused: wake?.prewarmReused,
+        receivedAt: wake?.receivedAt, enqueuedAt: wake?.originalEnqueuedAt ?? job.enqueuedAt,
+        lookupAt: wake?.lookupAt, lookupDoneAt: wake?.lookupDoneAt,
+        continuationAt: job.lookupContinuation ? job.enqueuedAt : undefined, retryWaitMs: wake?.retryWaitMs,
         retryCount: wake?.retryCount || 0, content: wake?.content, chat: wake?.chat,
       };
     }
@@ -2964,11 +3107,40 @@ export class AgyApiClient {
 
     // 2. 跨群全局并发信号量控制（仅首次进入时申请槽位，递归重试沿用当前已持有的槽位防死锁）
     if (!isRetryWithoutConversation) {
-      const isBackground = job?.priority === 'background' || Boolean(job?.silent);
+      const isBackground = job?.priority === 'background' || (Boolean(job?.silent) && !job.lookupContinuation);
       let cancelWaitFn = null;
-      const waitTurnStub = { aborted: false, finished: false, cancelSlotWait: ( () => { if (cancelWaitFn) cancelWaitFn(); } ) };
+      const waitTurnStub = {
+        aborted: false, finished: false,
+        cancelSlotWait() {
+          this.aborted = true;
+          cancelWaitFn?.();
+        },
+      };
       session.activeTurn = waitTurnStub;
-      if (job.clock) job.clock.slotRequestedAt = Date.now();
+      // A fresh LS session can already be under construction during debounce.
+      // Keep its place in the session FIFO, but only compete for execution
+      // capacity once it is ready. Backend selection and promotion stay below.
+      const usingLs = this.backendMode === 'client-ls'
+        || (this.backendMode === 'auto' && this._clientLsStatus?.connected);
+      const standby = usingLs && !this._hasCustomSpawn && !session.conversationId
+        && !this._standbyClientLsCascades?.has(session.sessionId)
+        && this._standbyClientLsInFlight?.get(session.sessionId);
+      if (standby) {
+        if (job.clock) job.clock.standbyWaitAt = Date.now();
+        const cancelled = new Promise(resolve => { cancelWaitFn = resolve; });
+        // On failed preparation the ordinary cold-start path still runs.
+        await Promise.race([standby, cancelled]).catch(() => {});
+        cancelWaitFn = null;
+        if (waitTurnStub.aborted) {
+          waitTurnStub.finished = true;
+          if (job.clock) this.recordPerformance?.(job.clock, 'cancelled');
+          return;
+        }
+      }
+      if (job.clock) {
+        job.clock.slotRequestedAt = Date.now();
+        job.clock.dequeuedAt = job.clock.standbyWaitAt ?? job.clock.slotRequestedAt;
+      }
       const granted = await this._acquireGlobalSlot((cancelFn) => { cancelWaitFn = cancelFn; }, { isBackground, priority: job.priority });
       if (!granted) {
         waitTurnStub.finished = true;
@@ -3055,7 +3227,7 @@ export class AgyApiClient {
     const turnEffort = session.effort ?? this.defaultEffort;
     const startedAt = Date.now();
     const hadExistingConv = Boolean(session.conversationId);
-    if (job.clock) Object.assign(job.clock, { model: turnModel, fresh: !hadExistingConv });
+    startInputSample(job, session, turnModel, startedAt);
     const promptPreview = summarizePromptForLivePreview(job.promptText, job.promptPreview);
     const usedConversationId = session.conversationId || null;
 
@@ -3106,6 +3278,7 @@ export class AgyApiClient {
       this._emitSessionEvent(sessionId, 'turn/start', {
         turn: turnNumber, turnId,
         ...(job.clock ? { [TURN_CLOCK]: job.clock } : {}),
+        priority: job.priority, guidedWake: job.guidedWake === true,
         ...(job.wakeTiming ? { wakeTiming: { ...job.wakeTiming, enqueuedAt: job.enqueuedAt } } : {}),
       });
       this._emitLive({
@@ -3349,6 +3522,7 @@ export class AgyApiClient {
           emittedAssistantSteps.add(stepIndex);
           const text = stepTextByIndex.get(stepIndex) || '';
           const normUsage = normalizeAgyUsage(su.usage, turnModel);
+          noteFirstInput(job, normUsage, (su.usage?.cache_read_tokens ?? su.usage?.cacheReadTokens) != null);
           if (normUsage) {
             const stepCtx = (Number(normUsage.inputTokens) || 0) + (Number(normUsage.cacheReadTokens) || 0);
             if (stepCtx > 0) lastCliPromptTokens = stepCtx;
@@ -3697,6 +3871,7 @@ export class AgyApiClient {
         || ((Number(normFinalUsage?.inputTokens) || 0) + (Number(normFinalUsage?.cacheReadTokens) || 0));
       if (finalCtx > 0) session.lastPromptTokens = finalCtx;
       session.lastCacheRatio = recentCacheRatio(normFinalUsage);
+      finishInputSample(session, job, hadExistingConv);
       session.convTurns = (Number(session.convTurns) || 0) + 1;
       session.lastTurnEndedAt = Date.now();
       this._saveState();
@@ -3781,7 +3956,7 @@ export class AgyApiClient {
     }
     const startedAt = Date.now();
     const hadExistingConv = Boolean(session.conversationId);
-    if (job.clock) Object.assign(job.clock, { model: turnModel, fresh: !hadExistingConv });
+    startInputSample(job, session, turnModel, startedAt);
     const promptPreview = summarizePromptForLivePreview(job.promptText, job.promptPreview);
     const promptForLs = fitPromptWithinBudget(job.promptText, MAX_CLIENT_LS_PROMPT_CHARS);
 
@@ -3809,6 +3984,7 @@ export class AgyApiClient {
     this._emitSessionEvent(sessionId, 'turn/start', {
       turn: turnNumber, turnId,
       ...(job.clock ? { [TURN_CLOCK]: job.clock } : {}),
+      priority: job.priority, guidedWake: job.guidedWake === true,
       ...(job.wakeTiming ? { wakeTiming: { ...job.wakeTiming, enqueuedAt: job.enqueuedAt } } : {}),
     });
     this._emitLive({
@@ -3855,7 +4031,7 @@ export class AgyApiClient {
         lsStandby = this._standbyClientLsCascades.get(sessionId);
       }
       if (lsStandby) {
-        this._standbyClientLsCascades.delete(sessionId);
+        this._takeLsStandby(sessionId);
         const freshEnough = (Date.now() - (Number(lsStandby.createdAt) || 0)) < 25 * 60_000;
         if (lsStandby.cascadeId && freshEnough && (!lsStandby.requestedModel || lsStandby.requestedModel === turnModel)) {
           session.conversationId = lsStandby.cascadeId;
@@ -3882,6 +4058,7 @@ export class AgyApiClient {
       const stateDir = this.stateFile ? path.dirname(this.stateFile) : '';
       const result = await executeClientLsTurn({
         perf: this.perf,
+        hasForegroundWaiter: () => this._globalSlotWaiters.some(w => w && !w.isBackground && !w.settled),
         timeline: job.clock,
         workspaceDir: this.workspaceDir,
         stateDir,
@@ -3993,7 +4170,7 @@ export class AgyApiClient {
             error: isError ? (toolInfo?.error || displayOutput) : undefined,
           });
         },
-        onAssistantStep: ({ stepIndex, text, model: stepModel, usage }) => {
+        onAssistantStep: ({ stepIndex, text, model: stepModel, usage, cacheKnown }) => {
           if (text) {
             emittedAnyAssistantText = true;
             if (!streamedTextSteps.has(stepIndex)) {
@@ -4007,6 +4184,7 @@ export class AgyApiClient {
             }
           }
           const normUsage = normalizeAgyUsage(usage, stepModel || turnModel);
+          noteFirstInput(job, normUsage, cacheKnown);
           if (normUsage) emittedAnyUsage = true;
           if (text || normUsage) {
             this._emitSessionEvent(sessionId, 'assistant/message', {
@@ -4054,6 +4232,7 @@ export class AgyApiClient {
       }
       if (stepCtx > 0) session.lastPromptTokens = stepCtx;
       session.lastCacheRatio = recentCacheRatio(normFinalUsage);
+      finishInputSample(session, job, hadExistingConv);
       session.convTurns = (Number(session.convTurns) || 0) + 1;
       session.lastTurnEndedAt = Date.now();
       this._saveState();

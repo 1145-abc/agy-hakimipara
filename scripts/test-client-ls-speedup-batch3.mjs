@@ -591,6 +591,18 @@ test('Batch3-3: createMuxAndNoticeRuntime + createRuntimeMetrics 长单句无 ||
     await waitForCond(() => acknowledgedSeq === 88);
     assert.equal(acknowledgedSeq, 88);
     assert.deepEqual(sentBatches.slice(sentBefore).map(row => row.bubbles), [['收到啦！']]);
+    const midText = '周末一起去逛公园再吃晚饭'.repeat(8);
+    const mid = short.replace('收到啦！', midText);
+    acknowledgedSeq = 0;
+    emitEv(shortSid, 'turn/start', { turn: 40, guidedWake: true });
+    emitShort(40, mid);
+    emitShort(40, mid);
+    await waitForCond(() => sentBatches.length > sentBefore + 1);
+    assert.equal(acknowledgedSeq, 0);
+    emitEv(shortSid, 'assistant/message', { turn: 40, message: { content: [{ type: 'text', text: mid }] } });
+    emitEv(shortSid, 'turn/end', { turn: 40, reason: { kind: 'completed' } });
+    await waitForCond(() => acknowledgedSeq === 88);
+    assert.deepEqual(sentBatches.slice(sentBefore + 1).map(row => row.bubbles), [[midText]]);
     emitShort(4); // 迟到的已结束回合
     emitEv(shortSid, 'turn/start', { turn: 5 });
     emitShort(4);
@@ -602,7 +614,7 @@ test('Batch3-3: createMuxAndNoticeRuntime + createRuntimeMetrics 长单句无 ||
     assert.equal(denied, 1);
     emitEv(shortSid, 'turn/end', { turn: 5, reason: { kind: 'aborted' } });
     await waitForCond(() => !v2TurnStartAt.has(shortSid));
-    assert.equal(sentBatches.length, sentBefore + 1);
+    assert.equal(sentBatches.length, sentBefore + 2);
   } finally {
     releaseSlow();
     stopPumpErr = true;
@@ -881,5 +893,16 @@ test('只有序号明确的独立短句可走闭合标签快发', () => {
     plain.replace('seq="8"', 'seq="0"'), plain.replace('seq="8"', 'seq="8" reply="11"'),
     plain.replace('seq="8"', 'seq="8" sticker="11"')]) {
     assert.deepEqual(parse(text).completedBubbles, [], text);
+  }
+});
+
+test('完整文字快照可提前发送至 160 字符，额外属性、模板或未闭合内容仍等待', () => {
+  const parse = text => extractStreamableFastReplyPrefix(text, { allowClosedShort: true, guidedWake: true }).completedBubbles;
+  const body = '字'.repeat(160);
+  const full = '<cat-reply seq="88">' + body + '</cat-reply>';
+  assert.deepEqual(parse(full), [body]);
+  for (const value of [full.slice(0, -1), full + '附言', full.replace('字', '文字'),
+    full.replace(body, '[sleep]' + body.slice(10)), full.replace(body, '{{k:笑}}' + body.slice(10)), full.replace('88"', '88" reply="7"')]) {
+    assert.deepEqual(parse(value), []);
   }
 });

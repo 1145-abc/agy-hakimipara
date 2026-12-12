@@ -11,39 +11,28 @@
  *    随后无缝回填到会话 `recentMessages` / `unread` 与 `sqliteMemory` L0，供下一轮对话自然引用。
  */
 
-const DIRECT_IMAGE_QUESTION_RE = /看(?:看|一下|下)?(?:这|那|上面)?(?:张|个|幅)?(?:图|照片|截图|表情|画面|视频)|图(?:里|上|中|片里)|这(?:张|个)?图|拍得怎么样|帮我看|识别一下|写的什么|报错/i;
+const DIRECT_IMAGE_QUESTION_RE = /看(?:看|一下|下)?(?:这|那|上面)?(?:张|个|幅)?(?:图|照片|截图|表情|画面|视频)|图(?:里|上|中|片里)|这(?:张|个)?图|拍得怎么样|帮我看|识别一下|写的什么|报错|图片|照片|截图|看下这|看看这|表情|画的|上面写/i;
 
-/**
- * 判断本次唤醒是否应将图片拉取推迟到后台慢链路（不阻塞当前轮 Prompt 投递）。
- */
-export function shouldDeferVisionToBackground({
-  isGroup = false,
-  wakeReason = '',
-  unreadMessages = [],
-} = {}) {
-  // 私聊每轮消息量小且指向明确，保持同步预缓存
-  if (!isGroup) return false;
+// Classify the rendered message once for both prewarming and dispatch. Media
+// markers come from the segment parser and are not requests to inspect an image.
+export function classifyWakeVision({ isGroup = false, wakeReason = '', unreadMessages = [] } = {}) {
+  const direct = /^(?:atMention|nameMention|quote|bootstrap|fact_check(?:_auto)?|direct)\b/i.test(String(wakeReason).trim());
+  const recent = (Array.isArray(unreadMessages) ? unreadMessages : []).slice(-6).filter(m => m && !m.isSelf);
+  const last = recent.at(-1);
+  const plain = m => String(m?.plain || m?.text || '').trim();
+  const explicitText = recent.some(m => {
+    const text = m.hasMedia ? plain(m).replace(/\[(?:图片\d*|表情(?:\d+|:[^\]]*)?)\]/gu, ' ') : plain(m);
+    return DIRECT_IMAGE_QUESTION_RE.test(text);
+  });
+  // A bare image or an @ followed only by an image still needs visual context.
+  const soleImage = last?.hasMedia && /^(?:@\S+\s*)?\[图片\d*\]$/u.test(plain(last))
+    && (!last.media?.length || last.media.some(m => m?.kind === 'image'));
+  const explicit = Boolean(explicitText || soleImage);
+  return { explicit, defer: isGroup && !(direct && explicit) };
+}
 
-  const reason = String(wakeReason || '').trim();
-  const isDirectToBot = /^(?:atMention|nameMention|quote|bootstrap|fact_check)/i.test(reason);
-
-  // 检查最近未读里是否有明确要求猫猫看图的话语
-  const recentText = (Array.isArray(unreadMessages) ? unreadMessages : [])
-    .slice(-6)
-    .filter((m) => m && !m.isSelf)
-    .map((m) => String(m.plain || m.text || ''))
-    .join('\n');
-
-  if (isDirectToBot && DIRECT_IMAGE_QUESTION_RE.test(recentText)) {
-    return false;
-  }
-  // 直接 @ 且紧跟单张图（常见“@猫猫 [图片]”无文字甩图提问）仍保持当轮同步看图
-  const lastUnread = (Array.isArray(unreadMessages) ? unreadMessages : []).at(-1);
-  if (isDirectToBot && lastUnread && lastUnread.hasMedia && /^\[(?:图片|图片\d+)\]$/.test(String(lastUnread.plain || '').trim())) {
-    return false;
-  }
-
-  return true;
+export function shouldDeferVisionToBackground(options) {
+  return classifyWakeVision(options).defer;
 }
 
 /**

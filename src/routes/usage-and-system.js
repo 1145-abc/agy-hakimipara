@@ -227,6 +227,7 @@ export function createUsageAndSystemRoutes(ctx) {
           debouncePrewarm: fp.debouncePrewarm !== false,
           punctFastDebounce: fp.punctFastDebounce !== false,
           adaptiveQuestions: fp.adaptiveQuestions !== false,
+          adaptiveMerge: fp.adaptiveMerge !== false,
           streamClosedShort: fp.streamClosedShort !== false,
           lazyToolGuides: fp.lazyToolGuides !== false,
           asyncVisionBackfill: fp.asyncVisionBackfill !== false,

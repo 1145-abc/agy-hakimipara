@@ -101,7 +101,7 @@ export function createSnapshotAndNoticesRuntime({
     if (st.recentMessages.length > recentLimit) st.recentMessages.splice(0, st.recentMessages.length - recentLimit);
     st.unread.push(msg);
     if (st.unread.length > unreadLimit) st.unread.splice(0, st.unread.length - unreadLimit);
-    saveSocialV2State();
+    saveSocialV2State({ key });
     return msg;
   }
 
@@ -216,7 +216,7 @@ export function createSnapshotAndNoticesRuntime({
       });
       pendingFactCheckByKey.delete(key);
     }
-    saveSocialV2State();
+    saveSocialV2State({ key });
     if (cfg.socialV2?.memoryV2?.enabled !== false) {
       for (const m of list) {
         sqliteMemory.recordEvent({
@@ -327,7 +327,7 @@ export function createSnapshotAndNoticesRuntime({
     if (stV2 && stV2.mutedUntil > 0) {
       if (stV2.mutedUntil > now) return true;
       stV2.mutedUntil = 0;
-      saveSocialV2State();
+      saveSocialV2State({ key });
     }
     const fb = groupMutedFallback.get(key) || 0;
     if (fb > now) return true;
@@ -343,7 +343,7 @@ export function createSnapshotAndNoticesRuntime({
     if (durMs <= 0) {
       stV2.mutedUntil = 0;
       groupMutedFallback.delete(cKey);
-      saveSocialV2State();
+      saveSocialV2State({ key });
       log(`[mute-guard] 🔓 ${cKey} 已解除禁言（进入礼貌静默退避态，等待群内显式 @ 激活）`);
       appendActivity(`${cKey} 已解除禁言（等待显式 @ 激活）`);
       return;
@@ -355,7 +355,7 @@ export function createSnapshotAndNoticesRuntime({
     clearSocialV2Timers(cKey);
     cancelSocialTimers(cKey);
     drainPromptQueue(cKey, '群聊处于禁言期，已自动取消排队唤醒');
-    saveSocialV2State();
+    saveSocialV2State({ key });
     const mins = Math.max(1, Math.round(durMs / 60000));
     log(`[mute-guard] 🔇 ${cKey} 触发禁言自动退避（约 ${mins} 分钟，原因=${reason}），已挂起该群一切唤醒防空耗额度`);
     appendActivity(`${cKey} 禁言自动退避 ${mins} 分钟（暂停唤醒）`);
@@ -597,7 +597,7 @@ export function createSnapshotAndNoticesRuntime({
     return entry;
   }
 
-  async function preCacheWakeSnapshotImages(key, wakeSnapshot, { maxImages = 2, timeoutMs = 2200 } = {}) {
+  async function preCacheWakeSnapshotImages(key, wakeSnapshot, { maxImages = 2, timeoutMs = 2200, timing = null } = {}) {
     if (typeof findMessageMedia !== 'function' || typeof fetchMediaData !== 'function') return [];
     const msgs = wakeSnapshot?.messages || [];
     const jobs = [];
@@ -617,7 +617,10 @@ export function createSnapshotAndNoticesRuntime({
     try {
       await Promise.race([
         Promise.all(jobs.map(job => job.done)),
-        new Promise(resolve => { timer = setTimeout(resolve, Math.max(150, Number(timeoutMs) || 2200)); }),
+        new Promise(resolve => { timer = setTimeout(() => {
+          if (timing) timing.expired = true;
+          resolve();
+        }, Math.max(1, Number(timeoutMs) || 2200)); }),
       ]);
       return jobs.flatMap(job => job.ready).slice(0, maxImages);
     } finally {

@@ -542,6 +542,14 @@ function replaceFirstVoicePlaceholderSC(content, formatted) {
   return `${src} ${formatted}`.trim();
 }
 
+export function applyVoiceTranscripts(content, transcripts) {
+  let result = String(content ?? '');
+  for (const { text } of transcripts) {
+    result = replaceFirstVoicePlaceholderSC(result, `[语音转写: ${text}]`);
+  }
+  return result;
+}
+
 export async function transcribeIncomingVoiceSegments({
   segments = [],
   mediaList = [],
@@ -579,8 +587,6 @@ export async function transcribeIncomingVoiceSegments({
         inlineText: String(s.data?.text ?? s.data?.transcript ?? s.data?.asr_text ?? ''),
       }));
 
-  let nextPlain = String(plainContent ?? '');
-  let nextText = String(textContent ?? '');
   const transcripts = [];
 
   for (let idx = 0; idx < targets.length; idx++) {
@@ -672,9 +678,6 @@ export async function transcribeIncomingVoiceSegments({
       media.transcript = recognized;
       media.asrSource = source;
       transcripts.push({ text: recognized, source });
-      const tag = `[语音转写: ${recognized}]`;
-      nextPlain = replaceFirstVoicePlaceholderSC(nextPlain, tag);
-      nextText = replaceFirstVoicePlaceholderSC(nextText, tag);
       if (typeof log === 'function') {
         log(`[asr] ${sessionKey || channel} 语音转文字成功 (${source}): ${recognized.slice(0, 80)}`);
       }
@@ -684,8 +687,8 @@ export async function transcribeIncomingVoiceSegments({
   return {
     transcribed: transcripts.length > 0,
     transcripts,
-    plainContent: nextPlain,
-    textContent: nextText,
+    plainContent: applyVoiceTranscripts(plainContent, transcripts),
+    textContent: applyVoiceTranscripts(textContent, transcripts),
   };
 }
 

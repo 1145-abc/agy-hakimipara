@@ -752,20 +752,33 @@ export function createAgyDailySchedule({
     return { ok: true, date: targetDate, slot: updatedSlot, day: saved };
   }
 
+  // getDay changes object identity on file edits. Recheck session permissions every time.
+  let scheduleHint;
   function buildPromptInjection(sessionKey, nowMs = Date.now(), { compact = false } = {}) {
     const cfg = readConfig();
     if (!cfg.enabled) return '';
     if (sessionKey && !isSessionEnabled(sessionKey)) return '';
 
+    const nowInfo = getBeijingParts(nowMs);
+    const day = ensureDaySync(nowInfo.dateStr);
+    const tmr = !compact && nowInfo.hour >= 19 ? getDay(getBeijingParts(nowMs, 1).dateStr) : null;
+    const minute = Math.floor(nowMs / 60000);
+    if (scheduleHint?.minute === minute && scheduleHint.day === day && scheduleHint.tmr === tmr
+        && scheduleHint.compact === compact) return scheduleHint.text;
     const snap = getCurrentSlot(nowMs);
     if (!snap.current) return '';
+    const text = renderScheduleHint(snap, compact, tmr);
+    scheduleHint = { minute, day: snap.day, tmr, compact, text };
+    return text;
+  }
+
+  function renderScheduleHint(snap, compact, tmr) {
     const c = snap.current;
     if (compact) {
       const outfitBit = c.outfit ? `（穿${c.outfit}）` : '';
       const sceneBit = c.scene ? `@${c.scene}` : '';
       return `【此刻生活】${snap.timeStr} ${c.activity}${sceneBit}${outfitBit}`;
     }
-    const nowInfo = getBeijingParts(nowMs);
 
     const bits = [`${snap.date} ${snap.weekday} ${snap.timeStr}（${snap.day?.dayTypeName || '日常'}）`];
     bits.push(`此刻你在：${c.activity}`);
@@ -779,10 +792,8 @@ export function createAgyDailySchedule({
     if (snap.upcoming.length > 0) {
       bits.push(`接下来：${snap.upcoming.map((u) => `${u.start} ${u.activity}`).join('；')}`);
     }
-    if (nowInfo.hour >= 19) {
-      const tomorrowInfo = getBeijingParts(nowMs, 1);
-      const tmr = getDay(tomorrowInfo.dateStr);
-      if (tmr && tmr.slots.length > 0) {
+    if (tmr) {
+      if (tmr.slots.length > 0) {
         const preview = tmr.slots.filter((s) => toMinutes(s.start) >= 8 * 60).slice(0, 3).map((s) => `${s.start} ${s.activity}`).join('；');
         if (preview) bits.push(`明天打算(${tmr.dayTypeName})：${preview}`);
       }

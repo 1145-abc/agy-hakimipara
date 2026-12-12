@@ -5,13 +5,15 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { parseIncomingMessageSegments } from '../src/bridge/bootstrap-fs-and-lock.js';
+import { classifyWakeVision } from '../src/async-vision-backfill.js';
 import { createConfigAndTokenGuard } from '../src/bridge/config-and-token-guard.js';
 import { createSnapshotAndNoticesRuntime } from '../src/bridge/social-v2-snapshot-and-notices.js';
 import { createWakePromptAndScheduler } from '../src/bridge/wake-prompt-and-scheduler.js';
 import { createSendChainAndPromptQueue } from '../src/bridge/qq-send-chain-and-prompt-queue.js';
 import { createSocialV2CoreRoutes } from '../src/routes/social-v2-core.js';
 import { createUsageAndSystemRoutes } from '../src/routes/usage-and-system.js';
-import { buildFirstTurnSystemEnvelope, buildFollowUpEnvelope, executeClientLsTurn } from '../src/client-ls-runner.js';
+import { buildFirstTurnSystemEnvelope, buildFollowUpEnvelope, executeClientLsTurn, discoverClientLanguageServer } from '../src/client-ls-runner.js';
 import { compactModelMessage, describeAge } from '../src/qq-model-view.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -103,6 +105,7 @@ function buildEndToEndPromptPipeline({ hooks = null, promptDiet = true, recallDe
     lastRotationReason: '',
     running: false,
   };
+  const timings = [];
   const dispatchedPrompts = [];
   const guidedWakes = [];
   const budgets = { recall: [], images: [] };
@@ -114,6 +117,7 @@ function buildEndToEndPromptPipeline({ hooks = null, promptDiet = true, recallDe
     sessions: {
       prompt: async (payload) => {
         const txt = payload?.content?.[0]?.text || '';
+        timings.push(payload.wakeTiming);
         dispatchedPrompts.push(txt);
         guidedWakes.push(payload.guidedWake === true);
         return { result: { ok: true, value: { accepted: true } } };
@@ -249,7 +253,7 @@ function buildEndToEndPromptPipeline({ hooks = null, promptDiet = true, recallDe
     roleForWake: (k, opts) => queueRuntime.roleForWake(k, opts),
     selfIdentityTextV2: () => snapRuntime.selfIdentityTextV2(),
     extractContextQueryV2: (s) => (s.unread || []).map((m) => m.plain).join(' '),
-    formatMemoryV2: () => '',
+    formatMemoryV2: () => hooks?.legacyMemory?.() || '',
     resolveSessionPromptHintsV2: (k) => queueRuntime.resolveSessionPromptHintsV2(k),
     formatParticipationV2: (s, k) => queueRuntime.formatParticipationV2(s, k),
     getVisibleStickerEntries: (list) => list,
@@ -354,7 +358,7 @@ function buildEndToEndPromptPipeline({ hooks = null, promptDiet = true, recallDe
     wakeReasonSeq: (r) => snapRuntime.wakeReasonSeq(r),
     currentRoleHint: () => '',
     buildContextBlock: () => '',
-    withSlangContext: (p) => p,
+    withSlangContext: (p) => hooks?.withSlangContext?.(p) ?? p,
     resolveMediaList: async () => [],
     isCurrentSession: (k, sid) => state.sessions[k] === sid,
     noteModelMessagesV2: (s, msgs) => snapRuntime.noteModelMessagesV2(s, msgs),
@@ -373,7 +377,7 @@ function buildEndToEndPromptPipeline({ hooks = null, promptDiet = true, recallDe
     cfg,
     st,
     sessionStats,
-    dispatchedPrompts,
+    dispatchedPrompts, timings,
     guidedWakes,
     budgets,
     auditRecords,
@@ -674,6 +678,7 @@ test('Batch5-3: deliverPromptNow 发包前将 sqliteMemory.recallAsync 与直问
       if (cur > maxConcurrency) maxConcurrency = cur;
     },
   });
+  env.cfg.semanticAux.wakeEmbedTimeoutMs = 260; // allow 160ms in the concurrency test
   env.st.unread[0].text = '@哈基米 [图片] 帮我看看这张图上面写的是啥';
   env.st.unread[0].plain = '@哈基米 [图片] 帮我看看这张图上面写的是啥';
   env.st.unread[0].media = [{ kind: 'image', file: 'cat.png' }];
@@ -711,6 +716,7 @@ test('Batch5-4: 默认配置、/api/socialV2/config 路由、/api/system/client-
       log: () => {},
     });
     const loaded = guard.loadConfig();
+    assert.equal(loaded.socialV2.fastPath.adaptiveMerge, true);
     assert.equal(loaded.socialV2.fastPath.promptDiet, true, 'loadConfig 默认必须开启 socialV2.fastPath.promptDiet');
 
     const socialRoutes = createSocialV2CoreRoutes({
@@ -728,7 +734,7 @@ test('Batch5-4: 默认配置、/api/socialV2/config 路由、/api/system/client-
       {},
       new URL('http://localhost/api/socialV2/config'),
       {
-        readBody: async () => ({ fastPath: { promptDiet: false } }),
+        readBody: async () => ({ fastPath: { promptDiet: false, adaptiveMerge: false } }),
         sendJson: (payload) => { routeRes = payload; },
       },
     );
@@ -773,8 +779,11 @@ test('Batch5-4: 默认配置、/api/socialV2/config 路由、/api/system/client-
     );
     assert.equal(speedupSummary?.ok, true);
     assert.equal(speedupSummary?.fastPath?.promptDiet, false);
+    assert.equal(speedupSummary?.fastPath?.adaptiveMerge, false);
+    assert.equal(guard.loadConfig().socialV2.fastPath.adaptiveMerge, false);
 
     const html = await fs.promises.readFile(path.join(REPO_ROOT, 'public', 'console.html'), 'utf8');
+    assert.ok(html.includes('data-cls-fp="adaptiveMerge"'));
     assert.ok(
       html.includes('data-cls-fp="promptDiet"'),
       '控制台极速抽屉必须包含 data-cls-fp="promptDiet" 复选框',
@@ -797,6 +806,13 @@ test('超长记忆保留完整快照及目标会话，裁剪后不复用未发�
   assert.equal(env.st._promptDietCursor, null);
 });
 
+function assertBudget({ recall, images }, textLimit, imageLimit) {
+  assert.equal(recall.length, images.length);
+  for (const [actual, limit] of [[recall.at(-1), textLimit], [images.at(-1), imageLimit]]) {
+    assert.ok(actual > limit - 50 && actual <= limit, String(actual));
+  }
+}
+
 test('预热与正式唤醒共享新版记忆检索和图片预算，不重复请求', async () => {
   for (const prewarm of [true, false]) {
     const env = buildEndToEndPromptPipeline({ recallDelayMs: 5 });
@@ -806,11 +822,16 @@ test('预热与正式唤醒共享新版记忆检索和图片预算，不重复�
     env.cfg.socialV2.fastPath.explicitImagePreCacheTimeoutMs = 1678;
     env.pushIncoming(6, '群友', '还记得上次这张图片吗？', { hasMedia: true });
     await env.queueRuntime.deliverPromptNow(env.key, '', { wakeReason: 'atMention', wakeAt: Date.now() });
-    assert.deepEqual(env.budgets, { recall: [1111], images: [1678] });
+    assertBudget(env.budgets, 1111, 1678);
     env.snapRuntime.acknowledgeMessagesV2(env.st, 6);
-    env.pushIncoming(7, '群友', '推荐点晚饭吧', { hasMedia: true });
+    const parsed = await parseIncomingMessageSegments([
+      { type: 'text', data: { text: '推荐点晚饭吧' } }, { type: 'image', data: {} },
+    ]);
+    assert.equal(parsed.plainContent, '推荐点晚饭吧[图片]');
+    env.pushIncoming(7, '群友', parsed.plainContent, { hasMedia: true });
     await env.queueRuntime.deliverPromptNow(env.key, '', { wakeReason: 'atMention', wakeAt: Date.now() });
-    assert.deepEqual(env.budgets, { recall: [1111, 260], images: [1678, 550] });
+    assert.equal(env.budgets.recall.length, 2);
+    assertBudget(env.budgets, 150, 250);
   }
 });
 
@@ -941,7 +962,7 @@ test('快照预算与逐条完整序列化一致，跳过已淘汰的超长前�
 test('首句读取不被慢状态或慢轨迹阻塞，两路均单飞，取消后不再推送正文', async () => {
   const captures = {};
   const failures = [];
-  for (const scenario of ['normal', 'slowStatus', 'noDisk', 'slowTrajectory', 'cancel']) {
+  for (const scenario of ['normal', 'slowStatus', 'noDisk', 'slowTrajectory', 'inputFirst', 'staleIdle', 'splitUtf8', 'lateDisk', 'lateMemory', 'latePartial', 'cancel']) {
     const homeDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'hakimi-probe-'));
     const conversationId = 'probe-' + scenario;
     const daemonDir = path.join(homeDir, DOT_ROOT, APP_DIR, DAEMON_DIR);
@@ -949,6 +970,12 @@ test('首句读取不被慢状态或慢轨迹阻塞，两路均单飞，取消�
     const file = path.join(logsDir, 'transcript_full.jsonl');
     const reply = '<cat-reply seq="1">这是一句完整的回复。</cat-reply>';
     const old = '上轮内容';
+    const inputFirst = scenario === 'inputFirst' || scenario === 'staleIdle';
+    const answerStep = inputFirst ? 2 : 1;
+    const late = scenario.startsWith('late');
+    const noDisk = scenario === 'noDisk' || scenario === 'lateMemory';
+    const partial = scenario === 'latePartial';
+    let lateProbes = 0;
     const turnState = {};
     let sendAt = 0, capturedAt = 0, slowFinished = false, beforeSlow = false, diskDone = false;
     const active = { status: 0, trajectory: 0 };
@@ -963,27 +990,36 @@ test('首句读取不被慢状态或慢轨迹阻塞，两路均单飞，取消�
       if (rpc === 'SendUserCascadeMessage') {
         sendAt = Date.now();
         if (scenario === 'cancel') timers.push(setTimeout(() => { turnState.aborted = true; }, 20));
+        if (inputFirst) fs.appendFileSync(file, JSON.stringify({ type: 'USER_INPUT', step_index: 1, content: '提问' }) + '\n');
+        const line = Buffer.from(JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: answerStep, content: reply, output_tokens: 7 }) + '\n');
+        const split = scenario === 'splitUtf8' ? line.indexOf('这') + 1 : 0;
+        if (split) fs.appendFileSync(file, line.subarray(0, split));
         timers.push(setTimeout(() => {
-          if (scenario !== 'noDisk') fs.appendFileSync(file, JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 1, content: reply, output_tokens: 7 }) + '\n');
+          if (!noDisk) fs.appendFileSync(file, line.subarray(split));
           diskDone = true;
-        }, scenario === 'slowStatus' ? 750 : 120));
+        }, late ? 2800 : scenario === 'slowStatus' || scenario === 'inputFirst' ? 750 : 120));
         return ok();
       }
       if (rpc !== 'GetConversation' && rpc !== 'GetCascadeTrajectory') return ok();
       const kind = rpc === 'GetConversation' ? 'status' : 'trajectory';
-      const slow = ['slowStatus', 'noDisk'].includes(scenario) ? 'status' : scenario === 'normal' ? '' : 'trajectory';
+      const slow = ['slowStatus', 'noDisk', 'inputFirst'].includes(scenario) || late ? 'status'
+        : ['normal', 'staleIdle'].includes(scenario) ? '' : 'trajectory';
       const first = sendAt && ++calls[kind] === 1;
-      const ready = sendAt && Date.now() - sendAt >= 50;
-      const idle = diskDone;
+      if (late && kind === 'trajectory' && sendAt && Date.now() - sendAt > 2650 && !slowFinished) lateProbes++;
+      const ready = late ? diskDone : sendAt && Date.now() - sendAt >= 50;
+      const idle = diskDone || (scenario === 'staleIdle' && kind === 'status' && first);
       peak = Math.max(peak, ++active[kind]);
       try {
         if (first && slow === kind) {
-          await sleep(scenario === 'cancel' ? 230 : 600);
+          await sleep(late ? 4000 : scenario === 'cancel' ? 230 : 600);
           slowFinished = true;
         }
         if (kind === 'status') return ok({ state: { runState: idle ? 'RUN_STATE_IDLE' : 'RUN_STATE_RUNNING' } });
         const steps = [{ type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'DONE', plannerResponse: { response: old } }];
-        if (ready || (scenario === 'cancel' && diskDone)) {
+        if (inputFirst) steps.push({ type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'DONE' });
+        if (partial && sendAt && !diskDone) {
+          steps.push({ type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'GENERATING', plannerResponse: { response: reply.slice(0, 20) } });
+        } else if (ready || (scenario === 'cancel' && diskDone)) {
           steps.push({ type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: idle ? 'DONE' : 'GENERATING', plannerResponse: { response: reply } });
         }
         return ok({ status: idle ? 'CASCADE_RUN_STATUS_IDLE' : 'CASCADE_RUN_STATUS_RUNNING', trajectory: { steps } });
@@ -995,28 +1031,35 @@ test('首句读取不被慢状态或慢轨迹阻塞，两路均单飞，取消�
       await fs.promises.mkdir(daemonDir, { recursive: true });
       await fs.promises.mkdir(logsDir, { recursive: true });
       await fs.promises.writeFile(path.join(daemonDir, 'ls_probe.json'), JSON.stringify({ pid: process.pid, httpPort: 57891, [TOK_FIELD]: 'test' }));
-      if (scenario !== 'noDisk') await fs.promises.writeFile(file, JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 0, content: old }) + '\n');
-      await executeClientLsTurn({
+      if (!noDisk) await fs.promises.writeFile(file, JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 0, content: old }) + '\n');
+      const result = await executeClientLsTurn({
         homeDir, workspaceDir: homeDir, stateDir: path.join(homeDir, 'state'), conversationId, turnState,
         sessionKey: 'qq:group:8801', model: 'gemini-4-hydrogen-low', promptText: '首句测试', fetchImpl,
         onTextDelta(delta) {
           deltas.push(delta);
-          if (!capturedAt) { capturedAt = Date.now(); beforeSlow = !slowFinished; }
+          if (!capturedAt && (!partial || deltas.join('') === reply)) { capturedAt = Date.now(); beforeSlow = !slowFinished; }
         },
       });
       assert.equal(peak, 1);
-      assert.deepEqual(deltas, scenario === 'cancel' ? [] : [reply]);
+      assert.deepEqual(deltas, scenario === 'cancel' ? [] : partial ? [reply.slice(0, 20), reply.slice(20)] : [reply]);
+      if (scenario === 'lateMemory') {
+        assert.ok(lateProbes >= 1 && lateProbes <= 8);
+        assert.equal(result.timings.lateMemoryProbes, lateProbes);
+      } else {
+        assert.equal(lateProbes, 0, '有日志时长等待只读日志，不延长高频轨迹轮询');
+        assert.equal(result.timings.lateMemoryProbes, 0);
+      }
       if (scenario !== 'cancel') {
         captures[scenario] = capturedAt - sendAt;
         if (!beforeSlow) failures.push(scenario);
       }
-      if (scenario !== 'normal') assert.equal(slowFinished, true);
+      if (!['normal', 'staleIdle'].includes(scenario)) assert.equal(slowFinished, true);
     } finally {
       timers.forEach(clearTimeout);
       await fs.promises.rm(homeDir, { recursive: true, force: true, maxRetries: 3 });
     }
   }
-  console.log('[First-text ms]', JSON.stringify(captures));
+  console.log('[First complete reply ms]', JSON.stringify(captures));
   assert.deepEqual(failures, []);
 });
 
@@ -1069,4 +1112,127 @@ test('合并窗口提前准备记忆和图片，正常唤醒各一次，插件�
     clearTimeout(st.pendingWakeTimer);
     clearTimeout(st.rateLimitRetryTimer);
   }
+});
+
+test('统一预算到期仍能投递，并携带两项超时与提示构建耗时', async () => {
+  const env = buildEndToEndPromptPipeline({ recallDelayMs: 220, preCacheDelayMs: 220 });
+  env.cfg.socialV2.fastPath.asyncVisionBackfill = false;
+  env.cfg.socialV2.fastPath.wakePrepareTimeoutMs = 40;
+  const now = Date.now();
+  env.pushIncoming(6, '群友', '记得上次这张图片吗', { hasMedia: true, receivedAt: now - 50 });
+  await env.queueRuntime.deliverPromptNow(env.key, '', { wakeReason: 'atMention', scheduledAt: now, wakeAt: now });
+  const t = env.timings[0];
+  assert.ok(t.recallDeadline && t.imageDeadline);
+  assert.ok(t.inputsReadyAt - t.inputsStartedAt < 190);
+  assert.ok(t.promptReadyAt >= t.inputsReadyAt);
+  assert.equal(env.dispatchedPrompts.length, 1);
+});
+
+test('多窗口发现按优先级确认 Hub，复用并发探测，慢窗口不阻塞', async () => {
+  const homeDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'hakimi-window-'));
+  const daemon = path.join(homeDir, DOT_ROOT, APP_DIR, DAEMON_DIR);
+  let release;
+  const blocked = new Promise(resolve => { release = resolve; });
+  const ok = obj => ({ ok: true, status: 200, text: async () => JSON.stringify(obj) });
+  try {
+    await fs.promises.mkdir(daemon, { recursive: true });
+    for (const port of [51001, 51002, 51003]) {
+      const file = path.join(daemon, 'hub_' + port + '.json');
+      await fs.promises.writeFile(file, JSON.stringify({ httpPort: port, [TOK_FIELD]: 'mock' }));
+      await fs.promises.utimes(file, 1600000000, 1600000000 - port);
+    }
+    const checks = [];
+    const lists = [];
+    const fetchImpl = async url => {
+      const port = Number(new URL(url).port);
+      if (!port || port < 51001 || port > 51003) throw Error('not a fixture');
+      if (url.endsWith('/GetWorkspaceInfos')) {
+        checks.push(port);
+        if (port === 51003) await blocked;
+        if (port === 51001) await sleep(15);
+        return ok({ workspaceInfos: [] });
+      }
+      lists.push(port);
+      return ok({ conversations: [] });
+    };
+    const shared = Promise.all(Array.from({ length: 8 }, () => discoverClientLanguageServer({ homeDir, fetchImpl })));
+    const result = await Promise.race([shared, sleep(350).then(() => null)]);
+    assert.ok(result?.every(e => e.address === '127.0.0.1:51001'));
+    assert.deepEqual(checks, [51001, 51002, 51003]);
+    assert.deepEqual(lists, [51001]);
+    release();
+    // A different transport has its own cache. The first compatible client wins.
+    const alternate = await discoverClientLanguageServer({ homeDir, fetchImpl: async url => {
+      if (url.includes(':51001/') && url.endsWith('/ListConversations')) throw Error('unsupported');
+      return fetchImpl(url);
+    } });
+    assert.equal(alternate.address, '127.0.0.1:51002');
+    assert.equal((await discoverClientLanguageServer({ homeDir, fetchImpl })).address, result[0].address);
+  } finally {
+    release();
+    await fs.promises.rm(homeDir, { recursive: true, force: true });
+  }
+});
+
+test('图片占位符不冒充看图指令，直接点名单图保留视觉上下文', async () => {
+  const classify = (plain, isGroup, wakeReason) => classifyWakeVision({
+    isGroup, wakeReason, unreadMessages: [{ plain, hasMedia: true }],
+  });
+  const { plainContent } = await parseIncomingMessageSegments([
+    { type: 'at', data: { qq: '123' } }, { type: 'text', data: { text: ' ' } }, { type: 'image', data: {} },
+  ], { resolveAtName: async () => '猫' });
+  assert.deepEqual(classify(plainContent, true, 'atMention'), { explicit: true, defer: false });
+  assert.deepEqual(classify(plainContent, true, 'probability'), { explicit: true, defer: true });
+  assert.equal(classify('帮我看图[图片]', true, 'fact_check_auto').defer, false);
+  assert.deepEqual(classify('推荐点晚饭吧[图片]', false, 'private'), { explicit: false, defer: false });
+  assert.deepEqual(classify('[图片]', false, 'private'), { explicit: true, defer: false });
+  assert.deepEqual(classify('好呀[表情123]', false, 'private'), { explicit: false, defer: false });
+  assert.deepEqual(classify('这张图写的什么[图片]', true, 'atMention'), { explicit: true, defer: false });
+});
+
+test('完整快照续聊只复用相同话题与印象，三次跳过后刷新，更新与轮换立即重发', async () => {
+  let block = '【进行中的话题】' + '周末聚会安排和菜单'.repeat(80);
+  const env = buildEndToEndPromptPipeline({ hooks: { legacyMemory: () => block } });
+  const run = async (seq, reason = 'atMention') => {
+    if (seq > 5) {
+      env.snapRuntime.acknowledgeMessagesV2(env.st, seq - 1);
+      env.sessionStats.conversationId = 'active-' + env.sessionStats.rotationCount;
+      env.sessionStats.convTurns = seq - 5;
+      env.pushIncoming(seq, '阿泽', '晚饭吃什么？');
+    }
+    await env.queueRuntime.deliverPromptNow(env.key, '', { wakeReason: reason });
+    const text = env.dispatchedPrompts.at(-1);
+    assert.equal(extractSnapshotFromPrompt(text).messages.at(-1).seq, seq);
+    return text.includes(block);
+  };
+  assert.equal(await run(5), true);
+  for (let seq = 6; seq <= 8; seq++) assert.equal(await run(seq), false);
+  assert.equal(await run(9), true);
+  assert.equal(await run(10), false);
+  block += '待追问：谁带饮料';
+  assert.equal(await run(11), true);
+  assert.equal(await run(12, 'replyCheck'), true);
+  env.sessionStats.rotationCount++;
+  assert.equal(await run(13), true);
+  assert.equal(await run(14), false);
+  assert.ok(!JSON.stringify(env.st._promptDietCursor).includes('聚会安排'));
+  console.log('[Perf10] repeated block chars saved per eligible turn', block.length + 2);
+});
+
+test('换新时去掉快照已有的接力原文，时间与黑话移到角色之后，快照保持完整', async () => {
+  const env = buildEndToEndPromptPipeline({ hooks: { withSlangContext: p => '【当前时间】测试时钟\n\n【黑话】测试词条\n\n' + p } });
+  Object.assign(env.sessionStats, { rotationCount: 1, conversationId: 'standby', convTurns: 0 });
+  env.st.carryoverSummary = '压缩摘要保持';
+  await env.queueRuntime.deliverPromptNow(env.key, '', { wakeReason: 'atMention' });
+  const prompt = env.dispatchedPrompts[0];
+  const snapshot = extractSnapshotFromPrompt(prompt);
+  assert.equal(snapshot.messages.at(-1).seq, 5);
+  assert.equal(snapshot.recent.length, 4);
+  assert.ok(prompt.includes('压缩摘要保持'));
+  assert.ok(prompt.includes('今晚有人打瓦吗'));
+  assert.equal(prompt.split('先把语音房开好').length, 2);
+  assert.ok(prompt.indexOf('【你的身份】') >= 0 && prompt.indexOf('【你的身份】') < prompt.indexOf('测试时钟'));
+  assert.ok(prompt.indexOf('测试词条') > prompt.indexOf('测试时钟'));
+  assert.ok(prompt.indexOf('测试词条') < prompt.lastIndexOf('【本次消息快照】'));
+  assert.ok(env.st._promptDietCursor);
 });

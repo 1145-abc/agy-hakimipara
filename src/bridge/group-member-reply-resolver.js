@@ -198,7 +198,39 @@ export function createGroupMemberAndReplyResolver({
     }
   }
 
-  async function resolveReplyTargetV2(st, kind, convId, ref, platform = '') {
+  // The send path only needs a verified id. Do not parse body text, resolve
+  // mentions or populate a partial entry in the full reply-info cache.
+  async function verifyReplyId(st, kind, convId, id, platform, local) {
+    if (!/^-?[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id))) return null;
+    const key = platform ? makePlatformKey(platform, kind, convId) : `${kind}:${String(convId)}`;
+    const cacheKey = `${key}:${id}`;
+    const cached = replyInfoCache.get(cacheKey);
+    if (cached?.info && Date.now() - cached.ts < REPLY_INFO_TTL_MS
+      && (kind === 'group' || String(cached.info.userId) === String(convId))) return { messageId: id };
+    if (cached && !cached.info && Date.now() - cached.ts < REPLY_NEGATIVE_TTL_MS) return null;
+    let timer;
+    try {
+      const raw = await Promise.race([
+        joinLookup(messagesInFlight, cacheKey, () => getBotForKey(key).getMessage(Number(id))),
+        new Promise(resolve => { timer = setTimeout(() => resolve(null), 250); }),
+      ]);
+      if (!raw || raw.recalled || String(raw.message_id ?? raw.messageId ?? id) !== id) return null;
+      const group = raw.group_id ?? raw.groupId;
+      const user = raw.user_id ?? raw.userId ?? raw.sender?.user_id;
+      if (kind === 'group' ? group == null || String(group) !== String(convId)
+        : kind !== 'private' || group != null || user == null || String(user) !== String(convId)) return null;
+      // Recall notices replace the original object while get_msg is pending.
+      if (local && !st?.recentMessages?.includes(local)) return null;
+      if (st?.recentMessages?.some(m => m?.recalled && String(m.messageId) === id)) return null;
+      return { messageId: id };
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function resolveReplyTargetV2(st, kind, convId, ref, platform = '', { idOnly = false } = {}) {
     const refStr = String(ref ?? '').trim();
     if (!refStr) return null;
     const found = Array.isArray(st?.recentMessages) ? st.recentMessages.find((m) => m && String(m.seq) === refStr) : null;
@@ -218,6 +250,7 @@ export function createGroupMemberAndReplyResolver({
         };
       }
     }
+    if (idOnly) return verifyReplyId(st, kind, convId, String(found?.messageId || refStr), platform, local);
     if (found && found.messageId && String(found.messageId) !== refStr) {
       const realId = String(found.messageId);
       const realInfo = await resolveReplyInfo(kind, convId, realId, null, platform);

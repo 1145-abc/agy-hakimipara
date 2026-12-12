@@ -21,6 +21,8 @@ export const DEFAULT_SEMANTIC_AUX_CONFIG = Object.freeze({
   embeddingBaseUrl: '',
   embeddingApiKey: '',
   embeddingModel: '',
+  wakeEmbedTimeoutMs: 150,
+  historyEmbedTimeoutMs: 1200,
   llmSilenceJudgeEnabled: false,
   sleepLlmEnabled: false,
   timeoutMs: 6000,
@@ -60,6 +62,11 @@ export function normalizeSemanticAuxConfig(raw = {}, existing = DEFAULT_SEMANTIC
       ? (String(src.embeddingApiKey || '').trim() || String(prev.embeddingApiKey || '').trim())
       : String(prev.embeddingApiKey || '').trim());
 
+  const wakeBudget = key => {
+    const value = Number(src[key] ?? prev[key]);
+    return Number.isFinite(value) && value > 0
+      ? Math.min(60000, Math.max(1, Math.round(value))) : DEFAULT_SEMANTIC_AUX_CONFIG[key];
+  };
   const k1 = nextOpenaiKey.slice(0, 240);
   const k2 = nextEmbedKey.slice(0, 240);
 
@@ -74,6 +81,8 @@ export function normalizeSemanticAuxConfig(raw = {}, existing = DEFAULT_SEMANTIC
     embeddingBackend,
     embeddingBaseUrl: src.embeddingBaseUrl !== undefined ? sanitizeUrlBase(src.embeddingBaseUrl) : sanitizeUrlBase(prev.embeddingBaseUrl),
     embeddingApiKey: k2,
+    wakeEmbedTimeoutMs: wakeBudget('wakeEmbedTimeoutMs'),
+    historyEmbedTimeoutMs: wakeBudget('historyEmbedTimeoutMs'),
     embeddingModel: String(src.embeddingModel ?? prev.embeddingModel ?? '').trim().slice(0, 100),
     llmSilenceJudgeEnabled: src.llmSilenceJudgeEnabled !== undefined ? Boolean(src.llmSilenceJudgeEnabled) : Boolean(prev.llmSilenceJudgeEnabled),
     sleepLlmEnabled: src.sleepLlmEnabled !== undefined ? Boolean(src.sleepLlmEnabled) : Boolean(prev.sleepLlmEnabled),
@@ -98,6 +107,8 @@ export function maskSemanticAuxConfig(cfg = DEFAULT_SEMANTIC_AUX_CONFIG) {
     embeddingBaseUrl: c.embeddingBaseUrl,
     hasEmbeddingApiKey: Boolean(c.embeddingApiKey),
     embeddingModel: c.embeddingModel,
+    wakeEmbedTimeoutMs: c.wakeEmbedTimeoutMs,
+    historyEmbedTimeoutMs: c.historyEmbedTimeoutMs,
     llmSilenceJudgeEnabled: c.llmSilenceJudgeEnabled,
     sleepLlmEnabled: c.sleepLlmEnabled,
     timeoutMs: c.timeoutMs,

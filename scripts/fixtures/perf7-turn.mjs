@@ -14,7 +14,7 @@ export function createSlots(maxConcurrentTurns) {
 }
 
 // Only the transport is simulated. Run the real follow-up executor and queue a second foreground job.
-export async function replay(scenario, perf = {}) {
+export async function replay(scenario, perf = {}, { backgroundWaiter = false } = {}) {
   const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'perf7-'));
   const conversationId = path.basename(homeDir);
   const dir = path.join(homeDir, ['.', 'ge', 'mini'].join(''), 'antigravity', 'brain',
@@ -34,7 +34,7 @@ export async function replay(scenario, perf = {}) {
     if (rpc === 'SendUserCascadeMessage') {
       sends++;
       sent = Date.now();
-      next = slots._acquireGlobalSlot().then(() => Date.now() - sent);
+      next = slots._acquireGlobalSlot(null, { isBackground: backgroundWaiter }).then(() => Date.now() - sent);
       timer = setTimeout(() => {
         append({ type: 'USER_INPUT', step_index: 1, content: JSON.parse(options.body).items[0].text });
         append({ type: 'PLANNER_RESPONSE', step_index: 2, content: reply });
@@ -74,14 +74,22 @@ export async function replay(scenario, perf = {}) {
       endpointOverride: { address: 'local.invalid' }, fetchImpl, homeDir, workspaceDir: homeDir,
       stateDir: path.join(homeDir, 'state'), conversationId, sessionKey: 'qq:group:8801',
       model: 'flash', promptText: 'fixture', turnState, perf, timeline,
+      hasForegroundWaiter: () => slots._globalSlotWaiters.some(w => !w.isBackground && !w.settled),
       onTextDelta(delta) { first ??= Date.now(); callbacks.push(delta); },
       onToolCall() { callbacks.push('tool'); },
     });
     const returned = Date.now() - sent;
     slots._releaseGlobalSlot();
     const queued = await next;
-    slots._releaseGlobalSlot();
+    slots._releaseGlobalSlot({ isBackground: backgroundWaiter });
+    // The background retry can start after both primary transports settle.
+    // Capture it before taking the immutable allSettled snapshot.
+    if (scenario === 'retry') {
+      const deadline = Date.now() + 1500;
+      while (updates.length < 3 && Date.now() < deadline) await sleep(10);
+    }
     const settled = await Promise.allSettled(updates);
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(settled.filter(u => u.status === 'rejected').length, scenario === 'retry' ? 2 : 0);
     assert.equal(sends, 1);
     assert.deepEqual(callbacks, scenario === 'cancel' ? [] : [reply]);

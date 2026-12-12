@@ -14,6 +14,7 @@ import { performanceOptions } from './turn-performance.js';
  */
 
 import fs from 'node:fs';
+import { StringDecoder } from 'node:string_decoder';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -22,12 +23,8 @@ import { toWellFormedString } from './md-to-plain.js';
 
 const DAEMON_PRODUCT_DIRS = ['antigravity', 'antigravity-ide'];
 
-let cachedEndpoint = null;
-let hasCachedEndpointResult = false;
-let cachedHomeDir = '';
-let cachedAt = 0;
-let inFlightDiscovery = null;
-let inFlightDiscoveryHome = '';
+// Separate injected clients and homes. A late probe cannot publish over a forced refresh.
+const discoveryByClient = new WeakMap();
 const ENDPOINT_TTL_MS = 15_000;
 const NEGATIVE_ENDPOINT_TTL_MS = 8_000;
 
@@ -505,28 +502,71 @@ export async function probeClientLsAvailableModels({ force = false, fetchImpl = 
  * 自动发现本机正在运行的 Google Antigravity 客户端 Language Server 端点。
  */
 export async function discoverClientLanguageServer({ force = false, fetchImpl = fetch, homeDir = os.homedir() } = {}) {
-  const now = Date.now();
-  if (!force && hasCachedEndpointResult && cachedHomeDir === homeDir) {
-    const ttl = cachedEndpoint ? ENDPOINT_TTL_MS : NEGATIVE_ENDPOINT_TTL_MS;
-    if ((now - cachedAt) < ttl) {
-      return cachedEndpoint;
+  let state = discoveryByClient.get(fetchImpl);
+  if (!state) {
+    state = { pending: new Map(), cached: null };
+    discoveryByClient.set(fetchImpl, state);
+  }
+  if (!force) {
+    const pending = state.pending.get(homeDir);
+    if (pending) return pending;
+    const hit = state.cached;
+    if (hit?.homeDir === homeDir && Date.now() - hit.at < (hit.endpoint ? ENDPOINT_TTL_MS : NEGATIVE_ENDPOINT_TTL_MS)) {
+      return hit.endpoint;
     }
   }
-  if (!force && inFlightDiscovery && inFlightDiscoveryHome === homeDir && fetchImpl === fetch) {
-    return inFlightDiscovery;
+  const probe = _discoverClientLanguageServerUncached({ fetchImpl, homeDir });
+  state.pending.set(homeDir, probe);
+  try {
+    const endpoint = await probe;
+    if (state.pending.get(homeDir) === probe) state.cached = { homeDir, endpoint, at: Date.now() };
+    return endpoint;
+  } finally {
+    if (state.pending.get(homeDir) === probe) state.pending.delete(homeDir);
   }
-  const runPromise = _discoverClientLanguageServerUncached({ fetchImpl, homeDir });
-  if (!force && fetchImpl === fetch) {
-    inFlightDiscovery = runPromise;
-    inFlightDiscoveryHome = homeDir;
-    runPromise.finally(() => {
-      if (inFlightDiscovery === runPromise) {
-        inFlightDiscovery = null;
-        inFlightDiscoveryHome = '';
+}
+
+// Check workspace availability in parallel, but consume results in the original
+// priority order. Once a preferred Hub is confirmed, slower siblings cannot win.
+async function selectClientBatch(batch, fetchImpl) {
+  let live = 0;
+  let settled = 0;
+  let signal;
+  const decided = new Promise(resolve => { signal = resolve; });
+  const checks = batch.map(async cand => {
+    try {
+      const result = await callClientLsRpc(cand,
+        'exa.language_server_pb.LanguageServerService/GetWorkspaceInfos', {}, 1200, fetchImpl);
+      if (isValidWorkspaceInfosPayload(result)) {
+        live++;
+        return cand;
       }
-    });
+    } catch {
+      // Stale daemon entries are normal after a client restart.
+    } finally {
+      settled++;
+      if (live === 2 || settled === batch.length) signal();
+    }
+    return null;
+  });
+
+  // A lone live client needs no extra ConversationService RPC.
+  await decided;
+  let first = null;
+  for (const check of checks) {
+    const cand = await check;
+    if (!cand) continue;
+    first ??= cand;
+    if (live === 1) return first;
+    try {
+      const result = await callClientLsRpc(cand,
+        'product.v1.ConversationService/ListConversations', { pageSize: 1 }, 1200, fetchImpl);
+      if (Array.isArray(result?.conversations)) return cand;
+    } catch {
+      // Older clients may only support LanguageServerService.
+    }
   }
-  return runPromise;
+  return first;
 }
 
 async function _discoverClientLanguageServerUncached({ fetchImpl = fetch, homeDir = os.homedir() } = {}) {
@@ -591,64 +631,11 @@ async function _discoverClientLanguageServerUncached({ fetchImpl = fetch, homeDi
     }
   }
 
-  const verified = [];
   const BATCH_SIZE = 4;
   for (let i = 0; i < candidates.length; i += BATCH_SIZE) {
-    const batch = candidates.slice(i, i + BATCH_SIZE);
-    const batchResults = await Promise.all(batch.map(async (cand) => {
-      try {
-        const wsInfo = await callClientLsRpc(
-          cand,
-          'exa.language_server_pb.LanguageServerService/GetWorkspaceInfos',
-          {},
-          1200,
-          fetchImpl
-        );
-        return isValidWorkspaceInfosPayload(wsInfo) ? cand : null;
-      } catch {
-        return null;
-      }
-    }));
-    for (const hit of batchResults) {
-      if (hit) verified.push(hit);
-    }
-    if (verified.length > 0) break;
+    const endpoint = await selectClientBatch(candidates.slice(i, i + BATCH_SIZE), fetchImpl);
+    if (endpoint) return endpoint;
   }
-
-  // 若同一高优批次内存在多个存活 LS（例如同时开启了 IDE 窗口与 2.0 主应用），优先选择完整支持 ConversationService 的最新 Hub 端点
-  if (verified.length > 1) {
-    for (const cand of verified) {
-      try {
-        const listRes = await callClientLsRpc(
-          cand,
-          'product.v1.ConversationService/ListConversations',
-          { pageSize: 1 },
-          1200,
-          fetchImpl
-        );
-        if (listRes && typeof listRes === 'object' && Array.isArray(listRes.conversations)) {
-          cachedEndpoint = cand;
-          hasCachedEndpointResult = true;
-          cachedHomeDir = homeDir;
-          cachedAt = Date.now();
-          return cand;
-        }
-      } catch {}
-    }
-  }
-
-  if (verified.length > 0) {
-    cachedEndpoint = verified[0];
-    hasCachedEndpointResult = true;
-    cachedHomeDir = homeDir;
-    cachedAt = Date.now();
-    return verified[0];
-  }
-
-  cachedEndpoint = null;
-  hasCachedEndpointResult = true;
-  cachedHomeDir = homeDir;
-  cachedAt = Date.now();
   return null;
 }
 
@@ -826,7 +813,7 @@ function readTranscriptEntries(conversationId, homeDir = os.homedir()) {
 
   // 若文件被截断或同长度被覆写，清空并全量重读；否则仅增量读取新增字节
   if (!state || size < state.byteOffset || (size === state.byteOffset && mtimeMs !== state.mtimeMs)) {
-    state = { mtimeMs, byteOffset: 0, partialLine: '', entries: [] };
+    state = { mtimeMs, byteOffset: 0, decoder: new StringDecoder('utf8'), partialLine: '', entries: [] };
   }
 
   const delta = size - state.byteOffset;
@@ -842,7 +829,8 @@ function readTranscriptEntries(conversationId, homeDir = os.homedir()) {
         if (n <= 0) break;
         readTotal += n;
       }
-      chunkStr = buf.subarray(0, readTotal).toString('utf8');
+      // A filesystem notification can arrive halfway through a Chinese character.
+      chunkStr = state.decoder.write(buf.subarray(0, readTotal));
       state.byteOffset += readTotal;
     } catch {
       return state.entries;
@@ -1100,6 +1088,7 @@ function trajectoryEntry(step, idx) {
       tool_calls: toolCalls,
       input_tokens: Number(mu.inputTokens || mu.promptTokens || 0) || 0,
       cache_read_tokens: Number(mu.cacheReadInputTokens || mu.cachedTokens || 0) || 0,
+      cacheKnown: (mu.cacheReadInputTokens ?? mu.cachedTokens) != null,
       output_tokens: Number(mu.outputTokens || mu.completionTokens || 0) || 0,
     };
   } else if (rawType === 'CORTEX_STEP_TYPE_ERROR_MESSAGE') {
@@ -1826,7 +1815,7 @@ export async function executeClientLsTurn(options = {}) {
 }
 
 async function runClientTurn({
-  perf, timeline, archive,
+  perf, timeline, archive, hasForegroundWaiter,
   workspaceDir,
   stateDir,
   conversationId: existingConvId,
@@ -1878,6 +1867,7 @@ async function runClientTurn({
   let fsWatchWakes = 0;
   let pollTicks = 0;
   let sprintProbes = 0;
+  let lateMemoryProbes = 0;
   const noteFirstDelta = () => {
     if (!firstDeltaAt) firstDeltaAt = Date.now();
   };
@@ -2281,6 +2271,8 @@ async function runClientTurn({
       const entry = entries[idx];
       const stepNo = Number.isFinite(Number(entry?.step_index)) ? Number(entry.step_index) : idx;
       idx += 1;
+      // An input-only append may precede a stale IDLE from the previous turn.
+      if (entry?.type === 'USER_INPUT') continue;
       sawRunningOrNewStep = true;
       idleDeadline = Math.min(absoluteMaxDeadline, Date.now() + stepIdleTimeoutMs);
 
@@ -2354,6 +2346,7 @@ async function runClientTurn({
         }
         if (textContent || inTok || cacheTok || outTok) {
           onAssistantStep?.({
+            cacheKnown: entry.cacheKnown !== false && entry.cache_read_tokens != null,
             stepIndex: stepNo,
             text: textContent,
             model: actualModel,
@@ -2399,7 +2392,7 @@ async function runClientTurn({
     if (diskEntries.length > 0 || usingDiskTranscript) {
       usingDiskTranscript = true;
       processedIdx = processEntryList(diskEntries, processedIdx);
-      return processedIdx > baselineCount;
+      return sawRunningOrNewStep && processedIdx > baselineCount;
     }
     if (Array.isArray(fallbackTrajSteps) && fallbackTrajSteps.length > 0) {
       const delta = trajectoryReader.read(fallbackTrajSteps);
@@ -2433,9 +2426,11 @@ async function runClientTurn({
       const nowTs = Date.now();
       const pollElapsed = nowTs - pollLoopStartedAt;
       const configuredProbeMs = Number(liveThinkingProbeIntervalMs) || 550;
-      const wantLiveStreamPre = typeof onTextDelta === 'function'
-        && (lastKnownRunState === 'RUN_STATE_RUNNING' || !sawRunningOrNewStep)
-        && pollElapsed < 8000;
+      // USER_INPUT can reach disk before the first status RPC. It proves that
+      // the prompt was accepted, not that the first response has been read.
+      const awaitingStatus = !lastKnownRunState && !sawPlannerSuccess && !lastSystemError;
+      const mayBeRunning = awaitingStatus || lastKnownRunState === 'RUN_STATE_RUNNING' || !sawRunningOrNewStep;
+      const wantLiveStreamPre = typeof onTextDelta === 'function' && mayBeRunning && pollElapsed < 8000;
       const inFirstBubbleSprint = wantLiveStreamPre && pollElapsed < 2500 && needsFirstBubble();
       const effectivePollMs = (basePollMs >= 100 && pollElapsed < 3500)
         ? Math.min(basePollMs, inFirstBubbleSprint ? 45 : 55)
@@ -2445,7 +2440,7 @@ async function runClientTurn({
         : ((((!usingDiskTranscript && pollElapsed < 4000) || wantLiveStreamPre) && configuredProbeMs >= 350)
           ? 180
           : Math.max(150, configuredProbeMs));
-      const preTrajInterval = (lastKnownRunState === 'RUN_STATE_RUNNING' || !sawRunningOrNewStep)
+      const preTrajInterval = mayBeRunning
         ? Math.min(fastProbeMs, approvalCheckIntervalMs)
         : approvalCheckIntervalMs;
       const supportsConvSvc = !UNSUPPORTED_CONV_SERVICE_ADDRS.has(endpoint.address);
@@ -2512,7 +2507,9 @@ async function runClientTurn({
       };
       let trajPromise = shouldParallelProbeTraj ? probeTrajectory() : Promise.resolve(null);
       let sampledAgain = false;
-      if (inFirstBubbleSprint) {
+      const watchForFirstText = typeof onTextDelta === 'function' && mayBeRunning
+        && (!firstTextAt || (wantLiveStreamPre && needsFirstBubble()));
+      if (inFirstBubbleSprint || watchForFirstText) {
         // 一拍内只发一次状态请求。等待慢 RPC 期间，磁盘独立唤醒，前一次轨迹返回后才能补采样。
         let statusReady = false;
         let trajectoryReady = !shouldParallelProbeTraj;
@@ -2534,15 +2531,26 @@ async function runClientTurn({
         if (shouldParallelProbeTraj) trajPromise = trajPromise.then(onTrajectory);
         const sprintEnd = Math.min(pollLoopStartedAt + 2500, idleDeadline, absoluteMaxDeadline);
         while ((!statusReady || !trajectoryReady) && !turnState?.aborted && !thinkingGuardReason
-          && !stopSampling && needsFirstBubble() && Date.now() < sprintEnd) {
-          const untilProbe = lastApprovalProbeAt + fastProbeMs - Date.now();
-          if (!statusReady && trajectoryReady && untilProbe <= 0) {
+          && !stopSampling && Date.now() < Math.min(idleDeadline, absoluteMaxDeadline)) {
+          const sprint = inFirstBubbleSprint && Date.now() < sprintEnd && needsFirstBubble();
+          // 收到半句后仍监听磁盘。无日志且状态请求慢时才低频补采，整轮最多八次。
+          const waitingBubble = Date.now() - pollLoopStartedAt < 8000 && needsFirstBubble();
+          if (!sprint && firstTextAt && !waitingBubble) break;
+          const memoryOnly = !sprint && waitingBubble && !usingDiskTranscript && lateMemoryProbes < 8;
+          const interval = sprint ? fastProbeMs : Math.max(350, configuredProbeMs);
+          const untilProbe = lastApprovalProbeAt + interval - Date.now();
+          const canSample = (sprint || memoryOnly) && !statusReady && trajectoryReady;
+          if (canSample && untilProbe <= 0) {
             trajectoryReady = false;
             sampledAgain = true;
-            sprintProbes += 1;
+            if (sprint) sprintProbes += 1;
+            else lateMemoryProbes += 1;
             trajPromise = probeTrajectory().then(onTrajectory);
           }
-          const waitMs = Math.min(sprintEnd - Date.now(), untilProbe > 0 ? untilProbe : fastProbeMs);
+          const diskWait = Math.min(150, Math.max(55, basePollMs));
+          const waitMs = sprint
+            ? Math.min(sprintEnd - Date.now(), untilProbe > 0 ? untilProbe : fastProbeMs)
+            : canSample && untilProbe > 0 ? Math.min(diskWait, untilProbe) : diskWait;
           const kind = await transcriptWatcher.wait(Math.max(5, waitMs));
           if (!turnState?.aborted && kind !== 'rpc') {
             if (kind === 'fs_event') fsWatchWakes += 1;
@@ -2827,7 +2835,9 @@ async function runClientTurn({
         });
       }
     };
-    if (perf.backgroundArchive && shouldArchive && shouldRegisterSandbox && !rawEnvelope
+    const background = perf.backgroundArchive === true
+      || (perf.backgroundArchive === 'auto' && hasForegroundWaiter?.() === true);
+    if (background && shouldArchive && shouldRegisterSandbox && !rawEnvelope
       && !wasCreatedFresh && !usedStandbyCascade && !unarchivedForApproval && !turnState?.aborted
       && !toolSteps && sawPlannerSuccess && !lastSystemError && !retriedDefaultModel
       && /^(?:qq:)?(?:group|private):\d+$/.test(sessionKey)) {
@@ -2862,6 +2872,7 @@ async function runClientTurn({
       fsWatchWakes,
       pollTicks,
       sprintProbes,
+      lateMemoryProbes,
       wasCreatedFresh,
       usedStandbyCascade,
       usedCachedTrajBaseline,

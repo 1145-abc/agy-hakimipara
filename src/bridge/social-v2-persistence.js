@@ -41,7 +41,13 @@ export function createSocialV2Persistence({
   scheduleProactiveCheckV2,
   log = () => {},
 }) {
-  function buildSocialV2SnapshotObject() {
+  // Only use partial writes after this process has committed a complete baseline.
+  let baseline = null;
+  const dirtyKeys = new Set();
+  let batchTimer = null;
+  let exportTimer = null;
+
+  function snapshot(keys) {
     const obj = {
       paused: socialV2.paused,
       conversations: Object.create(null),
@@ -52,7 +58,8 @@ export function createSocialV2Persistence({
         obj.quarantinedConversations[qk] = qVal;
       }
     }
-    for (const [key, st] of socialV2.conversations) {
+    for (const key of keys) {
+      const st = socialV2.conversations.get(key);
       obj.conversations[key] = {
         wakeConfig: st.wakeConfig,
         recentMessages: st.recentMessages.slice(-200),
@@ -93,18 +100,61 @@ export function createSocialV2Persistence({
         seenForwardIds: Array.from(seenForwardIds.get(key) || []).slice(-1000),
       };
     }
-    try {
-      runtimeDb?.upsertSessionStatesBatch?.(
-        obj.conversations,
-        {
-          paused: obj.paused,
-          ...(obj.quarantinedConversations ? { quarantinedConversations: obj.quarantinedConversations } : {}),
-        },
-        Date.now(),
-        { pruneMissing: true },
-      );
-    } catch {}
     return obj;
+  }
+
+  function commitSnapshot(obj, pruneMissing) {
+    const { conversations, ...meta } = obj;
+    try {
+      const written = runtimeDb?.upsertSessionStatesBatch?.(conversations, meta, Date.now(), { pruneMissing });
+      return written === Object.keys(conversations).length;
+    } catch (error) {
+      log('保存会话数据库失败:', error?.message ?? error);
+      return false;
+    }
+  }
+
+  function clearBatch() {
+    clearTimeout(batchTimer);
+    clearTimeout(exportTimer);
+    batchTimer = exportTimer = null;
+    dirtyKeys.clear();
+  }
+
+  function buildSocialV2SnapshotObject() {
+    clearBatch();
+    const obj = snapshot(socialV2.conversations.keys());
+    baseline = commitSnapshot(obj, true) ? new Map(socialV2.conversations) : null;
+    return obj;
+  }
+
+  function persistChanges() {
+    batchTimer = null;
+    // A removed/replaced conversation, including a same-size key swap, requires
+    // a full transaction. Never prune the database against a partial snapshot.
+    let partial = baseline && baseline.size === socialV2.conversations.size;
+    if (partial) {
+      for (const [key, state] of baseline) {
+        if (socialV2.conversations.get(key) !== state) { partial = false; break; }
+      }
+    }
+    try {
+      if (partial && commitSnapshot(snapshot(dirtyKeys), false)) {
+        dirtyKeys.clear();
+        // Bound JSON staleness under continuous input. The shutdown hook also
+        // includes this pending export, even if the async writer is idle.
+        exportTimer ??= setTimeout(() => {
+          exportTimer = null;
+          socialV2AsyncWriter.schedule(buildSocialV2SnapshotObject);
+        }, 5000);
+        exportTimer.unref?.();
+        return;
+      }
+    } catch (error) {
+      log('增量保存会话失败，改用完整快照:', error?.message ?? error);
+    }
+    baseline = null;
+    socialV2AsyncWriter.schedule(buildSocialV2SnapshotObject);
   }
 
   const socialV2AsyncWriter = createAsyncAtomicJsonWriter(socialV2File, {
@@ -122,16 +172,22 @@ export function createSocialV2Persistence({
     }
   }
 
-  function saveSocialV2State({ immediate = false } = {}) {
+  function saveSocialV2State({ immediate = false, key } = {}) {
     if (immediate) {
       flushSocialV2StateNow();
+      return;
+    }
+    if (key && baseline?.has(key) && !socialV2AsyncWriter.isPending()) {
+      dirtyKeys.add(key);
+      batchTimer ??= setTimeout(persistChanges, 350);
+      batchTimer.unref?.();
       return;
     }
     socialV2AsyncWriter.schedule(buildSocialV2SnapshotObject);
   }
 
   globalThis.__qqCatFlushSocialV2State = () => {
-    if (socialV2AsyncWriter.isPending()) flushSocialV2StateNow();
+    if (batchTimer || exportTimer || socialV2AsyncWriter.isPending()) flushSocialV2StateNow();
   };
 
   function loadSocialV2State() {
