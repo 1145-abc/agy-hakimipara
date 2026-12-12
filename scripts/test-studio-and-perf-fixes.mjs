@@ -747,3 +747,82 @@ test('Phase 2.4: recallAsync soft timeout degrades to BM25 & caches late vectors
     fs.rmSync(tmpStateDir, { recursive: true, force: true });
   }
 });
+
+test('低信息量门控、并发复用、跨端权限与向量更新', async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-recall-'));
+  const mem = createSqliteMemoryEngine({ stateDir });
+  try {
+    let calls = 0;
+    const embedFn = async () => { calls++; return [1, 0]; };
+    const scope = 'qq:private:123456';
+    await mem.recallAsync({ scope, query: '哈哈哈', embedFn });
+    assert.equal(calls, 0);
+    const row = mem.addFact({ scope: 'desktop:pet', visibility: 'dm', content: '秘密花园藏着蓝色水晶', importance: 3 });
+    assert.ok(mem.upsertFactEmbedding({ factId: row.id, vector: [1, 0] }));
+    const opts = { scope, ownerInterop: { ownerQq: '123456', ownerWechatId: '654321' },
+      query: '我们下周去哪里游泳', embedFn, vectorWeight: 0.85 };
+    const timing = {};
+    const [qq, wx, group] = await Promise.all([mem.recallAsync(opts),
+      mem.recallAsync({ ...opts, scope: 'wechat:private:654321', timing }),
+      mem.recallAsync({ ...opts, scope: 'group:123456' })]);
+    assert.equal(calls, 1);
+    assert.equal(timing.joined, true);
+    const hasSecret = rows => rows.some(f => f.id === row.id);
+    assert.ok(hasSecret(qq) && hasSecret(wx));
+    assert.ok(!hasSecret(group));
+    assert.ok(!hasSecret(await mem.recallAsync({ ...opts, ownerInterop: null })));
+    assert.ok(mem.upsertFactEmbedding({ factId: row.id, vector: [0, 1] }));
+    assert.ok(!(await mem.recallAsync(opts)).some(f => f.vector_json));
+    assert.equal(calls, 1);
+  } finally {
+    mem.close();
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('语义配置加载和局部更新保留两档召回预算', async () => {
+  const { normalizeSemanticAuxConfig, maskSemanticAuxConfig } = await import('../src/semantic-backend.js');
+  const custom = normalizeSemanticAuxConfig({ wakeEmbedTimeoutMs: 225, historyEmbedTimeoutMs: 1370 });
+  const updated = maskSemanticAuxConfig(normalizeSemanticAuxConfig({ enabled: true }, custom));
+  assert.equal(updated.wakeEmbedTimeoutMs, 225);
+  assert.equal(updated.historyEmbedTimeoutMs, 1370);
+  assert.equal(normalizeSemanticAuxConfig({ wakeEmbedTimeoutMs: -1 }).wakeEmbedTimeoutMs, 150);
+});
+
+test('记忆向量仅批量读取缺失项，同毫秒覆盖、外部写入和归档立即生效', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-vector-read-'));
+  const mem = createSqliteMemoryEngine({ stateDir });
+  const other = new DatabaseSync(mem.dbPath);
+  try {
+    const scope = 'group:67891';
+    const t = Date.now();
+    const insert = content => {
+      const { id } = mem.addFact({ scope, content, importance: 3 });
+      assert.ok(mem.upsertFactEmbedding({ factId: id, nowMs: t, vector: [1, 0] }));
+      return id;
+    };
+    const a = insert('玉米浓汤配法式面包');
+    const b = insert('橘猫害怕陌生的游客');
+    const embedFn = async () => [1, 0];
+    const read = async (hits, reads) => {
+      const timing = {};
+      const facts = await mem.recallAsync({ scope, query: '羽毛球比赛', embedFn, timing });
+      assert.deepEqual([timing.vectorHits, timing.vectorReads], [hits, reads]);
+      return facts.map(f => f.id);
+    };
+    const cold = await read(0, 2);
+    assert.deepEqual(await read(2, 0), cold);
+    assert.ok(mem.upsertFactEmbedding({ factId: a, nowMs: t, vector: [0, 1] }));
+    await read(1, 1);
+    other.prepare('UPDATE memory_embeddings SET vector_json = ? WHERE fact_id = ?').run('[0,1]', b);
+    await read(0, 2);
+    mem.archiveFact(a);
+    const ids = await read(1, 0);
+    assert.ok(!ids.includes(a));
+  } finally {
+    other.close();
+    mem.close();
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});

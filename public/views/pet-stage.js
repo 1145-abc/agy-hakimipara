@@ -39,6 +39,23 @@
   const spriteCanvas = document.getElementById('petSpriteCanvas');
   const customAvatarImg = document.getElementById('petCustomAvatar');
 
+  if (isEmbed) {
+    document.documentElement.classList.add('is-embed');
+    try {
+      const parentDocEl = window.parent && window.parent !== window && window.parent.document && window.parent.document.documentElement;
+      if (parentDocEl) {
+        const syncParentTheme = () => {
+          const t = parentDocEl.dataset && parentDocEl.dataset.theme;
+          if (t === 'dark' || t === 'light') document.documentElement.dataset.theme = t;
+        };
+        syncParentTheme();
+        if (typeof MutationObserver === 'function') {
+          new MutationObserver(syncParentTheme).observe(parentDocEl, { attributes: true, attributeFilter: ['data-theme'] });
+        }
+      }
+    } catch {}
+  }
+
   if (isEmbed && popBtn) {
     popBtn.hidden = false;
     popBtn.addEventListener('click', () => {

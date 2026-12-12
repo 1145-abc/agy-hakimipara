@@ -1,3 +1,4 @@
+import { passesMemoryQueryGate } from '../bm25-search.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { GEN1_ROLE_LINE_RE } from '../role-card.js';
 import { text } from '../onebot-client.js';
@@ -18,7 +19,7 @@ import {
   isGroupSessionKey,
   isPrivateSessionKey,
 } from '../platform-key.js';
-import { shouldDeferVisionToBackground } from '../async-vision-backfill.js';
+import { classifyWakeVision } from '../async-vision-backfill.js';
 import { SENSITIVE_RE } from '../sensitive.js';
 import { looksLikeUnfinished } from '../v2-wait.js';
 import { sanitizeUntrustedText } from '../qq-model-view.js';
@@ -238,6 +239,18 @@ export function createSendChainAndPromptQueue(deps) {
     let sendChain = sendChainFor(key);
     const assertSendAllowed = captureSendGuard(key, { ai });
     let thisCallFailed = false;
+    // 最后一段确认后即可返回结果，后续同会话发送仍排在冷却之后。
+    // 嵌套发送由外层链串行化，必须在本次调用内等完间隔。
+    function finishSend(chain) {
+      const result = chain.then(() => !thisCallFailed);
+      const paced = result.then(async ok => {
+        await sleep(cfg.sendDelayMs);
+        return ok;
+      });
+      if (activeSendChainStore.getStore() === sendChainKey(key)) return paced;
+      rememberSendChain(key, paced);
+      return result;
+    }
     const safeSegments = [];
     if (Array.isArray(segments) && segments.length > 0) {
       for (const seg of segments) {
@@ -267,10 +280,8 @@ export function createSendChainAndPromptQueue(deps) {
           if (kind === 'group' && /禁言|shut\s*up|muted|retcode[=:\s]*120\b|result[=:\s]*120\b/i.test(errMsg)) {
             markGroupMuted(key, 600, '发送触发禁言错误码');
           }
-        })
-        .then(() => sleep(cfg.sendDelayMs))
-        .then(() => !thisCallFailed);
-      return rememberSendChain(key, sendChain);
+        });
+      return finishSend(sendChain);
     }
     const useForward = kind === 'group' && shouldPackLongForward(safeMsg, cfg.socialV2?.longForward);
     const parts = splitForQQ(safeMsg);
@@ -281,10 +292,10 @@ export function createSendChainAndPromptQueue(deps) {
           assertSendAllowed();
           const packed = await trySendGroupForward(id, safeMsg, key);
           if (!packed) {
-            for (const part of parts) {
+            for (const [index, part] of parts.entries()) {
+              if (index > 0) await sleep(cfg.sendDelayMs);
               assertSendAllowed();
               await withTimeout(targetBot.sendGroupMessage(Number(id), text(escapeCqText(part))), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
-              await sleep(cfg.sendDelayMs);
             }
           }
         })
@@ -296,12 +307,11 @@ export function createSendChainAndPromptQueue(deps) {
           if (/禁言|shut\s*up|muted|retcode[=:\s]*120\b|result[=:\s]*120\b/i.test(errMsg)) {
             markGroupMuted(key, 600, '发送触发禁言错误码');
           }
-        })
-        .then(() => sleep(cfg.sendDelayMs))
-        .then(() => !thisCallFailed);
-      return rememberSendChain(key, sendChain);
+        });
+      return finishSend(sendChain);
     }
-    for (const part of parts) {
+    for (const [index, part] of parts.entries()) {
+      if (index > 0) sendChain = sendChain.then(() => sleep(cfg.sendDelayMs));
       sendChain = sendChain
         .then(async () => {
           assertSendAllowed();
@@ -316,9 +326,9 @@ export function createSendChainAndPromptQueue(deps) {
           if (kind === 'group' && /禁言|shut\s*up|muted|retcode[=:\s]*120\b|result[=:\s]*120\b/i.test(errMsg)) {
             markGroupMuted(key, 600, '发送触发禁言错误码');
           }
-        })
-        .then(() => sleep(cfg.sendDelayMs));
+        });
     }
+    if (parts.length) return finishSend(sendChain);
     sendChain = sendChain.then(() => !thisCallFailed);
     return rememberSendChain(key, sendChain);
   }
@@ -551,40 +561,84 @@ export function createSendChainAndPromptQueue(deps) {
   }
 
   // 预热和正式唤醒都走同一个 recallAsync，让 3.4.6 的缓存命中、超时降级和迟到向量复用生效。
-  async function recallWakeFacts(key, st, query) {
-    const history = /记得|以前|之前|上次|去年|当时|说过|聊过|回忆|旧账|档案|谁是|印象/i.test(query);
-    const embedTimeoutMs = history
-      ? (Number(cfg.semanticAux?.historyEmbedTimeoutMs) || 1200)
-      : (Number(cfg.semanticAux?.wakeEmbedTimeoutMs) || 260);
-    try {
-      const isPriv = isPrivateSessionKey(key) || key === 'desktop:pet';
-      const isOwnerMem = typeof deps.isOwnerPrivateSessionKey === 'function'
-        ? Boolean(deps.isOwnerPrivateSessionKey(key))
-        : false;
-      const rawInterop = (isOwnerMem && typeof deps.getOwnerInteropContext === 'function')
-        ? deps.getOwnerInteropContext()
-        : null;
-      const ownerInterop = (rawInterop && rawInterop.syncEnabled !== false) ? rawInterop : null;
-      const lastIn = st.recentMessages?.findLast(m => m && !m.isSelf);
-      const speaker = String(lastIn?.userId ?? lastIn?.senderId ?? '').replace(/\D/g, '');
-      return await sqliteMemory.recallAsync({
-        scope: key, query, limit: 4, includeDm: isPriv,
-        ownerUid: speaker || (isPriv ? parsePlatformKey(key)?.id : '') || '',
-        ownerInterop,
-        embedFn: txt => semanticAux.embedText(txt),
-        embedTimeoutMs,
-      });
-    } catch {
-      return null;
+  let embedWakeText;
+  let embedBackend;
+  function currentEmbedder() {
+    const aux = cfg.semanticAux;
+    const backend = JSON.stringify([aux?.embeddingBackend, aux?.embeddingModel, aux?.embeddingBaseUrl, aux?.openaiBaseUrl]);
+    if (backend !== embedBackend) {
+      embedBackend = backend;
+      embedWakeText = txt => semanticAux.embedText(txt);
     }
+    return embedWakeText;
   }
 
-  function cacheWakeImages(key, snapshot, query) {
-    const explicit = /看图|这张图|图里|图片|照片|截图|看下这|看看这|表情|画的|上面写/i.test(query);
-    const timeoutMs = explicit
-      ? (Number(cfg.socialV2?.fastPath?.explicitImagePreCacheTimeoutMs) || 1800)
-      : (Number(cfg.socialV2?.fastPath?.preCacheTimeoutMs) || 550);
-    return Promise.resolve().then(() => preCacheWakeSnapshotImages(key, snapshot, { timeoutMs })).catch(() => []);
+  function wakeAccess(key) {
+    const raw = deps.isOwnerPrivateSessionKey?.(key) ? deps.getOwnerInteropContext?.() : null;
+    return raw && raw.syncEnabled !== false ? raw : null;
+  }
+
+  function accessKey(owner) {
+    return JSON.stringify([!!owner, owner?.ownerQq ?? owner?.ownerQQ, owner?.ownerWechatId]);
+  }
+
+  function inputPlan(key, st, context, reason) {
+    // Context includes sender names and earlier replies. Classify only new user text.
+    const incoming = (st?.unread || []).filter(m => m && !m.isSelf).slice(-8);
+    const texts = incoming.map(m => String(m.plain || m.text || '').trim());
+    const query = texts.join(' ').trim() || context;
+    const idle = texts.length && texts.every(t => t && !passesMemoryQueryGate(t))
+      && !incoming.some(m => m.hasMedia || m.media?.length || m.hasForward);
+    const recallQuery = idle ? texts.at(-1) : context;
+    const fast = cfg.socialV2?.fastPath;
+    const history = /记得|以前|之前|上次|去年|当时|说过|聊过|回忆|旧账|档案|谁是|印象/i.test(query);
+    const { explicit, defer } = classifyWakeVision({
+      isGroup: isGroupSessionKey(key), wakeReason: reason, unreadMessages: st?.unread,
+    });
+    const recall = history ? Number(cfg.semanticAux?.historyEmbedTimeoutMs) || 1200
+      : Number(cfg.semanticAux?.wakeEmbedTimeoutMs) || 150;
+    const image = explicit ? Number(fast?.explicitImagePreCacheTimeoutMs) || 1800
+      : Number(fast?.preCacheTimeoutMs) || 250;
+    const cap = Number(fast?.wakePrepareTimeoutMs) || Math.max(recall, image);
+    const ownerInterop = wakeAccess(key);
+    return { start: Date.now(), deferVision: fast?.asyncVisionBackfill !== false && defer, access: accessKey(ownerInterop), ownerInterop, recallQuery,
+      recall: Math.max(1, Math.min(cap, recall)), image: Math.max(1, Math.min(cap, image)) };
+  }
+
+  // Both deadlines start at prewarm. Reusing a ticket never restarts the clock.
+  function timedInput(plan, kind, run, fallback) {
+    const start = Date.now();
+    const remaining = Math.max(0, plan.start + plan[kind] - start);
+    const info = {};
+    let timer;
+    const deadline = new Promise(resolve => {
+      timer = setTimeout(() => { info.expired = true; resolve(fallback); }, remaining);
+    });
+    // Leave the inner timeout room to return partial images or text matches.
+    const work = Promise.resolve().then(() => run(Math.max(1, remaining - 5), info)).catch(() => fallback);
+    const task = Promise.race([work, deadline]).finally(() => {
+      clearTimeout(timer);
+      info.ms = Date.now() - start;
+    });
+    return { task, info };
+  }
+
+  function recallWakeFacts(key, st, plan) {
+    return timedInput(plan, 'recall', (embedTimeoutMs, info) => {
+      const isPriv = isPrivateSessionKey(key) || key === 'desktop:pet';
+      const lastIn = st.recentMessages?.findLast(m => m && !m.isSelf);
+      const speaker = String(lastIn?.userId ?? lastIn?.senderId ?? '').replace(/\D/g, '');
+      return sqliteMemory.recallAsync({
+        scope: key, query: plan.recallQuery, limit: 4, includeDm: isPriv,
+        ownerUid: speaker || (isPriv ? parsePlatformKey(key)?.id : '') || '',
+        ownerInterop: plan.ownerInterop, embedFn: currentEmbedder(), embedTimeoutMs, timing: info,
+      });
+    }, null);
+  }
+
+  function cacheWakeImages(key, snapshot, plan) {
+    return timedInput(plan, 'image', (timeoutMs, timing) =>
+      preCacheWakeSnapshotImages(key, snapshot, { timeoutMs, timing }), []);
   }
 
   // 每次合并计时器独享一个票据。改期或取消后，不会把旧结果交给下一条唤醒。
@@ -609,17 +663,17 @@ export function createSendChainAndPromptQueue(deps) {
   function startWakeInputs(key, reason, st, snapshotLimit) {
     const recall = cfg.semanticAux?.enabled && cfg.semanticAux?.embeddingEnabled
       && cfg.socialV2?.memoryV2?.enabled !== false && typeof sqliteMemory?.recallAsync === 'function';
-    const wantImage = st.unread?.some(m => m?.hasMedia) &&
-      (cfg.socialV2?.fastPath?.asyncVisionBackfill === false || !shouldDeferVisionToBackground({
-        isGroup: isGroupSessionKey(key), wakeReason: reason, unreadMessages: st.unread,
-      }));
-    if (!recall && !wantImage) return null;
+    const hasMedia = st.unread?.some(m => m?.hasMedia);
+    if (!recall && !hasMedia) return null;
     const query = extractContextQueryV2(st);
-    const facts = recall ? recallWakeFacts(key, st, query) : null;
+    const plan = inputPlan(key, st, query, reason);
+    const wantImage = hasMedia && !plan.deferVision;
+    if (!recall && !wantImage) return null;
+    const facts = recall ? recallWakeFacts(key, st, plan) : null;
     const snapshot = wantImage ? buildWakeSnapshotV2(key, { snapshotLimit }) : null;
     const images = snapshot && typeof preCacheWakeSnapshotImages === 'function'
-      ? cacheWakeImages(key, snapshot, query) : null;
-    return { st, token: st.agentToken, seq: st.lastUnreadSeq, query, facts, images, messages: snapshot?.messages };
+      ? cacheWakeImages(key, snapshot, plan) : null;
+    return { st, access: plan.access, token: st.agentToken, seq: st.lastUnreadSeq, query, facts, images, messages: snapshot?.messages };
   }
 
   async function deliverPromptNow(key, promptText, opts = {}) {
@@ -657,6 +711,7 @@ export function createSendChainAndPromptQueue(deps) {
     const defaultPromptBudget = typeof MAX_CLIENT_LS_PROMPT_CHARS === 'number' ? MAX_CLIENT_LS_PROMPT_CHARS : 28000;
     const promptCharBudget = Math.min(defaultPromptBudget, Math.max(8000, Number(cfg.agy?.maxPromptChars) || defaultPromptBudget));
     const snapshotLimit = isAgyBackend ? promptCharBudget - 2400 : Infinity;
+    const sessionStartAt = Date.now();
     const early = isAgyBackend && opts.wakeReason && opts.wakeAt && cfg.socialV2?.fastPath?.debouncePrewarm !== false
       ? takeWakeInputs(key, opts, getSocialV2State(key), snapshotLimit) : null;
     let sessionId;
@@ -675,6 +730,7 @@ export function createSendChainAndPromptQueue(deps) {
     let wakeState;
     let wakeToken;
     let wakeSnapshot;
+    const sessionReadyAt = Date.now();
     let wakeTiming;
     let rotatedReason = pendingCarryoverReasons.get(key) || '';
     if (rotatedReason) pendingCarryoverReasons.delete(key);
@@ -708,7 +764,8 @@ export function createSendChainAndPromptQueue(deps) {
     let activeSessionStats = null;
     if (isAgyBackend && typeof api.getSessionContextStats === 'function') {
       activeSessionStats = api.getSessionContextStats(sessionId);
-      if (!rotatedReason && activeSessionStats && !activeSessionStats.conversationId) {
+      if (!rotatedReason && activeSessionStats && (!activeSessionStats.conversationId
+        || (activeSessionStats.rotationCount > 0 && activeSessionStats.convTurns === 0))) {
         rotatedReason = activeSessionStats.rotationCount > 0
           ? (activeSessionStats.lastRotationReason || 'persisted_compact')
           : 'fresh_underlying_conversation';
@@ -789,31 +846,33 @@ export function createSendChainAndPromptQueue(deps) {
         && cfg.socialV2?.memoryV2?.enabled !== false
         && typeof sqliteMemory?.recallAsync === 'function',
       );
-      const deferVision = Boolean(
-        !wakeSnapshot
-        || (cfg.socialV2?.fastPath?.asyncVisionBackfill !== false
-          && typeof shouldDeferVisionToBackground === 'function'
-          && shouldDeferVisionToBackground({
-            isGroup: typeof isGroupSessionKey === 'function' ? isGroupSessionKey(key) : String(key || '').includes('group:'),
-            wakeReason: opts.wakeReason,
-            unreadMessages: wakeState?.unread,
-          })),
-      );
-      const wakeContextQuery = ((wantRecallAsync || (!deferVision && wakeSnapshot)) && typeof extractContextQueryV2 === 'function')
+      const wakeContextQuery = ((wantRecallAsync || wakeSnapshot) && typeof extractContextQueryV2 === 'function')
         ? extractContextQueryV2(wakeState)
         : '';
-      const reuse = early && early.st === wakeState && early.seq === wakeState.lastUnreadSeq
+      const plan = inputPlan(key, wakeState, wakeContextQuery, opts.wakeReason);
+      const deferVision = !wakeSnapshot || plan.deferVision;
+      const reuse = early && early.access === plan.access && early.st === wakeState && early.seq === wakeState.lastUnreadSeq
         && early.token === wakeToken && early.query === wakeContextQuery;
       const recallTask = wantRecallAsync
-        ? (reuse && early.facts ? early.facts : recallWakeFacts(key, wakeState, wakeContextQuery))
+        ? (reuse && early.facts ? early.facts : recallWakeFacts(key, wakeState, plan))
         : null;
       const preCacheTask = (!deferVision && wakeSnapshot && typeof preCacheWakeSnapshotImages === 'function')
         ? (reuse && early.images && early.messages?.length === wakeSnapshot.messages.length
             && early.messages.every((msg, i) => msg.seq === wakeSnapshot.messages[i].seq && msg.messageId === wakeSnapshot.messages[i].messageId)
           ? early.images
-          : cacheWakeImages(key, wakeSnapshot, wakeContextQuery))
-        : Promise.resolve([]);
-      const [precomputedFacts, rawPreCachedImages] = await Promise.all([recallTask, preCacheTask]);
+          : cacheWakeImages(key, wakeSnapshot, plan))
+        : null;
+      const [facts, rawPreCachedImages] = await Promise.all([recallTask?.task, preCacheTask?.task]);
+      const precomputedFacts = recallTask && plan.access === accessKey(wakeAccess(key)) ? facts : null;
+      if (wakeTiming) Object.assign(wakeTiming, {
+        sessionStartAt, sessionReadyAt, inputsStartedAt: plan.start, inputsReadyAt: Date.now(),
+        vectorHits: recallTask?.info.vectorHits, vectorReads: recallTask?.info.vectorReads,
+        recallMs: recallTask?.info.ms, imageMs: preCacheTask?.info.ms,
+        recallDeadline: !!recallTask?.info.expired, imageDeadline: !!preCacheTask?.info.expired,
+        embedCacheHit: !!recallTask?.info.cached, embedJoined: !!recallTask?.info.joined,
+        embedSkipped: !!recallTask?.info.skipped,
+        prewarmReused: !!(reuse && ((recallTask && recallTask === early.facts) || (preCacheTask && preCacheTask === early.images))),
+      });
       const preCachedImages = Array.isArray(rawPreCachedImages) ? rawPreCachedImages : [];
       // 仅对本轮完整且已说完的文字快照提供具体水位。特殊唤醒、媒体与缺页仍按原协议处理。
       const lastMessage = wakeSnapshot?.messages?.at(-1);
@@ -859,6 +918,7 @@ export function createSendChainAndPromptQueue(deps) {
       }
       dietMeta.episode = episode;
       promptText = buildWakePromptV2(key, opts.wakeReason, {
+        snapshotRecent: wakeSnapshot?.recent,
         episodeLine: episode?.block || '',
         maxPromptChars: isAgyBackend && snapBlock ? promptCharBudget - snapBlock.length : Infinity,
         rotatedReason,
@@ -874,6 +934,7 @@ export function createSendChainAndPromptQueue(deps) {
       }
       dietMeta.guidedWake = guidedWake;
       promptText += snapBlock;
+      if (wakeTiming) wakeTiming.promptReadyAt = Date.now();
       if (!livePromptPreview) {
         const tag = typeof mapWakeReasonToPreviewTag === 'function' ? mapWakeReasonToPreviewTag(opts.wakeReason) : 'message';
         const trigSeq = typeof wakeReasonSeq === 'function' ? wakeReasonSeq(opts.wakeReason) : 0;
@@ -947,7 +1008,16 @@ export function createSendChainAndPromptQueue(deps) {
     }
     const rawWithSlang = withSlangContext(promptText, key);
     const slangFits = rawWithSlang.length <= promptCharBudget || rawWithSlang.length === promptText.length;
-    const preBudgetPrompt = slangFits ? rawWithSlang : promptText;
+    let preBudgetPrompt = slangFits ? rawWithSlang : promptText;
+    // The clock and glossary used to precede even the static role card. Move
+    // only a verified prefix and keep the exact snapshot as the final suffix.
+    const suffix = auditSections?.snapshot;
+    if (isAgyBackend && slangFits && suffix && promptText.endsWith(suffix)
+      && rawWithSlang.length > promptText.length && rawWithSlang.endsWith(promptText)) {
+      const dynamic = rawWithSlang.slice(0, -promptText.length);
+      preBudgetPrompt = promptText.slice(0, -suffix.length) + '\n\n' + dynamic.trimEnd() + suffix;
+      if (preBudgetPrompt.length > promptCharBudget) preBudgetPrompt = rawWithSlang;
+    }
     const finalPromptWithSlang = (isAgyBackend && preBudgetPrompt.length > promptCharBudget && typeof fitPromptWithinBudget === 'function')
       ? fitPromptWithinBudget(preBudgetPrompt, promptCharBudget)
       : preBudgetPrompt;
@@ -978,6 +1048,10 @@ export function createSendChainAndPromptQueue(deps) {
           ? { priority: wakeSlotPriority(key, opts.wakeReason, isOwnerQqSessionKey(key)) }
           : {}),
         ...(wakeTiming ? { wakeTiming } : {}),
+        ...(isAgyBackend && opts.lookupContinuation ? {
+          lookupContinuation: true, priority: opts.lookupContinuation.priority,
+          wakeTiming: opts.lookupContinuation.timing,
+        } : {}),
         ...(dietMeta.guidedWake ? { guidedWake: true } : {}),
         ...(livePromptPreview ? { promptPreview: livePromptPreview } : {}),
       });
@@ -1046,6 +1120,8 @@ export function createSendChainAndPromptQueue(deps) {
             sharedSkipStreak: 0,
           };
         }
+        nextCursor.lastLegacySig = dietMeta.legacySig || '';
+        nextCursor.legacySkips = dietMeta.legacySkipped ? (dietCursor?.legacySkips || 0) + 1 : 0;
         Object.defineProperty(wakeState, '_promptDietCursor', {
           value: dietMeta.budgetTrimmed || (wakeSnapshot && !snapshotIntactInPrompt) ? null : nextCursor,
           writable: true,

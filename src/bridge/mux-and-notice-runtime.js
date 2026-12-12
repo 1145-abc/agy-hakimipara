@@ -407,7 +407,7 @@ export function createMuxAndNoticeRuntime({
               pendingSendToolCalls.delete(frame.sessionId);
               const timing = frame.event.data?.wakeTiming;
               const receipt = currentMode === 'reserved2' ? beginTextReceipt(socialV2.conversations.get(key)) : null;
-              wakeTimings.set(frame.sessionId, { timing, receipt, clock: frame.event.data?.[TURN_CLOCK], turn: frame.event.data?.turn });
+              wakeTimings.set(frame.sessionId, { timing, receipt, guidedWake: frame.event.data?.guidedWake === true, priority: frame.event.data?.priority, clock: frame.event.data?.[TURN_CLOCK], turn: frame.event.data?.turn });
               const startedAt = Number(frame.event.time);
               v2TurnStartAt.set(frame.sessionId, timing && startedAt >= timing.enqueuedAt ? startedAt : Date.now());
               turnLeaseNoted.delete(frame.sessionId);
@@ -521,6 +521,7 @@ export function createMuxAndNoticeRuntime({
                 const allowSentenceSplit = cfg.socialV2?.fastPath?.streamSentenceSplit !== false;
                 const liveTurn = wakeTimings.get(frame.sessionId);
                 const pref = extractStreamableFastReplyPrefix(stStream.stepText, {
+                  guidedWake: liveTurn?.guidedWake === true && Number.isSafeInteger(liveTurn.turn),
                   allowClosedShort: Boolean(liveTurn && liveTurn.turn === frame.event.data?.turn
                     && cfg.socialV2?.fastPath?.streamClosedShort !== false),
                   allowSentenceSplit,
@@ -622,7 +623,7 @@ export function createMuxAndNoticeRuntime({
                         if (pref.replyToMessageId && /^-?[1-9]\d*$/.test(pref.replyToMessageId)) {
                           const ptLive = parsePlatformKey(key);
                           try {
-                            const resolved = await resolveReplyTargetV2(stFastLive, ptLive?.kind || 'group', ptLive?.id || '', pref.replyToMessageId, ptLive?.platform);
+                            const resolved = await resolveReplyTargetV2(stFastLive, ptLive?.kind || 'group', ptLive?.id || '', pref.replyToMessageId, ptLive?.platform, { idOnly: true });
                             if (resolved?.messageId) stStream.actualReplyId = resolved.messageId;
                           } catch {}
                         }
@@ -683,7 +684,7 @@ export function createMuxAndNoticeRuntime({
               const streamSt = fastStreamStates.get(frame.sessionId) || null;
               const endedTurnId = String(frame.event?.data?.turnId || streamSt?.turnId || activeTurnIds.get(frame.sessionId) || '');
               activeTurnIds.delete(frame.sessionId);
-              const { timing: wakeTiming, receipt, clock } = wakeTimings.get(frame.sessionId) || {};
+              const { timing: wakeTiming, receipt, clock, priority } = wakeTimings.get(frame.sessionId) || {};
               wakeTimings.delete(frame.sessionId);
               fastStreamStates.delete(frame.sessionId);
               if (streamSt?.chain) {
@@ -713,7 +714,7 @@ export function createMuxAndNoticeRuntime({
                   markReadCalledKeys.add(key);
                   sendToolSucceededSessions.add(frame.sessionId);
                   fastEnvelopeHandled = true;
-                  saveSocialV2State();
+                  saveSocialV2State({ key });
                 }
                 if (fastEnv) {
                   fastEnvelopeMatched = true;
@@ -738,7 +739,7 @@ export function createMuxAndNoticeRuntime({
                       stFast.wakeConfig.confirmedBy = 'fast_tag_silent';
                       cancelReplyCheckV2(key);
                       markReadCalledKeys.add(key);
-                      saveSocialV2State();
+                      saveSocialV2State({ key });
                       fastEnvelopeHandled = true;
                       log(`[reserved2] ⚡ 单轮极速静默标签收尾 ${key}: 标已读 ${markedCnt} 条`);
                     } else if (preBlocked) {
@@ -750,6 +751,7 @@ export function createMuxAndNoticeRuntime({
                     const canonFastKey = canonicalV2Key(key) || key;
                     if (!hostLookupUsedKeys.has(canonFastKey)) {
                       hostLookupUsedKeys.add(canonFastKey);
+                      const lookupAt = Date.now();
                       const lkp = executeHostLookup({
                         lookupEnv: fastEnv,
                         key,
@@ -779,6 +781,11 @@ export function createMuxAndNoticeRuntime({
                       log(`[reserved2] 🔍 宿主只读代查 <lookup type="${lkp.lookupType}" query="${lkp.query}"/> (${key}, 命中 ${lkp.hitCount} 条)，投递二轮单飞续写`);
                       void deliverPrompt(key, lkp.continuationPrompt, {
                         silent: true,
+                        lookupContinuation: priority && priority !== 'background' ? {
+                          priority,
+                          timing: wakeTiming && { ...wakeTiming, originalEnqueuedAt: wakeTiming.enqueuedAt,
+                            lookupAt, lookupDoneAt: Date.now() },
+                        } : undefined,
                         promptPreview: `[lookup:${lkp.lookupType}] ${lkp.query || '(近期记忆)'}`,
                       }).catch((lkpErr) => {
                         clearPendingRoamCover(key);
@@ -791,7 +798,7 @@ export function createMuxAndNoticeRuntime({
                       stFast.wakeConfig.noActionCount = 0;
                       ensureWakeableV2(stFast, { key });
                       markReadCalledKeys.add(key);
-                      saveSocialV2State();
+                      saveSocialV2State({ key });
                       fastEnvelopeHandled = true;
                       log(`[reserved2] ⚠️ 会话 ${key} 重复输出 <lookup/> 已触发单次配额熔断并安全收尾`);
                     }
@@ -803,7 +810,7 @@ export function createMuxAndNoticeRuntime({
                       if (alreadyStreamedCnt > 0) sendToolSucceededSessions.add(frame.sessionId);
                       acknowledgeMessagesV2(stFast, readThroughSeqV2(stFast));
                       markReadCalledKeys.add(key);
-                      saveSocialV2State();
+                      saveSocialV2State({ key });
                     } else if (streamSt?.abortedByPerm && alreadyStreamedCnt === 0) {
                       // 流式首气泡阶段已被权限或限频策略拦截
                     } else {
@@ -867,7 +874,7 @@ export function createMuxAndNoticeRuntime({
                           });
                           acknowledgeMessagesV2(stFast, readThroughSeqV2(stFast));
                           markReadCalledKeys.add(key);
-                          saveSocialV2State();
+                          saveSocialV2State({ key });
                         } else {
                           const rawRemaining = streamedRawCnt > 0 ? cappedRaw.slice(streamedRawCnt) : cappedRaw;
                           let bubbles = rawRemaining.map((m) => truncateText(stripHiddenProactiveTags(m), maxChars)).filter(Boolean);
@@ -902,7 +909,7 @@ export function createMuxAndNoticeRuntime({
                             let actualReplyId = null;
                             if (alreadyStreamedCnt === 0 && fastEnv.replyToMessageId && /^-?[1-9]\d*$/.test(fastEnv.replyToMessageId)) {
                               try {
-                                const resolved = await resolveReplyTargetV2(stFast, parsedTarget?.kind || 'group', parsedTarget?.id || '', fastEnv.replyToMessageId, parsedTarget?.platform);
+                                const resolved = await resolveReplyTargetV2(stFast, parsedTarget?.kind || 'group', parsedTarget?.id || '', fastEnv.replyToMessageId, parsedTarget?.platform, { idOnly: true });
                                 if (resolved?.messageId) actualReplyId = resolved.messageId;
                               } catch {}
                             }
@@ -939,7 +946,7 @@ export function createMuxAndNoticeRuntime({
                               });
                               const rLim = Number(cfg.socialV2?.context?.recentLimit) || 100;
                               if (stFast.recentMessages.length > rLim) stFast.recentMessages.splice(0, stFast.recentMessages.length - rLim);
-                              saveSocialV2State();
+                              saveSocialV2State({ key });
                               emitFastReplyLive(api, {
                                 sessionId: frame.sessionId,
                                 key,
@@ -983,7 +990,7 @@ export function createMuxAndNoticeRuntime({
                                   onTailBubbleFailed: () => {
                                     const idx = stFast.sendTimes.indexOf(nowFast);
                                     if (idx >= 0) stFast.sendTimes.splice(idx, 1);
-                                    saveSocialV2State();
+                                    saveSocialV2State({ key });
                                   },
                                   ...(useFastRet && shouldSendFastSticker ? {
                                     afterTail: async () => {
@@ -1068,7 +1075,7 @@ export function createMuxAndNoticeRuntime({
                               stFast.wakeConfig.noActionCount = 0;
                               sendToolSucceededSessions.add(frame.sessionId);
                               fastEnvelopeHandled = true;
-                              saveSocialV2State();
+                              saveSocialV2State({ key });
                               const totalAccepted = alreadyStreamedCnt + acceptedTailCnt;
                               const totalPlanned = alreadyStreamedCnt + bubbles.length;
                               const firstPreview = (streamSt?.sentTexts?.[0] || bubbles[0] || '').slice(0, 60);
@@ -1080,7 +1087,7 @@ export function createMuxAndNoticeRuntime({
                                 const idx = stFast.sendTimes.indexOf(nowFast);
                                 if (idx >= 0) stFast.sendTimes.splice(idx, 1);
                               }
-                              saveSocialV2State();
+                              saveSocialV2State({ key });
                               log(`[reserved2] 极速标签发送失败 ${key}: ${fastErr?.message ?? fastErr}`);
                             }
                           }
@@ -1129,7 +1136,7 @@ export function createMuxAndNoticeRuntime({
                       st.wakeConfig.noActionCount = 0;
                     }
                   }
-                  saveSocialV2State();
+                  saveSocialV2State({ key });
                 } else {
                   log(`[reserved2] ${key} 回合结束但缺少 turn/start（重连补发），跳过无行动计数`);
                 }
@@ -1165,7 +1172,7 @@ export function createMuxAndNoticeRuntime({
                     retryCount: wakeTiming.retryCount || 0,
                     chat: wakeTiming.chat,
                     content: wakeTiming.content,
-                    prepareMs: wakeTiming.enqueuedAt - wakeTiming.wakeAt,
+                    prepareMs: (wakeTiming.originalEnqueuedAt ?? wakeTiming.enqueuedAt) - wakeTiming.wakeAt,
                     queueMs: turnStart - wakeTiming.enqueuedAt,
                     endToEndMs: firstBubbleAt - wakeTiming.receivedAt,
                     ...(receipt?.ackAt ? {

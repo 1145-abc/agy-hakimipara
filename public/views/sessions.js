@@ -543,6 +543,8 @@ bindContextGuardEditableValues();
 function fillContextGuardForm(cg) {
   if (!cg || typeof cg !== 'object') return;
   lastContextGuardCache = cg;
+  const cold = document.getElementById('cgColdGroup');
+  if (cold && document.activeElement !== cold) cold.checked = cg.coldGroupRotation === true;
   const warm = document.getElementById('cgWarmGroup');
   const groupsOnly = document.getElementById('cgQQGroupsOnly');
   if (groupsOnly && document.activeElement !== groupsOnly) groupsOnly.checked = cg.qqGroupsOnly === true;

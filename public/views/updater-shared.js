@@ -2041,6 +2041,7 @@ document.getElementById('cgSaveBtn')?.addEventListener('click', async function (
       enabled: document.getElementById('cgEnabled').checked,
       qqGroupsOnly: !!document.getElementById('cgQQGroupsOnly')?.checked,
       warmGroupGrace: !!document.getElementById('cgWarmGroup')?.checked,
+      coldGroupRotation: !!document.getElementById('cgColdGroup')?.checked,
       maxContextTokens: Number(document.getElementById('cgMaxTokens').value) || 80000,
       maxTurnsPerConv: Number(document.getElementById('cgMaxTurns').value) || 25,
       idleResetMinutes: rawIdle === '' ? 55 : Number(rawIdle),
@@ -2960,6 +2961,7 @@ function renderOfficialStickerPacks(data) {
   grid.replaceChildren();
   for (const pack of packs) {
     const card = document.createElement('div');
+    card.className = 'official-pack-card';
     card.style.cssText = 'display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:10px;border:1px solid var(--border-subtle);background:var(--surface)';
 
     const top = document.createElement('div');

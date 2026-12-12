@@ -1734,7 +1734,7 @@ async function main() {
 
   // ── 入站消息处理、事件多路复用与 OneBot 双通道启动 ─────────────────────────
   const {
-    handleIncoming, handlePokeNotice,
+    handleIncoming, handlePokeNotice, recallIncoming,
   } = createIncomingCommandAndChatHandler({
     ROOT, MAX_MEDIA_COUNT, MAX_MEDIA_STORE_PER_KEY, DSH_CONTROL_TIMEOUT_MS, SILENT_MARKER,
     DIRECTION_HINT, SPACE_SPLIT_HINT,
@@ -1849,7 +1849,10 @@ async function main() {
   attachOneBotEventDispatch(bot, {
     getCfg: () => cfg,
     handleIncoming, handlePokeNotice, handleGroupBanNotice, handleGroupIncreaseNotice,
-    handleRecallNotice,
+    handleRecallNotice: event => {
+      recallIncoming(event);
+      return handleRecallNotice(event);
+    },
     handleRequestEvent: (ev) => joinRequestManager?.handleOneBotRequestEvent(ev),
     noteUpstreamPacket, noteReceiveHealth, reportOnebotHealth, onebotHealth,
     runtimeMetrics, pollOnebotStatus,

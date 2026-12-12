@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { observeSmartChimeIncoming } from '../group-enhancements.js';
+import { applyVoiceTranscripts, observeSmartChimeIncoming } from '../group-enhancements.js';
 import { isPrivateSessionKey } from '../platform-key.js';
 import { handleTrpgCommand } from '../trpg-dice.js';
 import {
@@ -137,7 +137,41 @@ export function createIncomingCommandAndChatHandler({
   appendActivity,
   log,
 }) {
-  async function preprocessIncomingMessage(kind, id, event, cfg) {
+  // Reserve after authorization, before the first asynchronous lookup. A skipped
+  // middle event must not release a successor ahead of its predecessor.
+  const intake = new Map();
+  function reserve(ticket, key, event) {
+    let lane = intake.get(key);
+    if (!lane) {
+      lane = { tail: null, pending: new Set() };
+      intake.set(key, lane);
+    }
+    ticket.id = String(event.message_id ?? event.msg_id ?? '');
+    ticket.previous = lane.tail;
+    lane.pending.add(ticket);
+    let resolve;
+    const done = new Promise(r => { resolve = r; });
+    lane.tail = ticket.previous ? Promise.all([ticket.previous, done]).then(() => {}) : done;
+    ticket.release = () => {
+      if (!lane.pending.has(ticket)) return;
+      resolve();
+      lane.pending.delete(ticket);
+      if (!lane.pending.size) intake.delete(key);
+    };
+  }
+
+  function recallIncoming(event) {
+    const group = event.group_id ?? event.groupId;
+    const key = convKey(group != null ? 'group' : 'private', String(group ?? event.user_id),
+      event._channel === 'wechat' ? 'wechat' : 'qq');
+    for (const ticket of intake.get(key)?.pending ?? []) {
+      if (!ticket.id || ticket.id !== String(event.message_id)) continue;
+      ticket.recalled = true;
+      if (!ticket.dispatching) ticket.release();
+    }
+  }
+
+  async function preprocessIncomingMessage(kind, id, event, cfg, ticket = null) {
     const incomingChannel = event?._channel === 'wechat' ? 'wechat' : 'qq';
     const key = convKey(kind, id, incomingChannel);
     sessionTransportMap.set(key, incomingChannel);
@@ -166,6 +200,7 @@ export function createIncomingCommandAndChatHandler({
       log(`忽略名单中的发送者消息 ${key}`);
       return { handled: true };
     }
+    if (ticket && currentMode === 'reserved2') reserve(ticket, key, event);
     const atPromiseByQq = new Map();
     const resolveAtName = (qq) => {
       if (kind !== 'group') return Promise.resolve(null);
@@ -212,6 +247,41 @@ export function createIncomingCommandAndChatHandler({
       return p;
     };
     const rawSegments = event.message ?? [];
+    const messageRef = String(event.message_id ?? event.msg_id ?? event.message_seq ?? '');
+    const directMedia = extractMediaFromSegments(rawSegments).slice(0, MAX_MEDIA_COUNT);
+    const autoAsr = cfg.socialV2?.smartChime?.autoAsrEnabled !== false;
+    async function transcribe(mediaList, plainContent, textContent) {
+      try {
+        return await transcribeIncomingVoiceSegments({
+          segments: event.message ?? [],
+          mediaList,
+          plainContent,
+          textContent,
+          messageId: event.message_id ?? event.msg_id ?? null,
+          sessionKey: key,
+          channel: incomingChannel,
+          bot: incomingChannel === 'wechat' ? getWechatBot() : getBot(),
+          config: cfg.socialV2?.smartChime,
+          resolveAudioPayload: async (media, idx) => {
+            const av = await fetchOneBotAvBuffer(media, { messageId: messageRef, sessionKey: key });
+            if (!av?.buffer?.length) return null;
+            const ext = detectAudioFormat(av.buffer) || '.mp3';
+            const mimeType = ext === '.wav' ? 'audio/wav' : (ext === '.ogg' ? 'audio/ogg' : (ext === '.m4a' ? 'audio/mp4' : 'audio/mpeg'));
+            return { buffer: av.buffer, fileName: `qq_voice_${idx}${ext}`, mimeType };
+          },
+          log,
+        });
+      } catch (asrErr) {
+        log(`[asr] ${key} 语音自动转文字处理异常: ${asrErr?.message ?? asrErr}`);
+        return null;
+      }
+    }
+    // Replies can contribute audio of their own. Resolve those first so the
+    // media cap, transcript ordering and recognition count stay unchanged.
+    const earlyVoice = autoAsr && directMedia.some(m => m?.kind === 'audio')
+      && Array.isArray(rawSegments) && rawSegments.some(s => s?.type === 'at')
+      && !rawSegments.some(s => s?.type === 'reply') && isSessionAllowedInCurrentMode(key)
+      ? transcribe(directMedia, '', '') : null;
     let textContent = '';
     let plainContent = '';
     let quoteTargetIsSelf = false;
@@ -245,8 +315,25 @@ export function createIncomingCommandAndChatHandler({
         }
       }
     }
-    const mediaList = [...extractMediaFromSegments(rawSegments), ...quotedMediaList].slice(0, MAX_MEDIA_COUNT);
-    const messageRef = String(event.message_id ?? event.msg_id ?? event.message_seq ?? '');
+    const mediaList = [...directMedia, ...quotedMediaList].slice(0, MAX_MEDIA_COUNT);
+    if (ticket?.recalled || !isSessionAllowedInCurrentMode(key)) return { handled: true };
+    if (!plainContent && !quoteTargetIsSelf) return { handled: true };
+    const isOwner = incomingChannel === 'qq' && cfg.ownerQQ != null && String(cfg.ownerQQ).trim() !== '' && String(event.user_id) === String(cfg.ownerQQ).trim();
+    if (autoAsr && mediaList.some(m => m?.kind === 'audio')) {
+      const result = await (earlyVoice || transcribe(mediaList, plainContent, textContent));
+      if (result?.transcribed) {
+        if (earlyVoice) {
+          plainContent = applyVoiceTranscripts(plainContent, result.transcripts);
+          textContent = applyVoiceTranscripts(textContent, result.transcripts);
+        } else {
+          plainContent = result.plainContent;
+          textContent = result.textContent;
+        }
+      }
+    }
+    if (ticket?.previous) await ticket.previous;
+    if (ticket?.recalled || !isSessionAllowedInCurrentMode(key)) return { handled: true };
+    if (ticket) ticket.dispatching = true;
     const seqRef = event.message_seq != null ? String(event.message_seq) : '';
     const refsToStore = [...new Set([messageRef, seqRef].filter(Boolean))];
     if (refsToStore.length > 0 && mediaList.length > 0) {
@@ -260,38 +347,6 @@ export function createIncomingCommandAndChatHandler({
         const oldestKey = mediaByRef.keys().next().value;
         if (oldestKey === undefined) break;
         mediaByRef.delete(oldestKey);
-      }
-    }
-    if (!isSessionAllowedInCurrentMode(key)) return { handled: true };
-    if (!plainContent && !quoteTargetIsSelf) return { handled: true };
-    const isOwner = incomingChannel === 'qq' && cfg.ownerQQ != null && String(cfg.ownerQQ).trim() !== '' && String(event.user_id) === String(cfg.ownerQQ).trim();
-    if (cfg.socialV2?.smartChime?.autoAsrEnabled !== false && mediaList.some((m) => m && m.kind === 'audio')) {
-      try {
-        const asrRes = await transcribeIncomingVoiceSegments({
-          segments: event.message ?? [],
-          mediaList,
-          plainContent,
-          textContent,
-          messageId: event.message_id ?? event.msg_id ?? null,
-          sessionKey: key,
-          channel: incomingChannel,
-          bot: incomingChannel === 'wechat' ? getWechatBot() : getBot(),
-          config: cfg.socialV2?.smartChime,
-          resolveAudioPayload: async (media, idx) => {
-            const av = await fetchOneBotAvBuffer(media, { messageId: messageRef, sessionKey: key });
-            if (!av?.buffer?.length) return null;
-            const ext = detectAudioFormat(av.buffer) || '.mp3';
-            const mimeType = ext === '.wav' ? 'audio/wav' : (ext === '.ogg' ? 'audio/ogg' : (ext === '.m4a' ? 'audio/mp4' : 'audio/mpeg'));
-            return { buffer: av.buffer, fileName: `qq_voice_${idx}${ext}`, mimeType };
-          },
-          log,
-        });
-        if (asrRes.transcribed) {
-          plainContent = asrRes.plainContent;
-          textContent = asrRes.textContent;
-        }
-      } catch (asrErr) {
-        log(`[asr] ${key} 语音自动转文字处理异常: ${asrErr?.message ?? asrErr}`);
       }
     }
     if (kind === 'private' && isOwner && cfg.ncm?.enabled !== false && cfg.ncm?.autoReactOnLink !== false && plainContent && /(?:listen-together|一起听|roomId=|163cn\.tv\/)/i.test(plainContent)) {
@@ -635,7 +690,7 @@ export function createIncomingCommandAndChatHandler({
     const st = getSocialV2State(key);
     if (!st.bootstrapSent) {
       st.bootstrapSent = true;
-      saveSocialV2State();
+      saveSocialV2State({ key });
       scheduleWakeV2(key, 'bootstrap');
     } else if (st.wakeConfig?.triggers?.poke) {
       scheduleWakeV2(key, 'poke');
@@ -644,8 +699,17 @@ export function createIncomingCommandAndChatHandler({
 
   async function handleIncoming(kind, id, event, cfg) {
     const receivedAt = Date.now();
-    const prep = await preprocessIncomingMessage(kind, id, event, cfg);
-    if (!prep || prep.handled) return;
+    const ticket = {};
+    try {
+      const prep = await preprocessIncomingMessage(kind, id, event, cfg, ticket);
+      if (!prep || prep.handled || ticket.recalled) return;
+      return await dispatchIncoming(kind, id, event, cfg, receivedAt, prep, ticket);
+    } finally {
+      ticket.release?.();
+    }
+  }
+
+  async function dispatchIncoming(kind, id, event, cfg, receivedAt, prep, ticket) {
     const {
       incomingChannel,
       key,
@@ -721,6 +785,7 @@ export function createIncomingCommandAndChatHandler({
       }
     }
 
+    if (ticket.recalled) return;
     const currentMode = getCurrentMode();
     const socialV2 = getSocialV2();
     const selfUserId = getSelfUserId();
@@ -770,6 +835,7 @@ export function createIncomingCommandAndChatHandler({
       }
     }
 
+    if (ticket.recalled) return;
     if (currentMode === 'reserved2') {
       const sender = kind === 'group'
         ? (sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id))
@@ -784,7 +850,7 @@ export function createIncomingCommandAndChatHandler({
         appendSocialV2Message(key, '系统', critSummary, critSummary, false, false, null, [], null, []);
         const critSt = getSocialV2State(key);
         critSt.bootstrapSent = true;
-        saveSocialV2State();
+        saveSocialV2State({ key });
         scheduleWakeV2(key, 'trpg_crit');
         appendActivity(`${key} [trpg] 大成功/大失败触发 AI 人设吐槽唤醒`);
         return;
@@ -830,7 +896,7 @@ export function createIncomingCommandAndChatHandler({
             if (sentOk && lastSendSucceeded(key)) {
               recordSentMessagesV2(key, [cachedFc.reply]);
               acknowledgeMessagesV2(st, snapSeq);
-              saveSocialV2State();
+              saveSocialV2State({ key });
               appendActivity(`${key} [fact_check] 命中 24h 缓存，0 Token 秒回辟谣卡`);
               log(`[fact_check] ${key} 命中 24h 缓存 (${fcTrigger.mode})，0 Token 秒回`);
             } else {
@@ -866,7 +932,7 @@ export function createIncomingCommandAndChatHandler({
             factCheckAutoCooldown.set(key, Date.now());
           }
           st.bootstrapSent = true;
-          saveSocialV2State();
+          saveSocialV2State({ key });
           scheduleWakeV2(key, fcTrigger.mode === 'manual' ? 'fact_check' : 'fact_check_auto');
           appendActivity(`${key} [fact_check] 触发${fcTrigger.mode === 'manual' ? '主动求真' : '自动嗅探'}（${(fcTrigger.matchedSignals || []).join(', ')}）`);
           return;
@@ -899,14 +965,14 @@ export function createIncomingCommandAndChatHandler({
           return;
         }
         st.bootstrapSent = true;
-        saveSocialV2State();
+        saveSocialV2State({ key });
         scheduleWakeV2(key, 'bootstrap');
       } else {
         const reason = evaluateWakeTriggerV2(key, st, event, kind, textContent, plainContent, quoteTargetIsSelf);
         if (reason) {
           if (!st.bootstrapSent) {
             st.bootstrapSent = true;
-            saveSocialV2State();
+            saveSocialV2State({ key });
           }
           const isDirect = isPrivateSessionKey(key)
             || explicitAtSelfForRepeat
@@ -964,6 +1030,7 @@ export function createIncomingCommandAndChatHandler({
 
   return {
     preprocessIncomingMessage,
+    recallIncoming,
     handleAdminSlashCommand,
     routeNonV2IncomingMessage,
     handlePokeNoticeImpl,

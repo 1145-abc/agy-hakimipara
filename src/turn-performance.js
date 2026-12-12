@@ -4,18 +4,30 @@ export const TURN_CLOCK = Symbol('turnClock');
 export function performanceOptions(raw) {
   return {
     metrics: raw?.metrics !== false,
+    adaptiveConcurrency: raw?.adaptiveConcurrency !== false,
     trialSessions: Array.isArray(raw?.trialSessions)
       ? raw.trialSessions.filter(v => typeof v === 'string' && /^(?:qq:)?(?:group|private):\d+$/.test(v))
       : raw?.trialSessions == null ? null : [],
     archiveMerge: raw?.archiveMerge !== false,
-    backgroundArchive: raw?.backgroundArchive === true,
+    backgroundArchive: raw?.backgroundArchive === undefined || raw.backgroundArchive === 'auto'
+      ? 'auto' : raw.backgroundArchive === true,
     observeSubmission: raw?.observeSubmission === true,
   };
 }
 
 const intervals = {
+  intakeMs: ['receivedAt', 'scheduledAt'],
+  wakeWaitMs: ['scheduledAt', 'wakeAt'],
+  prepareMs: ['wakeAt', 'enqueuedAt'],
+  sessionInitMs: ['sessionStartAt', 'sessionReadyAt'],
+  inputWaitMs: ['inputsStartedAt', 'inputsReadyAt'],
+  promptBuildMs: ['inputsReadyAt', 'promptReadyAt'],
+  enqueueMs: ['promptReadyAt', 'enqueuedAt'],
   intakeToQueueMs: ['receivedAt', 'enqueuedAt'],
-  sessionQueueMs: ['enqueuedAt', 'slotRequestedAt'],
+  lookupMs: ['lookupAt', 'lookupDoneAt'],
+  continuationQueueMs: ['continuationAt', 'dequeuedAt'],
+  sessionQueueMs: ['enqueuedAt', 'dequeuedAt'],
+  standbyWaitMs: ['standbyWaitAt', 'slotRequestedAt'],
   slotWaitMs: ['slotRequestedAt', 'slotAt'],
   backendSelectMs: ['selectAt', 'selectedAt'],
   dispatchPrepMs: ['selectedAt', 'sentAt'],
@@ -23,6 +35,8 @@ const intervals = {
   requestToTextMs: ['sentAt', 'textAt'],
   confirmedToTextMs: ['confirmedAt', 'textAt'],
   textToReadyMs: ['textAt', 'readyAt'],
+  textToAckMs: ['textAt', 'ackAt'],
+  sendQueueMs: ['readyAt', 'sendAt'],
   requestToReadyMs: ['sentAt', 'readyAt'],
   readyToAckMs: ['readyAt', 'ackAt'],
   transportMs: ['sendAt', 'ackAt'],
@@ -31,7 +45,8 @@ const intervals = {
   releaseLagMs: ['completedAt', 'releasedAt'],
   slotHeldMs: ['slotAt', 'releasedAt'],
 };
-const counters = ['retryCount', 'mergedWrites', 'archiveWrites', 'archiveFailures',
+const counters = ['vectorHits', 'vectorReads', 'recallDeadline', 'imageDeadline', 'embedCacheHit', 'embedJoined', 'embedSkipped', 'prewarmReused',
+  'retryCount', 'mergedWrites', 'archiveWrites', 'archiveFailures',
   'observed', 'timedOut', 'rateLimited', 'sendFailed'];
 const dimensions = ['backend', 'model', 'conversation', 'content', 'chat', 'tools', 'active'];
 
@@ -50,26 +65,104 @@ function categories(t) {
   };
 }
 
-export function createPerformanceWindow(limit, percentile) {
+const intervalEntries = Object.entries(intervals);
+const directDurations = ['recallMs', 'imageMs', 'retryWaitMs', 'observedLeadMs', 'archiveMs'];
+
+// Only compare disjoint parts of the path to the first receipt. Neither
+// prewarmed input work nor post-receipt model/archive work is additive here.
+const slowThresholdMs = 3000;
+function slowSample(t, status) {
+  const total = t.ackAt - t.receivedAt;
+  if (status !== 'acknowledged' || !Number.isFinite(t.receivedAt) || t.receivedAt <= 0
+    || !Number.isFinite(t.ackAt) || total < slowThresholdMs) return null;
+  let cursor = t.receivedAt;
+  let stage = 'untracked', longest = 0, missing = 0;
+  function part(name, start, end) {
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < cursor || end < start || end > t.ackAt) return;
+    missing += start - cursor;
+    cursor = end;
+    if (end - start > longest) {
+      stage = name;
+      longest = end - start;
+    }
+  }
+  part('intakeMs', t.receivedAt, t.scheduledAt);
+  part('wakeWaitMs', t.scheduledAt, t.wakeAt);
+  part('prepareMs', t.wakeAt, t.enqueuedAt);
+  if (t.continuationAt) {
+    part('beforeLookupMs', t.enqueuedAt, t.lookupAt);
+    part('lookupMs', t.lookupAt, t.lookupDoneAt);
+    part('continuationQueueMs', t.continuationAt, t.dequeuedAt);
+  } else part('sessionQueueMs', t.enqueuedAt, t.dequeuedAt);
+  part('standbyWaitMs', t.standbyWaitAt, t.slotRequestedAt);
+  part('slotWaitMs', t.slotRequestedAt, t.slotAt);
+  part('backendSelectMs', t.selectAt, t.selectedAt);
+  part('dispatchPrepMs', t.selectedAt, t.sentAt);
+  part('requestToTextMs', t.sentAt, t.textAt);
+  part('textToReadyMs', t.textAt, t.readyAt);
+  part('sendQueueMs', t.readyAt, t.sendAt);
+  part('transportMs', t.sendAt, t.ackAt);
+  missing += t.ackAt - cursor;
+  if (missing > longest) return { total, stage: 'untracked', ms: missing };
+  return { total, stage, ms: longest };
+}
+
+function rankSlow(rows) {
+  const samples = rows.map(r => r.slow).filter(Boolean);
+  const groups = new Map();
+  for (const { stage, ms } of samples) {
+    const group = groups.get(stage) ?? { stage, n: 0, ms: 0 };
+    group.n++;
+    group.ms += ms;
+    groups.set(stage, group);
+  }
+  return {
+    thresholdMs: slowThresholdMs, n: samples.length,
+    causes: [...groups.values()].sort((a, b) => b.n - a.n || b.ms - a.ms),
+    worst: samples.sort((a, b) => b.total - a.total).slice(0, 5).map(s => ({ ...s })),
+  };
+}
+
+function cacheBucket(t, status) {
+  if (status !== 'acknowledged' || t.fresh !== false || t.continuationAt || t.retryCount
+    || ![t.idle, t.receivedAt, t.sentAt, t.textAt, t.ackAt].every(Number.isFinite)
+    || t.idle < 0 || !(t.receivedAt > 0 && t.receivedAt <= t.sentAt
+      && t.sentAt <= t.textAt && t.textAt <= t.ackAt)) return null;
+  const idle = t.idle < 300000 ? 'short' : 'long';
+  const hit = !Number.isFinite(t.hitRatio) ? 'unknown' : t.hitRatio === 0 ? 'miss' : 'hit';
+  return idle + '_' + hit;
+}
+
+export function createPerformanceWindow(limit, percentileOfSorted) {
   const rows = [];
   let cached;
-  const numericKeys = new Set([...Object.values(intervals).flat(), ...counters,
-    'retryWaitMs', 'observedLeadMs', 'archiveMs']);
   function record(t, status) {
     if (!t || t.recorded) return;
     t.recorded = true;
-    // Some annotations and the slot release finish after the mux sees turn/end.
-    // Keep a numeric projection only, with no reference from the window back to the live job.
-    const values = {};
+    // Derive durations once per turn, including late archive/slot annotations.
+    // The retained row contains neither the clock nor any message data.
+    const row = { status, labels: categories(t), durations: [], counts: [] };
     t.refreshStats = () => {
-      for (const key of numericKeys) {
-        const value = t[key];
-        if (Number.isFinite(value) || typeof value === 'boolean') values[key] = Number(value);
+      row.slow = slowSample(t, status);
+      row.cacheBucket = cacheBucket(t, status);
+      row.durations.length = 0;
+      row.counts.length = 0;
+      for (const [name, [start, end]] of intervalEntries) {
+        if (name === 'sessionQueueMs' && t.continuationAt) continue;
+        if (Number.isFinite(t[start]) && Number.isFinite(t[end]) && t[start] > 0 && t[end] >= t[start]) {
+          row.durations.push([name, t[end] - t[start]]);
+        }
+      }
+      for (const key of directDurations) {
+        if (Number.isFinite(t[key]) && t[key] >= 0) row.durations.push([key, t[key]]);
+      }
+      for (const key of counters) {
+        if (t[key] === true || (Number.isFinite(t[key]) && t[key])) row.counts.push([key, Number(t[key])]);
       }
       cached = null;
     };
     t.refreshStats();
-    rows.push({ t: values, status, labels: categories(t) });
+    rows.push(row);
     if (rows.length > limit) rows.shift();
   }
 
@@ -77,28 +170,22 @@ export function createPerformanceWindow(limit, percentile) {
     const counts = { acknowledged: 0, cancelled: 0, silent: 0, failed: 0, missingReceipt: 0 };
     for (const name of counters) counts[name] = 0;
     const series = {};
-    const add = (name, value) => {
-      if (Number.isFinite(value) && value >= 0) (series[name] ??= []).push(value);
-    };
-    for (const { t, status } of samples) {
-      counts[status]++;
-      for (const name of counters) counts[name] += Number(t[name]) || 0;
-      for (const [name, [start, end]] of Object.entries(intervals)) {
-        if (t[start] > 0 && t[end] >= t[start]) add(name, t[end] - t[start]);
-      }
-      add('retryWaitMs', t.retryWaitMs);
-      add('observedLeadMs', t.observedLeadMs);
-      add('archiveMs', t.archiveMs);
+    for (const row of samples) {
+      counts[row.status]++;
+      for (const [name, value] of row.counts) counts[name] += value;
+      for (const [name, value] of row.durations) (series[name] ??= []).push(value);
     }
     const stages = {};
     for (const [name, values] of Object.entries(series)) {
-      stages[name] = { n: values.length, p50: percentile(values, 50), p95: percentile(values, 95) };
+      values.sort((a, b) => a - b);
+      stages[name] = { n: values.length, p50: percentileOfSorted(values, 50), p95: percentileOfSorted(values, 95) };
     }
     return { n: samples.length, counts, stages };
   }
 
   function snapshot() {
     if (cached) return cached;
+    const overall = summarize(rows);
     const groups = {};
     for (const name of dimensions) {
       const split = new Map();
@@ -107,9 +194,20 @@ export function createPerformanceWindow(limit, percentile) {
         if (!split.has(key)) split.set(key, []);
         split.get(key).push(row);
       }
-      groups[name] = Object.fromEntries([...split].map(([key, group]) => [key, summarize(group)]));
+      groups[name] = Object.fromEntries([...split].map(([key, group]) => [key, group.length === rows.length ? overall : summarize(group)]));
     }
-    cached = { limit, ...summarize(rows), groups };
+    const buckets = new Map();
+    for (const row of rows) {
+      if (!row.cacheBucket) continue;
+      if (!buckets.has(row.cacheBucket)) buckets.set(row.cacheBucket, []);
+      buckets.get(row.cacheBucket).push(row);
+    }
+    const cacheLatency = {};
+    for (const [label, samples] of buckets) {
+      const { requestToTextMs, endToEndMs } = summarize(samples).stages;
+      cacheLatency[label] = { n: samples.length, requestToTextMs, endToEndMs };
+    }
+    cached = { limit, ...overall, groups, slow: rankSlow(rows), cacheLatency };
     return cached;
   }
   return { record, snapshot };

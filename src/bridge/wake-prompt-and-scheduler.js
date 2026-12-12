@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import { rememberIncomingRef } from './group-member-reply-resolver.js';
 import { resolveEffectiveContextGuard } from '../agy-client.js';
 import { resolveCodexBinary } from '../codex-imagegen.js';
@@ -34,6 +35,7 @@ import { looksLikeUnfinished } from '../v2-wait.js';
 import {
   DEFAULT_PUNCT_FAST_WAIT_MS,
   DIRECT_CALLOUT_WAKE_REASON_RE,
+  canShortenQuestionWindow,
   computeMessageMergeDelay,
   normalizeMessageMergeConfig,
   resolveExistingWakeUpdate,
@@ -244,7 +246,7 @@ export function createWakePromptAndScheduler(deps) {
         });
       } catch {}
     }
-    saveSocialV2State();
+    saveSocialV2State({ key });
     if (cfg.socialV2?.memoryV2?.enabled !== false) {
       const evNick = (sender && sender !== '私聊') ? sender : '';
       sqliteMemory.recordEvent({
@@ -277,7 +279,7 @@ export function createWakePromptAndScheduler(deps) {
     if (st.postMuteWaitExplicitAt) {
       if (explicitAtSelf) {
         st.postMuteWaitExplicitAt = false;
-        saveSocialV2State();
+        saveSocialV2State({ key });
         log(`[mute-guard] ✨ ${key} 收到显式 @ 提及，解除解禁静默退避态`);
         return 'atMention';
       }
@@ -347,7 +349,7 @@ export function createWakePromptAndScheduler(deps) {
         now: nowMs,
       });
       if (chimeRes.allowed) {
-        saveSocialV2State();
+        saveSocialV2State({ key });
         return 'probability';
       }
       return null;
@@ -392,7 +394,7 @@ export function createWakePromptAndScheduler(deps) {
     }
   }
 
-  function buildCarryoverDigestV2(st, maxMessages = 14) {
+  function buildCarryoverDigestV2(st, maxMessages = 14, snapshotRecent = []) {
     const sections = [];
     const compressed = String(st?.carryoverSummary || '').trim();
     if (compressed) {
@@ -403,10 +405,16 @@ export function createWakePromptAndScheduler(deps) {
       const unreadSeqs = new Set((Array.isArray(st.unread) ? st.unread : []).map((u) => u?.seq).filter(Boolean));
       const readHistory = st.recentMessages.filter((m) => m && !unreadSeqs.has(m.seq));
       const slice = readHistory.slice(-count);
+      const included = new Map((snapshotRecent || []).filter(m => Number.isSafeInteger(m?.seq)).map(m => [m.seq, m]));
       const lines = [];
       for (const m of slice) {
         const who = m.isSelf ? '【你】' : `${m.isOwner ? '[管理员]' : ''}${sanitizeUntrustedText(m.sender || '群友')}`;
         const body = truncateText(sanitizeUntrustedText(String(m.plain || m.text || '')), 140);
+        const shown = included.get(m.seq);
+        if (shown && String(shown.messageId ?? '') === String(m.messageId ?? '')
+          && Boolean(shown.isSelf) === Boolean(m.isSelf) && Boolean(shown.isOwner) === Boolean(m.isOwner)
+          && shown.sender === sanitizeUntrustedText(m.sender || '群友')
+          && (shown.plain || shown.text || '') === sanitizeUntrustedText(String(m.plain || m.text || ''))) continue;
         if (body) lines.push(`- ${who}：${body}`);
       }
       if (lines.length) {
@@ -436,6 +444,7 @@ export function createWakePromptAndScheduler(deps) {
     dietMeta = null,
     maxPromptChars = Infinity,
     directSeq = null,
+    snapshotRecent = [],
     episodeLine = '',
   } = {}) {
     const activeRole = resolveSessionRole(key);
@@ -460,7 +469,14 @@ export function createWakePromptAndScheduler(deps) {
       : `【目标会话】${key}\n【会话令牌】${st.agentToken}（调用二代状态/发送工具时请在参数中带上 key="${key}" 与此令牌）\n\n`;
     const contextQuery = extractContextQueryV2(st);
     const memoryText = formatMemoryV2(st, contextQuery);
-    const memoryLine = memoryText ? `${memoryText}\n\n` : '';
+    // Only ordinary, complete text wakes can reuse the previous topic block.
+    // Include the rendered timestamps, pending questions and member traits.
+    const legacySig = memoryText && dietMeta
+      ? createHash('sha256').update(memoryText).digest('hex') : '';
+    const legacySkipped = Boolean(useDiet && Number.isSafeInteger(directSeq) && directSeq > 0
+      && legacySig && legacySig === dietCursor?.lastLegacySig && (dietCursor.legacySkips || 0) < 3);
+    if (dietMeta) Object.assign(dietMeta, { legacySig, legacySkipped });
+    const memoryLine = memoryText && !legacySkipped ? `${memoryText}\n\n` : '';
     const ctxCfg = cfg.socialV2?.context ?? {};
     const isOwnerMemorySession = typeof isOwnerPrivateSessionKey === 'function'
       ? Boolean(isOwnerPrivateSessionKey(key))
@@ -789,7 +805,7 @@ export function createWakePromptAndScheduler(deps) {
     const initialPromptLine = initialPromptText ? `${initialPromptText}\n\n` : '';
     const effCgForKey = resolveEffectiveContextGuard(cfg.agy?.contextGuard, key);
     const carryoverLine = isFreshRotation
-      ? buildCarryoverDigestV2(st, effCgForKey.carryoverMessages ?? 14)
+      ? buildCarryoverDigestV2(st, effCgForKey.carryoverMessages ?? 14, snapshotRecent)
       : '';
     const skipLegacyTimeSense = isOwnerQqSessionKey(key) && (reason === 'proactiveCheck' || reason === 'ownerEventAlarm' || reason === 'ownerMorningAlarm');
     const timeSenseLine = skipLegacyTimeSense ? '' : buildTimeSenseLine(st, useDiet ? { compact: true } : undefined);
@@ -1152,18 +1168,7 @@ export function createWakePromptAndScheduler(deps) {
       }
     }
     if (isConversationBusyV2(key, st)) {
-      if (!Array.isArray(st.pendingWakeReasons)) st.pendingWakeReasons = [];
-      const seq = st.lastUnreadSeq || 0;
-      if (!st.pendingWakeReasons.some((r) => r && r.reason === reason && r.seq === seq)) {
-        st.pendingWakeReasons.push({ reason, seq });
-        if (st.pendingWakeReasons.length > 20) {
-          const evicted = st.pendingWakeReasons.splice(0, st.pendingWakeReasons.length - 20);
-          if (evicted.some((e) => e?.reason === 'fact_check_auto') && !st.pendingWakeReasons.some((e) => e?.reason === 'fact_check_auto')) {
-            rollbackFactCheckAutoCooldown(key, 'fact_check_auto');
-          }
-        }
-      }
-      log(`[reserved2] 会话繁忙，暂存唤醒原因 ${key}（${reason}@seq${seq}，原因=${busyReasonV2(key, st)}）`);
+      queueBusyWakeV2(key, st, reason, scheduledAt);
       return;
     }
     const now = Date.now();
@@ -1208,13 +1213,13 @@ export function createWakePromptAndScheduler(deps) {
     st.wakeConfig.lastWakeAt = now;
     st.wakeConfig.wakeCount = (st.wakeConfig.wakeCount || 0) + 1;
     st.lastWakeReason = reason;
-    saveSocialV2State();
+    saveSocialV2State({ key });
     const promptText = '';
     log(`[reserved2] 唤醒 ${key}（${reason}）`);
     const rollbackWakeTime = () => {
       const idx = st.wakeTimes.lastIndexOf(wakeTime);
       if (idx >= 0) st.wakeTimes.splice(idx, 1);
-      saveSocialV2State();
+      saveSocialV2State({ key });
     };
     try {
       pendingWakeKeys.add(key);
@@ -1224,7 +1229,7 @@ export function createWakePromptAndScheduler(deps) {
         if (hadFiniteSleep) {
           st.wakeConfig.sleepUntil = prevSleepUntil;
           st.wakeConfig.infinite = false;
-          saveSocialV2State();
+          saveSocialV2State({ key });
           setupSleepTimerV2(key);
         }
       };
@@ -1248,7 +1253,7 @@ export function createWakePromptAndScheduler(deps) {
       if (hadFiniteSleep) {
         st.wakeConfig.sleepUntil = prevSleepUntil;
         st.wakeConfig.infinite = false;
-        saveSocialV2State();
+        saveSocialV2State({ key });
         setupSleepTimerV2(key);
       }
       log(`[reserved2] 唤醒投递失败 ${key}: ${error?.message ?? error}`);
@@ -1434,7 +1439,7 @@ export function createWakePromptAndScheduler(deps) {
     } catch {}
   }
 
-  function resolveEffectiveMergeWaitMsV2(key, mergeCfg, { reason = '', lastMessageText = '', directBatchMs = 500 } = {}) {
+  function resolveEffectiveMergeWaitMsV2(key, mergeCfg, { reason = '', lastMessageText = '', directBatchMs = 500, cadence = null } = {}) {
     const isPriv = typeof isPrivateSessionKey === 'function'
       ? isPrivateSessionKey(key)
       : /^(?:(?:qq|wechat):)?private:/i.test(String(key ?? ''));
@@ -1442,9 +1447,15 @@ export function createWakePromptAndScheduler(deps) {
     const adaptiveQuestions = cfg.socialV2?.fastPath?.enabled !== false && cfg.socialV2?.fastPath?.adaptiveQuestions !== false;
     const rawPunctFast = Number(cfg.socialV2?.wake?.punctFastWaitMs);
     const defaultPunctMs = typeof DEFAULT_PUNCT_FAST_WAIT_MS === 'number' ? DEFAULT_PUNCT_FAST_WAIT_MS : 220;
-    const punctFastMs = punctFastEnabled
+    let punctFastMs = punctFastEnabled
       ? Math.min(2000, Math.max(150, Math.round(Number.isFinite(rawPunctFast) && rawPunctFast > 0 ? rawPunctFast : defaultPunctMs)))
       : 0;
+    if (cadence && !Number.isFinite(rawPunctFast) && punctFastMs > 150 && adaptiveQuestions
+      && cfg.socialV2?.fastPath?.adaptiveMerge !== false
+      && (isPriv ? reason === 'private' : isCalloutV2(reason))
+      && canShortenQuestionWindow(cadence.recentMessages, latestIncomingV2(cadence))) {
+      punctFastMs = 150;
+    }
     if (!isPriv) {
       if (typeof resolveSmartDirectMergeWaitMs === 'function') {
         return resolveSmartDirectMergeWaitMs({
@@ -1517,6 +1528,27 @@ export function createWakePromptAndScheduler(deps) {
     return true;
   }
 
+  function queueBusyWakeV2(key, st, reason, scheduledAt = 0) {
+    if (!Array.isArray(st.pendingWakeReasons)) st.pendingWakeReasons = [];
+    const seq = st.lastUnreadSeq || 0;
+    if (!st.pendingWakeReasons.some((r) => r && r.reason === reason && r.seq === seq)) {
+      const now = Date.now();
+      // 定时器到期时可能已有更新的未读消息，不把它到达前的等待算给它。
+      const trigger = scheduledAt > 0 && st.unread?.findLast(m => m?.seq === seq);
+      const arrived = Number(trigger?.receivedAt || trigger?.time);
+      const queuedAt = arrived > 0 && arrived <= now && scheduledAt <= now
+        ? Math.max(arrived, scheduledAt) : now;
+      st.pendingWakeReasons.push({ reason, seq, queuedAt });
+      if (st.pendingWakeReasons.length > 20) {
+        const evicted = st.pendingWakeReasons.splice(0, st.pendingWakeReasons.length - 20);
+        if (evicted.some((e) => e?.reason === 'fact_check_auto') && !st.pendingWakeReasons.some((e) => e?.reason === 'fact_check_auto')) {
+          rollbackFactCheckAutoCooldown(key, 'fact_check_auto');
+        }
+      }
+    }
+    log(`[reserved2] 会话繁忙，暂存唤醒原因 ${key}（${reason}@seq${seq}，原因=${busyReasonV2(key, st)}）`);
+  }
+
   function scheduleWakeV2(key, reason, replay = null) {
     if (cfg.socialV2?.enabled === false) {
       rollbackFactCheckAutoCooldown(key, reason);
@@ -1561,13 +1593,20 @@ export function createWakePromptAndScheduler(deps) {
     const effectiveWaitMs = resolveEffectiveMergeWaitMsV2(key, mergeCfg, {
       reason: continuesDirect ? st.pendingWakeReason : reason,
       lastMessageText: latestIncomingText,
+      cadence: replay || st.pendingWakeTimer ? null : st,
       directBatchMs,
     });
-    const useMerge = mergeCfg.enabled && shouldApplyMessageMerge(reason);
+    const chatWake = shouldApplyMessageMerge(reason);
+    const useMerge = mergeCfg.enabled && chatWake;
+    // 仅抵扣仍有对应未读原文的聊天请求。定时任务、管理操作沿用原窗口。
+    const now = Date.now();
+    const firstAt = chatWake && caller && !caller.isSelf && replay?.queuedAt > 0 && replay.queuedAt <= now
+      ? replay.queuedAt : now;
+    const queuedMs = now - firstAt;
     const quietMs = useMerge ? mergeElapsedV2(mergeMessage, Boolean(replay)) : 0;
     const targetBatchMs = useMerge
-      ? Math.max(0, effectiveWaitMs - quietMs)
-      : (isDirectWake ? Math.min(normalBatchMs, directBatchMs) : normalBatchMs);
+      ? Math.max(0, Math.min(effectiveWaitMs - quietMs, mergeCfg.maxWaitMs - queuedMs))
+      : Math.max(0, (isDirectWake ? Math.min(normalBatchMs, directBatchMs) : normalBatchMs) - queuedMs);
 
     if (st.pendingWakeTimer) {
       const cur = st.pendingWakeReason || reason;
@@ -1628,18 +1667,7 @@ export function createWakePromptAndScheduler(deps) {
       return;
     }
     if (isConversationBusyV2(key, st)) {
-      if (!Array.isArray(st.pendingWakeReasons)) st.pendingWakeReasons = [];
-      const seq = st.lastUnreadSeq || 0;
-      if (!st.pendingWakeReasons.some((r) => r && r.reason === reason && r.seq === seq)) {
-        st.pendingWakeReasons.push({ reason, seq });
-        if (st.pendingWakeReasons.length > 20) {
-          const evicted = st.pendingWakeReasons.splice(0, st.pendingWakeReasons.length - 20);
-          if (evicted.some((e) => e?.reason === 'fact_check_auto') && !st.pendingWakeReasons.some((e) => e?.reason === 'fact_check_auto')) {
-            rollbackFactCheckAutoCooldown(key, 'fact_check_auto');
-          }
-        }
-      }
-      log(`[reserved2] 会话繁忙，暂存唤醒原因 ${key}（${reason}@seq${seq}，原因=${busyReasonV2(key, st)}）`);
+      queueBusyWakeV2(key, st, reason);
       return;
     }
     cancelReplyCheckV2(key);
@@ -1649,7 +1677,7 @@ export function createWakePromptAndScheduler(deps) {
     }
     st.pendingWakeReason = reason;
     st.pendingDirectSender = directSender;
-    st.pendingWakeFirstAt = useMerge ? Date.now() : 0;
+    st.pendingWakeFirstAt = useMerge ? firstAt : 0;
     armPendingWakeTimerV2(key, st, targetBatchMs, reason);
     st.pendingWakeImmediateDeadlineAt = useMerge ? 0 : st.pendingWakeDeadlineAt;
     triggerDebouncePrewarmV2(key);

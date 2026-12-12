@@ -359,6 +359,7 @@ export function extractSafeSentencePrefix(rawBodyPortion, {
 export function extractStreamableFastReplyPrefix(rawPartialText, {
   allowSentenceSplit = false,
   allowClosedShort = false,
+  guidedWake = false,
   consumedPrefix = '',
 } = {}) {
   if (typeof rawPartialText !== 'string' || !rawPartialText.trim()) {
@@ -443,7 +444,7 @@ export function extractStreamableFastReplyPrefix(rawPartialText, {
       }
     }
     // 完整的单条纯文字可提前发送。带引用、附加动作、模板或额外正文的回合留给最终解析。
-    if (allowClosedShort && isClosed && throughSeq > 0 && bodyPortion.length <= 64
+    if (allowClosedShort && isClosed && throughSeq > 0 && bodyPortion.length <= (guidedWake ? 160 : 64)
       && /^<cat-reply\s+seq=(?:"\d+"|'\d+')>[^<>&\x00-\x1f|{}[\]\x60]+<\/cat-reply>$/u.test(rawPartialText.trim())
       && bodyPortion.trim()) {
       return {

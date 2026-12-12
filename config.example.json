@@ -4,8 +4,9 @@
     "backendMode": "auto",
     "performance": {
       "metrics": true,
+      "adaptiveConcurrency": true,
       "archiveMerge": true,
-      "backgroundArchive": false,
+      "backgroundArchive": "auto",
       "observeSubmission": false,
       "trialSessions": null
     },
@@ -19,6 +20,7 @@
       "enabled": true,
       "qqGroupsOnly": false,
       "warmGroupGrace": false,
+      "coldGroupRotation": false,
       "maxContextTokens": 65000,
       "maxTurnsPerConv": 15,
       "idleResetMinutes": 55,

@@ -49,6 +49,11 @@ export function computePercentile(values, p) {
     .map((v) => Number(v))
     .filter((v) => Number.isFinite(v) && v >= 0)
     .sort((a, b) => a - b);
+  return percentileOfSorted(sorted, p);
+}
+
+// The turn window collects valid durations and sorts each series once for both percentiles.
+export function percentileOfSorted(sorted, p) {
   if (sorted.length === 0) return 0;
   const pct = Math.min(100, Math.max(0, Number(p) || 0));
   if (sorted.length === 1) return Math.round(sorted[0]);
@@ -78,7 +83,7 @@ function readSqliteTotalKb(sqliteDbPath) {
  */
 export function createRuntimeMetrics({ maxLatencySamples = 120, startedAt = Date.now() } = {}) {
   const cap = Math.max(10, Math.min(2000, Math.round(Number(maxLatencySamples) || 120)));
-  const turns = createPerformanceWindow(Math.max(cap, 600), computePercentile);
+  const turns = createPerformanceWindow(Math.max(cap, 600), percentileOfSorted);
   let repliedTurns = 0;
   let silentTurns = 0;
   const latencies = [];

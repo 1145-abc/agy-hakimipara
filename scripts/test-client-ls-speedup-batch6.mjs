@@ -182,7 +182,11 @@ test('Batch6-1: 防抖窗口抢跑预建 Standby Cascade 覆盖新会话首轮�
     // Case A: 全新会话在防抖期内完成预建 -> Turn 1 发车 0 次 StartCascade / CreateConversation
     const sid1 = 'sess-b6-fresh-1';
     await client.sessions.create({ sessionId: sid1 });
+    const abandoned = client.prewarmSessionForUpcomingTurn(sid1);
+    await client.stopSessionWork(sid1);
     const pre1 = client.prewarmSessionForUpcomingTurn(sid1, { reason: 'debounce_prewarm' });
+    assert.equal((await abandoned.standbyPromise).reason, 'superseded');
+    assert.notEqual(pre1.standbyPromise, abandoned.standbyPromise);
     assert.equal(pre1.prewarmed, true);
     assert.equal(pre1.kind, 'standby_cascade');
     await pre1.standbyPromise;
@@ -240,6 +244,24 @@ test('Batch6-1: 防抖窗口抢跑预建 Standby Cascade 覆盖新会话首轮�
     assert.equal(idleTurnRpcs.includes('CreateConversation'), false);
     assert.equal(out3.timings?.usedStandbyCascade, true);
     assert.match(out3.response, /cas-b6-standby-3/);
+    await new Promise(resolve => setImmediate(resolve));
+    client.backendMode = 'auto';
+    client.warmPoolEnabled = true;
+    client._clientLsStatus.connected = true;
+    const warmA = client.prewarmSessionForUpcomingTurn(sid1);
+    const warmB = client.prewarmSessionForUpcomingTurn(sid2);
+    assert.equal(warmA.kind, 'ls_env_only');
+    assert.ok(warmA.envPromise);
+    assert.equal(warmA.envPromise, warmB.envPromise, '同一个客户端只运行一次环境预热');
+    await warmA.envPromise;
+    const autoSid = 'sess-b6-auto';
+    await client.sessions.create({ sessionId: autoSid });
+    client._spawnWarmProcess = () => { throw new Error('不应启动 CLI'); };
+    const auto = client.prewarmSessionForUpcomingTurn(autoSid);
+    assert.equal(auto.mode, 'client-ls-standby');
+    assert.ok((await auto.standbyPromise).ok);
+    assert.equal(client._standbyWarmPool.size, 0);
+    assert.ok(client._takeLsStandby(autoSid)?.cascadeId);
     console.log(`[Batch6-Bench] inFlight join dispatch=${dispatchElapsed2}ms (saved ~140ms of 240ms StartCascade)`);
   } finally {
     await fs.promises.rm(tmpHome, { recursive: true, force: true });
@@ -334,6 +356,7 @@ test('Batch6-2: 完句终结标点 220ms 极速防抖（群聊直呼 + 私聊）
     }
     return stMap.get(k);
   };
+  const busyKeys = new Set();
   const deliveries = [];
   const prewarmCalls = [];
   const cfg = {
@@ -372,7 +395,7 @@ test('Batch6-2: 完句终结标点 220ms 极速防抖（群聊直呼 + 私聊）
     hostLookupUsedKeys: new Set(),
     pendingFactCheckByKey: new Map(),
     pendingNcmEventByKey: new Map(),
-    pendingWakeKeys: new Set(),
+    pendingWakeKeys: busyKeys,
     wakeConfigUpdatedKeys: new Set(),
     markReadCalledKeys: new Set(),
     wakeConfigMissCount: new Map(),
@@ -500,6 +523,17 @@ test('Batch6-2: 完句终结标点 220ms 极速防抖（群聊直呼 + 私聊）
     assert.equal(resolvePrivateFastMergeWaitMs({ lastMessageText: text, punctFastMs: 220, adaptiveQuestions: true }), 600);
   }
 
+  for (const text of ['你是谁', '你在干嘛', '现在几点了', '今天星期几', '你还好吗😊', '晚饭吃什么？👍🏽']) {
+    const opts = { lastMessageText: text, punctFastMs: 220, adaptiveQuestions: true };
+    assert.equal(resolvePrivateFastMergeWaitMs(opts), 220, text);
+    assert.equal(resolveSmartDirectMergeWaitMs({ ...opts, isGroup: true, reason: 'atMention', lastMessageText: '@猫 ' + text }), 220);
+    assert.equal(resolveSmartDirectMergeWaitMs({ ...opts, isGroup: true, reason: 'keyword' }), 2000);
+    assert.equal(resolvePrivateFastMergeWaitMs({ ...opts, adaptiveQuestions: false }), 600);
+    assert.equal(resolvePrivateFastMergeWaitMs({ ...opts, punctFastMs: 0 }), 600);
+  }
+  for (const text of ['我不知道你是谁', '我想说🙃', '在吗', '怎么了…', '你在干嘛，', '然后，😊', '🙃🙃']) {
+    assert.equal(resolvePrivateFastMergeWaitMs({ lastMessageText: text, punctFastMs: 220, adaptiveQuestions: true }), 600, text);
+  }
   const question = getSt('private:77010');
   question.unread[0].text = '今晚一起打排位吗';
   scheduler.scheduleWakeV2('private:77010', 'private');
@@ -530,6 +564,73 @@ test('Batch6-2: 完句终结标点 220ms 极速防抖（群聊直呼 + 私聊）
   assert.ok(multiple.pendingWakeDeadlineAt - Date.now() > 500, '后续点名者的半句话仍可继续合并');
   clearTimeout(multiple.pendingWakeTimer);
 
+  let fixedNow = Date.now();
+  t.mock.method(Date, 'now', () => fixedNow);
+  function busyReplay(key, reason, elapsed, merge = true) {
+    cfg.socialV2.wake.messageMergeEnabled = merge;
+    const st = getSt(key);
+    st.lastUnreadSeq = 1;
+    st.unread[0].time = fixedNow;
+    busyKeys.add(key);
+    scheduler.scheduleWakeV2(key, reason);
+    assert.equal(st.pendingWakeReasons[0].queuedAt, fixedNow);
+    busyKeys.delete(key);
+    fixedNow += elapsed;
+    st.unread.push({ seq: 2, text: '对了，还有', time: fixedNow });
+    scheduler.replayPendingWakeReasonsV2(key);
+    clearTimeout(st.pendingWakeTimer);
+    return st.pendingWakeDeadlineAt - fixedNow;
+  }
+  assert.equal(busyReplay('private:781', 'private', 4300), 200, '排队计入最长合并窗口');
+  assert.equal(busyReplay('private:782', 'private', 4700), 0, '已到上限的补发无需再等');
+  assert.equal(busyReplay('private:783', 'private', 300), 600, '未到上限时保留半句等待');
+  assert.equal(busyReplay('group:784', 'keyword', 2300, false), 500, '固定批次只等剩余时间');
+  assert.equal(busyReplay('group:785', 'atMention', 800, false), 0);
+  assert.equal(busyReplay('group:786', 'admin', 800, false), 500, '管理操作保留原窗口');
+  cfg.socialV2.wake.messageMergeEnabled = true;
+  const switched = getSt('group:787');
+  switched.unread = [
+    { seq: 1, userId: 'A', text: '在吗？', time: fixedNow - 5000 },
+    { seq: 2, userId: 'B', text: '对了，还有', time: fixedNow },
+  ];
+  switched.pendingWakeReasons = [
+    { reason: 'atMention', seq: 1, queuedAt: fixedNow - 5000 },
+    { reason: 'nameMention', seq: 2, queuedAt: fixedNow },
+  ];
+  scheduler.replayPendingWakeReasonsV2('group:787');
+  clearTimeout(switched.pendingWakeTimer);
+  assert.equal(switched.pendingWakeDeadlineAt - fixedNow, 2000, '后点名者不继承前一人的积压');
+  const stale = getSt('private:788');
+  stale.unread = [{ seq: 2, text: '对了，还有', time: fixedNow }];
+  stale.pendingWakeReasons = [{ reason: 'private', seq: 1, queuedAt: fixedNow - 5000 }];
+  scheduler.replayPendingWakeReasonsV2('private:788');
+  clearTimeout(stale.pendingWakeTimer);
+  assert.equal(stale.pendingWakeDeadlineAt - fixedNow, 600, '已读触发消息不能抵扣新消息的窗口');
+  delete cfg.socialV2.wake.punctFastWaitMs;
+  function cadenceWait(key, gap, reason, text = '几点了？') {
+    const st = getSt(key);
+    const now = Date.now();
+    st.recentMessages = Array.from({ length: 5 }, (_, n) => ({
+      seq: n + 1, userId: '42', text, plain: text, receivedAt: now - (4 - n) * gap,
+    }));
+    st.unread = st.recentMessages.slice(-1);
+    scheduler.scheduleWakeV2(key, reason);
+    clearTimeout(st.pendingWakeTimer);
+    return st.pendingWakeDeadlineAt - now;
+  }
+  assert.equal(cadenceWait('private:991', 8000, 'private'), 150);
+  assert.equal(cadenceWait('group:992', 8000, 'atMention'), 150);
+  assert.equal(cadenceWait('private:993', 300, 'private'), 220);
+  assert.equal(cadenceWait('private:994', 8000, 'private', '对了，还有'), 600);
+  assert.equal(cadenceWait('private:995', 50000, 'private'), 220);
+  cfg.socialV2.fastPath.adaptiveMerge = false;
+  assert.equal(cadenceWait('private:996', 8000, 'private'), 220);
+  cfg.socialV2.fastPath.adaptiveMerge = true;
+  cfg.socialV2.wake.punctFastWaitMs = 280;
+  assert.equal(cadenceWait('private:997', 8000, 'private'), 280);
+  cfg.socialV2.wake.punctFastWaitMs = 220;
+
+  Date.now.mock.restore();
   const key = 'group:77009';
   const now = Date.now();
   const limited = getSt(key);
@@ -589,6 +690,8 @@ test('Batch6-3: 入站消息段单遍并发去重解析（消除 3 次串行解�
     };
   };
 
+  const committed = [];
+  let voiceOverlap = false;
   let appendedRecord = null;
   const cfgObj = { ownerQQ: '123456', socialV2: { enabled: true, smartChime: { autoAsrEnabled: false } } };
   const handler = createIncomingCommandAndChatHandler({
@@ -648,7 +751,7 @@ test('Batch6-3: 入站消息段单遍并发去重解析（消除 3 次串行解�
     pendingFactCheckByKey: new Map(),
     silenceJudge: null,
     semanticAux: null,
-    convKey: () => 'group:99001',
+    convKey: (kind, id, channel) => channel + ':' + kind + ':' + id,
     matchesPlatformScopedList: () => false,
     modeAllowed: () => true,
     allowed: () => true,
@@ -657,12 +760,17 @@ test('Batch6-3: 入站消息段单遍并发去重解析（消除 3 次串行解�
     resolveGroupMemberName: mockResolveMember,
     resolveReplyInfo: mockResolveReply,
     segmentsToText,
-    extractMediaFromSegments: () => [],
+    extractMediaFromSegments: segs => Array.isArray(segs) && segs.some(x => x.type === 'record') ? [{ kind: 'audio' }] : [],
     isQuoteTargetSelf: async () => {
       fallbackQuoteSelfCalls += 1;
       return false;
     },
-    transcribeIncomingVoiceSegments: async () => null,
+    transcribeIncomingVoiceSegments: async () => {
+      await sleep(5);
+      voiceOverlap = inFlight > 0;
+      await sleep(50);
+      return { transcribed: true, transcripts: [{ text: '你好' }] };
+    },
     fetchOneBotAvBuffer: async () => null,
     detectAudioFormat: () => 'wav',
     readRoleState: () => ({}),
@@ -685,6 +793,7 @@ test('Batch6-3: 入站消息段单遍并发去重解析（消除 3 次串行解�
     lastSendSucceeded: () => true,
     recordSentMessagesV2: () => {},
     appendSocialV2Message: (_key, _sender, textContent, plainContent, quoteTargetIsSelf) => {
+      committed.push(plainContent);
       appendedRecord = { textContent, plainContent, quoteTargetIsSelf };
     },
     resolveSessionWakeOverrideV2: () => null,
@@ -741,6 +850,32 @@ test('Batch6-3: 入站消息段单遍并发去重解析（消除 3 次串行解�
   assert.equal(maxConcurrency, 3, '2 个唯一 @ 与 1 个 reply 应三路并发同时飞行');
   assert.ok(elapsedMs < 350, `三路各 55ms 并发解析应在 <350ms 内完成（实测 ${elapsedMs}ms）`);
   console.log(`[Batch6-Bench] single-pass segment parse: 3x55ms lookups finished in ${elapsedMs}ms (maxConcurrency=${maxConcurrency})`);
+
+  const send = (message_id, message, channel = 'qq') => handler.handleIncoming('group', 99001, {
+    group_id: 99001, user_id: 23333, self_id: 888888, _channel: channel, message_id, message,
+  }, cfgObj);
+  const at = { type: 'at', data: { qq: '10001' } };
+  const text = value => ({ type: 'text', data: { text: value } });
+  committed.length = 0;
+  await Promise.all([send(101, [at, text('先')]), send(102, []), send(103, [text('后')]),
+    send(104, [text('跨平台')], 'wechat')]);
+  assert.deepEqual(committed, ['跨平台', '@阿良先', '后'], '同会话按接收顺序入库，空消息不能放行后续消息');
+  cfgObj.socialV2.smartChime.autoAsrEnabled = true;
+  const voiceStart = Date.now();
+  await send(105, [at, { type: 'record', data: {} }]);
+  assert.equal(voiceOverlap, true, '语音转写和昵称查询应同时进行');
+  assert.equal(committed.at(-1), '@阿良[语音转写: 你好]');
+  console.log('[Perf6] concurrent voice + nickname (55ms each):', Date.now() - voiceStart, 'ms');
+  const recalled = send(106, [at, text('撤回')]);
+  handler.recallIncoming({ group_id: 99001, message_id: 106 });
+  await send(107, [text('继续')]);
+  assert.ok(inFlight > 0, '撤回后无需继续等昵称');
+  await recalled;
+  assert.equal(committed.at(-1), '继续');
+  assert.ok(!committed.includes('@阿良撤回'));
+  const invalid = { get type() { throw new Error('fixture_error'); } };
+  await Promise.all([assert.rejects(send(108, [invalid]), /fixture_error/), send(109, [text('异常后')])]);
+  assert.equal(committed.at(-1), '异常后');
 
   // 直接校验 parseIncomingMessageSegments 对纯字符串与无引用消息的零开销路径
   const quick = await parseIncomingMessageSegments('纯文本消息');
@@ -1469,4 +1604,81 @@ test('perf3 审查修复回归 3: closed 短回复遇到新到未读消息时同
   await sleep(10);
   assert.equal(sentPayloads.length, 2, '后续 step 1 不得被跳过的 step 0 锁死流式抢发');
   assert.deepEqual(sentPayloads[1], ['刚看到补充']);
+});
+
+test('备用 LS 会话按访问顺序保留，到期回收不误伤已晋升会话', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100000 });
+  const client = new AgyApiClient({ backendMode: 'client-ls', warmIdleTtlMs: 10000 });
+  const closed = [];
+  client._closeLsStandby = sid => { closed.push(sid); client._takeLsStandby(sid); };
+  for (const sid of ['a', 'b']) {
+    client._sessions.set(sid, { model: 'flash', convTurns: 2 });
+    client._storeLsStandby(sid, { requestedModel: 'flash', cascadeId: sid, createdAt: Date.now() });
+  }
+  assert.equal(client.prepareStandbySession('a').reused, true);
+  assert.deepEqual([...client._standbyClientLsCascades.keys()], ['b', 'a']);
+  client._takeLsStandby('a');
+  t.mock.timers.tick(10001);
+  assert.deepEqual(closed, ['b']);
+  assert.equal(client._standbyClientLsCascades.size, 0);
+});
+
+test('QQ 回执与队列冷却分离，降级分段不重复等待，嵌套发送仍串行', async (t) => {
+  const start = Date.now();
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start });
+  const tick = async ms => {
+    t.mock.timers.tick(ms);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  const sent = [];
+  const results = [];
+  let release;
+  const send = async id => {
+    sent.push([id, Date.now() - start]);
+    if (id === 11) await new Promise(resolve => { release = resolve; });
+    if (id === 12) throw new Error('模拟发送失败');
+    return { message_id: sent.length };
+  };
+  const bot = { sendGroupMessage: send, sendPrivateMessage: send, call: () => send(15) };
+  const queue = createSendChainAndPromptQueue({
+    cfg: { sendDelayMs: 300, socialV2: { longForward: { enabled: true, minChars: 1000 } } },
+    SEND_TIMEOUT_MS: 5000, KNOWN_AGENT_TOKENS: new Set(), EXTRA_PROTECTED_TOKENS: new Set(),
+    hasKnownTokenFragment: () => false, getBot: () => bot, sessionPolicy: () => 'allow',
+    isSessionAllowedInCurrentMode: () => true, rememberSelfSentMessageId() {}, log() {},
+    canonicalV2Key: key => key.replace(/^qq:/, ''),
+    botPermissions: { evaluate: ({ groupId }) => ({ allowed: groupId === '15' }) },
+  });
+  const track = (key, msg, options) => queue.sendToQQ(key, msg, options)
+    .then(ok => results.push([key, ok, Date.now() - start]));
+  const long = '文'.repeat(4100);
+  track('private:11', '等待真实回执');
+  track('private:12', '失败');
+  track('group:13', long);
+  track('qq:group:13', '后续');
+  track('private:14', long);
+  track('group:15', long);
+  track('group:16', '', { segments: [{ type: 'face', data: { id: '1' } }] });
+  queue.activeSendChainStore.run('group:17', () => track('group:17', '嵌套'));
+  await tick(0);
+  assert.equal(results.some(([key]) => key === 'private:11'), false);
+  release();
+  await tick(0);
+  await tick(299);
+  assert.equal(sent.filter(([id]) => id === 13).length, 1);
+  await tick(1);
+  await tick(299);
+  assert.equal(sent.filter(([id]) => id === 13).length, 2);
+  await tick(1);
+  await tick(300);
+  await tick(300);
+  results.sort(([a], [b]) => a.localeCompare(b));
+  console.log('[QQ completion ms]', JSON.stringify(results), sent.filter(([id]) => id === 13));
+  assert.deepEqual(sent.filter(([id]) => id === 13), [[13, 0], [13, 300], [13, 600]]);
+  assert.deepEqual(sent.filter(([id]) => id === 14), [[14, 0], [14, 300]]);
+  assert.deepEqual(results, [
+    ['group:13', true, 300], ['group:15', true, 0], ['group:16', true, 0],
+    ['group:17', true, 300], ['private:11', true, 0], ['private:12', false, 0],
+    ['private:14', true, 300], ['qq:group:13', true, 600],
+  ]);
+  assert.equal(queue.sendChains.size, 0);
 });

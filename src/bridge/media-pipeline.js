@@ -451,7 +451,17 @@ export function createMediaPipeline(ctx) {
     const out = [];
     let index = 0;
     let totalBytes = 0;
-    for (const media of Array.isArray(mediaList) ? mediaList : []) {
+    const list = Array.isArray(mediaList) ? mediaList : [];
+    // Overlap only downloads. Ordered conversion and admission preserve the
+    // original byte budget, callback order and partial results on timeout.
+    function download(media) {
+      if (!media || typeof media !== 'object' || ['face', 'audio', 'video'].includes(media.kind)) return null;
+      const failInfo = {};
+      return fetchOneBotImage(media, { ...opts, failureInfo: failInfo })
+        .then(img => ({ img, failInfo }), () => ({ img: null, failInfo }));
+    }
+    let pending = null;
+    for (const media of list) {
       index += 1;
       if (index > MAX_MEDIA_COUNT) {
         out.push({ index, kind: media?.kind === 'face' ? 'face' : (media?.kind === 'sticker' ? 'sticker' : 'image'), text: `（超过单条上限 ${MAX_MEDIA_COUNT}，已跳过）` });
@@ -459,6 +469,8 @@ export function createMediaPipeline(ctx) {
       }
       if (!media || typeof media !== 'object') continue;
       if (media.kind === 'video' || media.kind === 'audio') continue;
+      const current = pending || download(media);
+      pending = current && index < MAX_MEDIA_COUNT ? download(list[index]) : null;
       const before = out.length;
       if (media.kind === 'face') {
         const face = await fetchFaceMedia(media, opts);
@@ -483,8 +495,7 @@ export function createMediaPipeline(ctx) {
           out.push({ index, kind: 'face', faceId: media.faceId ? String(media.faceId) : undefined, text: face.text || `[表情#${media.faceId}]` });
         }
       } else {
-        const failInfo = {};
-        const img = await fetchOneBotImage(media, { ...opts, failureInfo: failInfo });
+        const { img, failInfo } = await current;
         const kind = media.kind === 'sticker' ? 'sticker' : 'image';
         const noun = kind === 'sticker' ? '表情' : '图片';
         const base = {

@@ -1442,6 +1442,75 @@ function renderClientLsSpeedupPanel(cls, socialV2Cfg) {
     const el = document.getElementById(id);
     if (el) el.textContent = val;
   };
+  const perf = cls?.performance;
+  const rows = document.getElementById('ovChainRows');
+  if (rows) {
+    const c = perf?.counts || {};
+    const total = perf?.stages?.endToEndMs;
+    setChip('ovChainSummary', total
+      ? '全链路耗时 · 首泡确认 P50 / P95 为 ' + total.p50 + ' / ' + total.p95 + ' ms · ' + total.n + ' 条'
+      : '全链路耗时 · 暂无完整回执');
+    setChip('ovChainCounts', [
+      ['回合', perf?.n], ['失败', c.failed], ['缺回执', c.missingReceipt], ['静默', c.silent],
+      ['预热复用', c.prewarmReused], ['查询向量命中', c.embedCacheHit], ['合并请求', c.embedJoined],
+      ['记忆向量复用条数', c.vectorHits], ['记忆向量读取条数', c.vectorReads],
+      ['跳过向量', c.embedSkipped], ['召回超时', c.recallDeadline], ['图片超时', c.imageDeadline],
+    ].map(([label, n]) => label + ' ' + (n || 0)).join(' · '));
+    const labels = {
+      endToEndMs: '收消息至首泡确认', intakeMs: '收消息至调度', wakeWaitMs: '调度至唤醒（含重试）',
+      retryWaitMs: '重试等待', prepareMs: '唤醒至入队', sessionInitMs: '会话初始化',
+      recallMs: '记忆召回（含预热）', imageMs: '图片准备（含预热）', inputWaitMs: '现场等待输入',
+      promptBuildMs: '组装提示', enqueueMs: '提示完成至入队', sessionQueueMs: '会话排队',
+      lookupMs: '宿主代查', continuationQueueMs: '代查续答排队',
+      standbyWaitMs: '等待会话预建（未占槽）', slotWaitMs: '等待空闲槽位', backendSelectMs: '选择后端', dispatchPrepMs: '提交准备',
+      submitAckMs: '提交确认', requestToTextMs: '请求至首段文本', textToReadyMs: '文本至首泡就绪',
+      textToAckMs: '首段文本至首泡确认', sendQueueMs: '首泡就绪至发送',
+      readyToAckMs: '首泡就绪至确认', transportMs: '发送至确认', modelMs: '模型整轮',
+      archiveMs: '归档', releaseLagMs: '完成至释放', slotHeldMs: '槽位占用',
+    };
+    const cacheRows = [];
+    for (const [gap, interval] of [['short', '不足 5 分钟'], ['long', '至少 5 分钟']]) {
+      for (const [kind, label] of [['hit', '有命中'], ['miss', '零命中'], ['unknown', '未上报']]) {
+        const data = perf?.cacheLatency?.[gap + '_' + kind];
+        const fmt = stage => stage ? stage.p50 + ' / ' + stage.p95 : '—';
+        const tr = document.createElement('tr');
+        for (const value of [interval + ' · ' + label, fmt(data?.requestToTextMs), fmt(data?.endToEndMs), data?.n ?? 0]) {
+          const td = document.createElement('td');
+          td.textContent = String(value);
+          if (!tr.firstChild) td.style.textAlign = 'left';
+          tr.appendChild(td);
+        }
+        cacheRows.push(tr);
+      }
+    }
+    document.getElementById('ovCacheLatency')?.replaceChildren(...cacheRows);
+    const slow = perf?.slow;
+    const stageName = key => labels[key] || ({
+      sendQueueMs: '发送前等待', beforeLookupMs: '首轮入队至代查', untracked: '未覆盖时段合计',
+    })[key] || '未分类';
+    const causes = (slow?.causes || []).slice(0, 3).map(item =>
+      stageName(item.stage) + ' ' + item.n + ' 条').join(' · ');
+    setChip('ovSlowSummary', slow
+      ? '慢回复（首条确认 ≥ ' + slow.thresholdMs + ' ms）共 ' + slow.n + ' 条'
+        + (causes ? ' · 最长阶段分布前三项：' + causes + '。以下按总耗时列出最慢的 5 条以内。' : '')
+      : '慢回复 · 待采样');
+    document.getElementById('ovSlowRanking')?.replaceChildren(...(slow?.worst || []).map(item => {
+      const li = document.createElement('li');
+      li.textContent = '共 ' + item.total + ' ms · ' + stageName(item.stage) + ' ' + item.ms + ' ms';
+      return li;
+    }));
+    rows.replaceChildren(...Object.entries(labels).map(([key, label]) => {
+      const stage = perf?.stages?.[key];
+      const tr = document.createElement('tr');
+      for (const value of [label, stage?.p50 ?? '—', stage?.p95 ?? '—', stage?.n ?? 0]) {
+        const td = document.createElement('td');
+        td.textContent = String(value);
+        if (value === label) td.style.textAlign = 'left';
+        tr.appendChild(td);
+      }
+      return tr;
+    }));
+  }
   if (cls && typeof cls === 'object') {
     const stages = cls.stages || {};
     const fmtMs = (ms) => (Number(ms) > 0 ? formatObsMs(Number(ms)) : '—');

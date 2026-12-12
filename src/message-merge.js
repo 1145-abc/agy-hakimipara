@@ -31,11 +31,39 @@ export function hasTerminalSentencePunctuation(text = '') {
   return [...bodyWithoutTerminal].length >= 2;
 }
 
+// Only shorten a complete direct question after four separated, recent
+// messages by this same sender. receivedAt is live-only, never restored.
+export function canShortenQuestionWindow(history, latest, now = Date.now()) {
+  if (!Array.isArray(history) || !latest?.userId || latest.isSelf || latest.hasMedia || latest.hasForward
+    || latest.recalled || !(latest.receivedAt > 0) || latest.receivedAt > now
+    || now - latest.receivedAt > 1000 || history.at(-1) !== latest) return false;
+  const text = String(latest.tail || latest.plain || latest.text || '').trim();
+  if (looksLikeUnfinished(text) || (!/[?？]$/u.test(text) && !isCompleteQuestion(text))) return false;
+  let next = latest.receivedAt;
+  let gaps = 0;
+  for (let i = history.length - 2; i >= 0 && i >= history.length - 40; i--) {
+    const msg = history[i];
+    if (!msg || msg.isSelf || msg.userId !== latest.userId) continue;
+    if (msg.recalled || !(msg.receivedAt > 0) || now - msg.receivedAt > 180_000
+      || next - msg.receivedAt < 2500) return false;
+    next = msg.receivedAt;
+    if (++gaps === 4) return true;
+  }
+  return false;
+}
+
 // 口语问句常省略问号。只识别明确的疑问结尾，单字试探、分段输入和省略号保留原等待。
 function isCompleteQuestion(text) {
-  const s = String(text ?? '').trim().replace(/^(?:@\S+\s*)+/u, '');
-  if (s.length < 3 || s.length > 80 || looksLikeUnfinished(s) || /[\n…]|\.{2,}/u.test(s)) return false;
-  return /[\p{Script=Han}\d](?:吗|呢|几点|多少|哪[里个儿]|好不好|行不行|对不对|是不是|能不能|怎么样|怎么办|什么|啥)$/u.test(s);
+  const raw = String(text ?? '').trim();
+  if (raw.length > 120 || /[\r\n…]|\.{2,}/u.test(raw)) return false;
+  // Strip only trailing emoji for classification. Leave the actual message untouched.
+  const body = raw.replace(/^(?:@\S+\s*)+/u, '');
+  const s = body.replace(/(?:\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?\s*){1,2}$/u, '').trim();
+  if (s.length < 3 || s.length > 80 || looksLikeUnfinished(s)) return false;
+  if (s !== body && hasTerminalSentencePunctuation(s)) return true;
+  if (/[\p{Script=Han}\d](?:吗|呢|几点|多少|哪[里个儿]|好不好|行不行|对不对|是不是|能不能|怎么样|怎么办|什么|啥)$/u.test(s)) return true;
+  // Anchor short colloquial questions so "我不知道你是谁" keeps the normal window.
+  return /^(?:你(?:是谁|在干嘛|在做什么|叫什么名字|多大了|在哪|在不在)|现在几点了?|今天(?:几号|星期几|周几)|明天(?:星期几|周几)|几点了|怎么回事|怎么了|发生什么事了)[呀啊]?$/.test(s);
 }
 
 /**

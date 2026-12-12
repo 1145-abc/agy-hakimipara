@@ -473,6 +473,7 @@ export function createConfigAndTokenGuard({
           debouncePrewarm: true,
           punctFastDebounce: true,
           adaptiveQuestions: true,
+          adaptiveMerge: true,
           streamClosedShort: true,
           ...(file.socialV2?.fastPath ?? {}),
         },
@@ -503,6 +504,7 @@ export function createConfigAndTokenGuard({
         debouncePrewarm: true,
         punctFastDebounce: true,
         adaptiveQuestions: true,
+        adaptiveMerge: true,
         streamClosedShort: true,
         ...file.socialV2.fastPath,
       };
