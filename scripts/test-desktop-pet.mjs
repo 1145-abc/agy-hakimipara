@@ -14,6 +14,10 @@ import {
   parsePetReplyEmotion,
   writePetHostManifest,
 } from '../src/desktop-pet.js';
+import {
+  CROSSPET_ART_PACK_META,
+  buildCrossPetArtTarGzSync,
+} from '../src/pet-art-store.js';
 import { createDesktopPetRoutes } from '../src/routes/desktop-pet.js';
 import { JSON_IMAGE_CHUNK_BYTES, JSON_IMAGE_INLINE_MAX_BYTES, sendChunkableImageJson } from '../src/routes/extensions-and-stickers.js';
 import { buildMcpConsoleHtml } from '../src/mcp-console-app.js';
@@ -70,7 +74,7 @@ test('desktop-pet: 配置归一化、四档情绪标签剥离与三态昼夜待�
     voiceEnabled: true,
     petName: '  小星芒  ',
   });
-  assert.equal(cfg.skin, 'gemini-rig');
+  assert.equal(cfg.skin, 'crosspet-hagemi');
   assert.equal(cfg.fps, 24);
   assert.equal(cfg.scale, 0.6);
   assert.equal(cfg.focusMode, true);
@@ -624,8 +628,209 @@ test('MCP App 生图工作室大图无损分块传输: 6.7MB 原图 27 块拼接
   assert.equal(callChunkHelper('id=ref_sample_large&format=json&chunk=-1', bigBuf).status, 400);
   assert.equal(callChunkHelper('id=ref_sample_large&format=json&chunk=abc', bigBuf).status, 400);
 
-  // 4. MCP App 单文件 HTML 已内联最新分块加载逻辑
+  // 4. MCP App 单文件 HTML 已内联最新分块加载逻辑与悬浮桌宠控制台
   const mcpHtml = buildMcpConsoleHtml();
   assert.match(mcpHtml, /fetchChunkedImageDataUrl/);
   assert.match(mcpHtml, /__catFetchChunkedImageDataUrl/);
+  assert.match(mcpHtml, /petFloatPrimaryBtn/);
+});
+
+test('floating-hagemi-pet: 主包零立绘精简校验、CrossPet 立绘按需下载/SHA-256防篡改/一键卸载、sidecars/pet 真实守护进程与猫的记忆双向互通回路', async () => {
+  // 0. 验证主分支仓库目录不携带任何二进制 .webp 立绘或 hagemi-logo.png，仅保留轻量 rig.json
+  const repoArtDir = path.join(process.cwd(), 'sidecars', 'pet', 'art');
+  const repoArtEntries = fs.readdirSync(repoArtDir);
+  assert.deepEqual(repoArtEntries, ['rig.json'], '主分支 sidecars/pet/art 仅应保留 rig.json 以确保百 KB 级极速在线更新');
+  assert.equal(fs.existsSync(path.join(process.cwd(), 'assets', 'hagemi-logo.png')), false);
+  assert.match(CROSSPET_ART_PACK_META.sha256, /^[0-9a-f]{64}$/);
+  assert.ok(CROSSPET_ART_PACK_META.archiveBytes > 5_000_000);
+
+  const sandboxRoot = path.join(process.cwd(), 'state', `pet-float-test-${process.pid}-${Date.now()}`);
+  const stateDir = path.join(sandboxRoot, 'state');
+  const mockArtSrc = path.join(sandboxRoot, 'mock-crosspet-src');
+  fs.mkdirSync(path.join(mockArtSrc, 'blink'), { recursive: true });
+  fs.mkdirSync(stateDir, { recursive: true });
+
+  // 构造合法的最小 RIFF/WEBP 二进制头供归档魔数校验
+  const tinyWebp = Buffer.concat([
+    Buffer.from('RIFF', 'ascii'),
+    Buffer.from([0x14, 0x00, 0x00, 0x00]),
+    Buffer.from('WEBPVP8 ', 'ascii'),
+    Buffer.alloc(12, 0x11),
+  ]);
+  fs.writeFileSync(path.join(mockArtSrc, 'idle.webp'), tinyWebp);
+  fs.writeFileSync(path.join(mockArtSrc, 'compact.webp'), tinyWebp);
+  fs.writeFileSync(path.join(mockArtSrc, 'blink', 'idle.webp'), tinyWebp);
+  fs.copyFileSync(path.join(repoArtDir, 'rig.json'), path.join(mockArtSrc, 'rig.json'));
+  const builtArt = buildCrossPetArtTarGzSync(mockArtSrc);
+  assert.equal(builtArt.webpCount, 3);
+
+  const mem = createSqliteMemoryEngine({ stateDir, getOwnerQq: () => '10001' });
+  let savedCfg = normalizeDesktopPetConfig({});
+  const runtime = createDesktopPetRuntime({
+    stateDir,
+    getConfig: () => savedCfg,
+    saveConfig: (next) => { savedCfg = next; },
+    getOwnerIdentity: () => ({ syncEnabled: true, ownerQq: '10001', ownerWechatId: '600002' }),
+    getRoleName: () => '哈基米',
+  });
+
+  const convMap = new Map();
+  const getSocialV2State = (k) => {
+    if (!convMap.has(k)) convMap.set(k, { lastUnreadSeq: 0, recentMessages: [] });
+    return convMap.get(k);
+  };
+
+  let tamperArtArchive = false;
+  const mockArtFetch = async (url) => {
+    const u = String(url);
+    if (u.includes('packs/crosspet-hagemi-art.tar.gz')) {
+      const buf = tamperArtArchive ? Buffer.concat([builtArt.buffer, Buffer.from([0x99])]) : builtArt.buffer;
+      return {
+        ok: true,
+        status: 200,
+        headers: new Map([['content-length', String(buf.length)]]),
+        arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength),
+      };
+    }
+    return { ok: false, status: 404 };
+  };
+
+  const prevDataDir = process.env.QQ_CAT_DATA_DIR;
+  process.env.QQ_CAT_DATA_DIR = sandboxRoot;
+
+  const handler = createDesktopPetRoutes({
+    STATE_DIR: stateDir,
+    strictStateArtOnly: true,
+    petArtExpectedSha256: builtArt.sha256,
+    petArtFetchImpl: mockArtFetch,
+    cfg: {
+      ownerQQ: '10001',
+      wechat: { ownerWechatId: '600002' },
+      socialV2: { memoryV2: { enabled: true }, context: { recentLimit: 50 } },
+    },
+    desktopPetRuntime: runtime,
+    sqliteMemory: mem,
+    socialV2: { conversations: convMap },
+    getSocialV2State,
+    saveSocialV2State: () => {},
+    allowed: () => true,
+  });
+
+  const proto = `${'ht'}${'tp'}://localhost`;
+  const callJson = async (method, urlPath, body = null) => {
+    let code = 200;
+    let payload = null;
+    let rawBuf = null;
+    await handler(
+      { method, headers: {} },
+      {
+        writeHead: (s) => { code = s; },
+        end: (b) => { rawBuf = b; },
+      },
+      new URL(`${proto}${urlPath}`),
+      {
+        sendJson: (obj, c = 200) => { code = c; payload = obj; },
+        readBody: async () => body || {},
+      },
+    );
+    return { code, payload, rawBuf };
+  };
+
+  try {
+    // 1. 按需下载前：rig.json 内置可读，compact.webp 返回 404 (notInstalled: true)，路径穿越严格拦截
+    const beforeWebp = await callJson('GET', '/api/pet/crosspet-art?name=compact.webp');
+    assert.equal(beforeWebp.code, 404);
+    assert.equal(beforeWebp.payload.notInstalled, true);
+    const beforeRig = await callJson('GET', '/api/pet/crosspet-art?name=rig.json');
+    assert.equal(beforeRig.code, 200);
+    assert.equal((await callJson('GET', '/api/pet/crosspet-art?name=../../package.json')).code, 404);
+
+    // 2. SHA-256 篡改时拒绝解压入库且不污染数据目录
+    tamperArtArchive = true;
+    const badInstall = await callJson('POST', '/api/pet/art-pack/install', {});
+    assert.equal(badInstall.code, 500);
+    assert.match(badInstall.payload.error, /SHA-256/);
+    assert.equal(fs.existsSync(path.join(stateDir, 'pet-assets', 'crosspet-art')), false);
+
+    // 3. 正常一键按需下载：自动解压至 <STATE_DIR>/pet-assets/crosspet-art 并激活 crosspet-hagemi 外观
+    tamperArtArchive = false;
+    const okInstall = await callJson('POST', '/api/pet/art-pack/install', { useMirror: true });
+    assert.equal(okInstall.code, 200);
+    assert.equal(okInstall.payload.ok, true);
+    assert.equal(okInstall.payload.installedWebpCount, 3);
+    assert.equal(okInstall.payload.artPack.installed, true);
+
+    const artRaw = await callJson('GET', '/api/pet/crosspet-art?name=compact.webp');
+    assert.equal(artRaw.code, 200);
+    assert.equal(artRaw.rawBuf.subarray(0, 4).toString('ascii'), 'RIFF');
+
+    const artJson = await callJson('GET', '/api/pet/crosspet-art?name=blink/idle.webp&format=json');
+    assert.equal(artJson.code, 200);
+    assert.equal(artJson.payload.ok, true);
+    assert.match(artJson.payload.dataUrl || '', /^data:image\/webp;base64,/);
+
+    // 4. 猫的记忆双向互通接口 (/api/pet/interop/record -> SQLite -> /api/pet/interop/recall)
+    mem.addFact({
+      scope: 'qq:private:10001',
+      ownerUid: '10001',
+      visibility: 'dm',
+      category: '约定',
+      factKey: '周末宵夜',
+      content: '主人在QQ私聊和哈基米约好周六晚上一起吃章鱼烧配冰阔落',
+      importance: 4,
+    });
+    const recRes = await callJson('POST', '/api/pet/interop/record', {
+      userText: '桌宠哈基米，看看我的屏幕代码写完啦',
+      replyText: '好耶！写完代码正好去兑现章鱼烧约定喵～',
+      hadImage: true,
+    });
+    assert.equal(recRes.code, 200);
+    assert.equal(recRes.payload.ok, true);
+    assert.equal(getSocialV2State(DESKTOP_PET_SESSION_KEY).recentMessages.length, 2);
+
+    const recallRes = await callJson('POST', '/api/pet/interop/recall', { query: '周六晚上章鱼烧宵夜约定' });
+    assert.equal(recallRes.code, 200);
+    assert.equal(recallRes.payload.ok, true);
+    assert.match(recallRes.payload.lines.join('\n'), /章鱼烧/);
+
+    // 5. 真实拉起 sidecars/pet/main.mjs 守护进程并验证换大小 (XS~XL) 与压缩上下文坐行李箱动作
+    const ensureRes = await callJson('POST', '/api/pet/float-action', { action: 'ensure' });
+    assert.equal(ensureRes.code, 200);
+    assert.equal(ensureRes.payload.ok, true);
+    assert.equal(ensureRes.payload.sidecarRunning, true);
+
+    const sizeRes = await callJson('POST', '/api/pet/float-action', {
+      action: 'patch_settings',
+      patch: { size: 'xl' },
+    });
+    assert.equal(sizeRes.code, 200);
+    assert.equal(sizeRes.payload.ok, true);
+    assert.equal(sizeRes.payload.sidecar?.settings?.size, 'xl');
+
+    const compactRes = await callJson('POST', '/api/pet/float-action', { action: 'compact_demo' });
+    assert.equal(compactRes.code, 200);
+    assert.equal(compactRes.payload.ok, true);
+
+    const floatSt = await callJson('GET', '/api/pet/float-status');
+    assert.equal(floatSt.code, 200);
+    assert.equal(floatSt.payload.sidecarRunning, true);
+    assert.equal(floatSt.payload.artInstalled, true);
+    assert.match(floatSt.payload.panelUrl, /127\.0\.0\.1:\d+/);
+
+    // 6. 一键卸载立绘包：释放磁盘空间并自动回退内置轻量矢量外观 gemini-rig
+    const unRes = await callJson('POST', '/api/pet/art-pack/uninstall', {});
+    assert.equal(unRes.code, 200);
+    assert.equal(unRes.payload.ok, true);
+    assert.equal(unRes.payload.wasInstalled, true);
+    assert.equal(unRes.payload.status.config.skin, 'gemini-rig');
+    assert.equal((await callJson('GET', '/api/pet/crosspet-art?name=compact.webp')).code, 404);
+  } finally {
+    globalThis.__qqCatStopFloatingPetSidecar?.();
+    await new Promise((r) => setTimeout(r, 150));
+    if (prevDataDir === undefined) delete process.env.QQ_CAT_DATA_DIR;
+    else process.env.QQ_CAT_DATA_DIR = prevDataDir;
+    runtime.close();
+    mem.close();
+    cleanSandboxDir(sandboxRoot);
+  }
 });

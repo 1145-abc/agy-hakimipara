@@ -36,6 +36,8 @@ const syntaxTargets = [
   ...collectJsFiles(path.join(ROOT, 'public', 'views')),
   ...collectJsFiles(path.join(ROOT, 'scripts')),
   ...collectJsFiles(path.join(ROOT, 'hooks')),
+  ...collectJsFiles(path.join(ROOT, 'sidecars')),
+  ...collectJsFiles(path.join(ROOT, 'desktop')),
 ];
 for (const file of syntaxTargets) {
   execFileSync(process.execPath, ['--check', file], { cwd: ROOT, stdio: 'inherit', windowsHide: true });

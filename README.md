@@ -1,8 +1,8 @@
-# 🐾 AGY哈基米控制台 · HAKIMI☆PARA (`agy-hakimipara`) ![Version](https://img.shields.io/badge/version-v3.4.10-blue)
+# 🐾 AGY哈基米控制台 · HAKIMI☆PARA (`agy-hakimipara`) ![Version](https://img.shields.io/badge/version-v3.4.11-blue)
 
 <p align="left">
   <img src="assets/author-avatar.jpg" width="76" height="76" alt="Bilibili 陆嘉静" style="border-radius:16px;vertical-align:middle;margin-right:12px" />
-  <b>作者：Bilibili 陆嘉静 · 当前版本：v3.4.10</b>
+  <b>作者：Bilibili 陆嘉静 · 当前版本：v3.4.11</b>
 </p>
 
 > **在 Google Antigravity 客户端里开一座哈基米乐园（HAKIMI☆PARA）**  
@@ -24,8 +24,8 @@
 - **🧹 AstrBot 式上下文定量换新、BM25 精准召回与并发熔断护栏**：
   - 针对持久化会话长期累积导致历史上下文膨胀问题，内置「上下文 Token 上限（默认 `65k`）+ 连续对话轮数上限（默认 `15` 轮）+ 冷场缓存防暴击（空闲 `55` 分钟防全价重算）」三道自动瘦身闸门、一步到位收尾（`qq_send_message` 内联 `throughSeq` + `stickerId`）与控制台一键无损瘦身按钮。
   - **BM25 按话题精准检索记忆 + `stream-json` 常驻热进程池 + `429` 熔断器**：内置零依赖中英文二元分词与 Okapi BM25 混合召回算法（按当前聊天话题精准捞出老记忆）；`agy-cli` 模式内置双向 `stream-json` 常驻热进程池省去冷启动开销，配合跨群全局并发信号量与 `429 / 403` 自动熔断器严防风控；同时支持 **QQ 小程序/网页 JSON & XML 分享卡片自动解析**、**群禁言自动闭嘴退避**与 **`@全体成员` 群公告防误触**。
-- **🧠 跨端分级共享记忆账本 + 🐾 GEMINI 桌宠（桌面客户端 ↔ GEMINI 桌宠 ↔ 主人 QQ / 微信私聊 ↔ 公开群聊同一灵魂）**：
-  - **v3.4.9 全新认知生命周期与 GEMINI 桌宠**：内置零 Electron 依赖的 **GEMINI 桌宠**（控制台「猫猫形象 → 🐾 GEMINI 桌宠」或 `npm run pet` 一键弹出独立无边框小窗，融合 100% 离线 Q 版紫发猫耳娘矢量骨骼、`aboutme-pets` 双源本地缓存帧动画、12fps 动画与 60fps 拖拽悬垂惯性倾角物理解耦、四档情绪气泡与 `focusMode` 专注免打扰），与 **主人 QQ 私聊 + 主人微信私聊** 三端双向实时互通 **猫的记忆**（含清晰度四档降级、`lookup` 回想升温、初遇 30 天记忆保护、连续三态昼夜作息过渡与六类事件驱动主动关怀）及角色专属 TTS 声线绑定（`cut0` 短句直出防吞尾音 + `strictRoleVoice` 严防跨角色串音）。
+- **🧠 跨端分级共享记忆账本 + ✨ 哈基米桌面透明悬浮桌宠（桌面客户端 ↔ 悬浮桌宠 ↔ 主人 QQ / 微信私聊 ↔ 公开群聊同一灵魂）**：
+  - **v3.4.11 原版 Hagemi × CrossPet 桌面透明悬浮桌宠融合（按需独立下载立绘 · 主包保持极速轻量更新）**：内置完整 **哈基米桌面透明置顶悬浮桌宠**（主分支仅含轻量代码与骨骼映射，确保日常在线热更新秒级完成；在控制台「猫猫形象 → 🐾 GEMINI 桌宠」或执行 `npm run pet:setup && npm run pet` 即可按需一键下载校验 `~6.4MB` CrossPet 55 主姿态 / 238 张分层立绘包并飘到桌面所有应用之上：支持像素级点击穿透、可拖可甩碰撞回弹、贴边偷看、摇晃眩晕、`Ctrl+Alt+H` / `⌃⌥H` 一键隐藏、`📷` 看看你的屏幕、复用 Antigravity 内置模型多轮对话、设置分页、`XS~XL` 一键换大小、小鱼干配额/雨滴状态面板、**压缩上下文坐行李箱 (`compact.webp`)** 与 `focusMode` 专注免打扰；角色立绘源自 **CrossPet** `lokicorvus` 及贡献者 `CC BY-NC-SA 4.0`，猫娘人设原作 **B站 `@ZipZipPipe`**，悬浮引擎致谢 `KCFindstr/hagemi-pet-agy` `MIT`），并与 **主人 QQ 私聊 + 主人微信私聊** 三端双向实时互通 **猫的记忆** 及角色专属 TTS 声线绑定。
   - 打通平时在桌面 Antigravity 客户端对话的 AI 与手机 QQ 私聊、微信私聊、B 站私信及群聊里的哈基米：支持在桌面直接调用 `desktop_hakimi_memory_*` 读写共享记忆，出门用手机找猫猫无缝接着聊，猫猫在群里遇到的趣事（`group_fun`）也会记回来讲给你听。
   - **双层物理隔离防泄密**：分为 `🔒 owner`（仅桌面客户端 + 桌宠 + 控制台 + 主人 QQ/微信私聊 + 主人 B 站私信可见，且跨平台数字 ID 零撞号隔离）与 `🌐 public`（脱敏日常层，敏感路径/凭据自动降级或拦截），公开群聊在服务端物理剥离私密层且配额分区隔离，绝不泄露桌面工作隐私。
 - **🛡️ 硬件级安全沙箱与一键在线热更新**：
@@ -171,7 +171,9 @@ agy-hakimipara/
 ├── mcp_config.json            # 插件内置安全 MCP 服务声明（供免 CLI 客户端引擎直接挂载）
 ├── hooks.json                 # 插件级条件 PreToolUse 钩子清单（猫猫会话强沙箱，普通会话默认保守策略）
 ├── hooks/client-guard.mjs     # 客户端会话级沙箱守卫路由
-├── sidecars/cat_studio/       # 客户端右侧辅助面板 Sidecar 入口
+├── desktop/                   # 哈基米桌面透明置顶悬浮窗 Electron 宿主 (按需拉起)
+├── sidecars/cat_studio/       # 客户端右侧辅助面板控制台 Sidecar 入口
+├── sidecars/pet/              # 哈基米悬浮桌宠 Sidecar 守护进程与骨骼映射（立绘按需下载至独立数据目录）
 ├── skills/hakimipara/         # 客户端内唤醒面板的配套 Skill
 ├── public/console.html        # 可视化管理控制台（含三步 OneBot 接入向导与实时思考监视器）
 ├── src/

@@ -25,6 +25,7 @@
   const circadianPill = document.getElementById('petCircadianPill');
   const focusBtn = document.getElementById('petFocusBtn');
   const voiceBtn = document.getElementById('petVoiceBtn');
+  const compactBtn = document.getElementById('petCompactBtn');
   const skinBtn = document.getElementById('petSkinBtn');
   const popBtn = document.getElementById('petPopBtn');
   const interopHint = document.getElementById('petInteropHint');
@@ -33,6 +34,7 @@
   const chatInput = document.getElementById('petChatInput');
   const chatSendBtn = document.getElementById('petChatSendBtn');
 
+  const crossPetImg = document.getElementById('petCrossPetImg');
   const rigSvg = document.getElementById('petRigSvg');
   const spriteCanvas = document.getElementById('petSpriteCanvas');
   const customAvatarImg = document.getElementById('petCustomAvatar');
@@ -75,8 +77,9 @@
   }
 
   // ── 状态数据 ──
-  const SKINS = ['gemini-rig', 'aboutme-gemini', 'custom-avatar'];
+  const SKINS = ['crosspet-hagemi', 'gemini-rig', 'aboutme-gemini', 'custom-avatar'];
   const SKIN_LABELS = {
+    'crosspet-hagemi': 'CrossPet猫娘',
     'gemini-rig': 'Q版猫耳娘',
     'aboutme-gemini': 'Aboutme原版',
     'custom-avatar': '自设头像',
@@ -105,7 +108,7 @@
   };
 
   let petState = {
-    skin: 'gemini-rig',
+    skin: 'crosspet-hagemi',
     fps: 12,
     scale: 1,
     focusMode: false,
@@ -113,6 +116,8 @@
     workStatus: 'idle',
     emotion: 'confident',
     circadianPhase: 'awake',
+    tempPose: '',
+    tempPoseUntil: 0,
   };
 
   let lastAudioSrc = '';
@@ -166,10 +171,69 @@
     return img;
   }
 
+  let currentCrossPetPose = '';
+  let crossPetMissing = false;
+
+  if (crossPetImg) {
+    crossPetImg.addEventListener('error', () => {
+      if (!crossPetMissing) {
+        crossPetMissing = true;
+        syncSkinVisibility();
+      }
+    });
+    crossPetImg.addEventListener('load', () => {
+      if (crossPetMissing) {
+        crossPetMissing = false;
+        syncSkinVisibility();
+      }
+    });
+  }
+
+  function resolveCrossPetPose() {
+    const now = Date.now();
+    if (petState.tempPose && petState.tempPoseUntil > now) return petState.tempPose;
+    if (phys.dragging) return 'float.webp';
+    if (petState.workStatus === 'dizzy') return 'dizzy.webp';
+    if (petState.workStatus === 'thinking') return 'thinking.webp';
+    if (petState.workStatus === 'listening') return 'listening.webp';
+    if (petState.workStatus === 'speaking') {
+      if (petState.emotion === 'curious') return 'asking.webp';
+      if (petState.emotion === 'shocked') return 'surprised.webp';
+      return 'happy.webp';
+    }
+    if (petState.workStatus === 'sleeping' || petState.circadianPhase === 'sleeping') return 'sleeping.webp';
+    if (petState.workStatus === 'focus') return 'reading.webp';
+    if (petState.circadianPhase === 'waking' || petState.circadianPhase === 'drowsy' || petState.emotion === 'sleepy') return 'yawn.webp';
+    if (petState.emotion === 'shocked') return 'surprised.webp';
+    if (petState.emotion === 'curious') return 'asking.webp';
+    const idlePool = ['idle.webp', 'idle-2.webp', 'idle-3.webp'];
+    return idlePool[Math.floor(animTick / 48) % idlePool.length] || 'idle.webp';
+  }
+
+  function syncCrossPetPose() {
+    if (!crossPetImg || crossPetImg.hidden || crossPetMissing) return;
+    const pose = resolveCrossPetPose();
+    if (pose === currentCrossPetPose && crossPetImg.dataset.loadedPose === pose) return;
+    currentCrossPetPose = pose;
+    crossPetImg.dataset.loadedPose = pose;
+    const u = attachAuthParams(new URL(`/api/pet/crosspet-art?name=${encodeURIComponent(pose)}`, window.location.origin));
+    crossPetImg.src = u.toString();
+  }
+
+  function triggerTempCrossPetPose(poseFile, durationMs = 2800) {
+    petState.tempPose = poseFile;
+    petState.tempPoseUntil = Date.now() + durationMs;
+    syncCrossPetPose();
+  }
+
   function syncSkinVisibility() {
-    const activeSkin = (petState.skin === 'aboutme-gemini' && aboutmeFailed)
-      ? 'gemini-rig'
-      : petState.skin;
+    let activeSkin = SKINS.includes(petState.skin) ? petState.skin : 'crosspet-hagemi';
+    if (activeSkin === 'aboutme-gemini' && aboutmeFailed) activeSkin = 'crosspet-hagemi';
+    if (activeSkin === 'crosspet-hagemi' && crossPetMissing) activeSkin = 'gemini-rig';
+    if (crossPetImg) {
+      crossPetImg.hidden = activeSkin !== 'crosspet-hagemi';
+      if (!crossPetImg.hidden) syncCrossPetPose();
+    }
     if (rigSvg) rigSvg.style.display = activeSkin === 'gemini-rig' ? 'block' : 'none';
     if (spriteCanvas) spriteCanvas.hidden = activeSkin !== 'aboutme-gemini';
     if (customAvatarImg) {
@@ -179,7 +243,7 @@
           customAvatarImg.src = u.toString();
           customAvatarImg.dataset.loadedSrc = '1';
           customAvatarImg.onerror = () => {
-            petState.skin = 'gemini-rig';
+            petState.skin = crossPetMissing ? 'gemini-rig' : 'crosspet-hagemi';
             syncSkinVisibility();
           };
         }
@@ -189,13 +253,18 @@
       }
     }
     if (skinBtn) {
-      skinBtn.textContent = `🎨 ${SKIN_LABELS[petState.skin] || '换装'}`;
+      skinBtn.textContent = `🎨 ${SKIN_LABELS[activeSkin] || '换装'}`;
     }
   }
 
   function applyStatusSnapshot(snap) {
     if (!snap || typeof snap !== 'object') return;
     const cfg = snap.config || {};
+    if (cfg.skin === 'crosspet-hagemi' && crossPetMissing) {
+      crossPetMissing = false;
+      currentCrossPetPose = '';
+      if (crossPetImg) delete crossPetImg.dataset.loadedPose;
+    }
     petState.skin = cfg.skin || petState.skin;
     petState.fps = Number(cfg.fps) || 12;
     petState.scale = Number(cfg.scale) || 1;
@@ -267,6 +336,7 @@
       const el = document.getElementById(id);
       if (el) el.style.display = k === emo ? 'block' : 'none';
     }
+    syncCrossPetPose();
   }
 
   // ── 60fps 拖拽悬垂惯性倾角物理 + 摇晃眩晕检测 ──
@@ -352,9 +422,21 @@
   actorEl?.addEventListener('dblclick', (ev) => {
     if (ev.target.closest('.pet-bubble')) return;
     spawnHeart(ev.clientX, ev.clientY);
+    triggerTempCrossPetPose('pat.webp', 2500);
     void petApi('/api/pet/interact', 'POST', { action: 'pet_head' })
       .then((r) => { if (r?.status?.lastBubble) showBubble(r.status.lastBubble); })
       .catch(() => {});
+  });
+
+  compactBtn?.addEventListener('click', () => {
+    triggerTempCrossPetPose('compact.webp', 4200);
+    showBubble({
+      sender: 'pet',
+      channel: 'desktop',
+      text: '🧳 正在坐在行李箱上帮主人压实上下文记忆喵～',
+      emotion: 'confident',
+    });
+    void petApi('/api/pet/float-action', 'POST', { action: 'compact_demo' }).catch(() => {});
   });
 
   // ── 12fps 角色帧动画步进器（与 60fps 物理循环完全解耦） ──
@@ -387,7 +469,10 @@
     if (mouthClosed) mouthClosed.style.display = openMouthNow ? 'none' : 'block';
     if (mouthOpen) mouthOpen.style.display = openMouthNow ? 'block' : 'none';
 
-    // 2. Aboutme-Pets WebP 序列帧绘制
+    // 2. CrossPet 猫娘姿态轮换与 Aboutme-Pets WebP 序列帧绘制
+    if (petState.skin === 'crosspet-hagemi') {
+      syncCrossPetPose();
+    }
     if (petState.skin === 'aboutme-gemini' && aboutmeMeta && spriteCanvas && !spriteCanvas.hidden) {
       drawAboutmeFrame(animTick);
     }
@@ -443,7 +528,8 @@
 
     if (actorEl) {
       const sc = Number(petState.scale) || 1;
-      actorEl.style.transform = `translate3d(${phys.x.toFixed(1)}px, ${phys.y.toFixed(1)}px, 0) rotate(${phys.tiltDeg.toFixed(2)}deg) scale(${sc})`;
+      const bobY = (!phys.dragging && petState.skin === 'crosspet-hagemi') ? Math.sin(now * 0.0028) * 3.5 : 0;
+      actorEl.style.transform = `translate3d(${phys.x.toFixed(1)}px, ${(phys.y + bobY).toFixed(1)}px, 0) rotate(${phys.tiltDeg.toFixed(2)}deg) scale(${sc})`;
     }
 
     // 独立 12fps 动画累加器

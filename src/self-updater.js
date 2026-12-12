@@ -191,6 +191,7 @@ const ITEMS_TO_SYNC = [
   'config.example.json',
   'assets',
   'cat-workspace',
+  'desktop',
   'hooks',
   'public',
   'roles',
@@ -217,7 +218,9 @@ const REQUIRED_VERIFY_FILES = [
   ['src', 'codex-imagegen.js'],
   ['src', 'mcp-onebot-safe.js'],
   ['src', 'mcp-console-app.js'],
+  ['desktop', 'main.mjs'],
   ['sidecars', 'cat_studio', 'main.mjs'],
+  ['sidecars', 'pet', 'main.mjs'],
   ['public', 'console.html'],
   ['public', 'views', 'core.js'],
   ['public', 'views', 'router.js'],
@@ -644,6 +647,7 @@ function verifyStagingIntegrity(stagingDir) {
     const f = path.join(stagingDir, ...segs);
     // 兼容远端早期分支或离线模拟更新测试目录尚无新增模块时的回退校验：核心至少 bridge.js / console.html 必须非空
     if (segs[1] === 'views') continue;
+    if (segs[0] === 'desktop' || (segs[0] === 'sidecars' && segs[1] === 'pet')) continue;
     if (['self-updater.js', 'bili-client.js', 'bili-qr.js', 'shared-memory.js', 'bm25-search.js', 'qq-card-parser.js', 'generic-adapter.js', 'group-enhancements.js', 'bot-permissions.js', 'silence-judge.js', 'memory-sqlite.js'].includes(segs[1])) continue;
     if (!fs.existsSync(f) || fs.statSync(f).size === 0) {
       throw new Error(`下载的更新包不完整：缺失或空文件 ${segs.join('/')}`);

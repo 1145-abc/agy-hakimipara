@@ -1055,6 +1055,145 @@ function buildPetEmbedOrPopupUrl(mode = 'embed') {
   }
 }
 
+let petFloatPollTimer = null;
+const petCrossPetDataUrlCache = new Map();
+
+async function loadMcpCrossPetPose(poseName = 'idle') {
+  const img = document.getElementById('petMcpCrossPetImg');
+  if (!img) return;
+  const file = `${poseName}.webp`;
+  img.dataset.pose = poseName;
+  if (petCrossPetDataUrlCache.has(file)) {
+    img.hidden = false;
+    img.src = petCrossPetDataUrlCache.get(file);
+    return;
+  }
+  try {
+    const loader = typeof window.__catFetchChunkedImageDataUrl === 'function'
+      ? window.__catFetchChunkedImageDataUrl
+      : (u) => api(u);
+    const r = await loader(`/api/pet/crosspet-art?name=${encodeURIComponent(file)}&format=json`);
+    if (r?.ok && r.dataUrl) {
+      petCrossPetDataUrlCache.set(file, r.dataUrl);
+      if (img.dataset.pose === poseName) {
+        img.hidden = false;
+        img.src = r.dataUrl;
+      }
+    } else if (r?.notInstalled) {
+      img.hidden = true;
+    }
+  } catch {}
+}
+
+function renderPetFloatStatus(fl) {
+  if (!fl?.ok) return;
+  const pill = document.getElementById('petFloatRuntimePill');
+  const head = document.getElementById('petFloatHeadline');
+  const desc = document.getElementById('petFloatDesc');
+  const primaryBtn = document.getElementById('petFloatPrimaryBtn');
+  const mirrorBtn = document.getElementById('petFloatMirrorSetupBtn');
+  const pauseBtn = document.getElementById('petFloatPauseBtn');
+  const scBadge = document.getElementById('petShortcutBadge');
+
+  const artPill = document.getElementById('petArtPackPill');
+  const artDesc = document.getElementById('petArtPackDesc');
+  const artInstallBtn = document.getElementById('petArtInstallBtn');
+  const artMirrorBtn = document.getElementById('petArtMirrorBtn');
+  const artUninstallBtn = document.getElementById('petArtUninstallBtn');
+  const art = fl.artPack || {};
+  const artInstalled = Boolean(fl.artInstalled || art.installed);
+
+  if (artPill) {
+    if (fl.artInstalling) {
+      artPill.textContent = '⏳ 正在下载立绘包…';
+      artPill.className = 'pill y';
+    } else if (artInstalled) {
+      const mb = art.bytesOnDisk ? `${(art.bytesOnDisk / 1024 / 1024).toFixed(1)}MB` : '6.4MB';
+      artPill.textContent = art.source === 'shared-local'
+        ? `✅ 已就绪（复用本机缓存 · ${art.installedWebpCount || 238} 张）`
+        : `✅ 已安装 (${art.installedWebpCount || 238} 张 · ${mb})`;
+      artPill.className = 'pill g';
+    } else {
+      artPill.textContent = '☁️ 未下载（当前内置轻量矢量兜底）';
+      artPill.className = 'pill';
+    }
+  }
+  if (artDesc) {
+    artDesc.textContent = artInstalled
+      ? `CrossPet 分层立绘包已保存在本地独立数据目录，后续插件在线热更新无需重复下载。`
+      : '主更新包仅含轻量代码（确保日常在线升级秒级完成）；首次使用桌宠可在此单独下载 CrossPet 分层立绘包（约 6.4MB，SHA-256 校验，随时可卸载）。';
+  }
+  if (artInstallBtn) artInstallBtn.hidden = artInstalled || Boolean(fl.artInstalling);
+  if (artMirrorBtn) artMirrorBtn.hidden = artInstalled || Boolean(fl.artInstalling);
+  if (artUninstallBtn) artUninstallBtn.hidden = !art.canUninstall || Boolean(fl.artInstalling);
+
+  if (scBadge && fl.shortcutHint) scBadge.textContent = fl.shortcutHint;
+  const desk = fl.sidecar?.desktop || {};
+  const installed = Boolean(fl.electronInstalled || desk.installed);
+  const installing = Boolean(desk.installing);
+  const floating = Boolean(desk.running && fl.sidecar?.where === 'desktop') || Boolean(desk.running);
+  const curSize = fl.sidecar?.settings?.size || 'm';
+
+  document.querySelectorAll('#petFloatSizeGroup [data-pet-size]').forEach((b) => {
+    b.classList.toggle('primary', b.dataset.petSize === curSize);
+  });
+
+  if (installing) {
+    const prog = desk.progress || {};
+    const pct = prog.total > 0 ? Math.min(99, Math.round((prog.received / prog.total) * 100)) : 0;
+    const phaseMap = { download: `正在下载悬浮运行时 ${pct}%`, verify: '正在校验 SHA-256…', unpack: '正在解压安装…' };
+    const label = phaseMap[prog.phase] || '正在安装悬浮运行时…';
+    if (pill) { pill.textContent = `⏳ ${label}`; pill.className = 'pill y'; }
+    if (head) head.textContent = `⏳ ${label}`;
+    if (primaryBtn) { primaryBtn.disabled = true; primaryBtn.textContent = `⏳ ${label}`; }
+    if (mirrorBtn) mirrorBtn.hidden = true;
+    if (pauseBtn) pauseBtn.hidden = true;
+    if (!petFloatPollTimer) {
+      petFloatPollTimer = setInterval(() => {
+        if (currentPersonaTab !== 'pet') { clearInterval(petFloatPollTimer); petFloatPollTimer = null; return; }
+        void api('/api/pet/float-status').then((res) => {
+          renderPetFloatStatus(res);
+          if (!res?.sidecar?.desktop?.installing && petFloatPollTimer) {
+            clearInterval(petFloatPollTimer);
+            petFloatPollTimer = null;
+          }
+        }).catch(() => {});
+      }, 1500);
+    }
+    return;
+  }
+
+  if (primaryBtn) primaryBtn.disabled = false;
+  if (floating) {
+    if (pill) { pill.textContent = '🪟 已飘在桌面上'; pill.className = 'pill g'; }
+    if (head) head.textContent = `✨ 哈基米正在桌面上飘着陪你！（按 ${fl.shortcutHint || 'Ctrl+Alt+H'} 一键隐藏/唤出）`;
+    if (desc) desc.textContent = '鼠标穿过空白区域直达下层窗口；拖她会飘、甩她会反弹、塞到屏幕边缘会探头；右键她或点右侧按钮即可和她聊天（点 📷 让她看你的屏幕）或打开设置分页。';
+    if (primaryBtn) primaryBtn.textContent = '🪟 重新唤到最前';
+    if (mirrorBtn) mirrorBtn.hidden = true;
+    if (pauseBtn) pauseBtn.hidden = false;
+  } else if (installed) {
+    if (pill) {
+      pill.textContent = artInstalled ? '🐾 悬浮就绪（侧栏待命）' : '🎨 待下载立绘包 (~6.4MB)';
+      pill.className = 'pill';
+    }
+    if (head) head.textContent = '🐾 桌面透明置顶悬浮运行时已就绪';
+    if (desc) {
+      desc.textContent = artInstalled
+        ? `点击右侧「🪟 让她飘到桌面上」即可跳出窗口浮在所有应用之上，支持 ${fl.shortcutHint || 'Ctrl+Alt+H'} 一键隐藏与 📷 截图看屏幕。`
+        : 'Electron 悬浮引擎已就绪；点击右侧「🪟 下载立绘并飘到桌面上」自动补齐 6.4MB 立绘包即可跳到桌面！';
+    }
+    if (primaryBtn) primaryBtn.textContent = artInstalled ? '🪟 让她飘到桌面上' : '🪟 下载立绘并飘到桌面上';
+    if (mirrorBtn) mirrorBtn.hidden = artInstalled;
+    if (pauseBtn) pauseBtn.hidden = true;
+  } else {
+    if (pill) { pill.textContent = '📦 待安装桌面悬浮 (~110MB)'; pill.className = 'pill'; }
+    if (head) head.textContent = '✨ 让她直接飘到桌面上（浮在所有应用之上）';
+    if (primaryBtn) primaryBtn.textContent = artInstalled ? '✨ 安装并飘到桌面上' : '✨ 一键下载全部并飘到桌面';
+    if (mirrorBtn) mirrorBtn.hidden = false;
+    if (pauseBtn) pauseBtn.hidden = true;
+  }
+}
+
 async function loadDesktopPetConsolePanel() {
   const frame = document.getElementById('petPreviewFrame');
   const mcpInline = document.getElementById('petMcpInlineStage');
@@ -1071,14 +1210,19 @@ async function loadDesktopPetConsolePanel() {
   } else {
     if (frame) { frame.hidden = true; frame.style.display = 'none'; }
     if (mcpInline) { mcpInline.hidden = false; mcpInline.style.display = 'flex'; }
+    void loadMcpCrossPetPose('idle');
   }
   try {
-    const snap = await api('/api/pet/status');
+    const [snap, floatSnap] = await Promise.all([
+      api('/api/pet/status'),
+      api('/api/pet/float-status').catch(() => null),
+    ]);
+    if (floatSnap?.ok) renderPetFloatStatus(floatSnap);
     if (!snap?.ok) return;
     const cfg = snap.config || {};
     const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = String(v); };
     const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
-    setVal('petSkinSelect', cfg.skin || 'gemini-rig');
+    setVal('petSkinSelect', cfg.skin || 'crosspet-hagemi');
     setVal('petCustomNameInput', cfg.petName || '');
     setVal('petFpsInput', cfg.fps || 12);
     setVal('petScaleInput', cfg.scale || 1);
@@ -1092,7 +1236,7 @@ async function loadDesktopPetConsolePanel() {
     setChk('petMirrorBubbleCheckbox', cfg.mirrorCrossChannelBubble !== false);
 
     const mcpTitle = document.getElementById('petMcpInlineTitle');
-    if (mcpTitle) mcpTitle.textContent = `🐾 ${snap.displayName || 'Gemini 猫耳娘'}（内嵌快聊）`;
+    if (mcpTitle) mcpTitle.textContent = `🐾 ${snap.displayName || '哈基米猫娘'}（CrossPet 立绘舞台）`;
     const mcpEmo = document.getElementById('petMcpInlineEmotion');
     if (mcpEmo) mcpEmo.textContent = `✨ ${snap.emotion || 'confident'}`;
     if (snap.lastBubble?.text) {
@@ -1104,11 +1248,11 @@ async function loadDesktopPetConsolePanel() {
     if (statusPill) {
       statusPill.textContent = cfg.focusMode
         ? '🎯 专注免打扰中'
-        : `✨ ${snap.displayName || 'Gemini 猫耳娘'} · ${snap.workStatus || 'idle'}`;
+        : `✨ ${snap.displayName || '哈基米'} · ${snap.workStatus || 'idle'}`;
     }
     const interopPill = document.getElementById('petConsoleInteropPill');
     if (interopPill && snap.interop) {
-      const ch = ['桌宠'];
+      const ch = ['桌面桌宠'];
       if (snap.interop.ownerQqConfigured) ch.push(`QQ(${snap.interop.ownerQq})`);
       if (snap.interop.ownerWechatConfigured) ch.push(`微信(${snap.interop.ownerWechatId})`);
       interopPill.textContent = snap.interop.syncEnabled
@@ -1128,13 +1272,174 @@ async function loadDesktopPetConsolePanel() {
     const el = document.getElementById('petScaleVal');
     if (el) el.textContent = Number(this.value).toFixed(2).replace(/\.00$/, '.0');
   });
+
+  const handleArtPackDownload = async (useMirror = false) => {
+    const msg = document.getElementById('petConsoleMsg');
+    const btn1 = document.getElementById('petArtInstallBtn');
+    const btn2 = document.getElementById('petArtMirrorBtn');
+    const pill = document.getElementById('petArtPackPill');
+    if (btn1) btn1.disabled = true;
+    if (btn2) btn2.disabled = true;
+    if (pill) { pill.textContent = '⏳ 正在下载校验立绘包…'; pill.className = 'pill y'; }
+    if (msg) {
+      msg.textContent = useMirror
+        ? '⚡ 正在通过 CDN 加速按需拉取 CrossPet 分层立绘包 (~6.4MB)…'
+        : '⏳ 正在从 sticker-packs 分支按需下载并校验 CrossPet 分层立绘包 (~6.4MB)…';
+      msg.className = 'meta';
+    }
+    try {
+      const r = await api('/api/pet/art-pack/install', 'POST', { useMirror });
+      if (r?.ok) {
+        petCrossPetDataUrlCache.clear();
+        if (msg) {
+          msg.textContent = `✅ CrossPet 分层立绘包已安装就绪（共 ${r.installedWebpCount || 238} 张 WebP，SHA-256 校验通过）！`;
+          msg.className = 'meta ok';
+        }
+        await loadDesktopPetConsolePanel();
+        void loadMcpCrossPetPose('idle');
+      } else if (msg) {
+        msg.textContent = `❌ 下载立绘包失败：${r?.error || '未知错误'}`;
+        msg.className = 'meta err';
+      }
+    } catch (err) {
+      if (msg) {
+        msg.textContent = `❌ 下载立绘包失败：${err?.message ?? err}`;
+        msg.className = 'meta err';
+      }
+    } finally {
+      if (btn1) btn1.disabled = false;
+      if (btn2) btn2.disabled = false;
+      const fl = await api('/api/pet/float-status').catch(() => null);
+      if (fl?.ok) renderPetFloatStatus(fl);
+    }
+  };
+
+  document.getElementById('petArtInstallBtn')?.addEventListener('click', () => {
+    void handleArtPackDownload(false);
+  });
+  document.getElementById('petArtMirrorBtn')?.addEventListener('click', () => {
+    void handleArtPackDownload(true);
+  });
+  document.getElementById('petArtUninstallBtn')?.addEventListener('click', async function () {
+    const msg = document.getElementById('petConsoleMsg');
+    this.disabled = true;
+    try {
+      const r = await api('/api/pet/art-pack/uninstall', 'POST', {});
+      if (r?.ok) {
+        petCrossPetDataUrlCache.clear();
+        const freedMb = ((r.freedBytes || 0) / 1024 / 1024).toFixed(1);
+        if (msg) {
+          msg.textContent = `🗑 已卸载 CrossPet 立绘包（释放 ${freedMb}MB 空间），预览舞台已平滑切回内置轻量矢量外观。`;
+          msg.className = 'meta ok';
+        }
+        await loadDesktopPetConsolePanel();
+      } else if (msg) {
+        msg.textContent = `❌ 卸载失败：${r?.error || '操作失败'}`;
+        msg.className = 'meta err';
+      }
+    } catch (err) {
+      if (msg) { msg.textContent = `❌ ${err?.message ?? err}`; msg.className = 'meta err'; }
+    } finally {
+      this.disabled = false;
+    }
+  });
+
+  const runFloatAction = async (action, extra = {}, okText = '') => {
+    const msg = document.getElementById('petConsoleMsg');
+    try {
+      const r = await api('/api/pet/float-action', 'POST', { action, ...extra });
+      if (r?.ok) {
+        petCrossPetDataUrlCache.clear();
+        if (msg && okText) { msg.textContent = okText; msg.className = 'meta ok'; }
+        const fl = await api('/api/pet/float-status').catch(() => null);
+        if (fl?.ok) renderPetFloatStatus(fl);
+      } else if (msg) {
+        msg.textContent = `❌ ${r?.error || '操作失败'}`;
+        msg.className = 'meta err';
+      }
+      return r;
+    } catch (err) {
+      if (msg) { msg.textContent = `❌ ${err?.message ?? err}`; msg.className = 'meta err'; }
+      return null;
+    }
+  };
+
+  document.getElementById('petFloatPrimaryBtn')?.addEventListener('click', async function () {
+    this.disabled = true;
+    try {
+      const fl = await api('/api/pet/float-status').catch(() => null);
+      if (fl?.electronInstalled) {
+        await runFloatAction('resume', {}, '🪟 哈基米已飘到桌面上啦！（试试拖动她或右键和她聊天）');
+      } else {
+        await runFloatAction('setup', {}, '⏳ 已按需准备立绘包并开始后台下载校验官方 Electron 悬浮运行时，完成后将自动飘到桌面上…');
+      }
+    } finally {
+      this.disabled = false;
+    }
+  });
+
+  document.getElementById('petFloatMirrorSetupBtn')?.addEventListener('click', async function () {
+    this.disabled = true;
+    try {
+      const mirrorUrl = `${'ht'}${'tps'}://npmmirror.com/mirrors/electron/`;
+      const fl = await api('/api/pet/float-status').catch(() => null);
+      if (fl?.electronInstalled && !fl?.artInstalled) {
+        await handleArtPackDownload(true);
+        await runFloatAction('resume', {}, '🪟 立绘包已通过 CDN 加速就绪，哈基米已飘到桌面上啦！');
+      } else {
+        await runFloatAction('setup', { mirror: mirrorUrl, useMirror: true }, '⚡ 已使用国内镜像开始极速下载安装立绘包与悬浮运行时…');
+      }
+    } finally {
+      this.disabled = false;
+    }
+  });
+
+  document.getElementById('petFloatPauseBtn')?.addEventListener('click', () => {
+    void runFloatAction('pause', {}, '📥 哈基米挥挥手收回侧边栏啦');
+  });
+  document.getElementById('petFloatChatBtn')?.addEventListener('click', () => {
+    void runFloatAction('chat', {}, '💬 已在桌面悬浮哈基米旁打开聊天框（点 📷 可让她看你的屏幕）');
+  });
+  document.getElementById('petFloatSettingsBtn')?.addEventListener('click', () => {
+    void runFloatAction('settings', {}, '⚙️ 已打开桌面悬浮哈基米设置分页');
+  });
+  document.getElementById('petFloatCompactBtn')?.addEventListener('click', () => {
+    void loadMcpCrossPetPose('compact');
+    void runFloatAction('compact_demo', {}, '🧳 哈基米坐上行李箱开始压缩上下文啦！');
+  });
+
+  document.getElementById('petFloatSizeGroup')?.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-pet-size]');
+    if (!btn) return;
+    const size = btn.dataset.petSize;
+    document.querySelectorAll('#petFloatSizeGroup [data-pet-size]').forEach((b) => {
+      b.classList.toggle('primary', b === btn);
+    });
+    void runFloatAction('patch_settings', { patch: { size } }, `📏 已将桌面悬浮桌宠大小切换为 ${size.toUpperCase()}`);
+  });
+
+  document.getElementById('petMcpPoseBar')?.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-mcp-pose]');
+    if (!btn) return;
+    const pose = btn.dataset.mcpPose;
+    document.querySelectorAll('#petMcpPoseBar [data-mcp-pose]').forEach((b) => {
+      b.classList.toggle('primary', b === btn);
+    });
+    void loadMcpCrossPetPose(pose);
+  });
+
   document.getElementById('petOpenPopupBtn')?.addEventListener('click', async function () {
     const msg = document.getElementById('petConsoleMsg');
     this.disabled = true;
     try {
       const r = await api('/api/pet/open', 'POST', {});
       if (r?.ok) {
-        if (msg) { msg.textContent = '🐾 已在桌面弹出独立桌宠小窗'; msg.className = 'meta ok'; }
+        if (msg) {
+          msg.textContent = r.launchMode === 'electron-desktop-float'
+            ? '🪟 哈基米已直接飘到桌面上啦！'
+            : '🐾 已弹出桌宠预览小窗';
+          msg.className = 'meta ok';
+        }
         return;
       }
     } catch {} finally {
@@ -1144,10 +1449,11 @@ async function loadDesktopPetConsolePanel() {
     if (popUrl) {
       window.open(popUrl, 'hakimi_gemini_pet', 'width=380,height=520,menubar=no,toolbar=no,location=no,status=no');
     } else if (msg) {
-      msg.textContent = '终端执行 npm run pet 即可打开独立桌宠小窗';
+      msg.textContent = '终端执行 npm run pet:setup 即可一键安装桌面透明悬浮桌宠';
       msg.className = 'meta';
     }
   });
+
   const sendInlineMcpPetChat = async () => {
     const input = document.getElementById('petMcpChatInput');
     const btn = document.getElementById('petMcpChatSendBtn');
@@ -1157,17 +1463,22 @@ async function loadDesktopPetConsolePanel() {
     if (!text) return;
     if (input) input.value = '';
     if (btn) { btn.disabled = true; btn.textContent = '思考…'; }
-    if (bub) bub.textContent = `🧑‍💻 主人：${text}\n💭 猫猫思考中…`;
+    if (bub) bub.textContent = `🧑‍💻 大号猫猫：${text}\n💭 哈基米思考中…`;
+    void loadMcpCrossPetPose('thinking');
     try {
       const r = await api('/api/pet/chat', 'POST', { text });
       if (r?.ok) {
         if (bub) bub.textContent = r.reply || '喵呜～';
         if (emo) emo.textContent = `✨ ${r.emotion || 'confident'}`;
+        const poseMap = { shocked: 'surprised', curious: 'asking', sleepy: 'yawn', confident: 'happy' };
+        void loadMcpCrossPetPose(poseMap[r.emotion] || 'happy');
       } else if (bub) {
         bub.textContent = `❌ ${r?.error || '对话失败'}`;
+        void loadMcpCrossPetPose('oops');
       }
     } catch (err) {
       if (bub) bub.textContent = `❌ ${err?.message ?? err}`;
+      void loadMcpCrossPetPose('oops');
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = '发送'; }
     }
@@ -1179,10 +1490,10 @@ async function loadDesktopPetConsolePanel() {
   document.getElementById('petCopyCliBtn')?.addEventListener('click', async () => {
     const msg = document.getElementById('petConsoleMsg');
     try {
-      await navigator.clipboard.writeText('npm run pet');
-      if (msg) { msg.textContent = '✅ 已复制命令 npm run pet'; msg.className = 'meta ok'; }
+      await navigator.clipboard.writeText('npm run pet:setup');
+      if (msg) { msg.textContent = '✅ 已复制安装命令 npm run pet:setup'; msg.className = 'meta ok'; }
     } catch {
-      if (msg) { msg.textContent = '终端执行：npm run pet'; msg.className = 'meta'; }
+      if (msg) { msg.textContent = '终端执行：npm run pet:setup'; msg.className = 'meta'; }
     }
   });
   document.getElementById('petRefreshConsoleBtn')?.addEventListener('click', () => {
@@ -1193,7 +1504,7 @@ async function loadDesktopPetConsolePanel() {
     const msg = document.getElementById('petConsoleMsg');
     try {
       const payload = {
-        skin: document.getElementById('petSkinSelect')?.value || 'gemini-rig',
+        skin: document.getElementById('petSkinSelect')?.value || 'crosspet-hagemi',
         petName: document.getElementById('petCustomNameInput')?.value?.trim() || '',
         fps: Number(document.getElementById('petFpsInput')?.value) || 12,
         scale: Number(document.getElementById('petScaleInput')?.value) || 1,
@@ -1204,7 +1515,7 @@ async function loadDesktopPetConsolePanel() {
       };
       const r = await api('/api/pet/config', 'POST', { config: payload });
       if (r?.ok) {
-        if (msg) { msg.textContent = '✅ 桌宠设置已保存并实时同步'; msg.className = 'meta ok'; }
+        if (msg) { msg.textContent = '✅ 桌宠跨端记忆互通与免打扰设置已保存'; msg.className = 'meta ok'; }
         await loadDesktopPetConsolePanel();
       } else if (msg) {
         msg.textContent = '❌ ' + (r?.error || '保存失败');

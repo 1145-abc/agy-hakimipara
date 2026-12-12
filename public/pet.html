@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>🐾 GEMINI 桌宠 · HAKIMI☆PARA</title>
+  <title>🐾 哈基米桌宠 · GEMINI 桌宠 · HAKIMI☆PARA</title>
   <style>
     :root {
       --bg-grad-a: #f5f3ff;
@@ -100,6 +100,9 @@
       display: flex; align-items: center; justify-content: center;
       filter: drop-shadow(0 12px 18px rgba(124, 58, 237, 0.18));
     }
+    #petCrossPetImg {
+      width: 186px; height: 186px; object-fit: contain; pointer-events: none;
+    }
     #petRigSvg { width: 100%; height: 100%; overflow: visible; }
     #petSpriteCanvas { width: 180px; height: 180px; image-rendering: auto; }
     #petCustomAvatar {
@@ -162,8 +165,9 @@
       <div class="pet-pills">
         <button type="button" class="pet-btn" id="petFocusBtn" title="开启后暂停自动主动搭话打扰">🎯 专注</button>
         <button type="button" class="pet-btn" id="petVoiceBtn" title="桌宠回复同步语音播报">🔊 语音</button>
-        <button type="button" class="pet-btn" id="petSkinBtn" title="切换 Q版猫耳娘 / Aboutme原版 / 自设头像">🎨 换装</button>
-        <button type="button" class="pet-btn" id="petPopBtn" title="弹出独立无边框桌宠小窗" hidden>↗ 小窗</button>
+        <button type="button" class="pet-btn" id="petCompactBtn" title="演示压缩上下文坐行李箱姿态">🧳 行李箱</button>
+        <button type="button" class="pet-btn" id="petSkinBtn" title="切换 CrossPet猫娘 / Q版猫耳娘 / Aboutme原版 / 自设头像">🎨 换装</button>
+        <button type="button" class="pet-btn" id="petPopBtn" title="唤起桌面透明置顶悬浮桌宠（或独立小窗）" hidden>✨ 飘到桌面</button>
       </div>
     </header>
 
@@ -179,6 +183,7 @@
         </div>
 
         <div class="pet-rig-wrap">
+          <img id="petCrossPetImg" alt="CrossPet 哈基米猫娘" hidden>
           <!-- 内置 100% 离线 Q 版紫发猫耳娘 Gemini 矢量骨骼 -->
           <svg id="petRigSvg" viewBox="0 0 200 210" xmlns="http://www.w3.org/2000/svg" aria-label="Gemini 猫耳娘">
             <defs>

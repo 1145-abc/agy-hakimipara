@@ -8,6 +8,7 @@
  * 4. AGY 哈基米原生跨端猫的记忆互通 (desktop:pet ↔ 主人 QQ 私聊 ↔ 主人微信私聊 双向记忆共享，零 Electron 依赖)
  */
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { buildPrivateCrossGroupMemory } from './bm25-search.js';
 import { isGroupSessionKey, parsePlatformKey } from './platform-key.js';
@@ -15,7 +16,7 @@ import { normalizeTtsConfig, synthesizeSpeech } from './tts-engine.js';
 
 export const DESKTOP_PET_SESSION_KEY = 'desktop:pet';
 
-export const PET_SKINS = Object.freeze(['gemini-rig', 'aboutme-gemini', 'custom-avatar']);
+export const PET_SKINS = Object.freeze(['crosspet-hagemi', 'gemini-rig', 'aboutme-gemini', 'custom-avatar']);
 
 export const PET_EMOTIONS = Object.freeze(['confident', 'curious', 'shocked', 'sleepy']);
 
@@ -39,7 +40,7 @@ export const ABOUTME_GEMINI_CDN_BASES = Object.freeze([
 
 export const DEFAULT_DESKTOP_PET_CONFIG = Object.freeze({
   enabled: true,
-  skin: 'gemini-rig',
+  skin: 'crosspet-hagemi',
   fps: 12,
   scale: 1,
   focusMode: false,
@@ -426,6 +427,31 @@ export function createDesktopPetRuntime({
     return syncManifest();
   }
 
+  function forwardBubbleToFloatingSidecar(bubbleText, emo) {
+    if (!stateDir) return;
+    const sidecarFile = path.join(stateDir, 'pet-sidecar.json');
+    if (!fs.existsSync(sidecarFile)) return;
+    try {
+      const meta = JSON.parse(fs.readFileSync(sidecarFile, 'utf8'));
+      const port = Number(meta?.port) || 0;
+      if (!port || meta?.settings?.muted) return;
+      const payload = JSON.stringify({
+        action: 'say',
+        text: bubbleText.slice(0, 96),
+        mood: emo === 'shocked' ? 'surprised' : (emo === 'sleepy' ? 'tired' : 'happy'),
+      });
+      const headers = {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(payload),
+      };
+      if (meta.token) headers['x-sidecar-token'] = String(meta.token);
+      const req = http.request({ hostname: '127.0.0.1', port, method: 'POST', path: '/admin/action', headers }, (res) => res.resume());
+      req.on('error', () => {});
+      req.setTimeout(600, () => req.destroy());
+      req.end(payload);
+    } catch {}
+  }
+
   function notifyCrossChannelOwnerMessage({ channel = 'qq', direction = 'out', text = '' } = {}) {
     const cfg = readPetCfg();
     if (!cfg.enabled || !cfg.mirrorCrossChannelBubble) return;
@@ -439,6 +465,8 @@ export function createDesktopPetRuntime({
       text: parsed.text,
       emotion: parsed.emotion,
     });
+    const chTag = channel === 'wechat' ? '微信' : 'QQ';
+    forwardBubbleToFloatingSidecar(`[${chTag}${direction === 'in' ? '·主人' : ''}] ${parsed.text}`, parsed.emotion);
   }
 
   function close() {

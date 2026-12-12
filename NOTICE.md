@@ -49,6 +49,8 @@ Required Notice:
 
 | 组件 / 资源包 | 许可 | 著作权与来源 |
 | --- | --- | --- |
+| `desktop/`、`sidecars/pet/`、`scripts/setup-desktop.mjs`（哈基米桌面透明置顶悬浮桌宠引擎与 `rig.json` 骨骼配置） | MIT | Copyright (c) 2026 KCFindstr (`github.com/KCFindstr/hagemi-pet-agy` v0.2.5)，与本软件桥接及 **猫的记忆** 三端互通深度融合 |
+| `sticker-packs` 分支 `packs/crosspet-hagemi-art.tar.gz`（哈基米猫娘 55 主姿态 / 238 张分层立绘与托盘图标，按需独立下载包） | CC BY-NC-SA 4.0 | 主分支 `main` 不打包二进制立绘以保持百 KB 级极速在线更新；用户在控制台桌宠区域按需下载至本地数据目录 `<STATE_DIR>/pet-assets/crosspet-art/`。角色立绘源自 **CrossPet**（© `lokicorvus` 及 CrossPet 贡献者，`github.com/lokicorvus/crosspet`，依 CC BY-NC-SA 4.0 非商用相同方式共享授权）；猫娘人设原作：**B站 `@ZipZipPipe`** |
 | `sticker-packs` 分支 `packs/gemini-neko.tar.gz`（Gemini猫娘 v2.2 按需下载扩展包，54 张） | MIT | Copyright (c) 2026 jiangnanquan (<https://github.com/jiangnanquan/agy-meme>)，完整许可文本随附于归档包内 `LICENSE` |
 | `src/vendor/qrcode.js`（零依赖 QR 矩阵编码器） | MIT | Copyright (c) 2009 Kazuhiko Arase，完整许可文本随附于 `src/vendor/qrcode.LICENSE` |
 | Bilibili 扫码连接与 WBI 接口协议参考 | MIT | 参考致谢 `dsh-bili-whale` (<https://github.com/Alterssss/dsh-bili-whale>) 社区公开接口实践 |

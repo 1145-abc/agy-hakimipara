@@ -1231,7 +1231,7 @@ async function main() {
     fetchImpl: proxyAwareFetch,
     log,
   });
-  globalThis.__qqCatStopDesktopPet = () => desktopPetRuntime.close();
+  globalThis.__qqCatStopDesktopPet = () => { desktopPetRuntime.close(); globalThis.__qqCatStopFloatingPetSidecar?.(); };
 
   const ownerProactiveScheduler = createOwnerProactiveScheduler({
     rootDir: ROOT,

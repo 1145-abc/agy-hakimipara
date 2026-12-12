@@ -1034,7 +1034,9 @@ await test('Self-updater offline checkPluginUpdate & performOnlineUpdate staging
       ['src', 'codex-imagegen.js'],
       ['src', 'mcp-onebot-safe.js'],
       ['src', 'mcp-console-app.js'],
+      ['desktop', 'main.mjs'],
       ['sidecars', 'cat_studio', 'main.mjs'],
+      ['sidecars', 'pet', 'main.mjs'],
       ['public', 'console.html'],
     ]) {
       const f = path.join(upstreamDir, ...rel);

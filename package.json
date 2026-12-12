@@ -1,6 +1,6 @@
 {
   "name": "agy-hakimipara",
-  "version": "3.4.10",
+  "version": "3.4.11",
   "author": "Bilibili 陆嘉静",
   "private": false,
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -37,6 +37,7 @@
     "bench:load": "node scripts/bench-perf7-load.mjs",
     "console": "node scripts/open-console.mjs",
     "pet": "node scripts/open-pet.mjs",
+    "pet:setup": "node scripts/setup-desktop.mjs",
     "install:plugin": "node scripts/install-local.mjs",
     "bump": "node scripts/bump-version.mjs",
     "bump:beta": "node scripts/bump-version.mjs --beta",

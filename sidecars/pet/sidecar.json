@@ -1,0 +1,18 @@
+{
+  "description": "哈基米悬浮桌宠 (Hagemi)：可飘在所有应用之上，可拖可甩，Ctrl+Alt+H 一键隐藏，支持看屏幕聊天、坐行李箱压缩上下文，并与 AGY哈基米控制台猫的记忆三端互通。",
+  "display_name": "哈基米桌宠 (Hagemi)",
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "always",
+  "has_web_ui": true,
+  "ui_config": {
+    "display_name": "哈基米桌宠",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "哈基米桌宠"
+      }
+    ]
+  }
+}
