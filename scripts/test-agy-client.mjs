@@ -991,7 +991,7 @@ process.stdin.on('end', () => {
     let fakeCodexLauncher = fakeCodexMjs;
     if (process.platform === 'win32') {
       fakeCodexLauncher = path.join(tmpDir, 'fake-codex.cmd');
-      fs.writeFileSync(fakeCodexLauncher, `@echo off\r\n"${process.execPath}" "${fakeCodexMjs}" %*\r\n`, 'utf8');
+      fs.writeFileSync(fakeCodexLauncher, `@echo off\r\n"${process.execPath}" "%~dp0fake-codex-cli.mjs" %*\r\n`, 'utf8');
     } else {
       const shPath = path.join(tmpDir, 'fake-codex');
       fs.writeFileSync(shPath, `#!/bin/sh\nexec "${process.execPath}" "${fakeCodexMjs}" "$@"\n`, { mode: 0o755 });

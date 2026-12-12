@@ -1924,6 +1924,10 @@ tr:last-child td {
   line-height: 1.45;
   white-space: nowrap;
 }
+#ovDeliveryBreakdown {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .ov-stat-chip strong {
   color: var(--text-strong);
   font-weight: 600;

@@ -14,12 +14,15 @@ import {
   normalizeOwnerProactiveSchedule,
   normalizeOwnerProactiveState,
   normalizeOwnerEventAlarm,
+  deriveOwnerSleepWindow,
+  classifyOwnerProactiveEvent,
   getBeijingTimeParts,
   resolveOwnerProactiveSlot,
   computeNextNonSleepStartAt,
   containsGoodnightKeyword,
   validateOwnerScheduleCoverage,
 } from '../owner-proactive.js';
+import { resolveCircadianPhase } from '../companion-state.js';
 import { isGroupSessionKey } from '../platform-key.js';
 import { isInNightQuietHours } from '../group-enhancements.js';
 
@@ -41,6 +44,9 @@ export function createOwnerProactiveScheduler({
   ensureWakeableV2,
   isConversationBusyV2,
   sendWakePromptV2,
+  getCompanionSnapshot = null,
+  getDailyScheduleSlot = null,
+  isDesktopPetFocusMode = null,
   log = () => {},
 }) {
   let ownerStartupCheckDone = false;
@@ -55,6 +61,7 @@ export function createOwnerProactiveScheduler({
     }
     if (!Array.isArray(st.ownerProactive.logs)) st.ownerProactive.logs = [];
     if (!Array.isArray(st.ownerProactive.eventAlarms)) st.ownerProactive.eventAlarms = [];
+    if (!Array.isArray(st.ownerProactive.recentProactiveEvents)) st.ownerProactive.recentProactiveEvents = [];
     if (!(st.ownerAlarmTimers instanceof Map)) st.ownerAlarmTimers = new Map();
     return st.ownerProactive;
   }
@@ -324,10 +331,14 @@ export function createOwnerProactiveScheduler({
     }
     op.eventAlarms = op.eventAlarms.filter((x) => x.kind !== 'morning');
 
+    const sleepNow = Date.now();
     op.isSleeping = true;
+    op.sleepEnteredAt = sleepNow;
     op.morningAlarmSent = false;
     op.tempActiveUntil = 0;
     op.pendingProactiveTurn = false;
+    op.pendingProactiveCategory = '';
+    op.pendingProactiveEventLabel = '';
 
     const delayMin = Number(alarmDelayMin) > 0 ? Number(alarmDelayMin) : Math.round(sched.sleepAlarmHours * 60);
     const created = createOwnerEventAlarmV2(targetKey, {
@@ -349,6 +360,7 @@ export function createOwnerProactiveScheduler({
     if (!targetKey) return { ok: false, error: '未配置 ownerQQ' };
     const st = getSocialV2State(targetKey);
     const op = ensureOwnerProactiveState(st);
+    const wasSleeping = op.isSleeping === true;
     clearOwnerWakeUpTimer(st);
     for (const a of op.eventAlarms.filter((x) => x.kind === 'morning')) {
       const t = st.ownerAlarmTimers.get(a.id);
@@ -356,6 +368,7 @@ export function createOwnerProactiveScheduler({
     }
     op.eventAlarms = op.eventAlarms.filter((x) => x.kind !== 'morning');
     op.isSleeping = false;
+    if (wasSleeping) op.lastWokeUpAt = Date.now();
     op.wakeUpAt = 0;
     op.morningAlarmSent = false;
     pushOwnerProactiveLog(st, `${reason} -> 已关闭休眠，恢复 6 时段作息循环`);
@@ -369,6 +382,7 @@ export function createOwnerProactiveScheduler({
     if (!targetKey) return { ok: false, error: '未配置 ownerQQ' };
     const st = getSocialV2State(targetKey);
     const op = ensureOwnerProactiveState(st);
+    const wasSleeping = op.isSleeping === true;
     clearOwnerWakeUpTimer(st);
     clearOwnerProactiveTimerOnly(st);
     for (const a of op.eventAlarms.filter((x) => x.kind === 'morning')) {
@@ -377,11 +391,14 @@ export function createOwnerProactiveScheduler({
     }
     op.eventAlarms = op.eventAlarms.filter((x) => x.kind !== 'morning');
     op.isSleeping = false;
+    if (wasSleeping) op.lastWokeUpAt = Date.now();
     op.wakeUpAt = 0;
     op.morningAlarmSent = false;
     op.unansweredProactiveCount = 0;
     op.consecutiveSilentCount = 0;
     op.pendingProactiveTurn = false;
+    op.pendingProactiveCategory = '';
+    op.pendingProactiveEventLabel = '';
     pushOwnerProactiveLog(st, `${reason} -> 恢复正常 6 时段作息循环`);
     scheduleOwnerProactiveV2(targetKey, { reschedule: true });
     saveSocialV2State();
@@ -460,6 +477,8 @@ export function createOwnerProactiveScheduler({
     const now = Date.now();
     op.lastChatTime = now;
     op.pendingProactiveTurn = false;
+    op.pendingProactiveCategory = '';
+    op.pendingProactiveEventLabel = '';
     const wasPausedByUnanswered = op.unansweredProactiveCount >= sched.maxUnanswered;
     op.unansweredProactiveCount = 0;
     op.consecutiveSilentCount = 0;
@@ -476,9 +495,10 @@ export function createOwnerProactiveScheduler({
     let needReschedule = false;
     if (op.morningAlarmSent) {
       op.isSleeping = false;
+      op.lastWokeUpAt = now;
       op.wakeUpAt = 0;
       op.morningAlarmSent = false;
-      pushOwnerProactiveLog(st, '早安提醒后主人已回复 -> 确认醒来，恢复正常 6 时段作息循环');
+      pushOwnerProactiveLog(st, '早安提醒后主人已回复 -> 确认醒来，进入起床醒神过渡并恢复 6 时段作息循环');
       needReschedule = true;
     } else if (wasPausedByUnanswered) {
       pushOwnerProactiveLog(st, '主人主动回复 -> 解除读空气暂停，恢复主动搭话');
@@ -497,8 +517,9 @@ export function createOwnerProactiveScheduler({
       }
     }
 
-    if (needReschedule && proactiveTargetEnabled(key)) {
-      scheduleOwnerProactiveV2(key, { reschedule: true });
+    if (proactiveTargetEnabled(key) && (needReschedule || st.proactiveTimer)) {
+      // 每次主人开口互动后顺延重置主动搭话计时器，避免旧定时器在刚聊完几分钟后立即到点触发
+      scheduleOwnerProactiveV2(key, { reschedule: true, silent: !needReschedule });
     }
   }
 
@@ -523,12 +544,34 @@ export function createOwnerProactiveScheduler({
       op.consecutiveSilentCount = 0;
       op.unansweredProactiveCount += 1;
       const tierLabel = op.pendingProactiveTierLabel || '当前档位';
+      const evtCat = String(op.pendingProactiveCategory || '').trim();
+      const evtLabel = String(op.pendingProactiveEventLabel || '').trim();
       op.pendingProactiveTierLabel = '';
-      pushOwnerProactiveLog(st, `${tierLabel} -> 模型决定主动搭话并已发送（连续未回复 ${op.unansweredProactiveCount}/${sched.maxUnanswered}）`);
+      op.pendingProactiveCategory = '';
+      op.pendingProactiveEventLabel = '';
+      if (evtCat) {
+        op.lastProactiveCategory = evtCat;
+        if (!Array.isArray(op.recentProactiveEvents)) op.recentProactiveEvents = [];
+        op.recentProactiveEvents.push({
+          category: evtCat,
+          label: evtLabel || evtCat,
+          summary: joined.replace(/\s+/g, ' ').trim().slice(0, 80),
+          ts: now,
+        });
+        if (op.recentProactiveEvents.length > 8) {
+          op.recentProactiveEvents.splice(0, op.recentProactiveEvents.length - 8);
+        }
+      }
+      const evtTag = evtLabel ? ` [${evtLabel}]` : '';
+      pushOwnerProactiveLog(st, `${tierLabel}${evtTag} -> 模型决定主动搭话并已发送（连续未回复 ${op.unansweredProactiveCount}/${sched.maxUnanswered}）`);
       if (op.unansweredProactiveCount >= sched.maxUnanswered) {
         clearOwnerProactiveTimerOnly(st);
         pushOwnerProactiveLog(st, `连续 ${op.unansweredProactiveCount} 条主动消息未获回复 -> 读空气自动暂停，等待主人主动开口`);
+        return;
       }
+    }
+    if (proactiveTargetEnabled(key) && st.proactiveTimer) {
+      scheduleOwnerProactiveV2(key, { reschedule: true, silent: true });
     }
   }
 
@@ -540,16 +583,16 @@ export function createOwnerProactiveScheduler({
     op.forceTestWake = false;
     if (op.pendingProactiveTurn) {
       const tierLabel = op.pendingProactiveTierLabel || '当前档位';
+      const evtLabel = String(op.pendingProactiveEventLabel || '').trim();
       op.pendingProactiveTurn = false;
       op.pendingProactiveTierLabel = '';
+      op.pendingProactiveCategory = '';
+      op.pendingProactiveEventLabel = '';
       if (!turnReplied) {
         op.consecutiveSilentCount = (op.consecutiveSilentCount || 0) + 1;
-        if (op.consecutiveSilentCount >= 2) {
-          pushOwnerProactiveLog(st, `${tierLabel} -> 模型思考后决定保持沉默（连续沉默 ${op.consecutiveSilentCount} 次，自动拉长下次检查间隔省流）`);
-          scheduleOwnerProactiveV2(key, { reschedule: true, silent: true });
-        } else {
-          pushOwnerProactiveLog(st, `${tierLabel} -> 模型思考后决定保持沉默（跳过打扰）`);
-        }
+        const evtTag = evtLabel ? ` [${evtLabel}]` : '';
+        pushOwnerProactiveLog(st, `${tierLabel}${evtTag} -> 模型思考后决定保持沉默（连续沉默 ${op.consecutiveSilentCount} 次，自动退避拉长下次检查间隔）`);
+        scheduleOwnerProactiveV2(key, { reschedule: true, silent: true });
       }
     }
     if (op.pendingAlarmId) {
@@ -598,22 +641,28 @@ export function createOwnerProactiveScheduler({
       const sched = getOwnerProactiveSchedule();
       const now = Date.now();
       const info = computeOwnerProactiveEffectiveState(st, sched, now);
-      const { op, resolved, isTempActive, effectiveTierCfg, cooldownUntil } = info;
+      const { op, resolved, isTempActive, effectiveTierKey, effectiveTierCfg, lastChat, cooldownUntil } = info;
       const periodLabel = isTempActive
         ? `${resolved.slot.name}·临时活跃(${effectiveTierCfg.label})`
         : `${resolved.slot.name}·${effectiveTierCfg.label}`;
 
-      if (op.isSleeping) {
-        pushOwnerProactiveLog(st, `启动连上 QQ（${periodLabel}）-> 当前处于晚安休眠中，暂不打扰`);
+      if (typeof isDesktopPetFocusMode === 'function' && isDesktopPetFocusMode()) {
+        pushOwnerProactiveLog(st, `启动连上 QQ（${periodLabel}）-> 桌宠专注免打扰 (focusMode) 开启中，暂不打扰`);
+        return;
+      }
+      if (op.isSleeping || effectiveTierKey === 'sleep') {
+        pushOwnerProactiveLog(st, `启动连上 QQ（${periodLabel}）-> 当前处于休眠时段/晚安休眠中，暂不打扰`);
         return;
       }
       if (op.unansweredProactiveCount >= sched.maxUnanswered) {
         pushOwnerProactiveLog(st, `启动连上 QQ（${periodLabel}）-> 读空气暂停中（连续 ${op.unansweredProactiveCount} 条未回），等待主人先开口`);
         return;
       }
-      if (cooldownUntil > now) {
-        const remainMin = Math.max(1, Math.ceil((cooldownUntil - now) / 60000));
-        pushOwnerProactiveLog(st, `启动连上 QQ（${periodLabel}）-> 距上次聊天未满冷却期（剩约 ${remainMin} 分钟），暂不打扰`);
+      const minBootQuietMs = Math.max(Number(sched.cooldownMs) || 0, Number(effectiveTierCfg?.minMs) || (75 * 60 * 1000));
+      const bootQuietUntil = Math.max(cooldownUntil, lastChat > 0 ? (lastChat + minBootQuietMs) : 0);
+      if (bootQuietUntil > now) {
+        const remainMin = Math.max(1, Math.ceil((bootQuietUntil - now) / 60000));
+        pushOwnerProactiveLog(st, `启动连上 QQ（${periodLabel}）-> 距上次互动未满当前档位静默期（剩约 ${remainMin} 分钟），按正常排期等待不立即打扰`);
         return;
       }
       if (isConversationBusyV2(targetKey, st)) {
@@ -646,6 +695,11 @@ export function createOwnerProactiveScheduler({
 
     if (!force) {
       if (!proactiveTargetEnabled(targetKey)) return { ok: false, skipped: true, reason: '管理员私聊主动搭话未开启' };
+      if (typeof isDesktopPetFocusMode === 'function' && isDesktopPetFocusMode()) {
+        pushOwnerProactiveLog(st, `${tierName} -> 桌宠专注免打扰 (focusMode) 开启中，跳过主动搭话`);
+        scheduleOwnerProactiveV2(targetKey, { reschedule: true });
+        return { ok: true, triggered: false, reason: '桌宠专注免打扰中' };
+      }
       if (op.isSleeping) return { ok: true, triggered: false, reason: '晚安休眠中' };
       if (op.unansweredProactiveCount >= sched.maxUnanswered) {
         pushOwnerProactiveLog(st, `${tierName} -> 读空气暂停中（连续 ${op.unansweredProactiveCount} 条未回复）`);
@@ -730,12 +784,12 @@ export function createOwnerProactiveScheduler({
       return delay;
     }
 
-    const minMs = Math.max(60 * 1000, Number(info.effectiveTierCfg.minMs) || 20 * 60 * 1000);
+    const minMs = Math.max(60 * 1000, Number(info.effectiveTierCfg.minMs) || 75 * 60 * 1000);
     const maxMs = Math.max(minMs, Number(info.effectiveTierCfg.maxMs) || minMs);
     delay = Math.floor(minMs + Math.random() * (maxMs - minMs));
-    if ((op.consecutiveSilentCount || 0) >= 2) {
-      const mult = Math.min(4, op.consecutiveSilentCount);
-      delay = Math.min(3 * 3600 * 1000, Math.round(delay * mult));
+    if ((op.consecutiveSilentCount || 0) >= 1) {
+      const mult = Math.min(3.5, 1 + 0.5 * op.consecutiveSilentCount);
+      delay = Math.min(6 * 3600 * 1000, Math.round(delay * mult));
     }
     if (info.cooldownUntil > now + delay) {
       delay = (info.cooldownUntil - now) + 5000;
@@ -780,6 +834,29 @@ export function createOwnerProactiveScheduler({
     const st = getSocialV2State(key);
     const info = computeOwnerProactiveEffectiveState(st, sched, now);
     const activeAlarms = (info.op.eventAlarms || []).filter((a) => a.status === 'active');
+    const circCtx = {
+      sleepWindow: deriveOwnerSleepWindow(sched),
+      isSleeping: info.op.isSleeping === true,
+      lastWokeUpAt: Number(info.op.lastWokeUpAt) || 0,
+    };
+    const circadian = resolveCircadianPhase(now, circCtx);
+    const companionSnapshot = typeof getCompanionSnapshot === 'function'
+      ? getCompanionSnapshot(now, circCtx)
+      : null;
+    const dailyScheduleSlot = typeof getDailyScheduleSlot === 'function'
+      ? getDailyScheduleSlot(now)
+      : null;
+    const nextCandidateEvent = classifyOwnerProactiveEvent({
+      nowTs: now,
+      schedule: sched,
+      op: info.op,
+      lastChatTime: info.lastChat,
+      lastOwnerAt: Number(st.lastIncomingAt) || 0,
+      recentMessages: st.recentMessages,
+      circadian,
+      companionSnapshot,
+      dailyScheduleSlot,
+    });
     return {
       ok: true,
       configured: true,
@@ -801,6 +878,17 @@ export function createOwnerProactiveScheduler({
       lastAiAt: Number(st.lastAiReplyAt) || 0,
       cooldownUntil: info.cooldownUntil,
       isSleeping: info.op.isSleeping === true,
+      sleepEnteredAt: Number(info.op.sleepEnteredAt) || 0,
+      lastWokeUpAt: Number(info.op.lastWokeUpAt) || 0,
+      circadian,
+      lastProactiveCategory: info.op.lastProactiveCategory || '',
+      recentProactiveEvents: Array.isArray(info.op.recentProactiveEvents) ? info.op.recentProactiveEvents.slice(-8) : [],
+      nextCandidateEvent: {
+        category: nextCandidateEvent.category,
+        label: nextCandidateEvent.label,
+        summary: nextCandidateEvent.summary,
+        recommendSilence: nextCandidateEvent.recommendSilence,
+      },
       wakeUpAt: info.op.wakeUpAt || 0,
       morningAlarmSent: info.op.morningAlarmSent === true,
       tempActiveUntil: info.op.tempActiveUntil || 0,

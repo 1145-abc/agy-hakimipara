@@ -37,6 +37,12 @@ export function createBilibiliRoutes(ctx) {
     log,
   } = ctx;
 
+  const triggerBiliMcpRefresh = () => {
+    const fn = ctx.refreshClientLsOnebotMcp
+      || ((opts) => import('../client-ls-runner.js').then((m) => m.refreshClientLsOnebotMcp?.(opts)));
+    Promise.resolve(fn({ log, ...(ctx.homeDir ? { homeDir: ctx.homeDir } : {}) })).catch(() => {});
+  };
+
   return async function handleBilibiliRoutes(req, _res, url, { readBody, sendJson }) {
     const cfg = getCfg();
 
@@ -76,6 +82,7 @@ export function createBilibiliRoutes(ctx) {
         const shareRawInput = incoming?.roamShareTargets !== undefined
           ? incoming.roamShareTargets
           : incoming?.roamShareTarget;
+        const prevBili = normalizeBiliConfig(cfg.bilibili);
         const nextBili = normalizeBiliConfig({ ...cfg.bilibili, ...incoming });
         const configFile = path.join(ROOT, 'config.json');
         const file = readConfigObject(configFile);
@@ -83,6 +90,9 @@ export function createBilibiliRoutes(ctx) {
         atomicWriteJson(configFile, file);
         cfg.bilibili = nextBili;
         scheduleBiliWatch();
+        if (prevBili.enabled !== nextBili.enabled || Boolean(prevBili.ownerMid) !== Boolean(nextBili.ownerMid)) {
+          triggerBiliMcpRefresh();
+        }
         log(`控制台：已保存 B 站接入配置 (enabled=${nextBili.enabled}, ownerMid=${nextBili.ownerMid || '未设'}, allowDm=${nextBili.allowSendDm}, allowComment=${nextBili.allowPublicComment}, shareTargets=${nextBili.roamShareTargets.join('|') || '默认B站私信'})`);
         const status = await biliClient.getStatus({
           verifyOnline: Boolean(nextBili.ownerMid),
@@ -133,6 +143,7 @@ export function createBilibiliRoutes(ctx) {
             log(`控制台：B站扫码登录成功 -> ${resQr.account.uname} (UID:${resQr.account.mid})`);
             appendActivity(`B站账号已扫码接入：${resQr.account.uname} (UID:${resQr.account.mid})`);
             scheduleBiliWatch();
+            triggerBiliMcpRefresh();
           }
           sendJson({ ok: true, ...resQr });
         } catch (err) {
@@ -152,6 +163,7 @@ export function createBilibiliRoutes(ctx) {
           log(`控制台：B站 Cookie 导入验证成功 -> ${account.uname} (UID:${account.mid})`);
           appendActivity(`B站账号已通过 Cookie 接入：${account.uname} (UID:${account.mid})`);
           scheduleBiliWatch();
+          triggerBiliMcpRefresh();
           sendJson({ ok: true, account });
         } catch (err) {
           sendJson({ ok: false, error: err?.message ?? String(err) }, 400, { safeError: true });
@@ -162,6 +174,7 @@ export function createBilibiliRoutes(ctx) {
         biliClient.logout();
         log('控制台：已退出 B 站账号并清除本地凭据');
         appendActivity('B站账号已退出登录');
+        triggerBiliMcpRefresh();
         sendJson({ ok: true });
         return true;
       }

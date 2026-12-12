@@ -21,7 +21,7 @@ import {
 import { safeFetchBuffer } from '../safe-fetch.js';
 
 const LOCAL_STICKER_EXT_RE = /\.(png|jpe?g|gif|webp)$/i;
-const LOCAL_STICKERS_MAX = 500;
+const LOCAL_STICKERS_MAX = 800;
 
 export function parseLocalStickerMeta(relPosix, packMeta = null) {
   const parts = relPosix.split('/');
@@ -78,6 +78,7 @@ export function createStickerLibraryRuntime({
   log = () => {},
 }) {
   let stickerSyncedAt = 0;
+  let stickerSyncInFlight = null;
 
   function scanLocalStickerEntries({ forceIncludeBuiltin = false } = {}) {
     const includeBuiltin = forceIncludeBuiltin || cfg.socialV2?.sticker?.includeBuiltinStickers !== false;
@@ -253,7 +254,7 @@ export function createStickerLibraryRuntime({
     setStickerEntries(nextEntries);
   }
 
-  async function syncStickerLibrary(force = false) {
+  async function syncStickerLibrary(force = false, { afterMutation = false } = {}) {
     if (cfg.socialV2?.sticker?.enabled === false) return null;
     const rawTtl = Number(cfg.socialV2?.sticker?.syncTtlMs);
     const ttl = Number.isFinite(rawTtl) ? Math.max(0, rawTtl) : 60000;
@@ -261,11 +262,20 @@ export function createStickerLibraryRuntime({
     if (!force && stickerSyncedAt && now - stickerSyncedAt < ttl) {
       return { entries: getStickerEntries(), syncedAt: stickerSyncedAt, fromCache: true };
     }
+    // 收藏变更发生在旧查询发出之后时，等旧查询完成再刷新，避免把旧快照当成变更结果。
+    if (afterMutation && stickerSyncInFlight) await stickerSyncInFlight.catch(() => null);
+    if (!stickerSyncInFlight) {
+      stickerSyncInFlight = refreshStickerLibrary().finally(() => { stickerSyncInFlight = null; });
+    }
+    return stickerSyncInFlight;
+  }
+
+  async function refreshStickerLibrary() {
     const mergedInit = mergeLocalStickersIntoLibrary(getStickerEntries());
     setStickerEntries(mergedInit);
     const bot = typeof getBot === 'function' ? getBot() : null;
     if (!bot?.isConnected && !cfg.onebot?.httpUrl) {
-      stickerSyncedAt = now;
+      stickerSyncedAt = Date.now();
       return { entries: getStickerEntries(), syncedAt: stickerSyncedAt, fromCache: true, via: 'local-only' };
     }
     try {
@@ -324,13 +334,14 @@ export function createStickerLibraryRuntime({
 
   async function getStickerImageData(stickerId, currentKey = '') {
     const synced = await syncStickerLibrary(false);
-    const entry = findSticker(getVisibleStickerEntries(synced?.entries ?? getStickerEntries(), currentKey), stickerId);
-    if (!entry) {
-      const forced = await syncStickerLibrary(true);
-      const entry2 = findSticker(getVisibleStickerEntries(forced?.entries ?? getStickerEntries(), currentKey), stickerId);
-      if (!entry2) throw new Error(`找不到表情 ${stickerId}，请先用 qq_list_stickers 获取有效 id`);
-      return entry2;
+    // 缓存只共享表情库，所有调用均按当前会话重新过滤，刚拉取过的库无需再次请求。
+    const lookup = () => findSticker(getVisibleStickerEntries(getStickerEntries(), currentKey), stickerId);
+    let entry = lookup();
+    if (!entry && synced?.fromCache && !synced.via) {
+      await syncStickerLibrary(true);
+      entry = lookup();
     }
+    if (!entry) throw new Error(`找不到表情 ${stickerId}，请先用 qq_list_stickers 获取有效 id`);
     return entry;
   }
 

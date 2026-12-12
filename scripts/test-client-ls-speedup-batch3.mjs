@@ -1,4 +1,6 @@
+import { TURN_CLOCK } from '../src/turn-performance.js';
 import assert from 'node:assert/strict';
+import { createSilenceJudge } from '../src/silence-judge.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,7 +15,9 @@ import {
 import { createMuxAndNoticeRuntime } from '../src/bridge/mux-and-notice-runtime.js';
 import { runSystemDoctor } from '../src/doctor.js';
 import { createUsageAndSystemRoutes } from '../src/routes/usage-and-system.js';
-import { createRuntimeMetrics } from '../src/runtime-metrics.js';
+import { createBurstAndV2Sender } from '../src/bridge/burst-and-v2-sender.js';
+import { createGroupMemberAndReplyResolver, rememberIncomingRef } from '../src/bridge/group-member-reply-resolver.js';
+import { beginTextReceipt, captureTextReceipt, createRuntimeMetrics } from '../src/runtime-metrics.js';
 import {
   extractSafeSentencePrefix,
   extractStreamableFastReplyPrefix,
@@ -245,7 +249,13 @@ test('Batch3-2: extractSafeSentencePrefix & extractStreamableFastReplyPrefix 长
 
 test('Batch3-3: createMuxAndNoticeRuntime + createRuntimeMetrics 长单句无 || 实时抢发首句 + turn/end 零重复补发尾句 + 四段耗时统计', async () => {
   const sentBatches = [];
+  let releaseSlow;
+  let waiting = false;
+  const slowGate = new Promise(resolve => { releaseSlow = resolve; });
+  const slowKey = 'qq:group:990101';
   let acknowledgedSeq = 0;
+  let permitText = true;
+  let denied = 0;
   const runtimeMetrics = createRuntimeMetrics({ windowSize: 20 });
 
   const convMap = new Map([
@@ -351,7 +361,7 @@ test('Batch3-3: createMuxAndNoticeRuntime + createRuntimeMetrics 长单句无 ||
     activeWaits: new Map(),
     sqliteMemory: null,
     elasticRollover: null,
-    botPermissions: { evaluate: () => ({ allowed: true }), resetTurnCounters: () => {} },
+    botPermissions: { evaluate: () => { if (!permitText) denied++; return { allowed: permitText }; }, resetTurnCounters: () => {} },
     runtimeMetrics,
     withTimeout: (p) => p,
     convKey: (kind, id) => `qq:${kind}:${id}`,
@@ -390,6 +400,10 @@ test('Batch3-3: createMuxAndNoticeRuntime + createRuntimeMetrics 长单句无 ||
     sendStickerV2: async () => ({ messageId: '99088' }),
     computeGapsV2: (msgs) => msgs.slice(1).map(() => 10),
     sendMessagesV2: async (key, bubbles, _delays, replyId) => {
+      if (key === slowKey) {
+        waiting = true;
+        await slowGate;
+      }
       const st = convMap.get(key);
       if (st) st.lastAiReplyAt = Date.now();
       sentBatches.push({ key, bubbles: [...bubbles], replyId, at: Date.now() });
@@ -429,6 +443,13 @@ test('Batch3-3: createMuxAndNoticeRuntime + createRuntimeMetrics 长单句无 ||
     const partialXml = '<cat-reply seq="88" reply="88099">外面风超大真的挺冷的！我刚把窗户关紧窝在毯子里烤火';
     const fullXml = `${partialXml}呢，你出门一定记得围围巾呀</cat-reply>`;
 
+    const waitForCond = async (pred, timeoutMs = 1500) => {
+      const deadline = Date.now() + timeoutMs;
+      while (!pred() && Date.now() < deadline) {
+        await sleep(12);
+      }
+    };
+
     emitEv('sess-b3-sentence', 'turn/start', { turn: 1 });
     await sleep(30);
     // 第 1 段流式增量：无 ||，但首句以「！」完整收束且后半句已有 >=6 字
@@ -438,7 +459,7 @@ test('Batch3-3: createMuxAndNoticeRuntime + createRuntimeMetrics 长单句无 ||
       delta: partialXml,
       fullText: partialXml,
     });
-    await sleep(55);
+    await waitForCond(() => sentBatches.length >= 1);
 
     assert.equal(sentBatches.length, 1, '无需等待 || 或 </cat-reply>，长单句首句标点收束后应立即流式抢发');
     assert.deepEqual(sentBatches[0].bubbles, ['外面风超大真的挺冷的！']);
@@ -467,7 +488,7 @@ test('Batch3-3: createMuxAndNoticeRuntime + createRuntimeMetrics 长单句无 ||
       },
       reason: { kind: 'completed' },
     });
-    await sleep(60);
+    await waitForCond(() => sentBatches.length >= 2 && acknowledgedSeq === 88);
 
     assert.equal(sentBatches.length, 2, 'turn/end 时应自动补发剩余后半句');
     assert.deepEqual(sentBatches[1].bubbles, ['我刚把窗户关紧窝在毯子里烤火呢，你出门一定记得围围巾呀']);
@@ -493,7 +514,97 @@ test('Batch3-3: createMuxAndNoticeRuntime + createRuntimeMetrics 长单句无 ||
     assert.equal(cls.stages.firstDeltaP50Ms, 45);
     assert.ok(cls.stages.firstBubbleP50Ms > 0 && cls.stages.firstBubbleP50Ms < cls.stages.totalTurnP50Ms);
     assert.ok(cls.savedLeadMs >= 100, `抢发省时应 >=100ms，实测 ${cls.savedLeadMs}ms`);
+    // A 群确认被挂起，B 群首句必须先出；A 群下一轮不能越过上一轮收尾。
+    convMap.set(slowKey, structuredClone(convMap.get('qq:group:990100')));
+    stateObj.sessions[slowKey] = 'slow';
+    reverse.set('slow', slowKey);
+    const now = Date.now();
+    const wakeTiming = { receivedAt: now - 1400, scheduledAt: now - 1380, wakeAt: now - 160, enqueuedAt: now - 100,
+      retryWaitMs: 1000, retryCount: 1, chat: 'group', content: 'image' };
+    const clock = { ...wakeTiming, backend: 'client-ls', model: 'flash', fresh: false, active: 2,
+      sentAt: now - 55, confirmedAt: now - 52, textAt: now - 12 };
+    emitEv('slow', 'turn/start', { turn: 1, wakeTiming, [TURN_CLOCK]: clock });
+    emitEv('slow', 'assistant/message', { turn: 1, message: { content: [{ type: 'text', text: '<cat-reply>慢群回复</cat-reply>' }] } });
+    emitEv('slow', 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+    await waitForCond(() => waiting);
+    assert.ok(waiting);
+    const slowStart = v2TurnStartAt.get('slow');
+    await sleep(35);
+    emitEv('slow', 'turn/start', { turn: 2 });
+    emitEv('sess-b3-sentence', 'turn/start', { turn: 2 });
+    emitEv('sess-b3-sentence', 'assistant/text_delta', { turn: 2, step: 1, fullText: '<cat-reply>快群回复 || ' });
+    await waitForCond(() => sentBatches.some(x => x.bubbles.includes('快群回复')));
+    assert.ok(sentBatches.some(x => x.bubbles.includes('快群回复')));
+    assert.equal(v2TurnStartAt.get('slow'), slowStart);
+    releaseSlow();
+    await waitForCond(() => runtimeMetrics.getSnapshot().clientLsSpeedup.delivery.sampleCount > 0);
+    const delivery = runtimeMetrics.getSnapshot().clientLsSpeedup.delivery;
+    const perf = runtimeMetrics.getSnapshot().clientLsSpeedup.performance;
+    assert.equal(perf.groups.content.image.stages.endToEndMs.p50, delivery.endToEndMs.p50);
+    assert.equal(perf.stages.submitAckMs.p50, 3);
+    assert.equal(perf.counts.retryCount, 1);
+    assert.equal(perf.counts.acknowledged, 1);
+    assert.ok(perf.stages.readyToAckMs.p50 >= 30);
+    assert.equal(delivery.debounceMs.p50, 220);
+    assert.equal(delivery.retryCount, 1);
+    assert.equal(delivery.retryWaitMs.p50, 1000);
+    assert.equal(delivery.breakdown.group.sampleCount, 1);
+    assert.equal(delivery.breakdown.image.p50, delivery.endToEndMs.p50);
+    assert.equal(delivery.breakdown.text.sampleCount, 0);
+    assert.ok(delivery.endToEndMs.p50 >= 1430);
+    assert.equal(delivery.prepareMs.p50, 60);
+    assert.ok(delivery.endToEndMs.p50 >= 430, '首泡计时必须包含慢群真实回执等待');
+    assert.ok(v2TurnStartAt.get('slow') > slowStart);
+
+    // 工具发送没有极速标签，也必须按首个成功回执计入耗时。
+    emitEv('slow', 'turn/end', { turn: 2, reason: { kind: 'completed' } });
+    await waitForCond(() => !v2TurnStartAt.has('slow'));
+    emitEv('slow', 'turn/start', { turn: 3, wakeTiming });
+    await waitForCond(() => v2TurnStartAt.has('slow'));
+    const st = convMap.get(slowKey);
+    const confirm = captureTextReceipt(st);
+    const sendAt = Date.now();
+    await sleep(12);
+    confirm(sendAt, Date.now());
+    emitEv('slow', 'turn/end', { turn: 3, reason: { kind: 'completed' } });
+    await waitForCond(() => !v2TurnStartAt.has('slow'));
+    const next = runtimeMetrics.getSnapshot().clientLsSpeedup.delivery;
+    assert.equal(next.sampleCount, 2);
+    assert.equal(next.outboundCount, 1);
+    assert.ok(next.transportMs.p50 >= 8);
+    assert.ok(next.beforeSendMs.p50 >= 0 && next.sendQueueMs.p50 >= 0);
+
+    // 完整短句在 turn/end 前可见，重复帧和最终消息均不得二次发送。
+    const shortSid = 'slow';
+    const short = '<cat-reply seq="88">收到啦！</cat-reply>';
+    const emitShort = (turn, fullText = short) => emitEv(shortSid, 'assistant/text_delta', { turn, step: 1, fullText });
+    const sentBefore = sentBatches.length;
+    acknowledgedSeq = 0;
+    emitEv(shortSid, 'turn/start', { turn: 4 });
+    emitShort(4);
+    emitShort(4);
+    await waitForCond(() => sentBatches.length > sentBefore);
+    assert.equal(sentBatches.length, sentBefore + 1);
+    assert.equal(acknowledgedSeq, 0);
+    emitEv(shortSid, 'assistant/message', { turn: 4, message: { content: [{ type: 'text', text: short }] } });
+    emitEv(shortSid, 'turn/end', { turn: 4, reason: { kind: 'completed' } });
+    await waitForCond(() => acknowledgedSeq === 88);
+    assert.equal(acknowledgedSeq, 88);
+    assert.deepEqual(sentBatches.slice(sentBefore).map(row => row.bubbles), [['收到啦！']]);
+    emitShort(4); // 迟到的已结束回合
+    emitEv(shortSid, 'turn/start', { turn: 5 });
+    emitShort(4);
+    emitShort(5, short.replace('88', '89'));
+    await sleep(35);
+    permitText = false;
+    emitShort(5);
+    await waitForCond(() => denied > 0);
+    assert.equal(denied, 1);
+    emitEv(shortSid, 'turn/end', { turn: 5, reason: { kind: 'aborted' } });
+    await waitForCond(() => !v2TurnStartAt.has(shortSid));
+    assert.equal(sentBatches.length, sentBefore + 1);
   } finally {
+    releaseSlow();
     stopPumpErr = true;
     if (pushEnvelope) pushEnvelope();
     await pumpPromise;
@@ -568,7 +679,7 @@ test('Batch3-4: probeClientLsSpeedupHealth + /api/system/client-ls-speedup 路�
       ROOT: tmpHome,
       CODE_ROOT: REPO_ROOT,
       getCfg: () => ({
-        agy: { mode: 'client-ls' },
+        agy: { mode: 'agy-cli', backendMode: 'auto' },
         socialV2: {
           fastPath: {
             enabled: true,
@@ -610,7 +721,8 @@ test('Batch3-4: probeClientLsSpeedupHealth + /api/system/client-ls-speedup 路�
       },
     );
     assert.equal(getPayload?.ok, true);
-    assert.equal(getPayload?.backendMode, 'client-ls');
+    assert.equal(getPayload?.backendMode, 'auto');
+    assert.equal(getPayload?.actualBackend, 'client-ls');
     assert.equal(getPayload?.fastPath?.streamSentenceSplit, true);
     assert.equal(getPayload?.metrics?.sentenceSplitStreamTurns, 1);
     assert.equal(getPayload?.metrics?.savedLeadMs, 210);
@@ -643,5 +755,131 @@ test('Batch3-4: probeClientLsSpeedupHealth + /api/system/client-ls-speedup 路�
     }
   } finally {
     await fs.promises.rm(tmpHome, { recursive: true, force: true });
+  }
+});
+
+
+test('发送实测覆盖旧版连发、单发、同步多泡和首条快返，失败与过期回执不污染新轮次', async () => {
+  const key = 'qq:private:100';
+  const st = {};
+  let fail = false;
+  const bot = {
+    sendPrivateMessage: async () => ({}),
+    call: async () => {
+      if (fail) throw new Error('测试拒发');
+      await sleep(3);
+      return { message_id: 20 };
+    },
+  };
+  let chain = Promise.resolve();
+  const sender = createBurstAndV2Sender({
+    getCfg: () => ({}), getSocialV2: () => ({ conversations: new Map([[key, st]]) }),
+    getBotForKey: () => bot, captureSendGuard: () => () => {},
+    sendChainFor: () => chain, rememberSendChain: (_, task) => (chain = task),
+    sendChainKey: k => k, runInActiveSendChain: (_, fn) => fn(),
+    rememberSelfSentMessageId: () => {}, hasKnownTokenFragment: () => false,
+    redactKnownTokensOnly: s => s, escapeCqText: s => s,
+    withTimeout: p => p, lastSendFailed: new Map(), sleep, log: () => {},
+  });
+  assert.deepEqual(await sender.sendBurstToQQ(key, ['旧版'], 0, 0), ['旧版']);
+  for (const [messages, quick] of [[['单条'], false], [['第一', '第二'], false], [['先发', '尾句'], true]]) {
+    const receipt = beginTextReceipt(st);
+    const confirmations = [];
+    const sent = await sender.sendMessagesV2(key, messages, [], null, null, {
+      returnAfterFirst: quick, onFirstBubbleSent: at => confirmations.push(at),
+    });
+    await chain;
+    assert.equal(sent.length, quick ? 1 : messages.length);
+    assert.deepEqual(confirmations, [receipt.ackAt]);
+    assert.ok(receipt.ackAt >= receipt.sendAt && receipt.sendAt >= receipt.readyAt && receipt.readyAt > 0);
+  }
+  const old = beginTextReceipt(st);
+  const late = captureTextReceipt(st);
+  const current = beginTextReceipt(st);
+  late(10, 20);
+  assert.equal(old.ackAt, 0);
+  assert.equal(current.ackAt, 0);
+  fail = true;
+  await assert.rejects(sender.sendMessagesV2(key, ['拒发'], []), /测试拒发/);
+  assert.equal(current.ackAt, 0);
+  fail = false;
+  const ok = await sender.sendMessagesV2(key, ['确认'], [], null, null, {
+    onFirstBubbleSent() { throw new Error('模拟回调异常'); },
+  });
+  assert.equal(ok.length, 1);
+  assert.ok(current.ackAt > 0);
+  const metrics = createRuntimeMetrics();
+  metrics.recordTurnOutcome({ replied: true, latencyMs: 50, stageTimings: { firstBubbleMs: 0 } });
+  metrics.recordTurnOutcome({ replied: true, latencyMs: 300, stageTimings: { firstBubbleMs: 120 } });
+  assert.equal(metrics.getSnapshot().clientLsSpeedup.stages.firstBubbleCount, 1);
+  assert.equal(metrics.getSnapshot().clientLsSpeedup.savedLeadMs, 180);
+});
+
+test('新收到的引用按平台和会话复用，历史记录重新核验，并发查名片与原消息合并', async () => {
+  let lookups = 0, names = 0, lists = 0;
+  const resolver = createGroupMemberAndReplyResolver({
+    getBotForKey: () => ({
+      getMessage: async () => {
+        lookups++;
+        await sleep(3);
+        return { group_id: 12, sender: { user_id: 34 }, message: [] };
+      },
+      getGroupMemberInfo: async () => { names++; return null; },
+      getGroupMemberList: async () => { lists++; await sleep(5); return [{ user_id: 34, nickname: '猫' }, { user_id: 35, nickname: '鱼' }]; },
+    }),
+    segmentsToText: async () => '原文', extractMediaFromSegments: () => [],
+  });
+  const msg = { messageId: '-789', userId: '34', seq: 7, text: '最近的消息' };
+  rememberIncomingRef('qq:group:12', msg);
+  const recent = { recentMessages: [msg] };
+  const resolve = (ref, id = 12, platform = 'qq') => resolver.resolveReplyTargetV2(recent, 'group', id, ref, platform);
+  assert.equal((await resolve('7')).messageId, '-789');
+  assert.equal((await resolve('-789')).info.userId, '34');
+  assert.equal(await resolve('7', 13), null);
+  assert.equal(await resolve('-789', 12, 'wechat'), null);
+  assert.equal(lookups, 0);
+  recent.recentMessages = [{ ...msg, recalled: true }];
+  assert.equal(await resolve('7'), null);
+  recent.recentMessages = [structuredClone(msg)];
+  const results = await Promise.all([resolve('-789'), resolve('-789'), resolve('-789', 13)]);
+  assert.equal(results[0].info.text, '原文');
+  assert.equal(results[2], null);
+  assert.equal(lookups, 2);
+  const nicknames = await Promise.all([34, 35, 34].map(v => resolver.resolveGroupMemberName(12, v, 'qq')));
+  assert.deepEqual(nicknames, ['猫', '鱼', '猫']);
+  assert.equal(names, 2);
+  assert.equal(lists, 1);
+});
+
+test('影子判定不阻塞唤醒，跨会话乱序完成不改错记录，主动模式仍等待二审', async () => {
+  const judge = createSilenceJudge({ mode: 'shadow', threshold: 0.45 });
+  const request = { key: 'group:1001', reason: 'random', text: '真是太聪明啦', backgroundShadow: true };
+  const { promise, resolve } = Promise.withResolvers();
+  const first = await judge.evaluateAsync({ ...request, llmJudge: () => promise });
+  assert.equal(first.blocked, false);
+  judge.evaluate({ ...request, key: 'group:1002' });
+  judge.updateConfig({ mode: 'active' });
+  resolve({ speak: false, confidence: 1, reason: '慢查询' });
+  await new Promise(done => setImmediate(done));
+  const stats = judge.getStats();
+  assert.equal(stats.actuallyBlocked, 0);
+  assert.match(stats.recentDecisions.find(t => t.key === request.key).reason, /慢查询/);
+  assert.doesNotMatch(stats.recentDecisions.find(t => t.key !== request.key).reason, /慢查询/);
+  const active = await judge.evaluateAsync({ ...request, llmJudge: async () => ({ speak: false, confidence: 1 }) });
+  assert.equal(active.llmUsed, true);
+  assert.equal(active.blocked, true);
+});
+
+test('只有序号明确的独立短句可走闭合标签快发', () => {
+  const parse = text => extractStreamableFastReplyPrefix(text, { allowClosedShort: true });
+  const plain = '<cat-reply seq="8">好呀</cat-reply>';
+  assert.deepEqual(parse(plain).completedBubbles, ['好呀']);
+  assert.deepEqual(extractStreamableFastReplyPrefix(plain).completedBubbles, []);
+  for (const text of [plain.slice(0, -1), plain + '另有内容', plain + plain,
+    plain.replace('好呀', '字'.repeat(65)), plain.replace('好呀', '[sleep]'),
+    plain.replace('好呀', '{{k:笑}}'), plain.replace('好呀', '<tool/>'),
+    plain.replace('seq="8"', 'seq="0"'), plain.replace('seq="8"', 'seq="8" reply="11"'),
+    plain.replace('seq="8"', 'seq="8" sticker="11"')]) {
+    assert.deepEqual(parse(text).completedBubbles, [], text);
   }
 });

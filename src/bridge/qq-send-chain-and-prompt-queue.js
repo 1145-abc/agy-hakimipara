@@ -2,8 +2,9 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { GEN1_ROLE_LINE_RE } from '../role-card.js';
 import { text } from '../onebot-client.js';
 import {
+  MAX_CLIENT_LS_PROMPT_CHARS,
+  fitPromptWithinBudget,
   mapWakeReasonToPreviewTag,
-  resolveEffectiveContextGuard,
   summarizePromptForLivePreview,
 } from '../agy-client.js';
 import {
@@ -22,6 +23,17 @@ import { SENSITIVE_RE } from '../sensitive.js';
 import { looksLikeUnfinished } from '../v2-wait.js';
 import { sanitizeUntrustedText } from '../qq-model-view.js';
 import { escapeCqText, sleep, withTimeout } from './bootstrap-fs-and-lock.js';
+
+// 仅使用桥接层判定的唤醒原因；关键词或消息正文不能自行抬高队列优先级。
+export function wakeSlotPriority(key, reason, isOwner) {
+  const kind = String(reason || '').split(/[:@]/, 1)[0];
+  if (['replyCheck', 'timeout', 'proactiveCheck', 'ncmTrackChange', 'ncm_track_change'].includes(kind)) return 'proactive';
+  if (isPrivateSessionKey(key) && ['private', 'bootstrap', 'poke'].includes(kind)) {
+    return isOwner ? 'owner' : 'direct';
+  }
+  if (['atMention', 'nameMention', 'question', 'poke', 'quote', 'fact_check', 'admin', 'reminder'].includes(kind)) return 'direct';
+  return 'interactive';
+}
 
 export function createSendChainAndPromptQueue(deps) {
   const {
@@ -73,7 +85,6 @@ export function createSendChainAndPromptQueue(deps) {
     ensureSession,
     enqueueForRetry,
     getSocialV2State,
-    compressPrivateSessionSummaryV2,
     extractContextQueryV2,
     buildWakePromptV2,
     buildWakeSnapshotV2,
@@ -91,6 +102,7 @@ export function createSendChainAndPromptQueue(deps) {
     saveRoleInjectStore,
     roleHintForMode,
     convertExampleSpacesToComma,
+    beforeAiTextSend = null,
     appendActivity,
     log,
   } = deps;
@@ -210,8 +222,6 @@ export function createSendChainAndPromptQueue(deps) {
   }
 
   function sendToQQ(key, msg, { ai = false, segments = null } = {}) {
-    let sendChain = sendChainFor(key);
-    const assertSendAllowed = captureSendGuard(key, { ai });
     const safeMsg = redactKnownTokensOnly(msg);
     const parsedTarget = typeof parsePlatformKey === 'function' ? parsePlatformKey(key) : null;
     const kind = parsedTarget ? parsedTarget.kind : key.split(':')[0];
@@ -222,6 +232,11 @@ export function createSendChainAndPromptQueue(deps) {
       log(`[quota_error_hidden] 拦截向群 ${key} 输出疑似上游故障文案: ${safeMsg.slice(0, 120)}`);
       return Promise.resolve(false);
     }
+    if (ai && typeof beforeAiTextSend === 'function') {
+      try { beforeAiTextSend(key); } catch {}
+    }
+    let sendChain = sendChainFor(key);
+    const assertSendAllowed = captureSendGuard(key, { ai });
     let thisCallFailed = false;
     const safeSegments = [];
     if (Array.isArray(segments) && segments.length > 0) {
@@ -535,6 +550,78 @@ export function createSendChainAndPromptQueue(deps) {
     return [...new Set(rawList.map((n) => String(n || '').trim().toLowerCase()).filter(Boolean))];
   }
 
+  // 预热和正式唤醒都走同一个 recallAsync，让 3.4.6 的缓存命中、超时降级和迟到向量复用生效。
+  async function recallWakeFacts(key, st, query) {
+    const history = /记得|以前|之前|上次|去年|当时|说过|聊过|回忆|旧账|档案|谁是|印象/i.test(query);
+    const embedTimeoutMs = history
+      ? (Number(cfg.semanticAux?.historyEmbedTimeoutMs) || 1200)
+      : (Number(cfg.semanticAux?.wakeEmbedTimeoutMs) || 260);
+    try {
+      const isPriv = isPrivateSessionKey(key) || key === 'desktop:pet';
+      const isOwnerMem = typeof deps.isOwnerPrivateSessionKey === 'function'
+        ? Boolean(deps.isOwnerPrivateSessionKey(key))
+        : false;
+      const rawInterop = (isOwnerMem && typeof deps.getOwnerInteropContext === 'function')
+        ? deps.getOwnerInteropContext()
+        : null;
+      const ownerInterop = (rawInterop && rawInterop.syncEnabled !== false) ? rawInterop : null;
+      const lastIn = st.recentMessages?.findLast(m => m && !m.isSelf);
+      const speaker = String(lastIn?.userId ?? lastIn?.senderId ?? '').replace(/\D/g, '');
+      return await sqliteMemory.recallAsync({
+        scope: key, query, limit: 4, includeDm: isPriv,
+        ownerUid: speaker || (isPriv ? parsePlatformKey(key)?.id : '') || '',
+        ownerInterop,
+        embedFn: txt => semanticAux.embedText(txt),
+        embedTimeoutMs,
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  function cacheWakeImages(key, snapshot, query) {
+    const explicit = /看图|这张图|图里|图片|照片|截图|看下这|看看这|表情|画的|上面写/i.test(query);
+    const timeoutMs = explicit
+      ? (Number(cfg.socialV2?.fastPath?.explicitImagePreCacheTimeoutMs) || 1800)
+      : (Number(cfg.socialV2?.fastPath?.preCacheTimeoutMs) || 550);
+    return Promise.resolve().then(() => preCacheWakeSnapshotImages(key, snapshot, { timeoutMs })).catch(() => []);
+  }
+
+  // 每次合并计时器独享一个票据。改期或取消后，不会把旧结果交给下一条唤醒。
+  const preparedByTimer = new WeakMap();
+
+  function prewarmWakeInputs(key, reason, st, ticket) {
+    if (!isAgyBackend || !getDshReady() || cfg.socialV2?.fastPath?.enabled === false || cfg.socialV2?.fastPath?.debouncePrewarm === false) return;
+    const limit = Math.min(MAX_CLIENT_LS_PROMPT_CHARS, Math.max(8000, Number(cfg.agy?.maxPromptChars) || MAX_CLIENT_LS_PROMPT_CHARS));
+    const inputs = startWakeInputs(key, reason, st, limit - 2400);
+    if (inputs) preparedByTimer.set(ticket, { key, reason, inputs, startedAt: Date.now() });
+  }
+
+  function takeWakeInputs(key, opts, st, snapshotLimit) {
+    const slot = preparedByTimer.get(opts.prepTicket);
+    if (slot) preparedByTimer.delete(opts.prepTicket);
+    if (slot && slot.key === key && slot.reason === opts.wakeReason && Date.now() - slot.startedAt < 2000
+      && slot.inputs.st === st && slot.inputs.seq === st.lastUnreadSeq && slot.inputs.token === st.agentToken
+      && slot.inputs.query === extractContextQueryV2(st)) return slot.inputs;
+    return startWakeInputs(key, opts.wakeReason, st, snapshotLimit);
+  }
+
+  function startWakeInputs(key, reason, st, snapshotLimit) {
+    const recall = cfg.semanticAux?.enabled && cfg.semanticAux?.embeddingEnabled
+      && cfg.socialV2?.memoryV2?.enabled !== false && typeof sqliteMemory?.recallAsync === 'function';
+    const wantImage = st.unread?.some(m => m?.hasMedia) &&
+      (cfg.socialV2?.fastPath?.asyncVisionBackfill === false || !shouldDeferVisionToBackground({
+        isGroup: isGroupSessionKey(key), wakeReason: reason, unreadMessages: st.unread,
+      }));
+    if (!recall && !wantImage) return null;
+    const query = extractContextQueryV2(st);
+    const facts = recall ? recallWakeFacts(key, st, query) : null;
+    const snapshot = wantImage ? buildWakeSnapshotV2(key, { snapshotLimit }) : null;
+    const images = snapshot && typeof preCacheWakeSnapshotImages === 'function'
+      ? cacheWakeImages(key, snapshot, query) : null;
+    return { st, token: st.agentToken, seq: st.lastUnreadSeq, query, facts, images, messages: snapshot?.messages };
+  }
+
   async function deliverPromptNow(key, promptText, opts = {}) {
     if (!isSessionAllowedInCurrentMode(key)) throw new Error(`当前模式不允许会话 ${key}`);
     const wakeBlocked = () => {
@@ -567,6 +654,11 @@ export function createSendChainAndPromptQueue(deps) {
       queued.set(key, items);
       return { ok: true, queued: true };
     }
+    const defaultPromptBudget = typeof MAX_CLIENT_LS_PROMPT_CHARS === 'number' ? MAX_CLIENT_LS_PROMPT_CHARS : 28000;
+    const promptCharBudget = Math.min(defaultPromptBudget, Math.max(8000, Number(cfg.agy?.maxPromptChars) || defaultPromptBudget));
+    const snapshotLimit = isAgyBackend ? promptCharBudget - 2400 : Infinity;
+    const early = isAgyBackend && opts.wakeReason && opts.wakeAt && cfg.socialV2?.fastPath?.debouncePrewarm !== false
+      ? takeWakeInputs(key, opts, getSocialV2State(key), snapshotLimit) : null;
     let sessionId;
     try {
       sessionId = await ensureSession(key);
@@ -583,6 +675,7 @@ export function createSendChainAndPromptQueue(deps) {
     let wakeState;
     let wakeToken;
     let wakeSnapshot;
+    let wakeTiming;
     let rotatedReason = pendingCarryoverReasons.get(key) || '';
     if (rotatedReason) pendingCarryoverReasons.delete(key);
     const liveState = typeof getState === 'function' ? getState() : (typeof state !== 'undefined' ? state : { sessions: {} });
@@ -600,19 +693,14 @@ export function createSendChainAndPromptQueue(deps) {
       if (autoRot.rotated) {
         rotatedReason = autoRot.reason;
         const stPre = getSocialV2State(key);
-        const effCg = resolveEffectiveContextGuard(cfg.agy?.contextGuard, key);
         const preWarmed = (typeof elasticRollover !== 'undefined' && elasticRollover)
           ? elasticRollover.consumePreWashedSummary(key, stPre, {
+              rotationEpoch: Number.isInteger(autoRot.rotationCount) ? autoRot.rotationCount - 1 : undefined,
               sanitize: typeof sanitizeUntrustedText === 'function' ? sanitizeUntrustedText : ((s) => String(s ?? '')),
             })
           : null;
-        if (preWarmed?.preWarmed && preWarmed.summary) {
-          stPre.carryoverSummary = preWarmed.summary;
-        } else if (effCg.isPrivateOverride) {
-          stPre.carryoverSummary = (await compressPrivateSessionSummaryV2(key, stPre, effCg)) || preWarmed?.summary || '';
-        } else {
-          stPre.carryoverSummary = preWarmed?.summary || '';
-        }
+        // 后台摘要未完成时直接使用本地摘要与已读原文，不在发车路径上再次调用模型。
+        stPre.carryoverSummary = preWarmed?.summary || '';
         log(`[context-guard] 🧹 会话 ${key} 触发定量换新 (${autoRot.reason})，已归档旧上下文并无缝接力（第 ${autoRot.rotationCount} 次瘦身${stPre.carryoverSummary ? (preWarmed?.preWarmed ? '，0ms 挂载后台预洗白摘要' : '，已挂载前情摘要') : ''}）`);
         appendActivity(`${key} 上下文定量换新瘦身（${autoRot.reason}${stPre.carryoverSummary ? ' · 已生成压缩摘要' : ''}）`);
       }
@@ -675,8 +763,26 @@ export function createSendChainAndPromptQueue(deps) {
       );
       wakeSnapshot = buildWakeSnapshotV2(
         key,
-        dietEligible ? { minRecentAfterSeq: Number(dietCursor.lastDeliveredSeq) || 0 } : undefined,
+        { snapshotLimit, minRecentAfterSeq: dietEligible ? Number(dietCursor.lastDeliveredSeq) || 0 : 0 },
       );
+      if (isAgyBackend && opts.scheduledAt && opts.wakeAt && wakeSnapshot?.messages?.length) {
+        // 合并时从本轮实际展示的最后一条触发窗口内用户消息开始计时，不受 scheduledAt 之后路人插话影响，排除主动唤醒和离线回放。
+        const shown = new Set(wakeSnapshot.messages.map((msg) => msg.seq));
+        const retrySeq = opts.retry?.triggerSeq;
+        const incoming = retrySeq != null
+          ? (shown.has(retrySeq) ? wakeState.unread?.find((msg) => msg && !msg.isSelf && msg.seq === retrySeq) : null)
+          : wakeState.unread?.findLast((msg) => msg && !msg.isSelf && shown.has(msg.seq) && msg.receivedAt > 0 && msg.receivedAt <= opts.scheduledAt);
+        if (incoming?.receivedAt > 0 && incoming.receivedAt <= opts.scheduledAt) {
+          const hasImage = wakeState.unread.some(msg => shown.has(msg.seq) && msg.media?.some(item => item.kind === 'image'));
+          wakeTiming = {
+            receivedAt: incoming.receivedAt, scheduledAt: opts.scheduledAt, wakeAt: opts.wakeAt,
+            retryWaitMs: opts.retry ? Math.max(0, opts.wakeAt - opts.retry.firstWakeAt) : 0,
+            retryCount: opts.retry?.count ?? 0,
+            chat: isPrivateSessionKey(key) ? 'private' : 'group',
+            content: hasImage ? 'image' : (wakeSnapshot.messages.some(msg => msg.hasMedia || msg.media?.length || msg.hasForward) ? 'other' : 'text'),
+          };
+        }
+      }
       const wantRecallAsync = Boolean(
         cfg.semanticAux?.enabled
         && cfg.semanticAux?.embeddingEnabled
@@ -693,46 +799,42 @@ export function createSendChainAndPromptQueue(deps) {
             unreadMessages: wakeState?.unread,
           })),
       );
+      const wakeContextQuery = ((wantRecallAsync || (!deferVision && wakeSnapshot)) && typeof extractContextQueryV2 === 'function')
+        ? extractContextQueryV2(wakeState)
+        : '';
+      const reuse = early && early.st === wakeState && early.seq === wakeState.lastUnreadSeq
+        && early.token === wakeToken && early.query === wakeContextQuery;
       const recallTask = wantRecallAsync
-        ? (async () => {
-            try {
-              const contextQuery = extractContextQueryV2(wakeState);
-              const isPriv = isPrivateSessionKey(key);
-              const privParsed = isPriv ? parsePlatformKey(key) : null;
-              const lastIn = [...(Array.isArray(wakeState.recentMessages) ? wakeState.recentMessages : [])].reverse().find((m) => m && !m.isSelf);
-              const cleanSpeaker = lastIn ? String(lastIn.userId ?? lastIn.senderId ?? '').replace(/\D/g, '') : '';
-              return await sqliteMemory.recallAsync({
-                scope: key,
-                query: contextQuery,
-                limit: 4,
-                includeDm: isPriv,
-                ownerUid: cleanSpeaker || (privParsed ? privParsed.id : ''),
-                embedFn: (txt) => semanticAux.embedText(txt),
-              });
-            } catch {
-              return null;
-            }
-          })()
-        : Promise.resolve(null);
+        ? (reuse && early.facts ? early.facts : recallWakeFacts(key, wakeState, wakeContextQuery))
+        : null;
       const preCacheTask = (!deferVision && wakeSnapshot && typeof preCacheWakeSnapshotImages === 'function')
-        ? Promise.resolve().then(() => preCacheWakeSnapshotImages(key, wakeSnapshot)).catch(() => [])
+        ? (reuse && early.images && early.messages?.length === wakeSnapshot.messages.length
+            && early.messages.every((msg, i) => msg.seq === wakeSnapshot.messages[i].seq && msg.messageId === wakeSnapshot.messages[i].messageId)
+          ? early.images
+          : cacheWakeImages(key, wakeSnapshot, wakeContextQuery))
         : Promise.resolve([]);
       const [precomputedFacts, rawPreCachedImages] = await Promise.all([recallTask, preCacheTask]);
       const preCachedImages = Array.isArray(rawPreCachedImages) ? rawPreCachedImages : [];
-      promptText = buildWakePromptV2(key, opts.wakeReason, {
-        rotatedReason,
-        auditSections,
-        precomputedFacts,
-        dietActive: dietEligible,
-        dietCursor,
-        dietMeta,
-      });
+      // 仅对本轮完整且已说完的文字快照提供具体水位。特殊唤醒、媒体与缺页仍按原协议处理。
+      const lastMessage = wakeSnapshot?.messages?.at(-1);
+      const guidedWake = Boolean(
+        isAgyBackend && cfg.socialV2?.fastPath?.enabled !== false
+        && !(cfg.socialV2?.wake?.preSleepWaitEnabled === true && !isPrivateSessionKey(key))
+        && /^(?:atMention|nameMention|private|speaker|question|keyword|probability|anyMessage|direct)(?:[:@]|$)/.test(opts.wakeReason)
+        && lastMessage && wakeSnapshot.partial === false && !preCachedImages.length
+        && Number.isSafeInteger(wakeSnapshot.readThroughSeq) && wakeSnapshot.readThroughSeq > 0
+        && wakeSnapshot.readThroughSeq === lastMessage.seq && wakeState.lastUnreadSeq === lastMessage.seq
+        && !wakeSnapshot.messages.some(msg => msg.hasMedia || msg.media?.length || msg.hasForward || msg.forwardIds?.length)
+        && !looksLikeUnfinished(String(lastMessage.tail || lastMessage.plain || lastMessage.text || ''))
+      );
+      let snapBlock = '';
       if (wakeSnapshot) {
         if (preCachedImages.length) {
           wakeSnapshot.preCachedImages = preCachedImages;
         }
-        let snapBlock;
-        if (dietEligible && !preCachedImages.length) {
+        if (guidedWake) {
+          snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n快照已完整，无需再查未读或等待。仅确认已处理的本地 seq=${wakeSnapshot.readThroughSeq}，新消息留待下轮。`;
+        } else if (dietEligible && !preCachedImages.length) {
           snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n（接续本会话：上方为本轮增量消息，partial=true 可调 qq_get_unread_messages(afterSeq=readThroughSeq)，收尾请用快照 readThroughSeq）`;
         } else {
           const imgHint = preCachedImages.length
@@ -741,8 +843,37 @@ export function createSendChainAndPromptQueue(deps) {
           snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n以上消息已提供，无需重复查询；partial=true 时用 qq_get_unread_messages(afterSeq=readThroughSeq) 继续读取。先处理当前消息；回复前如需确认后续补充，用 qq_wait_for_messages(purpose="reply") 补足短静默，已安静够久会立即返回，不要先长等。${imgHint}收尾只确认你已处理的 readThroughSeq（本地 seq，非 QQ messageId），传给 qq_mark_read 或 qq_set_wake_config 的 throughSeq；新到消息留待处理。`;
         }
         auditSections.snapshot = snapBlock;
-        promptText += snapBlock;
       }
+      // Use only the displayed unread slice. A later arrival belongs to the next turn.
+      const shownSeqs = new Set(wakeSnapshot?.messages?.map(m => m.seq));
+      const shownRows = (wakeState.unread || []).filter(m => shownSeqs.has(m.seq) && !m.isSelf);
+      const question = shownRows.findLast(m => /上午|下午|早上|昨天|前天|记得|之前|说过|答应|当时|上次/.test(m.plain || m.text)) || shownRows.at(-1);
+      let episode = null;
+      if (cfg.socialV2?.memoryV2?.enabled !== false && cfg.socialV2?.memoryV2?.groupEpisodes !== false
+          && question && typeof sqliteMemory?.episodes?.recall === 'function') {
+        const hit = sqliteMemory.episodes.recall({
+          key, query: question.plain || question.text || '', speaker: String(question.userId || ''),
+          before: Math.min(...shownRows.map(m=>m.time || Date.now())), fresh: !!rotatedReason || opts.wakeReason === 'bootstrap',
+        });
+        if (hit && (hit.explicit || !dietEligible || hit.block !== dietCursor?.lastEpisode)) episode = hit;
+      }
+      dietMeta.episode = episode;
+      promptText = buildWakePromptV2(key, opts.wakeReason, {
+        episodeLine: episode?.block || '',
+        maxPromptChars: isAgyBackend && snapBlock ? promptCharBudget - snapBlock.length : Infinity,
+        rotatedReason,
+        auditSections,
+        precomputedFacts,
+        dietActive: dietEligible,
+        directSeq: guidedWake ? wakeSnapshot.readThroughSeq : null,
+        dietCursor,
+        dietMeta,
+      });
+      if (isAgyBackend && snapBlock && promptText.length + snapBlock.length > promptCharBudget) {
+        throw new Error('消息快照超过投递预算，保留未读');
+      }
+      dietMeta.guidedWake = guidedWake;
+      promptText += snapBlock;
       if (!livePromptPreview) {
         const tag = typeof mapWakeReasonToPreviewTag === 'function' ? mapWakeReasonToPreviewTag(opts.wakeReason) : 'message';
         const trigSeq = typeof wakeReasonSeq === 'function' ? wakeReasonSeq(opts.wakeReason) : 0;
@@ -814,10 +945,15 @@ export function createSendChainAndPromptQueue(deps) {
     } else if (!livePromptPreview && typeof summarizePromptForLivePreview === 'function') {
       livePromptPreview = summarizePromptForLivePreview(promptText);
     }
-    const finalPromptWithSlang = withSlangContext(promptText, key);
+    const rawWithSlang = withSlangContext(promptText, key);
+    const slangFits = rawWithSlang.length <= promptCharBudget || rawWithSlang.length === promptText.length;
+    const preBudgetPrompt = slangFits ? rawWithSlang : promptText;
+    const finalPromptWithSlang = (isAgyBackend && preBudgetPrompt.length > promptCharBudget && typeof fitPromptWithinBudget === 'function')
+      ? fitPromptWithinBudget(preBudgetPrompt, promptCharBudget)
+      : preBudgetPrompt;
     if (auditSections) {
-      const prefixLen = Math.max(0, finalPromptWithSlang.length - promptText.length);
-      auditSections.slang = finalPromptWithSlang.slice(0, prefixLen);
+      const prefixLen = slangFits ? Math.max(0, rawWithSlang.length - promptText.length) : 0;
+      auditSections.slang = prefixLen > 0 ? rawWithSlang.slice(0, prefixLen) : '';
       promptAudit.record({ key, reason: opts.wakeReason || '', sections: auditSections });
     }
     let content = [{ type: 'text', text: finalPromptWithSlang }];
@@ -838,6 +974,11 @@ export function createSendChainAndPromptQueue(deps) {
         mode: 'queue',
         content,
         silent: Boolean(opts.silent),
+        ...(isAgyBackend && opts.wakeReason
+          ? { priority: wakeSlotPriority(key, opts.wakeReason, isOwnerQqSessionKey(key)) }
+          : {}),
+        ...(wakeTiming ? { wakeTiming } : {}),
+        ...(dietMeta.guidedWake ? { guidedWake: true } : {}),
         ...(livePromptPreview ? { promptPreview: livePromptPreview } : {}),
       });
     } catch (error) {
@@ -854,12 +995,17 @@ export function createSendChainAndPromptQueue(deps) {
     if (opts.wakeReason && wakeState && isCurrentSession(key, sessionId)
         && socialV2.conversations.get(canonicalV2Key(key)) === wakeState
         && wakeState.agentToken === wakeToken) {
-      if (wakeSnapshot) {
-        noteModelMessagesV2(wakeState, [...wakeSnapshot.messages, ...wakeSnapshot.recent]);
-      }
+      // 直接比较本轮组装的完整快照，避免消息中的伪标记或相似序号导致错误确认。
+      const snapshotIntactInPrompt = Boolean(wakeSnapshot && auditSections.snapshot
+        && finalPromptWithSlang.endsWith(auditSections.snapshot));
+      const deliveredUnreadMsgs = snapshotIntactInPrompt ? wakeSnapshot.messages : [];
+      const deliveredRecentMsgs = snapshotIntactInPrompt ? wakeSnapshot.recent : [];
+      const injected = snapshotIntactInPrompt && dietMeta.episode && finalPromptWithSlang.includes(dietMeta.episode.block);
+      if (injected) sqliteMemory.episodes.track(dietMeta.episode);
+      if (snapshotIntactInPrompt) noteModelMessagesV2(wakeState, [...deliveredUnreadMsgs, ...deliveredRecentMsgs]);
       if (isAgyBackend && cfg.socialV2?.fastPath?.promptDiet !== false) {
-        let snapMaxSeq = Number(wakeSnapshot?.readThroughSeq) || 0;
-        for (const list of [wakeSnapshot?.messages, wakeSnapshot?.recent]) {
+        let snapMaxSeq = snapshotIntactInPrompt ? (Number(wakeSnapshot?.readThroughSeq) || 0) : (Number(dietCursor?.lastDeliveredSeq) || 0);
+        for (const list of [deliveredUnreadMsgs, deliveredRecentMsgs]) {
           for (const m of (Array.isArray(list) ? list : [])) {
             if (Number.isSafeInteger(m?.seq) && m.seq > snapMaxSeq) snapMaxSeq = m.seq;
           }
@@ -873,6 +1019,7 @@ export function createSendChainAndPromptQueue(deps) {
             awaitingBind: false,
             turnsSinceFull: (Number(dietCursor.turnsSinceFull) || 0) + 1,
             lastDeliveredSeq: Math.max(Number(dietCursor.lastDeliveredSeq) || 0, snapMaxSeq),
+            lastEpisode: injected ? dietMeta.episode.block : dietCursor.lastEpisode,
             lastSqliteMemSig: dietMeta.sqliteSkipped ? dietCursor.lastSqliteMemSig : (dietMeta.sqliteMemSig || ''),
             lastSharedMemSig: dietMeta.sharedSkipped ? dietCursor.lastSharedMemSig : (dietMeta.sharedMemSig || ''),
             sqliteSkipStreak: dietMeta.sqliteSkipped ? ((Number(dietCursor.sqliteSkipStreak) || 0) + 1) : 0,
@@ -892,6 +1039,7 @@ export function createSendChainAndPromptQueue(deps) {
             awaitingBind: !boundConvId,
             turnsSinceFull: 0,
             lastDeliveredSeq: snapMaxSeq,
+            lastEpisode: injected ? dietMeta.episode.block : '',
             lastSqliteMemSig: dietMeta.sqliteMemSig || '',
             lastSharedMemSig: dietMeta.sharedMemSig || '',
             sqliteSkipStreak: 0,
@@ -899,7 +1047,7 @@ export function createSendChainAndPromptQueue(deps) {
           };
         }
         Object.defineProperty(wakeState, '_promptDietCursor', {
-          value: nextCursor,
+          value: dietMeta.budgetTrimmed || (wakeSnapshot && !snapshotIntactInPrompt) ? null : nextCursor,
           writable: true,
           configurable: true,
           enumerable: false,
@@ -1072,6 +1220,7 @@ export function createSendChainAndPromptQueue(deps) {
     appendMemoryV2,
     getSelfNickCandidates,
     deliverPromptNow,
+    prewarmWakeInputs,
     deliverPrompt,
     processPromptQueue,
     scheduleSocialReply,

@@ -55,6 +55,12 @@ import {
 } from '../music-client.js';
 
 const VALID_SOCIAL_V2_PRESETS = new Set(['eco', 'balanced', 'lively', 'full', 'custom']);
+const MAX_CUSTOM_PRESETS = 12;
+
+function isValidSocialV2ActivePreset(val) {
+  const s = String(val || '').trim();
+  return VALID_SOCIAL_V2_PRESETS.has(s) || /^custom:[a-zA-Z0-9_-]{1,40}$/.test(s);
+}
 
 /**
  * 创建二代自主社交核心配置、读写、唤醒控制与交互路由处理器。
@@ -228,6 +234,59 @@ export function createSocialV2CoreRoutes(ctx) {
       },
       maxConcurrentTurns: normalizeMaxConcurrentTurns(ctx.cfg?.agy?.maxConcurrentTurns ?? file?.agy?.maxConcurrentTurns, 2),
     };
+  }
+
+  function sanitizeCustomPresetId(raw) {
+    return String(raw || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40);
+  }
+
+  function sanitizeCustomPresetName(raw, fallback = '自定义预设') {
+    const cleaned = String(raw ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 32);
+    return cleaned || fallback;
+  }
+
+  function stripNestedPresetFieldsFromSnapshot(snap) {
+    if (!snap || typeof snap !== 'object') return null;
+    const out = clonePlainJson(snap);
+    if (isPlainObj(out.socialV2)) {
+      delete out.socialV2.customPreset;
+      delete out.socialV2.customPresets;
+      delete out.socialV2.activePreset;
+    }
+    return out;
+  }
+
+  function resolveNormalizedCustomPresets(primaryV2, fallbackV2) {
+    const rawList = Array.isArray(primaryV2?.customPresets)
+      ? primaryV2.customPresets
+      : (Array.isArray(fallbackV2?.customPresets) ? fallbackV2.customPresets : null);
+    const out = [];
+    const seen = new Set();
+    if (Array.isArray(rawList) && rawList.length > 0) {
+      for (let i = 0; i < rawList.length; i += 1) {
+        if (out.length >= MAX_CUSTOM_PRESETS) break;
+        const item = rawList[i];
+        if (!item || typeof item !== 'object' || !isPlainObj(item.socialV2)) continue;
+        const clean = stripNestedPresetFieldsFromSnapshot(item);
+        let id = sanitizeCustomPresetId(clean.id) || `preset_${i + 1}`;
+        if (seen.has(id)) id = `${id}_${i + 1}`.slice(0, 40);
+        seen.add(id);
+        clean.id = id;
+        clean.name = sanitizeCustomPresetName(clean.name, id === 'default' ? '自定义' : `预设 ${out.length + 1}`);
+        out.push(clean);
+      }
+      if (out.length > 0) return out;
+    }
+    const legacy = primaryV2?.customPreset !== undefined
+      ? primaryV2.customPreset
+      : fallbackV2?.customPreset;
+    if (legacy && typeof legacy === 'object' && isPlainObj(legacy.socialV2)) {
+      const clean = stripNestedPresetFieldsFromSnapshot(legacy);
+      clean.id = sanitizeCustomPresetId(clean.id) || 'default';
+      clean.name = sanitizeCustomPresetName(clean.name, '自定义');
+      return [clean];
+    }
+    return [];
   }
 
   function syncRuntimeWakeAndProactiveV2({ forceSync = false, wakeDefaultChanged = false, mergedProactive = null } = {}) {
@@ -525,7 +584,11 @@ export function createSocialV2CoreRoutes(ctx) {
         autoExtract: ctx.cfg.slang?.autoExtract === true,
         autoResearch: ctx.cfg.slang?.autoResearch === true,
       };
-      sendJson({ ok: true, config: ctx.cfg.socialV2 ?? {}, maxConcurrentTurns, slang, wakeHourly });
+      const outConfig = {
+        ...(ctx.cfg.socialV2 ?? {}),
+        customPresets: resolveNormalizedCustomPresets(ctx.cfg.socialV2, null),
+      };
+      sendJson({ ok: true, config: outConfig, maxConcurrentTurns, slang, wakeHourly });
       return true;
     }
     if (req.method === 'POST' && url.pathname === '/api/socialV2/config') {
@@ -775,17 +838,20 @@ export function createSocialV2CoreRoutes(ctx) {
       if (merged.agentPreset !== undefined) merged.agentPreset = String(merged.agentPreset ?? '');
       if (body.activePreset !== undefined) {
         const nextPreset = String(body.activePreset || '').trim();
-        merged.activePreset = VALID_SOCIAL_V2_PRESETS.has(nextPreset) ? nextPreset : '';
+        merged.activePreset = isValidSocialV2ActivePreset(nextPreset) ? nextPreset : '';
       } else {
         merged.activePreset = current.activePreset ?? ctx.cfg.socialV2?.activePreset ?? '';
       }
       if (body.customPreset === undefined) {
         merged.customPreset = current.customPreset ?? ctx.cfg.socialV2?.customPreset ?? null;
       }
+      if (body.customPresets === undefined) {
+        merged.customPresets = resolveNormalizedCustomPresets(current, ctx.cfg.socialV2);
+      }
       if (isPlainObj(body.fastPath)) {
         const prevFp = isPlainObj(current.fastPath) ? current.fastPath : {};
         merged.fastPath = { ...prevFp, ...body.fastPath };
-        for (const bk of ['enabled', 'lazyToolGuides', 'asyncVisionBackfill', 'clientLsSlimMcp', 'streamFirstBubble', 'streamSentenceSplit', 'compactGroupLifePrompt', 'promptDiet', 'debouncePrewarm', 'punctFastDebounce']) {
+        for (const bk of ['enabled', 'lazyToolGuides', 'asyncVisionBackfill', 'clientLsSlimMcp', 'streamFirstBubble', 'streamSentenceSplit', 'compactGroupLifePrompt', 'promptDiet', 'debouncePrewarm', 'punctFastDebounce', 'streamClosedShort', 'adaptiveQuestions']) {
           if (merged.fastPath[bk] !== undefined) merged.fastPath[bk] = merged.fastPath[bk] !== false;
         }
       }
@@ -1063,22 +1129,110 @@ export function createSocialV2CoreRoutes(ctx) {
       const fileV2 = (file.socialV2 && typeof file.socialV2 === 'object' && !Array.isArray(file.socialV2)) ? file.socialV2 : {};
 
       if (action === 'clear') {
-        const prevActive = fileV2.activePreset ?? ctx.cfg.socialV2?.activePreset ?? '';
-        const nextActive = prevActive === 'custom' ? '' : prevActive;
-        file.socialV2 = { ...fileV2, customPreset: null, activePreset: nextActive };
+        const prevActive = String(fileV2.activePreset ?? ctx.cfg.socialV2?.activePreset ?? '');
+        const nextActive = (prevActive === 'custom' || prevActive.startsWith('custom:')) ? '' : prevActive;
+        file.socialV2 = { ...fileV2, customPreset: null, customPresets: [], activePreset: nextActive };
         ctx.atomicWriteJson(configFile, file);
         if (!ctx.cfg.socialV2 || typeof ctx.cfg.socialV2 !== 'object') ctx.cfg.socialV2 = {};
         ctx.cfg.socialV2.customPreset = null;
+        ctx.cfg.socialV2.customPresets = [];
         ctx.cfg.socialV2.activePreset = nextActive;
-        ctx.log('控制台：已清空「自定义配置」预设快照');
-        sendJson({ ok: true, action: 'clear', customPreset: null, activePreset: nextActive });
+        ctx.log('控制台：已清空全部自定义场景预设快照');
+        sendJson({ ok: true, action: 'clear', customPreset: null, customPresets: [], activePreset: nextActive });
+        return true;
+      }
+
+      if (action === 'delete') {
+        const targetId = sanitizeCustomPresetId(body?.id);
+        if (!targetId) {
+          sendJson({ ok: false, error: '缺少要删除的预设 id' }, 400);
+          return true;
+        }
+        const presetsList = resolveNormalizedCustomPresets(fileV2, ctx.cfg.socialV2);
+        const idx = presetsList.findIndex((p) => p.id === targetId);
+        if (idx < 0) {
+          sendJson({ ok: false, error: '未找到对应的自定义预设' }, 404);
+          return true;
+        }
+        const [removed] = presetsList.splice(idx, 1);
+        const nextLegacy = presetsList.length > 0 ? clonePlainJson(presetsList[0]) : null;
+        const prevActive = String(fileV2.activePreset ?? ctx.cfg.socialV2?.activePreset ?? '');
+        const wasActive = prevActive === `custom:${targetId}`
+          || (prevActive === 'custom' && targetId === 'default')
+          || (presetsList.length === 0 && (prevActive === 'custom' || prevActive.startsWith('custom:')));
+        const nextActive = wasActive ? '' : prevActive;
+        file.socialV2 = { ...fileV2, customPreset: nextLegacy, customPresets: presetsList, activePreset: nextActive };
+        ctx.atomicWriteJson(configFile, file);
+        if (!ctx.cfg.socialV2 || typeof ctx.cfg.socialV2 !== 'object') ctx.cfg.socialV2 = {};
+        ctx.cfg.socialV2.customPreset = clonePlainJson(nextLegacy);
+        ctx.cfg.socialV2.customPresets = clonePlainJson(presetsList);
+        ctx.cfg.socialV2.activePreset = nextActive;
+        ctx.log(`控制台：已删除自定义场景预设「${removed?.name || targetId}」`);
+        sendJson({
+          ok: true,
+          action: 'delete',
+          deletedId: targetId,
+          customPreset: nextLegacy,
+          customPresets: presetsList,
+          activePreset: nextActive,
+        });
+        return true;
+      }
+
+      if (action === 'rename') {
+        const targetId = sanitizeCustomPresetId(body?.id);
+        const rawName = String(body?.name ?? '').trim();
+        if (!targetId || !rawName) {
+          sendJson({ ok: false, error: '预设 id 与新名称不能为空' }, 400);
+          return true;
+        }
+        const presetsList = resolveNormalizedCustomPresets(fileV2, ctx.cfg.socialV2);
+        const target = presetsList.find((p) => p.id === targetId);
+        if (!target) {
+          sendJson({ ok: false, error: '未找到对应的自定义预设' }, 404);
+          return true;
+        }
+        target.name = sanitizeCustomPresetName(rawName, target.name);
+        let nextLegacy = fileV2.customPreset ?? ctx.cfg.socialV2?.customPreset ?? null;
+        if (nextLegacy && typeof nextLegacy === 'object') {
+          const legId = sanitizeCustomPresetId(nextLegacy.id) || 'default';
+          if (legId === targetId) {
+            nextLegacy = { ...clonePlainJson(nextLegacy), name: target.name };
+          }
+        }
+        const curActive = String(fileV2.activePreset ?? ctx.cfg.socialV2?.activePreset ?? '');
+        file.socialV2 = { ...fileV2, customPreset: nextLegacy, customPresets: presetsList, activePreset: curActive };
+        ctx.atomicWriteJson(configFile, file);
+        if (!ctx.cfg.socialV2 || typeof ctx.cfg.socialV2 !== 'object') ctx.cfg.socialV2 = {};
+        ctx.cfg.socialV2.customPreset = clonePlainJson(nextLegacy);
+        ctx.cfg.socialV2.customPresets = clonePlainJson(presetsList);
+        ctx.log(`控制台：已将自定义场景预设重命名为「${target.name}」`);
+        sendJson({
+          ok: true,
+          action: 'rename',
+          preset: clonePlainJson(target),
+          customPreset: nextLegacy,
+          customPresets: presetsList,
+          activePreset: curActive,
+        });
         return true;
       }
 
       if (action === 'apply') {
-        const snap = fileV2.customPreset ?? ctx.cfg.socialV2?.customPreset ?? null;
+        const reqId = sanitizeCustomPresetId(body?.id);
+        const presetsList = resolveNormalizedCustomPresets(fileV2, ctx.cfg.socialV2);
+        let snap = null;
+        if (reqId) {
+          snap = presetsList.find((p) => p.id === reqId) || null;
+          if (!snap) {
+            sendJson({ ok: false, error: '未找到该自定义预设，可能已被删除' }, 404);
+            return true;
+          }
+        } else {
+          snap = fileV2.customPreset ?? ctx.cfg.socialV2?.customPreset ?? (presetsList[0] || null);
+        }
         if (!snap || typeof snap !== 'object' || !snap.socialV2 || typeof snap.socialV2 !== 'object') {
-          sendJson({ ok: false, error: '尚未保存自定义配置，请先点击「保存当前为自定义」' }, 400);
+          sendJson({ ok: false, error: '尚未保存自定义配置，请先点击「+ 另存当前为预设」' }, 400);
           return true;
         }
         const restoredV2 = mergeBaseSocialV2(ctx.cfg.socialV2, fileV2);
@@ -1120,8 +1274,9 @@ export function createSocialV2CoreRoutes(ctx) {
           restoredV2.wake.sessionHintOverrides = liveSessionHints;
           restoredV2.wake.sessionWakeOverrides = liveSessionWakes;
         }
-        restoredV2.customPreset = clonePlainJson(snap);
-        restoredV2.activePreset = 'custom';
+        restoredV2.customPreset = stripNestedPresetFieldsFromSnapshot(snap);
+        restoredV2.customPresets = clonePlainJson(presetsList);
+        restoredV2.activePreset = reqId ? `custom:${snap.id}` : 'custom';
         file.socialV2 = restoredV2;
         ctx.cfg.socialV2 = { ...(ctx.cfg.socialV2 ?? {}), ...restoredV2 };
 
@@ -1151,29 +1306,90 @@ export function createSocialV2CoreRoutes(ctx) {
           wakeDefaultChanged: true,
           mergedProactive: restoredV2.proactive,
         });
-        ctx.log(`控制台：已恢复「自定义配置」预设（刷新 ${forceSyncedCount} 个存量会话）`);
+        const appliedLabel = snap.name || '自定义配置';
+        ctx.log(`控制台：已恢复「${appliedLabel}」预设（刷新 ${forceSyncedCount} 个存量会话）`);
         sendJson({
           ok: true,
           action: 'apply',
           config: ctx.cfg.socialV2,
+          preset: clonePlainJson(snap),
           customPreset: restoredV2.customPreset,
+          customPresets: restoredV2.customPresets,
+          activePreset: restoredV2.activePreset,
           maxConcurrentTurns,
           forceSyncedCount,
         });
         return true;
       }
 
-      // action === 'save'（默认）
-      const snapshot = buildCustomPresetSnapshot(file);
+      // action === 'save'（默认：兼容旧版无参保存，同时支持新建多套命名预设与按 id 覆盖指定预设）
+      const snapshot = stripNestedPresetFieldsFromSnapshot(buildCustomPresetSnapshot(file));
+      const presetsList = resolveNormalizedCustomPresets(fileV2, ctx.cfg.socialV2);
+      const reqId = sanitizeCustomPresetId(body?.id);
+      const hasExplicitName = typeof body?.name === 'string' && body.name.trim().length > 0;
+      const createNew = body?.createNew === true;
       const setActive = body?.setActive !== false;
-      const nextActive = setActive ? 'custom' : (fileV2.activePreset ?? ctx.cfg.socialV2?.activePreset ?? '');
-      file.socialV2 = { ...fileV2, customPreset: snapshot, activePreset: nextActive };
+      const prevActive = String(fileV2.activePreset ?? ctx.cfg.socialV2?.activePreset ?? '');
+
+      let savedEntry = null;
+      let legacySnap = snapshot;
+      let nextActive = prevActive;
+
+      if (!reqId && !hasExplicitName && !createNew) {
+        // 旧版单槽兼容调用
+        const defIdx = presetsList.findIndex((p) => p.id === 'default');
+        const keepName = defIdx >= 0 ? presetsList[defIdx].name : '自定义';
+        savedEntry = { ...clonePlainJson(snapshot), id: 'default', name: keepName };
+        if (defIdx >= 0) presetsList[defIdx] = savedEntry;
+        else if (presetsList.length < MAX_CUSTOM_PRESETS) presetsList.unshift(savedEntry);
+        legacySnap = snapshot;
+        nextActive = setActive ? 'custom' : prevActive;
+      } else if (reqId && !createNew && presetsList.some((p) => p.id === reqId)) {
+        // 按 id 定向更新既有预设，绝不触碰其他预设存档
+        const idx = presetsList.findIndex((p) => p.id === reqId);
+        const nextName = hasExplicitName
+          ? sanitizeCustomPresetName(body.name, presetsList[idx].name)
+          : presetsList[idx].name;
+        savedEntry = { ...clonePlainJson(snapshot), id: reqId, name: nextName };
+        presetsList[idx] = savedEntry;
+        legacySnap = clonePlainJson(savedEntry);
+        nextActive = setActive ? `custom:${reqId}` : prevActive;
+      } else {
+        // 新建命名场景预设
+        if (presetsList.length >= MAX_CUSTOM_PRESETS) {
+          sendJson({ ok: false, error: `自定义场景预设最多保存 ${MAX_CUSTOM_PRESETS} 套，请先删除或更新已有预设` }, 400);
+          return true;
+        }
+        const newId = (reqId && !presetsList.some((p) => p.id === reqId))
+          ? reqId
+          : `cp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+        const nextName = sanitizeCustomPresetName(body?.name, `预设 ${presetsList.length + 1}`);
+        savedEntry = { ...clonePlainJson(snapshot), id: newId, name: nextName };
+        presetsList.push(savedEntry);
+        legacySnap = clonePlainJson(savedEntry);
+        nextActive = setActive ? `custom:${newId}` : prevActive;
+      }
+
+      file.socialV2 = {
+        ...fileV2,
+        customPreset: legacySnap,
+        customPresets: presetsList,
+        activePreset: nextActive,
+      };
       ctx.atomicWriteJson(configFile, file);
       if (!ctx.cfg.socialV2 || typeof ctx.cfg.socialV2 !== 'object') ctx.cfg.socialV2 = {};
-      ctx.cfg.socialV2.customPreset = clonePlainJson(snapshot);
+      ctx.cfg.socialV2.customPreset = clonePlainJson(legacySnap);
+      ctx.cfg.socialV2.customPresets = clonePlainJson(presetsList);
       ctx.cfg.socialV2.activePreset = nextActive;
-      ctx.log('控制台：已将当前发言模式配置保存至「自定义配置」预设');
-      sendJson({ ok: true, action: 'save', customPreset: snapshot, activePreset: nextActive });
+      ctx.log(`控制台：已保存发言模式场景预设「${savedEntry?.name || '自定义配置'}」`);
+      sendJson({
+        ok: true,
+        action: 'save',
+        preset: clonePlainJson(savedEntry),
+        customPreset: legacySnap,
+        customPresets: presetsList,
+        activePreset: nextActive,
+      });
       return true;
     }
     if (req.method === 'GET' && url.pathname === '/api/socialV2/activity') {
@@ -1790,6 +2006,39 @@ export function createSocialV2CoreRoutes(ctx) {
       const list = [];
       const seenKeys = new Set();
       const nowTs = Date.now();
+      const isAgyNow = Boolean(ctx.isAgyBackend);
+      const globalModelName = String((isAgyNow ? ctx.cfg?.agy?.model : ctx.cfg?.dsh?.model) || ctx.cfg?.dsh?.model || 'gemini-4-hydrogen');
+      const globalEffortName = String((isAgyNow ? ctx.cfg?.agy?.effort : ctx.cfg?.dsh?.reasoningEffort) || 'low');
+      const sessionModelOverrides = (ctx.cfg?.agy?.sessionModelOverrides && typeof ctx.cfg.agy.sessionModelOverrides === 'object')
+        ? ctx.cfg.agy.sessionModelOverrides
+        : {};
+      const resolveModelOv = (rawKey) => {
+        const s = String(rawKey ?? '').trim();
+        if (!s) return null;
+        const cands = [s];
+        if (typeof ctx.canonicalV2Key === 'function') {
+          const ck = String(ctx.canonicalV2Key(s) || '').trim();
+          if (ck && !cands.includes(ck)) cands.push(ck);
+        }
+        const m = /^(qq|wechat):(group|private):(\d+)$/i.exec(s);
+        if (m && m[1].toLowerCase() === 'qq') {
+          const bare = `${m[2].toLowerCase()}:${m[3]}`;
+          if (!cands.includes(bare)) cands.push(bare);
+        } else if (/^(group|private):(\d+)$/i.test(s)) {
+          const qqk = `qq:${s.toLowerCase()}`;
+          if (!cands.includes(qqk)) cands.push(qqk);
+        }
+        for (const cand of cands) {
+          const entry = sessionModelOverrides[cand];
+          if (entry && typeof entry === 'object' && typeof entry.model === 'string' && entry.model.trim()) {
+            return {
+              model: entry.model.trim(),
+              effort: typeof entry.effort === 'string' ? entry.effort.trim().toLowerCase() : '',
+            };
+          }
+        }
+        return null;
+      };
       const addSeen = (k) => {
         const s = String(k ?? '').trim();
         if (!s) return;
@@ -1809,6 +2058,7 @@ export function createSocialV2CoreRoutes(ctx) {
           key,
           wakeConfig: st.wakeConfig,
           sessionWakePreset: wakeOverride?.preset || '',
+          modelOverride: resolveModelOv(key),
           unreadCount: st.unread.length,
           recentCount: st.recentMessages.length,
           lastWakeReason: st.lastWakeReason,
@@ -1870,6 +2120,7 @@ export function createSocialV2CoreRoutes(ctx) {
           key: gKey,
           wakeConfig,
           sessionWakePreset: wakeOverride?.preset || '',
+          modelOverride: resolveModelOv(gKey),
           unreadCount: 0,
           recentCount: 0,
           lastWakeReason: '',
@@ -1886,6 +2137,11 @@ export function createSocialV2CoreRoutes(ctx) {
         ok: true,
         conversations: list,
         sessionWakeOverrides: ctx.cfg.socialV2?.wake?.sessionWakeOverrides || {},
+        sessionModelOverrides,
+        globalModel: {
+          model: globalModelName,
+          effort: globalEffortName,
+        },
         limits: {
           maxWakePerMinute: Number(ctx.cfg.socialV2?.wake?.maxWakePerMinute) || 0,
           maxWakePerHour: Number(ctx.cfg.socialV2?.wake?.maxWakePerHour) || 0,
@@ -2169,7 +2425,9 @@ export function createSocialV2CoreRoutes(ctx) {
         if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
         const delays = ctx.computeGapsV2(messages, 'auto', undefined, undefined, sendCfg);
         const useFastReturnBurst = sendCfg.fastReturnAfterFirst !== false;
+        let firstSentAt = 0;
         const sentMessages = await ctx.sendMessagesV2(key, messages, delays, null, null, {
+          onFirstBubbleSent: (at) => { firstSentAt = at; },
           returnAfterFirst: useFastReturnBurst,
           onTailBubbleSent: (msg, msgIdStr) => {
             const single = [msg];
@@ -2185,8 +2443,8 @@ export function createSocialV2CoreRoutes(ctx) {
         ctx.recordSentMessagesV2(key, sentMessages);
         const queuedTailBurst = sentMessages?.tailScheduled ? (Number(sentMessages.queuedTailCount) || 0) : 0;
         const acceptedBurstCount = sentMessages.length + queuedTailBurst;
-        st.lastAiReplyAt = now;
-        st.lastActionAt = now;
+        st.lastAiReplyAt = firstSentAt || Date.now();
+        st.lastActionAt = st.lastAiReplyAt;
         st.wakeConfig.noActionCount = 0;
         ctx.saveSocialV2State();
         ctx.log(`[reserved2] 工具分条发送 ${key}: 成功 ${acceptedBurstCount}/${messages.length} 条${queuedTailBurst > 0 ? `（首条已送达，余 ${queuedTailBurst} 条后台保序连发）` : ''}`);
@@ -2505,6 +2763,7 @@ export function createSocialV2CoreRoutes(ctx) {
           return entry;
         };
         let sentMessages = null;
+        let firstSentAt = 0;
         let autoVoiceResult = null;
         if (isPlainObj(ctx.cfg.socialV2?.smartChime)) {
           const canAutoSpeak = platform === 'qq'
@@ -2541,6 +2800,7 @@ export function createSocialV2CoreRoutes(ctx) {
         if (!sentMessages) {
           sentMessages = await ctx.sendMessagesV2(key, messages, delays, actualReplyToMessageId, atUserId, {
             returnAfterFirst: useFastReturn,
+            onFirstBubbleSent: (at) => { firstSentAt = at; },
             onTailBubbleSent: (msg, msgIdStr) => {
               const single = [msg];
               single.messageIds = [msgIdStr];
@@ -2562,6 +2822,7 @@ export function createSocialV2CoreRoutes(ctx) {
             } : {}),
           });
         }
+        if (!firstSentAt && sentMessages.length) firstSentAt = Date.now();
         if (hasInlineAffection && sentMessages.length > 0) {
           st.lastAffectionEvalAt = now;
         }
@@ -2677,8 +2938,8 @@ export function createSocialV2CoreRoutes(ctx) {
 
         const queuedTailCount = sentMessages?.tailScheduled ? (Number(sentMessages.queuedTailCount) || 0) : 0;
         const acceptedCount = sentMessages.length + queuedTailCount;
-        st.lastAiReplyAt = now;
-        st.lastActionAt = now;
+        st.lastAiReplyAt = firstSentAt || Date.now();
+        st.lastActionAt = st.lastAiReplyAt;
         st.wakeConfig.noActionCount = 0;
         ctx.saveSocialV2State();
         ctx.log(`[reserved2] 工具统一发送 ${key}: 成功 ${acceptedCount}/${messages.length} 条${queuedTailCount > 0 ? `（首条已送达，余 ${queuedTailCount} 条后台保序连发）` : ''}${sentStickerEntry ? ' (+1表情)' : ''}${autoMarkedRead ? ` (一步标已读 ${markedCount} 条)` : ''}`);

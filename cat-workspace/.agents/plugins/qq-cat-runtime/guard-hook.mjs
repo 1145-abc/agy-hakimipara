@@ -130,12 +130,67 @@ function getAllowedStateSubdirs(subdir) {
   return [...new Set(expanded)];
 }
 
+const ALLOWED_CAT_AVATAR_FILE_RE = /^cat-avatar\.(png|jpe?g|webp)$/i;
+
+function getAllowedAssetDirs() {
+  const dirs = [REPO_ASSETS_DIR];
+  const envData = String(process.env.QQ_CAT_DATA_DIR || '').trim();
+  if (envData) dirs.push(path.resolve(envData, 'assets'));
+  const home = os.homedir();
+  try {
+    const ptrFile = path.join(home, '.gemini', 'agy-hakimipara-datadir.json');
+    if (fs.existsSync(ptrFile)) {
+      const parsed = JSON.parse(fs.readFileSync(ptrFile, 'utf8').replace(/^\uFEFF/, ''));
+      const dd = String(parsed?.dataDir || '').trim();
+      if (dd) dirs.push(path.resolve(dd, 'assets'));
+    }
+  } catch {}
+  dirs.push(path.resolve(home, '.gemini', 'agy-hakimipara', 'assets'));
+  const expanded = [];
+  for (const d of dirs) {
+    expanded.push(d);
+    try {
+      if (fs.existsSync(d)) expanded.push(fs.realpathSync(d));
+    } catch {}
+  }
+  return [...new Set(expanded)];
+}
+
 function isDirectChildInAnyDir(dirs, candidate) {
   return dirs.some((baseDir) => {
     const rel = path.relative(baseDir, candidate);
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
     return !rel.includes('/') && !rel.includes('\\');
   });
+}
+
+function isAllowedCatAvatarFile(candidate) {
+  const base = path.basename(candidate);
+  if (!ALLOWED_CAT_AVATAR_FILE_RE.test(base)) return false;
+  return isDirectChildInAnyDir(getAllowedAssetDirs(), candidate);
+}
+
+function isAllowedStudioRefImagePath(rawPath) {
+  if (typeof rawPath !== 'string') return false;
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.includes('\0')) return false;
+  const resolved = path.resolve(trimmed);
+  if (!ALLOWED_GEN_IMG_EXT_RE.test(resolved)) return false;
+  const refImageDirs = getAllowedStateSubdirs('ref-images');
+  const check = (candidate) => {
+    if (!ALLOWED_GEN_IMG_EXT_RE.test(candidate)) return false;
+    return isDirectChildInAnyDir(refImageDirs, candidate) || isAllowedCatAvatarFile(candidate);
+  };
+  if (!check(resolved)) return false;
+  try {
+    if (fs.existsSync(resolved)) {
+      const real = fs.realpathSync(resolved);
+      if (!check(real)) return false;
+    }
+  } catch {
+    return false;
+  }
+  return true;
 }
 
 function isAllowedGenerateImageRef(rawPath, currentConvId = '') {
@@ -151,7 +206,7 @@ function isAllowedGenerateImageRef(rawPath, currentConvId = '') {
     if (!ALLOWED_GEN_IMG_EXT_RE.test(candidate)) return false;
     const inBrain = brainRoots.some((root) => isBrainPathWithinCurrentConv(root, candidate, currentConvId))
       && !candidate.split(/[\\/]+/).includes('.system_generated');
-    const inRepoAssets = isWithinDir(REPO_ASSETS_DIR, candidate);
+    const inRepoAssets = isWithinDir(REPO_ASSETS_DIR, candidate) || isAllowedCatAvatarFile(candidate);
     const inRefImages = isDirectChildInAnyDir(refImageDirs, candidate);
     const inMediaCache = isDirectChildInAnyDir(mediaCacheDirs, candidate);
     return inBrain || inRepoAssets || inRefImages || inMediaCache;
@@ -410,6 +465,7 @@ export function decide(payload) {
       isAllowedMcpSchemaPath(targetPath)
       || isAllowedOffloadedMediaPath(targetPath, currentConvId)
       || isAllowedNativeMediaCachePath(targetPath)
+      || isAllowedStudioRefImagePath(targetPath)
     ) {
       return { decision: 'allow' };
     }

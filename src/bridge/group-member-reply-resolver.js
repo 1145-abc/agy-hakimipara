@@ -15,6 +15,21 @@ const GROUP_MEMBER_IDS_TTL_MS = 60 * 1000;
 const REPLY_INFO_TTL_MS = 10 * 60 * 1000;
 const REPLY_NEGATIVE_TTL_MS = 5 * 1000;
 
+// 只认本进程实际收到的明文消息。持久化恢复、模型参数和撤回占位符均无法复制此关联。
+const incomingRefs = new WeakMap();
+export function rememberIncomingRef(key, msg) {
+  if (!msg?.messageId || msg.isSelf || msg.hasMedia || msg.hasForward || msg.recalled) return;
+  if (!/^-?[1-9]\d*$/.test(msg.messageId) || !Number.isSafeInteger(Number(msg.messageId))) return;
+  incomingRefs.set(msg, { key, id: String(msg.messageId), ts: Date.now() });
+}
+
+function joinLookup(inFlight, key, load) {
+  if (inFlight.has(key)) return inFlight.get(key);
+  const job = Promise.resolve().then(load).finally(() => inFlight.delete(key));
+  inFlight.set(key, job);
+  return job;
+}
+
 export function createGroupMemberAndReplyResolver({
   getBotForKey,
   segmentsToText,
@@ -25,6 +40,11 @@ export function createGroupMemberAndReplyResolver({
   const groupMemberNameCache = new Map();
   const groupMemberIdsCache = new Map();
   const replyInfoCache = new Map();
+  const namesInFlight = new Map();
+  const listsInFlight = new Map();
+  const messagesInFlight = new Map();
+  const loadMembers = (key, gid) => joinLookup(listsInFlight, key,
+    () => getBotForKey(key).getGroupMemberList(Number(gid)));
 
   function pruneGroupMemberNameCache() {
     const now = Date.now();
@@ -47,7 +67,7 @@ export function createGroupMemberAndReplyResolver({
     if (!cached || Date.now() - cached.ts > GROUP_MEMBER_IDS_TTL_MS) {
       let list;
       try {
-        list = await getBotForKey(targetKey).getGroupMemberList(Number(bareGid));
+        list = await loadMembers(targetKey, bareGid);
       } catch (error) {
         return `无法获取群 ${targetKey} 的成员列表：${error?.message ?? error}`;
       }
@@ -72,6 +92,10 @@ export function createGroupMemberAndReplyResolver({
     const key = `${sKey}:${String(userId)}`;
     const hit = groupMemberNameCache.get(key);
     if (hit && Date.now() - hit.ts < GROUP_MEMBER_NAME_TTL_MS) return hit.name;
+    return joinLookup(namesInFlight, key, () => fetchMemberName(key, sKey, bareGid, userId));
+  }
+
+  async function fetchMemberName(key, sKey, bareGid, userId) {
     try {
       let name = null;
       try {
@@ -83,7 +107,7 @@ export function createGroupMemberAndReplyResolver({
         pruneGroupMemberNameCache();
         return name;
       }
-      const list = await getBotForKey(sKey).getGroupMemberList(Number(bareGid));
+      const list = await loadMembers(sKey, bareGid);
       const members = Array.isArray(list) ? list : (list?.data ?? []);
       const now = Date.now();
       for (const m of members) {
@@ -123,7 +147,8 @@ export function createGroupMemberAndReplyResolver({
         replyInfoCache.set(cacheKey, { info: null, ts: Date.now() });
         return null;
       }
-      const raw = await getBotForKey(sKey).getMessage(numericId);
+      // 共享查询，归属判断仍逐请求执行，不能跨群、跨平台复用。
+      const raw = await joinLookup(messagesInFlight, cacheKey, () => getBotForKey(sKey).getMessage(numericId));
       if (!raw) {
         replyInfoCache.set(cacheKey, { info: null, ts: Date.now() });
         return null;
@@ -177,6 +202,22 @@ export function createGroupMemberAndReplyResolver({
     const refStr = String(ref ?? '').trim();
     if (!refStr) return null;
     const found = Array.isArray(st?.recentMessages) ? st.recentMessages.find((m) => m && String(m.seq) === refStr) : null;
+    const local = found?.messageId ? found : st?.recentMessages?.findLast(m => m && String(m.messageId) === refStr);
+    if (local?.recalled) return null;
+    const incoming = incomingRefs.get(local);
+    if (incoming) {
+      const key = platform ? makePlatformKey(platform, kind, convId) : `${kind}:${String(convId)}`;
+      if (incoming.key !== key || incoming.id !== String(local.messageId)) return null;
+      if (Date.now() - incoming.ts < REPLY_INFO_TTL_MS) {
+        return {
+          messageId: incoming.id,
+          info: {
+            sender: String(local.sender || ''), userId: local.userId ?? null,
+            text: String(local.text || local.plain || '').slice(0, 200), forwardIds: [], media: [],
+          },
+        };
+      }
+    }
     if (found && found.messageId && String(found.messageId) !== refStr) {
       const realId = String(found.messageId);
       const realInfo = await resolveReplyInfo(kind, convId, realId, null, platform);

@@ -1097,8 +1097,14 @@ export function createConsoleMcpServer() {
     },
     async ({ path: reqPath, method, body }) => {
       const res = await forwardToLocalBridge({ reqPath, method, rawBody: body });
+      const serialized = JSON.stringify(res);
       return {
-        content: [{ type: 'text', text: JSON.stringify(res) }],
+        content: [{
+          type: 'text',
+          text: serialized.length > 65536
+            ? JSON.stringify({ ok: Boolean(res?.ok), status: res?.status ?? 200, _via: 'structuredContent' })
+            : serialized,
+        }],
         structuredContent: res,
       };
     },

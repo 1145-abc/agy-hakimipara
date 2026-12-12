@@ -19,7 +19,6 @@ import {
   SLANG_STATUS,
 } from '../slang-learner.js';
 import {
-  findSticker,
   stickerForScope,
   markStickerUsed,
 } from '../sticker-lib.js';
@@ -67,14 +66,14 @@ export function createMediaAndVoiceActions(deps) {
     hasKnownTokenFragment,
     isSleepingConfigV2,
     preSleepWaitBlockedV2,
+    onManualWebImageSent = null,
     acknowledgeMessagesV2,
     ensureWakeableV2,
     cancelReplyCheckV2,
     sendMessagesV2,
     recordSentMessagesV2,
     captureSendGuard,
-    syncStickerLibrary,
-    getVisibleStickerEntries,
+    getStickerImageData,
     readStickerImageBuffer,
     saveStickerStoreSafe,
     sendChainKey,
@@ -217,8 +216,14 @@ export function createMediaAndVoiceActions(deps) {
       }
     }
 
+    const activeRoleName = typeof resolveSessionRole === 'function'
+      ? String(resolveSessionRole(key) || '').trim()
+      : '';
     const normText = safeText.replace(/\s+/g, ' ').trim();
-    const dedupSig = safeInst ? `${normText}\n__inst__:${safeInst}` : normText;
+    const dedupParts = [normText];
+    if (activeRoleName) dedupParts.push(`__role__:${activeRoleName}`);
+    if (safeInst) dedupParts.push(`__inst__:${safeInst}`);
+    const dedupSig = dedupParts.join('\n');
     const nowMs = Date.now();
     const prevSpeak = recentSpeakDedup.get(key);
     if (prevSpeak && (nowMs - prevSpeak.at) <= SPEAK_DEDUP_WINDOW_MS && prevSpeak.normText === dedupSig) {
@@ -264,6 +269,7 @@ export function createMediaAndVoiceActions(deps) {
       const synth = await synthesizeSpeech({
         text: safeText,
         config: effectiveTtsCfg,
+        roleName: activeRoleName,
         cacheDir,
         log,
       });
@@ -275,13 +281,15 @@ export function createMediaAndVoiceActions(deps) {
       }
       recordVoiceSentV2(key, sent, `[语音] ${synth.cleanText}`);
       const readRes = advanceSeqIfNeeded();
-      log(`[tts] ${key} 已发送 ${synth.engineUsed} 语音条 (${sent.detail}, messageId=${sent.messageId ?? '?'})`);
+      log(`[tts] ${key} 已发送 ${synth.engineUsed}${synth.hasRoleBinding ? ` (角色声线:${synth.roleName})` : ''} 语音条 (${sent.detail}, messageId=${sent.messageId ?? '?'})`);
       appendActivity(`${key} [tts:${synth.engineUsed}] ${synth.cleanText.slice(0, 60)}`);
       const result = {
         ok: true,
         key,
         messageId: sent.messageId ?? null,
         engineUsed: synth.engineUsed,
+        roleName: synth.roleName || '',
+        hasRoleBinding: Boolean(synth.hasRoleBinding),
         cleanText: synth.cleanText,
         detail: sent.detail,
         duration: sent.duration,
@@ -345,10 +353,7 @@ export function createMediaAndVoiceActions(deps) {
 
   async function sendStickerV2(key, stickerRef, options = {}) {
     const assertSendAllowed = captureSendGuard(key, { ai: true, explicitAllow: true });
-    const synced = await syncStickerLibrary(true);
-    const liveEntries = typeof getStickerEntries === 'function' ? getStickerEntries() : stickerEntries;
-    const entry = findSticker(getVisibleStickerEntries(synced?.entries ?? liveEntries, key), stickerRef);
-    if (!entry) throw new Error(`找不到表情 ${stickerRef}，请先用 qq_list_stickers 获取有效 id`);
+    const entry = await getStickerImageData(stickerRef, key);
     const url = entry.url;
     if (!url) throw new Error(`表情 ${entry.id} 没有可发送的图片地址`);
     const partsSticker = parsePlatformKey(key);
@@ -617,7 +622,10 @@ export function createMediaAndVoiceActions(deps) {
     return { messageId: data?.message_id ?? null };
   }
 
-  async function sendWebImageV2(key, { imageUrl, fallbackUrl = '', replyToMessageId = null, atUserId = null, caption = '' } = {}) {
+  async function sendWebImageV2(key, { imageUrl, fallbackUrl = '', replyToMessageId = null, atUserId = null, caption = '', inlineOnCurrentChain = false, customDelayMs = null, fromPendingRoamCover = false } = {}) {
+    if (!fromPendingRoamCover && typeof onManualWebImageSent === 'function') {
+      try { onManualWebImageSent(key); } catch {}
+    }
     const assertSendAllowed = captureSendGuard(key, { ai: true, explicitAllow: true });
     const primaryUrl = String(imageUrl ?? '').trim();
     const altUrl = String(fallbackUrl ?? '').trim();
@@ -694,21 +702,33 @@ export function createMediaAndVoiceActions(deps) {
 
     const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
     const params = kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments };
-    let sendResolve;
-    let sendReject;
-    const sendResult = new Promise((resolve, reject) => { sendResolve = resolve; sendReject = reject; });
-    let sendChain = sendChainFor(key).then(async () => {
-      try {
-        await sleep(randInt(700, 1500));
-        assertSendAllowed();
-        const data = await getBotForKey(key).call(action, params, { timeoutMs: 45000 });
-        sendResolve(data);
-      } catch (error) {
-        sendReject(error);
-      }
-    });
-    rememberSendChain(key, sendChain);
-    const data = await sendResult;
+    const isInlineChain = inlineOnCurrentChain === true
+      || activeSendChainStore.getStore() === sendChainKey(key);
+    const delayBeforeSendMs = Number.isFinite(Number(customDelayMs))
+      ? Math.max(0, Math.round(Number(customDelayMs)))
+      : (isInlineChain ? 0 : randInt(700, 1500));
+    let data;
+    if (isInlineChain) {
+      if (delayBeforeSendMs > 0) await sleep(delayBeforeSendMs);
+      assertSendAllowed();
+      data = await getBotForKey(key).call(action, params, { timeoutMs: 45000 });
+    } else {
+      let sendResolve;
+      let sendReject;
+      const sendResult = new Promise((resolve, reject) => { sendResolve = resolve; sendReject = reject; });
+      let sendChain = sendChainFor(key).then(async () => {
+        try {
+          if (delayBeforeSendMs > 0) await sleep(delayBeforeSendMs);
+          assertSendAllowed();
+          const resp = await getBotForKey(key).call(action, params, { timeoutMs: 45000 });
+          sendResolve(resp);
+        } catch (error) {
+          sendReject(error);
+        }
+      });
+      rememberSendChain(key, sendChain);
+      data = await sendResult;
+    }
     rememberSelfSentMessageId(key, data?.message_id);
     genImageSendTimes.set(key, [...recent, Date.now()]);
     return {
@@ -757,7 +777,10 @@ export function createMediaAndVoiceActions(deps) {
     const normMatchKey = (s) => String(s ?? '').trim().replace(/^["'「『【]+|["'」』】]+$/g, '').toLowerCase();
     const promptText = buildResearchPrompt(targets);
     try {
-      const accepted = await api.sessions.prompt({ sessionId, mode: 'queue', content: [{ type: 'text', text: promptText }] });
+      const accepted = await api.sessions.prompt({
+        sessionId, mode: 'queue', content: [{ type: 'text', text: promptText }],
+        ...(isAgyBackend ? { priority: 'background' } : {}),
+      });
       if (!accepted.result.ok) {
         log(`黑话研究被拒: ${accepted.result.error.code}: ${accepted.result.error.message}`);
         return;

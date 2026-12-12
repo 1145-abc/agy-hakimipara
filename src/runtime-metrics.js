@@ -1,3 +1,4 @@
+import { createPerformanceWindow } from './turn-performance.js';
 /**
  * 运行态可观测性指标采集模块 (src/runtime-metrics.js)
  *
@@ -7,6 +8,35 @@
  * 3. 单模块内存占用（RSS / Heap / SQLite 体积）与链路就绪状态快照。
  */
 import fs from 'node:fs';
+
+// 仅驻留内存。按会话状态对象隔离，每轮持有独立回执，旧轮排队的发送不会写入新轮。
+const activeTextReceipts = new WeakMap();
+
+export function beginTextReceipt(st) {
+  if (!st) return null;
+  const receipt = { readyAt: 0, sendAt: 0, ackAt: 0 };
+  activeTextReceipts.set(st, receipt);
+  return receipt;
+}
+
+export function captureTextReceipt(st) {
+  const receipt = activeTextReceipts.get(st);
+  if (!receipt || receipt.ackAt) return null;
+  const readyAt = Date.now();
+  const confirm = (sendAt, ackAt) => {
+    if (receipt.ackAt || activeTextReceipts.get(st) !== receipt) return;
+    Object.assign(receipt, { readyAt, sendAt, ackAt });
+    activeTextReceipts.delete(st);
+  };
+  confirm.failed = error => {
+    if (receipt.ackAt || activeTextReceipts.get(st) !== receipt) return;
+    receipt.failed = true;
+    const message = String(error?.message || error || '');
+    receipt.rateLimited ||= /\b429\b|限流|rate limit/i.test(message);
+    receipt.timedOut ||= /timeout|timed out|超时/i.test(message);
+  };
+  return confirm;
+}
 
 /**
  * 计算数值数组的分位数（线性插值，返回取整毫秒值）。
@@ -48,11 +78,19 @@ function readSqliteTotalKb(sqliteDbPath) {
  */
 export function createRuntimeMetrics({ maxLatencySamples = 120, startedAt = Date.now() } = {}) {
   const cap = Math.max(10, Math.min(2000, Math.round(Number(maxLatencySamples) || 120)));
+  const turns = createPerformanceWindow(Math.max(cap, 600), computePercentile);
   let repliedTurns = 0;
   let silentTurns = 0;
   const latencies = [];
+  let actualBackend = null;
+  const deliveryDetails = [];
+  const deliverySamples = { intakeMs: [], debounceMs: [], prepareMs: [], queueMs: [], endToEndMs: [] };
+  const outboundSamples = { beforeSendMs: [], sendQueueMs: [], transportMs: [] };
+  const leadSamples = [];
   const rpcDispatchSamples = [];
   const firstDeltaSamples = [];
+  const firstTextSamples = [];
+  const toolUsage = [];
   const firstBubbleSamples = [];
   const clientLsTotalSamples = [];
   let clientLsTurns = 0;
@@ -82,14 +120,32 @@ export function createRuntimeMetrics({ maxLatencySamples = 120, startedAt = Date
     latencyMs = 0,
     backend = '',
     stageTimings = null,
+    delivery = null,
     streamedFirstBubble = false,
     streamSplitMode = '',
     fastTagUsed = false,
     nowMs = Date.now(),
   } = {}) {
+    if (backend === 'client-ls' || backend === 'agy-cli') actualBackend = backend;
     if (replied) repliedTurns += 1;
     else silentTurns += 1;
     pushSample(latencies, latencyMs);
+    if (replied && delivery) {
+      for (const group of [deliverySamples, outboundSamples]) {
+        if (!Object.keys(group).every(k => Number.isFinite(delivery[k]) && delivery[k] >= 0)) continue;
+        if (group === deliverySamples) {
+          deliveryDetails.push({
+            chat: delivery.chat, content: delivery.content, ms: delivery.endToEndMs,
+            retries: delivery.retryCount || 0, retryWaitMs: delivery.retryWaitMs || 0,
+          });
+          if (deliveryDetails.length > cap) deliveryDetails.shift();
+        }
+        for (const [name, samples] of Object.entries(group)) {
+          samples.push(delivery[name]);
+          if (samples.length > cap) samples.shift();
+        }
+      }
+    }
     if (fastTagUsed) fastTagTurns += 1;
     if (streamedFirstBubble) {
       streamedFirstBubbleTurns += 1;
@@ -102,7 +158,20 @@ export function createRuntimeMetrics({ maxLatencySamples = 120, startedAt = Date
       if (stageTimings && typeof stageTimings === 'object') {
         pushSample(rpcDispatchSamples, stageTimings.rpcDispatchMs);
         pushSample(firstDeltaSamples, stageTimings.firstDeltaMs);
-        if (replied) pushSample(firstBubbleSamples, stageTimings.firstBubbleMs || latencyMs);
+        pushSample(firstTextSamples, stageTimings.firstTextMs);
+        if (Number.isSafeInteger(stageTimings.toolSteps) && stageTimings.toolSteps >= 0) {
+          toolUsage.push({ steps: stageTimings.toolSteps, calls: stageTimings.toolCallsTotal ?? 0 });
+          if (toolUsage.length > cap) toolUsage.shift();
+        }
+        if (replied && stageTimings.firstBubbleMs > 0) {
+          const first = stageTimings.firstBubbleMs;
+          pushSample(firstBubbleSamples, first);
+          const total = stageTimings.totalTurnMs || latencyMs;
+          if (total >= first && total <= 600_000) {
+            leadSamples.push(total - first);
+            if (leadSamples.length > cap) leadSamples.shift();
+          }
+        }
         pushSample(clientLsTotalSamples, stageTimings.totalTurnMs || latencyMs);
         const fw = Number(stageTimings.fsWatchWakes);
         if (Number.isFinite(fw) && fw > 0) fsWatchWakeTotal += Math.round(fw);
@@ -193,9 +262,13 @@ export function createRuntimeMetrics({ maxLatencySamples = 120, startedAt = Date
 
     const firstBubbleP50Ms = computePercentile(firstBubbleSamples, 50);
     const totalTurnP50Ms = computePercentile(clientLsTotalSamples, 50) || p50Ms;
-    const savedLeadMs = (firstBubbleP50Ms > 0 && totalTurnP50Ms > firstBubbleP50Ms)
-      ? (totalTurnP50Ms - firstBubbleP50Ms)
-      : 0;
+    // 逐轮配对，避免把静默回合或没有文字回执的动作算入首泡提前量。
+    const savedLeadMs = computePercentile(leadSamples, 50);
+    const breakdown = Object.fromEntries(['private', 'group', 'image', 'text'].map(kind => {
+      const values = deliveryDetails.filter(t => t.chat === kind || t.content === kind).map(t => t.ms);
+      return [kind, { sampleCount: values.length, p50: computePercentile(values, 50), p95: computePercentile(values, 95) }];
+    }));
+    const retryWaits = deliveryDetails.filter(t => t.retries > 0).map(t => t.retryWaitMs);
 
     return {
       uptimeSec: Math.max(0, Math.floor((nowMs - startedAt) / 1000)),
@@ -215,6 +288,8 @@ export function createRuntimeMetrics({ maxLatencySamples = 120, startedAt = Date
         sampleCount: latencies.length,
       },
       clientLsSpeedup: {
+        actualBackend,
+        performance: turns.snapshot(),
         turns: clientLsTurns,
         fastTagTurns,
         streamedFirstBubbleTurns,
@@ -223,11 +298,31 @@ export function createRuntimeMetrics({ maxLatencySamples = 120, startedAt = Date
         streamHitRatePct: repliedTurns > 0 ? Math.round((streamedFirstBubbleTurns / repliedTurns) * 100) : null,
         fastTagRatePct: totalTurns > 0 ? Math.round((fastTagTurns / totalTurns) * 100) : null,
         savedLeadMs,
+        delivery: {
+          sampleCount: deliverySamples.endToEndMs.length,
+          outboundCount: outboundSamples.transportMs.length,
+          breakdown,
+          retryCount: deliveryDetails.reduce((n, t) => n + t.retries, 0),
+          retryWaitMs: { sampleCount: retryWaits.length, p50: computePercentile(retryWaits, 50), p95: computePercentile(retryWaits, 95) },
+          ...Object.fromEntries(Object.entries({ ...deliverySamples, ...outboundSamples }).map(([name, samples]) => [
+            name, { p50: computePercentile(samples, 50), p95: computePercentile(samples, 95) },
+          ])),
+        },
+        tools: {
+          turns: toolUsage.length,
+          noToolTurns: toolUsage.filter(t => t.steps === 0).length,
+          calls: toolUsage.reduce((sum, t) => sum + t.calls, 0),
+          steps: toolUsage.reduce((sum, t) => sum + t.steps, 0),
+        },
         stages: {
+          firstTextCount: firstTextSamples.length,
+          firstTextP50Ms: computePercentile(firstTextSamples, 50),
+          firstTextP95Ms: computePercentile(firstTextSamples, 95),
           rpcDispatchP50Ms: computePercentile(rpcDispatchSamples, 50),
           rpcDispatchP95Ms: computePercentile(rpcDispatchSamples, 95),
           firstDeltaP50Ms: computePercentile(firstDeltaSamples, 50),
           firstDeltaP95Ms: computePercentile(firstDeltaSamples, 95),
+          firstBubbleCount: firstBubbleSamples.length,
           firstBubbleP50Ms,
           firstBubbleP95Ms: computePercentile(firstBubbleSamples, 95),
           totalTurnP50Ms,
@@ -253,6 +348,7 @@ export function createRuntimeMetrics({ maxLatencySamples = 120, startedAt = Date
   return {
     noteOneBotOpen,
     recordTurnOutcome,
+    recordPerformance: turns.record,
     getSnapshot,
   };
 }

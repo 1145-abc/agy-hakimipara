@@ -15,9 +15,11 @@ import {
   buildOwnerProactiveToolGuide,
   DEFAULT_OWNER_PROACTIVE_SCHEDULE,
   normalizeOwnerEventAlarm,
+  normalizeOwnerProactiveSchedule,
   normalizeOwnerProactiveState,
   resolveOwnerProactiveSlot,
 } from '../src/owner-proactive.js';
+import { createOwnerProactiveScheduler } from '../src/bridge/owner-proactive-scheduler.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -2954,4 +2956,155 @@ test('Liquid Glass v3.5.0-beta.42 (P1): 苹果 HIG 空间呼吸感、无框行�
   const clonedIcons = rec.scene.querySelectorAll('.lg-sf-ico');
   assert.equal(clonedHeads.length, 2, '水滴折射前景层应完整保留 .ob-mode-head 双行标题容器');
   assert.equal(clonedIcons.length, 2, '水滴折射前景层应完整保留单色 .lg-sf-ico 矢量节点');
+});
+
+test('主动私聊管理员降频与防刚聊完即触发：三档默认拉长、存量旧出厂配置自动平滑升级、用户自定义保留、聊天后自动顺延计时器', () => {
+  // 1. 新默认间隔显著降频且深夜时段为 low
+  assert.equal(DEFAULT_OWNER_PROACTIVE_SCHEDULE.cooldownMs, 45 * 60 * 1000);
+  assert.equal(DEFAULT_OWNER_PROACTIVE_SCHEDULE.tiers.high.minMs, 75 * 60 * 1000);
+  assert.equal(DEFAULT_OWNER_PROACTIVE_SCHEDULE.tiers.high.maxMs, 120 * 60 * 1000);
+  assert.equal(DEFAULT_OWNER_PROACTIVE_SCHEDULE.tiers.mid.minMs, 120 * 60 * 1000);
+  assert.equal(DEFAULT_OWNER_PROACTIVE_SCHEDULE.tiers.mid.maxMs, 180 * 60 * 1000);
+  assert.equal(DEFAULT_OWNER_PROACTIVE_SCHEDULE.tiers.low.minMs, 180 * 60 * 1000);
+  assert.equal(DEFAULT_OWNER_PROACTIVE_SCHEDULE.tiers.low.maxMs, 300 * 60 * 1000);
+  assert.equal(DEFAULT_OWNER_PROACTIVE_SCHEDULE.slots[0].tier, 'low');
+
+  // 2. 存量 config.json 中未改动过的旧版出厂配置（5m 冷却 + 20~35m 高档）自动平滑升级为新温和默认值
+  const legacySaved = normalizeOwnerProactiveSchedule({
+    cooldownMs: 5 * 60 * 1000,
+    daytimeUnlockHours: 3,
+    daytimeUnlockTier: 'mid',
+    tiers: {
+      high: { label: '高档', minMs: 20 * 60 * 1000, maxMs: 35 * 60 * 1000 },
+      mid: { label: '中档', minMs: 35 * 60 * 1000, maxMs: 60 * 60 * 1000 },
+      low: { label: '低档', minMs: 60 * 60 * 1000, maxMs: 90 * 60 * 1000 },
+      sleep: { label: '休眠', minMs: 0, maxMs: 0 },
+    },
+    slots: [
+      { startHour: 0, endHour: 4, tier: 'mid', name: '深夜时段' },
+      { startHour: 4, endHour: 8, tier: 'sleep', name: '清晨时段' },
+      { startHour: 8, endHour: 12, tier: 'low', name: '上午时段' },
+      { startHour: 12, endHour: 16, tier: 'mid', name: '午后时段' },
+      { startHour: 16, endHour: 20, tier: 'mid', name: '傍晚时段' },
+      { startHour: 20, endHour: 24, tier: 'high', name: '晚间时段' },
+    ],
+  });
+  assert.equal(legacySaved.cooldownMs, 45 * 60 * 1000);
+  assert.equal(legacySaved.tiers.high.minMs, 75 * 60 * 1000);
+  assert.equal(legacySaved.slots[0].tier, 'low');
+
+  // 用户手动改过的配置（如高档改成了 40~60m）绝不强行覆盖
+  const userCustomized = normalizeOwnerProactiveSchedule({
+    cooldownMs: 15 * 60 * 1000,
+    tiers: {
+      high: { label: '高档', minMs: 40 * 60 * 1000, maxMs: 60 * 60 * 1000 },
+      mid: { label: '中档', minMs: 35 * 60 * 1000, maxMs: 60 * 60 * 1000 },
+      low: { label: '低档', minMs: 60 * 60 * 1000, maxMs: 90 * 60 * 1000 },
+    },
+  });
+  assert.equal(userCustomized.cooldownMs, 15 * 60 * 1000);
+  assert.equal(userCustomized.tiers.high.minMs, 40 * 60 * 1000);
+
+  // 3. 每次正常聊天互动后，若已有运行中的主动定时器，必须顺延重置到完整档位间隔之后（杜绝旧定时器在刚聊完几分钟后立即到点）
+  const ownerKey = 'qq:private:99887766';
+  const st = { unread: [], recentMessages: [], ownerProactive: normalizeOwnerProactiveState() };
+  const convs = new Map([[ownerKey, st]]);
+  const allNonSleepSched = normalizeOwnerProactiveSchedule({
+    slots: DEFAULT_OWNER_PROACTIVE_SCHEDULE.slots.map((s) => ({ ...s, tier: 'high' })),
+  });
+  const schedEngine = createOwnerProactiveScheduler({
+    rootDir: REPO_ROOT,
+    cfg: {
+      ownerQQ: '99887766',
+      socialV2: { enabled: true, proactive: { ownerPrivateEnabled: true, ownerSchedule: allNonSleepSched } },
+    },
+    socialV2: { paused: false, conversations: convs },
+    convKey: (_c, k, id) => `qq:${k}:${id}`,
+    boundedTimerDelay: (v) => v,
+    readConfigObject: () => ({}),
+    atomicWriteJson: () => {},
+    getCurrentMode: () => 'reserved2',
+    getDshReady: () => true,
+    isOnebotOnline: () => true,
+    isOwnerQqSessionKey: (k) => k === ownerKey,
+    proactiveTargetEnabled: () => true,
+    getSocialV2State: () => st,
+    saveSocialV2State: () => {},
+    ensureWakeableV2: () => {},
+    isConversationBusyV2: () => false,
+    sendWakePromptV2: async () => {},
+  });
+  try {
+    schedEngine.scheduleOwnerProactiveV2(ownerKey, { reschedule: true });
+    // 模拟旧定时器只剩 2 分钟就要到点，此时主人发来新消息聊天
+    st.ownerProactive.proactiveNextAt = Date.now() + 2 * 60 * 1000;
+    schedEngine.onOwnerPrivateIncomingV2(ownerKey, st, '刚忙完回来聊两句');
+    const pushedAheadMs = st.ownerProactive.proactiveNextAt - Date.now();
+    assert.ok(pushedAheadMs >= 74 * 60 * 1000, `聊天后下次主动唤醒必须顺延至完整高档间隔(>=75m)，实际=${Math.round(pushedAheadMs / 60000)}m`);
+  } finally {
+    if (st.proactiveTimer) clearTimeout(st.proactiveTimer);
+  }
+});
+
+test('Liquid Glass v3.5.0-beta.43: 子页面内部按钮与动态状态全面单色 SF 矢量化 + 光学导光状态珠 + macOS System Settings 内嵌分组行 + v3.4.11 悬浮桌宠液态合入', () => {
+  const pubStyles = path.join(REPO_ROOT, 'public', 'styles');
+  const baseCss = fs.readFileSync(path.join(pubStyles, 'base.css'), 'utf8');
+  const compCss = fs.readFileSync(path.join(pubStyles, 'components.css'), 'utf8');
+  const liquidCss = fs.readFileSync(path.join(pubStyles, 'liquid-glass.css'), 'utf8');
+  const googleCss = fs.readFileSync(path.join(pubStyles, 'google-dark.css'), 'utf8');
+  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public', 'console.html'), 'utf8');
+
+  checkBalancedCssBraces(baseCss, 'base.css');
+  checkBalancedCssBraces(compCss, 'components.css');
+  checkBalancedCssBraces(liquidCss, 'liquid-glass.css');
+  checkBalancedCssBraces(googleCss, 'google-dark.css');
+
+  // 1) 子页面内部按钮、下拉选项与 v3.4.11 悬浮桌宠控制中心 (#section-desktop-pet) 单色 SF 矢量图标覆盖
+  assert.match(consoleHtml, /id="section-desktop-pet"[\s\S]*?class="lg-pet-hero-card"/, 'v3.4.11 桌面悬浮桌宠面板必须合入并升级为 .lg-pet-hero-card 液态玻璃内嵌膜');
+  assert.match(consoleHtml, /id="petArtInstallBtn"[\s\S]{0,420}class="lg-sf-ico"/, 'CrossPet 立绘包按需下载按钮必须配备单色 .lg-sf-ico 矢量图标');
+  assert.match(consoleHtml, /id="dyOpenBtn"[\s\S]{0,420}class="lg-sf-ico"/, '刷抖音子页面主按钮必须配备单色 .lg-sf-ico 矢量图标');
+  assert.match(consoleHtml, /id="jrBatchApproveBtn"[\s\S]{0,420}class="lg-sf-ico"/, '加群审批子页面批量按钮必须配备单色 .lg-sf-ico 矢量图标');
+  const optionBlocks = consoleHtml.match(/<option\b[^>]*>[\s\S]*?<\/option>/gi) || [];
+  assert.ok(optionBlocks.length > 20);
+  const optLeadEmojiRe = /^<option\b[^>]*>\s*[\u{1F300}-\u{1FAFF}\u26A1\u2728\u2699\u2705\u274C\u26A0]/u;
+  assert.equal(optionBlocks.some((o) => optLeadEmojiRe.test(o)), false, '原生下拉菜单 <option> 不得残留前置彩色位图 Emoji');
+  // 角色拟人情绪按钮仍保留生动情绪表情
+  assert.match(consoleHtml, /data-comp-preset="calm"[^>]*>😌/, '猫猫心情预设应保留拟人情绪表情');
+
+  // 2) macOS System Settings 内嵌分组行（Inset Grouped Form Rows）与光学导光状态珠 (.lg-status-dot)
+  assert.match(liquidCss, /label\.bili-switch-item[\s\S]*?flex-direction:\s*row-reverse/, '开关表单项必须升级为左标题右拨杆的 macOS 内嵌分组行');
+  assert.match(liquidCss, /\.bili-switch-grid\s*>\s*\.bili-switch-item\s*\+\s*\.bili-switch-item[\s\S]*?border-top:\s*0\.5px\s+solid/, '内嵌分组行之间必须采用 0.5px 极细内部分隔线替代独立盒子');
+  assert.match(liquidCss, /\.lg-status-dot\s*\{[\s\S]*?radial-gradient/, '必须提供 .lg-status-dot 光学导光状态珠样式');
+
+  // 3) 动态渲染单色归一化引擎：将 JS 刷新的 🟢 状态球与 🧹 操作按钮自动升级为 .lg-status-dot / .lg-sf-ico，同时保护豁免区与省电扁平模式
+  let dynPill = null;
+  let dynBtn = null;
+  let exemptMood = null;
+  let flatBtn = null;
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    dynPill = attach(makeElement('span', { id: 'dyRuntimePill', classes: ['pill'] }));
+    dynPill.textContent = '🟢 运行中';
+    dynBtn = attach(makeElement('button', { id: 'roleCleanBtn', classes: ['small'] }));
+    dynBtn.textContent = '🧹 一键清理 3 行旧版遗留内容';
+    exemptMood = attach(makeElement('span', { id: 'compMoodBadge', classes: ['pill'] }));
+    exemptMood.textContent = '😌 平静自然';
+    flatBtn = attach(makeElement('button', { classes: ['small'] }));
+    body.append(dynPill, dynBtn, exemptMood, flatBtn);
+  });
+
+  const monoApi = h.window.__lgMonochromeIcons;
+  assert.ok(monoApi && typeof monoApi.normalizeSubtree === 'function', 'liquid-glass.js 必须暴露 __lgMonochromeIcons 动态单色归一化引擎');
+  monoApi.normalizeSubtree(h.body);
+  const dot = dynPill.querySelector('.lg-status-dot');
+  assert.ok(dot && dot.classList.contains('is-ok'), '动态刷新的 🟢 状态胶囊必须自动升级为 .lg-status-dot.is-ok 光学导光珠');
+  assert.equal(dynPill.textContent, '运行中', '导光珠升级后文本不应残留彩色 🟢 字符');
+  assert.ok(dynBtn.querySelector('.lg-sf-ico'), '动态刷新的 🧹 按钮必须自动挂载单色 .lg-sf-ico 矢量图标');
+  assert.equal(exemptMood.textContent, '😌 平静自然', '拟人情绪徽章 #compMoodBadge 必须保留原样不被剥离');
+
+  // 省电扁平模式 (google-dark) 下不得改写原始动态文案
+  h.docEl.dataset.themeVariant = 'google-dark';
+  flatBtn.textContent = '🔄 刷新状态';
+  monoApi.normalizeElement(flatBtn);
+  assert.equal(flatBtn.textContent, '🔄 刷新状态', '省电扁平模式下动态按钮应保留原始文本');
 });

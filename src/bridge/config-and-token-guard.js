@@ -1,3 +1,4 @@
+import { performanceOptions } from '../turn-performance.js';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { normalizeOneBotConfig } from '../onebot-client.js';
@@ -44,6 +45,7 @@ import { normalizeUpdaterConfig } from '../self-updater.js';
 import { normalizeTrpgConfig } from '../trpg-dice.js';
 import { normalizeFactCheckConfig } from '../fact-check.js';
 import { normalizeSemanticAuxConfig } from '../semantic-backend.js';
+import { normalizeDesktopPetConfig } from '../desktop-pet.js';
 import {
   normalizeDisabledPacks,
   normalizeStickerSendProbability,
@@ -170,6 +172,7 @@ export function createConfigAndTokenGuard({
           : { ok: true, value: '' };
         const effBotHome = safeHomeCheck.ok ? safeHomeCheck.value : '';
         return {
+          performance: performanceOptions(file.agy?.performance),
           backendMode: ['auto', 'client-ls', 'agy-cli'].includes(String(file.agy?.backendMode || '').trim())
             ? String(file.agy.backendMode).trim()
             : 'auto',
@@ -204,6 +207,21 @@ export function createConfigAndTokenGuard({
           contextGuard: (file.agy?.contextGuard && typeof file.agy.contextGuard === 'object' && !Array.isArray(file.agy.contextGuard))
             ? { ...file.agy.contextGuard }
             : undefined,
+          sessionModelOverrides: (() => {
+            const raw = file.agy?.sessionModelOverrides;
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+            const out = {};
+            for (const [rawKey, entry] of Object.entries(raw)) {
+              const k = String(rawKey ?? '').trim();
+              if (!k || k.length > 120 || /\p{Cc}/u.test(k)) continue;
+              if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+              const model = String(entry.model ?? '').trim();
+              if (!model || model.length > 160 || /\p{Cc}/u.test(model)) continue;
+              const effort = String(entry.effort ?? '').trim().toLowerCase();
+              out[k] = { model, ...(effort ? { effort } : {}) };
+            }
+            return out;
+          })(),
         };
       })(),
       onebot: normalizeOneBotConfig(file.onebot ?? {}),
@@ -235,6 +253,7 @@ export function createConfigAndTokenGuard({
       joinRequests: normalizeJoinRequestsConfig(file.joinRequests),
       security: {
         interceptNotify: true,
+        interceptNotifyOwner: true,
         ...(file.security ?? {}),
         normalSessionPolicy: file.security?.normalSessionPolicy === 'conservative' ? 'conservative' : 'permissive',
       },
@@ -289,6 +308,7 @@ export function createConfigAndTokenGuard({
         provideRecommendations: true,
         activePreset: '',
         customPreset: null,
+        customPresets: [],
         tools: {
           getPrompt: true,
           getUnread: true,
@@ -416,7 +436,7 @@ export function createConfigAndTokenGuard({
         groupWelcome: { ...DEFAULT_GROUP_WELCOME_CONFIG },
         smartChime: { ...DEFAULT_SMART_CHIME_CONFIG },
         silenceJudge: { mode: 'shadow', threshold: 0.45 },
-        memoryV2: { enabled: true, sleepHour: 3, sleepMinute: 30, injectMaxChars: 420 },
+        memoryV2: { enabled: true, sleepHour: 3, sleepMinute: 30, groupEpisodes: true, injectMaxChars: 420, ...(file.socialV2?.memoryV2 ?? {}) },
         feedback: {
           maxLength: 500,
           notifyOwnerOnError: false,
@@ -452,11 +472,23 @@ export function createConfigAndTokenGuard({
           promptDiet: true,
           debouncePrewarm: true,
           punctFastDebounce: true,
+          adaptiveQuestions: true,
+          streamClosedShort: true,
           ...(file.socialV2?.fastPath ?? {}),
         },
         ...(file.socialV2 ?? {}),
       },
     };
+    if (file.socialV2?.memoryV2 && typeof file.socialV2.memoryV2 === 'object') {
+      cfg.socialV2.memoryV2 = {
+        enabled: true,
+        sleepHour: 3,
+        sleepMinute: 30,
+        groupEpisodes: true,
+        injectMaxChars: 420,
+        ...file.socialV2.memoryV2,
+      };
+    }
     if (file.socialV2?.fastPath && typeof file.socialV2.fastPath === 'object') {
       cfg.socialV2.fastPath = {
         enabled: true,
@@ -470,6 +502,8 @@ export function createConfigAndTokenGuard({
         promptDiet: true,
         debouncePrewarm: true,
         punctFastDebounce: true,
+        adaptiveQuestions: true,
+        streamClosedShort: true,
         ...file.socialV2.fastPath,
       };
     }
@@ -623,7 +657,10 @@ export function createConfigAndTokenGuard({
     }
 
     const preserveCustomWakeProb = rawFileV2?.activePreset === 'custom'
-      || Number(rawFileV2?.customPreset?.socialV2?.wake?.recommendedProbability) === 0.08;
+      || String(rawFileV2?.activePreset || '').startsWith('custom:')
+      || rawFileV2?.activePreset === 'full'
+      || Number(rawFileV2?.customPreset?.socialV2?.wake?.recommendedProbability) === 0.08
+      || (Array.isArray(rawFileV2?.customPresets) && rawFileV2.customPresets.some((p) => Number(p?.socialV2?.wake?.recommendedProbability) === 0.08));
     if (!preserveCustomWakeProb && cfg.socialV2?.wake && Number(cfg.socialV2.wake.recommendedProbability) === 0.08) {
       cfg.socialV2.wake.recommendedProbability = 0.05;
     }
@@ -732,6 +769,7 @@ export function createConfigAndTokenGuard({
     cfg.companion = normalizeCompanionConfig(file.companion);
     cfg.groupStyle = normalizeGroupStyleConfig(file.groupStyle);
     cfg.updater = normalizeUpdaterConfig(file.updater);
+    cfg.desktopPet = normalizeDesktopPetConfig(file.desktopPet);
 
     return cfg;
 }

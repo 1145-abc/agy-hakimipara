@@ -3421,4 +3421,168 @@
   }
   window.addEventListener('scroll', pulseOverlayScrollbarActivity, { passive: true });
   document.addEventListener('scroll', pulseOverlayScrollbarActivity, { capture: true, passive: true });
+
+  // 6) v3.5.0-beta.43: 子页面动态渲染按钮与状态徽标单色 SF 矢量图标 + 光学导光状态珠实时归一化引擎
+  //    将 JS 动态刷新的 🟢/🟡/🔴 状态球与 ✅/❌/⚠️/🧹/🔄/📂/💾 等功能图标自动提升为 .lg-status-dot 导光珠与 .lg-sf-ico 矢量节点，
+  //    保留角色拟人情绪（😌/🤩/😪 等）、记忆清晰度徽章与省电扁平模式原始文案。
+  var SF_DYNAMIC_PATHS = {
+    '✅': '<circle cx="12" cy="12" r="9"/><path d="m8.5 12.3 2.4 2.4 4.8-5"/>',
+    '❌': '<circle cx="12" cy="12" r="9"/><path d="m15 9-6 6M9 9l6 6"/>',
+    '⚠': '<path d="m10.3 3.9-8.1 14a2 2 0 0 0 1.7 3h16.2a2 2 0 0 0 1.7-3l-8.1-14a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4.5M12 17h.01"/>',
+    '🧹': '<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>',
+    '🗑': '<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>',
+    '🔄': '<path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>',
+    '📂': '<path d="M3 7.5a2 2 0 0 1 2-2h4.2l2 2.2H19a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
+    '💾': '<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z"/><path d="M17 21v-7H7v7M7 3v5h8"/>',
+    '📤': '<path d="M12 15V3m0 0-4 4m4-4 4 4"/><path d="M4 15v3.5A2.5 2.5 0 0 0 6.5 21h11a2.5 2.5 0 0 0 2.5-2.5V15"/>',
+    '📥': '<path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 15v3.5A2.5 2.5 0 0 0 6.5 21h11a2.5 2.5 0 0 0 2.5-2.5V15"/>',
+    '🔑': '<circle cx="8" cy="15" r="4"/><path d="m10.9 12.1 9.1-9.1M17 6l2.5 2.5M14.5 8.5 17 11"/>',
+    '🛡': '<path d="M12 2.8 19.5 6v5.7c0 4.9-3.2 8.7-7.5 10.1-4.3-1.4-7.5-5.2-7.5-10.1V6L12 2.8Z"/>',
+    '🛠': '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/>',
+    '📡': '<path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5M19.1 4.9C23 8.8 23 15.2 19.1 19.1"/>',
+    '📋': '<rect x="6" y="4.5" width="12" height="16" rx="2.2"/><path d="M9 4.5V3.4h6v1.1M9 10h6M9 14h4"/>',
+    '🚀': '<path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09Z"/><path d="m12 15-3-3a22 22 0 0 1 3.8-9.4A12.9 12.9 0 0 1 21 3a12.9 12.9 0 0 1-.4 8.2A22 22 0 0 1 12 15Z"/>',
+    '⚡': '<path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/>',
+    '⚙': '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>',
+    '🔍': '<circle cx="11" cy="11" r="6.8"/><path d="m20 20-3.6-3.6"/>',
+    '📌': '<path d="m15 4 5 5-3.5 2.2-.8 4.3L12 11.8 6.5 17.3M9.5 8.3l3.3-1.1L15 4"/>',
+    '🔒': '<rect x="4.5" y="11" width="15" height="10" rx="2.2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+    '🔓': '<rect x="4.5" y="11" width="15" height="10" rx="2.2"/><path d="M8 11V7a4 4 0 0 1 7.6-1.7"/>',
+    '💡': '<path d="M9 18h6M10 22h4"/><path d="M15.09 14c.18-.98.65-1.74 1.41-2.5A4.65 4.65 0 0 0 18 8 6 6 0 0 0 6 8c0 1 .23 2.23 1.5 3.5A4.61 4.61 0 0 1 8.91 14"/>',
+    '📺': '<rect x="3" y="6.5" width="18" height="13" rx="2.4"/><path d="m8 2.8 4 3.7 4-3.7"/>',
+    '📱': '<rect x="6" y="2.5" width="12" height="19" rx="2.6"/><path d="M10.5 18.2h3"/>',
+    '🎵': '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+    '🌐': '<circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"/>',
+    '🪟': '<rect x="3" y="4" width="18" height="14" rx="2.4"/><path d="M3 8.5h18"/>',
+    '🔗': '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+    '✨': '<path d="m12 3 1.9 4.8L18.8 9.7l-4.9 1.9L12 16.5l-1.9-4.9L5.2 9.7l4.9-1.9Z"/><path d="M18.5 16.5v3.5M16.8 18.2h3.5"/>',
+    '📦': '<path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/>',
+    '🔔': '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+    '🔕': '<path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7M10.3 21a1.94 1.94 0 0 0 3.4 0M2 2l20 20"/>'
+  };
+  var STATUS_DOT_MAP = { '🟢': 'is-ok', '🟡': 'is-warn', '🔴': 'is-err', '⚪': 'is-idle', '⚫': 'is-idle' };
+  var LEAD_TOKEN_RE = /^\s*(🟢|🟡|🔴|⚪|⚫|✅|❌|⚠|🧹|🗑|🔄|📂|💾|📤|📥|🔑|🛡|🛠|📡|📋|🚀|⚡|⚙|🔍|📌|🔒|🔓|💡|📺|📱|🎵|🌐|🪟|🔗|✨|📦|🔔|🔕)\uFE0F?\s*/u;
+  var DYNAMIC_TARGET_SEL = 'button, .pill, .badge, .tag, .status-pill, .role-filter-head > span, .ob-check-item, summary';
+  var EXEMPT_IDS = { statusText: 1, connectionAlert: 1, compMoodBadge: 1, petMcpInlineEmotion: 1, v2OpNextEventBadge: 1, v2OpRecentEventTrail: 1 };
+
+  function isExemptFromMonochrome(el) {
+    if (!el || !el.classList) return true;
+    if (el.id && EXEMPT_IDS[el.id]) return true;
+    if (el.dataset && (el.dataset.compPreset || el.dataset.mcpPose || el.dataset.keepEmoji)) return true;
+    if (el.classList.contains('mem-clarity-pill')) return true;
+    if (typeof el.closest === 'function' && el.closest('.live-turn-card, #v2OpRecentEventTrail')) return true;
+    return false;
+  }
+
+  function isGoogleVariantMode() {
+    var tv = (document.documentElement && document.documentElement.dataset && document.documentElement.dataset.themeVariant) || '';
+    return String(tv).indexOf('google-') === 0;
+  }
+
+  function normalizeElementLeadingGlyph(el) {
+    if (!el || isGoogleVariantMode() || isExemptFromMonochrome(el)) return false;
+    if (el.querySelector && el.querySelector('.lg-sf-ico, .lg-status-dot')) return false;
+    var first = el.firstChild || null;
+    if (!first || first.nodeType !== 3) {
+      if (el.children && el.children.length > 0) return false;
+      var rawTxt = typeof el.textContent === 'string' ? el.textContent : '';
+      var mTxt = LEAD_TOKEN_RE.exec(rawTxt);
+      if (!mTxt || !el.appendChild || typeof document.createElement !== 'function') return false;
+      var tok0 = mTxt[1];
+      var rest0 = rawTxt.slice(mTxt[0].length);
+      if (!rest0) return false;
+      el.textContent = rest0;
+      if (STATUS_DOT_MAP[tok0]) {
+        var dot0 = document.createElement('span');
+        dot0.className = 'lg-status-dot ' + STATUS_DOT_MAP[tok0];
+        if (dot0.setAttribute) dot0.setAttribute('aria-hidden', 'true');
+        if (typeof el.prepend === 'function') el.prepend(dot0);
+        else el.appendChild(dot0);
+        return true;
+      } else if (SF_DYNAMIC_PATHS[tok0]) {
+        var svg0 = document.createElement('svg');
+        svg0.className = 'lg-sf-ico';
+        if (svg0.setAttribute) {
+          svg0.setAttribute('viewBox', '0 0 24 24');
+          svg0.setAttribute('aria-hidden', 'true');
+          svg0.setAttribute('fill', 'none');
+          svg0.setAttribute('stroke', 'currentColor');
+          svg0.setAttribute('stroke-width', '1.8');
+          svg0.setAttribute('stroke-linecap', 'round');
+          svg0.setAttribute('stroke-linejoin', 'round');
+        }
+        svg0.innerHTML = SF_DYNAMIC_PATHS[tok0];
+        if (typeof el.prepend === 'function') el.prepend(svg0);
+        else el.appendChild(svg0);
+        return true;
+      }
+      return false;
+    }
+    if (typeof first.nodeValue !== 'string') return false;
+    var m = LEAD_TOKEN_RE.exec(first.nodeValue);
+    if (!m) return false;
+    var tok = m[1];
+    var rest = first.nodeValue.slice(m[0].length);
+    if (!rest && (!el.childNodes || el.childNodes.length <= 1)) return false;
+    first.nodeValue = rest;
+    if (STATUS_DOT_MAP[tok]) {
+      var dot = document.createElement('span');
+      dot.className = 'lg-status-dot ' + STATUS_DOT_MAP[tok];
+      dot.setAttribute('aria-hidden', 'true');
+      el.insertBefore(dot, first);
+      return true;
+    }
+    var svgPath = SF_DYNAMIC_PATHS[tok];
+    if (!svgPath) return false;
+    var tmp = document.createElement('span');
+    tmp.innerHTML = '<svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + svgPath + '</svg>';
+    if (tmp.firstChild) el.insertBefore(tmp.firstChild, first);
+    return true;
+  }
+
+  function normalizeSubtreeMonochromeIcons(root) {
+    if (!root || isGoogleVariantMode()) return 0;
+    var count = 0;
+    if (root.matches && root.matches(DYNAMIC_TARGET_SEL)) {
+      if (normalizeElementLeadingGlyph(root)) count += 1;
+    }
+    if (typeof root.querySelectorAll === 'function') {
+      var list = root.querySelectorAll(DYNAMIC_TARGET_SEL);
+      for (var i = 0; i < list.length; i++) {
+        if (normalizeElementLeadingGlyph(list[i])) count += 1;
+      }
+    }
+    return count;
+  }
+
+  if (typeof MutationObserver === 'function' && document.body) {
+    var pendingMonoRoots = new Set();
+    var monoRaf = 0;
+    var flushMono = function () {
+      monoRaf = 0;
+      if (isGoogleVariantMode()) { pendingMonoRoots.clear(); return; }
+      pendingMonoRoots.forEach(function (n) { normalizeSubtreeMonochromeIcons(n); });
+      pendingMonoRoots.clear();
+    };
+    var monoObs = new MutationObserver(function (records) {
+      if (isGoogleVariantMode()) return;
+      for (var r = 0; r < records.length; r++) {
+        var t = records[r].target;
+        if (!t) continue;
+        var el = t.nodeType === 1 ? t : t.parentElement;
+        if (el) pendingMonoRoots.add(el);
+      }
+      if (pendingMonoRoots.size && !monoRaf && typeof requestAnimationFrame === 'function') {
+        monoRaf = requestAnimationFrame(flushMono);
+      }
+    });
+    monoObs.observe(document.body, { childList: true, characterData: true, subtree: true });
+    normalizeSubtreeMonochromeIcons(document.body);
+  }
+
+  window.__lgMonochromeIcons = {
+    normalizeElement: normalizeElementLeadingGlyph,
+    normalizeSubtree: normalizeSubtreeMonochromeIcons,
+    paths: SF_DYNAMIC_PATHS
+  };
 })();

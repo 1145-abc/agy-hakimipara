@@ -260,7 +260,14 @@ test('FastReplyLive-2: mux-and-notice-runtime 流式抢发 + 尾气泡异步发�
     fullText: '<cat-reply sticker="stk_yummy">先吃火锅 || ',
   }, 2);
 
-  await new Promise((r) => setTimeout(r, 40));
+  const waitForLiveLen = async (minLen, timeoutMs = 1500) => {
+    const deadline = Date.now() + timeoutMs;
+    while (liveEvents.length < minLen && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 12));
+    }
+  };
+
+  await waitForLiveLen(1);
   assert.equal(liveEvents.length, 1, '流式抢发应在 turn/end 前立即推送第 1 条 fast_reply');
   assert.equal(liveEvents[0].type, 'fast_reply');
   assert.equal(liveEvents[0].turnId, turn1Id);
@@ -278,7 +285,7 @@ test('FastReplyLive-2: mux-and-notice-runtime 流式抢发 + 尾气泡异步发�
     reason: { kind: 'completed' },
   }, 4);
 
-  await new Promise((r) => setTimeout(r, 40));
+  await waitForLiveLen(2);
   assert.equal(liveEvents.length, 2, '完结阶段应跳过已抢发的首气泡，仅推送新发出的第 2 条气泡');
   assert.equal(liveEvents[1].turnId, turn1Id);
   assert.deepEqual(liveEvents[1].entries, ['再喝冰可乐']);

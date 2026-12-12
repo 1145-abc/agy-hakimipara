@@ -459,6 +459,7 @@ export function createMediaPipeline(ctx) {
       }
       if (!media || typeof media !== 'object') continue;
       if (media.kind === 'video' || media.kind === 'audio') continue;
+      const before = out.length;
       if (media.kind === 'face') {
         const face = await fetchFaceMedia(media, opts);
         const prep = face.buffer ? await toModelMedia(face.buffer, face.mimeType, `表情#${media.faceId ?? index}`) : null;
@@ -514,6 +515,7 @@ export function createMediaPipeline(ctx) {
           out.push({ ...base, text: `（${noun}获取失败${failInfo.reason ? `：${failInfo.reason}` : ''}）` });
         }
       }
+      if (out.length > before && out.at(-1)?.data) await opts.onImage?.(out.at(-1));
     }
     return out;
   }

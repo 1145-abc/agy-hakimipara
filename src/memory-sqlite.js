@@ -9,12 +9,18 @@
  * - 夜间 Sleep 整理 (`runSleepConsolidation`)：凌晨离线合并重复事实、清除陈旧低权重噪音并从 L0 提取高频标签充实画像。
  */
 import fs from 'node:fs';
+import { createGroupEpisodes } from './group-episodes.js';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
+  computeJaccardSimilarity,
+  computeMemoryClarity,
   computeMemoryDecayFactor,
+  evaluateFirstEraProtection,
+  formatFactByClarity,
   fuseRrfAndMmr,
   isShortTermStateFact,
+  passesMemoryQueryGate,
   rankByBm25,
   selectHybridMemories,
   tokenizeMultilingual,
@@ -39,7 +45,7 @@ import {
   roundDimensionScore,
 } from './affection-system.js';
 
-export const MEMORY_SCHEMA_VERSION = 2;
+export const MEMORY_SCHEMA_VERSION = 3;
 
 /**
  * 为 SQLite FTS5 unicode61 构建无损 CJK 二元分词 + 英文数字词元索引串，
@@ -130,9 +136,32 @@ export function cosineSimilarity(vecA, vecB) {
   return Math.max(-1, Math.min(1, dot / denom));
 }
 
+function extractBigramsAndWords(text) {
+  const low = String(text ?? '').toLowerCase().trim();
+  const set = new Set();
+  if (!low) return set;
+  const words = low.match(/[a-z0-9_]{2,}/g);
+  if (words) {
+    for (const w of words) set.add(w);
+  }
+  const cjkRuns = low.match(/[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]+/g);
+  if (cjkRuns) {
+    for (const run of cjkRuns) {
+      if (run.length === 1) {
+        set.add(run);
+      } else {
+        for (let i = 0; i < run.length - 1; i += 1) {
+          set.add(run.slice(i, i + 2));
+        }
+      }
+    }
+  }
+  return set;
+}
+
 function jaccardBigram(a, b) {
-  const ta = new Set(tokenizeMultilingual(a));
-  const tb = new Set(tokenizeMultilingual(b));
+  const ta = extractBigramsAndWords(a);
+  const tb = extractBigramsAndWords(b);
   if (ta.size === 0 || tb.size === 0) return 0;
   let inter = 0;
   for (const x of ta) if (tb.has(x)) inter += 1;
@@ -546,7 +575,7 @@ function normalizeProfileGroupId(v) {
   const s = String(v || '').trim();
   if (!s) return '';
   const low = s.toLowerCase();
-  if (low === 'private' || low === 'qq:private' || low.startsWith('qq:private:')) return 'private';
+  if (low === 'private' || low === 'qq:private' || low.startsWith('private:') || low.startsWith('qq:private:')) return 'private';
   if (low === 'wechat:private' || low.startsWith('wechat:private:')) return 'wechat:private';
   const wcMatch = /^wechat:(?:group:)?(\d+)$/i.exec(s);
   if (wcMatch) return `wechat:${wcMatch[1]}`;
@@ -825,6 +854,14 @@ export function createSqliteMemoryEngine({
       updated_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_memory_wiki_scope ON memory_wiki(scope, kind, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS memory_watermarks (
+      scope TEXT PRIMARY KEY,
+      last_event_id INTEGER NOT NULL DEFAULT 0,
+      last_event_ts INTEGER NOT NULL DEFAULT 0,
+      processed_batches INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL DEFAULT 0
+    );
   `);
 
   function ensureColumns(table, columnDefs) {
@@ -843,7 +880,9 @@ export function createSqliteMemoryEngine({
     ['owner_uid', "TEXT NOT NULL DEFAULT ''"],
     ['visibility', "TEXT NOT NULL DEFAULT 'public'"],
     ['no_inject', 'INTEGER NOT NULL DEFAULT 0'],
+    ['first_era', 'INTEGER NOT NULL DEFAULT 0'],
     ['archived', 'INTEGER NOT NULL DEFAULT 0'],
+    ['superseded_by', 'INTEGER NOT NULL DEFAULT 0'],
   ]);
 
   try {
@@ -877,6 +916,11 @@ export function createSqliteMemoryEngine({
   ]);
 
   db.exec(`
+    CREATE TABLE IF NOT EXISTS memory_kv_meta (
+      meta_key TEXT PRIMARY KEY,
+      meta_value TEXT NOT NULL DEFAULT '',
+      updated_at INTEGER NOT NULL DEFAULT 0
+    );
     CREATE INDEX IF NOT EXISTS idx_facts_active_vis ON memory_facts(archived, scope, visibility, owner_uid);
     CREATE INDEX IF NOT EXISTS idx_raw_events_scope_id ON raw_events(scope, id);
     CREATE INDEX IF NOT EXISTS idx_raw_events_group_id ON raw_events(group_id, id);
@@ -958,9 +1002,9 @@ export function createSqliteMemoryEngine({
           if (terms) insRawSeg.run(ev.id, terms);
         }
         const insFactSeg = db.prepare('INSERT INTO memory_facts_seg_fts(rowid, terms) VALUES (?, ?)');
-        const allFacts = db.prepare('SELECT id, content FROM memory_facts').all();
+        const allFacts = db.prepare('SELECT id, fact_key, content FROM memory_facts').all();
         for (const fc of allFacts) {
-          const terms = buildCjkFtsTerms(fc.content || '');
+          const terms = buildCjkFtsTerms(`${fc.fact_key || ''} ${fc.content || ''}`);
           if (terms) insFactSeg.run(fc.id, terms);
         }
         db.exec(`PRAGMA user_version = ${MEMORY_SCHEMA_VERSION};`);
@@ -1217,15 +1261,15 @@ export function createSqliteMemoryEngine({
       updated_at = excluded.updated_at
   `);
   const stmtSelectScopeFacts = db.prepare(`
-    SELECT id, scope, kind, category, fact_key, event_date, owner_uid, visibility, no_inject, content, importance, hits, created_at, updated_at
+    SELECT id, scope, kind, category, fact_key, event_date, owner_uid, visibility, no_inject, COALESCE(first_era, 0) AS first_era, superseded_by, content, importance, hits, created_at, updated_at
     FROM memory_facts WHERE scope = ? AND archived = 0 ORDER BY updated_at DESC LIMIT 150
   `);
   const stmtInsertFact = db.prepare(`
-    INSERT INTO memory_facts(scope, kind, category, fact_key, event_date, owner_uid, visibility, no_inject, archived, content, importance, hits, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 1, ?, ?)
+    INSERT INTO memory_facts(scope, kind, category, fact_key, event_date, owner_uid, visibility, no_inject, first_era, archived, content, importance, hits, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 1, ?, ?)
   `);
   const stmtBumpFact = db.prepare(`
-    UPDATE memory_facts SET hits = hits + 1, importance = MAX(importance, ?), no_inject = MAX(COALESCE(no_inject, 0), ?), updated_at = ? WHERE id = ?
+    UPDATE memory_facts SET hits = hits + 1, importance = MAX(importance, ?), no_inject = MAX(COALESCE(no_inject, 0), ?), first_era = MAX(COALESCE(first_era, 0), ?), updated_at = ? WHERE id = ?
   `);
   const stmtDeleteFact = db.prepare(`DELETE FROM memory_facts WHERE id = ?`);
   const stmtDelRawSegFts = db.prepare(`DELETE FROM raw_events_seg_fts WHERE rowid = ?`);
@@ -1243,14 +1287,144 @@ export function createSqliteMemoryEngine({
     } catch {}
   }
 
-  function upsertMemoryFactSegFts(rowId, content) {
+  function upsertMemoryFactSegFts(rowId, content, factKey = '') {
     const id = Number(rowId);
     if (!Number.isSafeInteger(id) || id <= 0) return;
     try {
       stmtDelFactSegFts.run(id);
-      const terms = buildCjkFtsTerms(content || '');
+      const terms = buildCjkFtsTerms(`${factKey || ''} ${content || ''}`);
       if (terms) stmtInsFactSegFts.run(id, terms);
     } catch {}
+  }
+
+  function isOwnerMemoryFact(scope, ownerUid, ownerQq) {
+    if (!ownerQq) return false;
+    if (String(ownerUid || '').trim() === ownerQq) return true;
+    const sc = String(scope || '').trim().toLowerCase();
+    return sc === `private:${ownerQq}` || sc === `qq:private:${ownerQq}`;
+  }
+
+  /**
+   * 单调锚定与主人（ownerQQ）的初遇时间戳（取历史已持久化锚点、raw_events 与 memory_facts 最早正整数时间），
+   * 防止后期 L0 裁剪导致初遇基准向后漂移。
+   */
+  function resolveFirstOwnerAt(ownerQq = resolveOwnerQq(), candidateTs = 0) {
+    if (closed) return 0;
+    const cleanOwner = String(ownerQq || '').trim();
+    if (!cleanOwner) return 0;
+    const metaKey = `first_owner_at:${cleanOwner}`;
+    let best = 0;
+    const consider = (ts) => {
+      const n = Number(ts) || 0;
+      if (n > 0 && (best === 0 || n < best)) best = n;
+    };
+    consider(candidateTs);
+    let storedTs = 0;
+    try {
+      const metaRow = db.prepare(`SELECT meta_value FROM memory_kv_meta WHERE meta_key = ?`).get(metaKey);
+      storedTs = Number(metaRow?.meta_value) || 0;
+      consider(storedTs);
+    } catch {}
+    const privBare = `private:${cleanOwner}`;
+    const privQq = `qq:private:${cleanOwner}`;
+    try {
+      const rawMin = db.prepare(`
+        SELECT MIN(created_at) AS min_ts FROM raw_events
+        WHERE created_at > 0 AND (user_id = ? OR scope = ? OR scope = ?)
+      `).get(cleanOwner, privBare, privQq);
+      consider(rawMin?.min_ts);
+    } catch {}
+    try {
+      const factMin = db.prepare(`
+        SELECT MIN(created_at) AS min_ts FROM memory_facts
+        WHERE created_at > 0 AND (owner_uid = ? OR scope = ? OR scope = ?)
+      `).get(cleanOwner, privBare, privQq);
+      consider(factMin?.min_ts);
+    } catch {}
+    if (best > 0 && (storedTs <= 0 || best < storedTs)) {
+      try {
+        db.prepare(`
+          INSERT INTO memory_kv_meta(meta_key, meta_value, updated_at)
+          VALUES (?, ?, ?)
+          ON CONFLICT(meta_key) DO UPDATE SET
+            meta_value = excluded.meta_value,
+            updated_at = excluded.updated_at
+        `).run(metaKey, String(best), Date.now());
+      } catch {}
+    }
+    return best;
+  }
+
+  /**
+   * 在 Sleep 阶段 2 衰减/清理前同步回填主人初遇 30 天内的历史事实（兼容升级前的存量库与乱序补写记录）。
+   */
+  function syncOwnerFirstEraFactsInTx() {
+    const ownerQq = resolveOwnerQq();
+    if (!ownerQq) return 0;
+    const firstMeetAt = resolveFirstOwnerAt(ownerQq);
+    if (firstMeetAt <= 0) return 0;
+    const privBare = `private:${ownerQq}`;
+    const privQq = `qq:private:${ownerQq}`;
+    const windowEnd = firstMeetAt + 30 * 24 * 60 * 60 * 1000;
+    const windowStart = Math.max(1, firstMeetAt - 3600_000);
+    const rows = db.prepare(`
+      SELECT id, fact_key, content, created_at
+      FROM memory_facts
+      WHERE COALESCE(first_era, 0) = 0
+        AND created_at >= ? AND created_at < ?
+        AND (owner_uid = ? OR scope = ? OR scope = ?)
+    `).all(windowStart, windowEnd, ownerQq, privBare, privQq);
+    if (!rows.length) return 0;
+    const stmtSetFirstEra = db.prepare(`UPDATE memory_facts SET first_era = 1 WHERE id = ?`);
+    let marked = 0;
+    for (const r of rows) {
+      const check = evaluateFirstEraProtection({
+        ownerQq,
+        firstMeetAt,
+        createdAt: r.created_at,
+        seed: `${r.fact_key || ''}|${r.content || ''}`,
+      });
+      if (check.protected) {
+        stmtSetFirstEra.run(r.id);
+        marked += 1;
+      }
+    }
+    return marked;
+  }
+
+  let lastFirstEraSyncedOwner = '';
+  function ensureOwnerFirstEraSynced() {
+    if (closed) return;
+    const ownerQq = resolveOwnerQq();
+    if (!ownerQq || ownerQq === lastFirstEraSyncedOwner) return;
+    try {
+      syncOwnerFirstEraFactsInTx();
+      lastFirstEraSyncedOwner = ownerQq;
+    } catch {}
+  }
+
+  /**
+   * 猫的记忆主动 `<lookup/>` 回想命中升温：
+   * 仅在宿主执行主动回想检索命中时累加 hits 并刷新 updated_at，使模糊/残影记忆重新恢复鲜明，
+   * 同时严格避免只读 WebUI 预览/诊断误改记忆热度。
+   */
+  function touchRecalledFacts(factIds = [], { nowMs = Date.now() } = {}) {
+    if (closed) return { ok: false, touched: 0, ids: [] };
+    const ids = [...new Set(
+      (Array.isArray(factIds) ? factIds : [factIds])
+        .map((x) => Number(x))
+        .filter((n) => Number.isSafeInteger(n) && n > 0),
+    )].slice(0, 20);
+    if (ids.length === 0) return { ok: true, touched: 0, ids: [] };
+    const ts = Number.isFinite(Number(nowMs)) && Number(nowMs) > 0 ? Math.round(Number(nowMs)) : Date.now();
+    const holders = ids.map(() => '?').join(', ');
+    const res = db.prepare(`
+      UPDATE memory_facts
+      SET hits = COALESCE(hits, 1) + 1,
+          updated_at = MAX(COALESCE(updated_at, 0), ?)
+      WHERE id IN (${holders}) AND archived = 0
+    `).run(ts, ...ids);
+    return { ok: true, touched: Number(res.changes) || 0, ids };
   }
 
   function formatHistoryRow(row) {
@@ -1295,6 +1469,7 @@ export function createSqliteMemoryEngine({
 
   function validateHistoryScope(scope = '') {
     const sc = String(scope || '').trim();
+    if (/^desktop:pet$/i.test(sc)) return 'desktop:pet';
     return /^(?:(?:qq|wechat):)?(group|private):\d{1,24}$/i.test(sc) ? sc : '';
   }
 
@@ -1535,19 +1710,26 @@ export function createSqliteMemoryEngine({
     const cleanText = String(text ?? '').trim().slice(0, 600);
     if (!cleanText) return;
     const scRaw = String(scope || '').trim();
+    const isDesktopPet = /^desktop:pet$/i.test(scRaw);
     const gm = /^(?:(?:qq|wechat):)?group:(\d+)/i.exec(scRaw);
     const pm = /^(?:(?:qq|wechat):)?private:(\d+)/i.exec(scRaw);
-    const isWc = /^wechat:/i.test(scRaw) || isWechatGroupId(groupId);
-    const rawGid = String(groupId || '').replace(/\D/g, '') || (gm ? gm[1] : '');
+    const isWc = !isDesktopPet && (/^wechat:/i.test(scRaw) || isWechatGroupId(groupId));
+    const rawGid = isDesktopPet ? '' : (String(groupId || '').replace(/\D/g, '') || (gm ? gm[1] : ''));
     let uid = String(userId || '').replace(/\D/g, '');
     const cleanName = sanitizeDisplayName(nickname, 40);
     if (!uid && cleanName) uid = `name:${cleanName}`;
     const now = Number(ts) || Date.now();
-    const sc = String(scope || (rawGid ? (isWc ? `wechat:group:${rawGid}` : `group:${rawGid}`) : (uid ? (isWc ? `wechat:private:${uid}` : `private:${uid}`) : 'global')));
+    const sc = isDesktopPet
+      ? 'desktop:pet'
+      : String(scope || (rawGid ? (isWc ? `wechat:group:${rawGid}` : `group:${rawGid}`) : (uid ? (isWc ? `wechat:private:${uid}` : `private:${uid}`) : 'global')));
     const profileGid = rawGid ? (isWc ? `wechat:${rawGid}` : rawGid) : (pm ? (isWc ? 'wechat:private' : 'private') : '');
     try {
       const evRes = stmtInsertEvent.run(sc, profileGid, uid, cleanName, cleanText, isSelf ? 1 : 0, now);
       upsertRawEventSegFts(evRes.lastInsertRowid, cleanName, cleanText);
+      if (!isSelf && uid) {
+        const curOwnerQq = resolveOwnerQq();
+        if (curOwnerQq && uid === curOwnerQq) resolveFirstOwnerAt(curOwnerQq, now);
+      }
       if (!isSelf && profileGid && uid) {
         const mergedUser = isMergedUser(uid);
         const wcFlag = isWechatGroupId(profileGid) ? 1 : 0;
@@ -1739,6 +1921,7 @@ export function createSqliteMemoryEngine({
     importance = 3,
     nowMs = Date.now(),
     source = '',
+    autoSupersede = undefined,
   } = {}) {
     if (closed) return { ok: false, reason: 'closed' };
     const clean = String(content ?? '').trim();
@@ -1748,9 +1931,11 @@ export function createSqliteMemoryEngine({
     if (!passesMemoryQualityGate(clean)) {
       return { ok: false, reason: 'rejected_by_quality_gate' };
     }
-    const sc = String(scope || 'global').trim() || 'global';
+    const scRaw = String(scope || 'global').trim() || 'global';
+    const isDesktopPet = /^desktop:pet$/i.test(scRaw);
+    const sc = isDesktopPet ? 'desktop:pet' : scRaw;
     const privM = /^(?:(?:qq|wechat):)?private:(\d+)$/i.exec(sc);
-    const isPrivScope = Boolean(privM) || sc.startsWith('private:');
+    const isPrivScope = isDesktopPet || Boolean(privM) || sc.startsWith('private:');
     const vis = (isPrivScope || String(visibility || 'public').trim() === 'dm') ? 'dm' : 'public';
     const noInj = noInject ? 1 : 0;
     const cleanKind = String(kind || 'fact').slice(0, 24);
@@ -1758,20 +1943,94 @@ export function createSqliteMemoryEngine({
     const cleanKey = String(factKey || '').trim().slice(0, 48);
     const cleanDate = String(eventDate || '').trim().slice(0, 24);
     const rawOwner = String(ownerUid || '').trim();
-    const cleanOwner = (rawOwner || (privM ? privM[1] : '')).slice(0, 48);
+    const fallbackOwner = privM ? privM[1] : (isDesktopPet ? resolveOwnerQq() : '');
+    const cleanOwner = (rawOwner || fallbackOwner).slice(0, 48);
     const imp = Math.min(5, Math.max(1, Math.round(Number(importance) || 3)));
-    const existing = stmtSelectScopeFacts.all(sc).filter(
+    const compatScopes = expandQqCompatibleScopes(sc);
+    const existingRows = compatScopes.length === 1
+      ? stmtSelectScopeFacts.all(compatScopes[0])
+      : db.prepare(`
+          SELECT * FROM memory_facts
+          WHERE scope IN (${compatScopes.map(() => '?').join(', ')}) AND archived = 0
+          ORDER BY updated_at DESC LIMIT 150
+        `).all(...compatScopes);
+    const activeOwnerQq = resolveOwnerQq();
+    let firstEraFlag = 0;
+    if (activeOwnerQq && isOwnerMemoryFact(sc, cleanOwner, activeOwnerQq)) {
+      const firstMeetAt = resolveFirstOwnerAt(activeOwnerQq, nowMs);
+      if (firstMeetAt > 0) {
+        const eraEval = evaluateFirstEraProtection({
+          ownerQq: activeOwnerQq,
+          firstMeetAt,
+          createdAt: nowMs,
+          seed: `${cleanKey}|${clean}`,
+        });
+        if (eraEval.protected) firstEraFlag = 1;
+      }
+    }
+    const existing = existingRows.filter(
       (r) => (r.visibility || 'public') === vis && String(r.owner_uid || '').trim() === cleanOwner,
     );
     for (const row of existing) {
       if (row.content === clean || jaccardBigram(row.content, clean) >= 0.78) {
-        stmtBumpFact.run(imp, noInj, nowMs, row.id);
-        return { ok: true, id: row.id, merged: true };
+        stmtBumpFact.run(imp, noInj, firstEraFlag, nowMs, row.id);
+        return {
+          ok: true,
+          id: row.id,
+          merged: true,
+          firstEraProtected: Boolean(firstEraFlag || row.first_era),
+        };
       }
     }
-    const res = stmtInsertFact.run(sc, cleanKind, cleanCat, cleanKey, cleanDate, cleanOwner, vis, noInj, clean, imp, nowMs, nowMs);
+    const res = stmtInsertFact.run(sc, cleanKind, cleanCat, cleanKey, cleanDate, cleanOwner, vis, noInj, firstEraFlag, clean, imp, nowMs, nowMs);
     const newId = Number(res.lastInsertRowid);
-    upsertMemoryFactSegFts(newId, clean);
+    upsertMemoryFactSegFts(newId, clean, cleanKey);
+
+    // 猫的记忆同 fact_key 即时新替旧（Supersede）：Agent / Sleep / LLM 画像归纳或显式 autoSupersede=true 时当场软归档旧条
+    const shouldAutoSupersede = autoSupersede === true || (
+      autoSupersede === undefined && (
+        source === 'agent'
+        || source === 'sleep_llm'
+        || source === 'member_llm'
+        || source === 'auto_supersede'
+        || cleanKind === 'llm_sleep'
+      )
+    );
+    const supersededIds = [];
+    if (shouldAutoSupersede && cleanKey && !noInj) {
+      for (const oldRow of existing) {
+        if (Number(oldRow.no_inject) === 1) continue;
+        if (oldRow.fact_key === cleanKey && oldRow.content !== clean && imp >= (Number(oldRow.importance) || 3) - 1) {
+          const archRes = db.prepare(`
+            UPDATE memory_facts SET archived = 1, superseded_by = ?, updated_at = ?
+            WHERE id = ? AND archived = 0
+          `).run(newId, nowMs, oldRow.id);
+          if (archRes.changes > 0) {
+            supersededIds.push(oldRow.id);
+            try {
+              db.prepare(`
+                UPDATE memory_conflicts
+                SET status = 'resolved', resolution = 'auto_supersede', resolved_at = ?
+                WHERE status = 'pending' AND (left_fact_id = ? OR right_fact_id = ?)
+              `).run(nowMs, oldRow.id, oldRow.id);
+            } catch {}
+            writeAudit(
+              'supersede',
+              'fact',
+              sc,
+              String(oldRow.id),
+              `同键「${cleanKey}」旧记忆 #${oldRow.id} 被新记忆 #${newId} 即时取代`,
+              nowMs,
+            );
+          }
+        }
+      }
+    }
+
+    const supersededSet = new Set(supersededIds);
+    const remainingForConflict = supersededSet.size > 0
+      ? existing.filter((r) => !supersededSet.has(r.id))
+      : existing;
     const conflictCount = maybeRecordConflict({
       id: newId,
       scope: sc,
@@ -1779,9 +2038,16 @@ export function createSqliteMemoryEngine({
       fact_key: cleanKey,
       visibility: vis,
       content: clean,
-    }, existing, nowMs);
+    }, remainingForConflict, nowMs);
     writeAudit('add', 'fact', sc, String(newId), `${vis === 'dm' ? '[私聊]' : ''}[${cleanCat}] ${clean.slice(0, 80)}`, nowMs);
-    return { ok: true, id: newId, merged: false, conflictCreated: conflictCount > 0 };
+    return {
+      ok: true,
+      id: newId,
+      merged: false,
+      conflictCreated: conflictCount > 0,
+      supersededIds,
+      firstEraProtected: Boolean(firstEraFlag),
+    };
   }
 
   function updateFact({
@@ -1817,9 +2083,11 @@ export function createSqliteMemoryEngine({
       UPDATE memory_facts SET content = ?, category = ?, kind = ?, importance = ?, fact_key = ?, event_date = ?, visibility = ?, no_inject = ?, updated_at = ?
       WHERE id = ?
     `).run(nextContent, nextCat, nextKind, nextImp, nextKey, nextDate, nextVis, nextNoInject, nowMs, numId);
-    if (nextContent !== cur.content) {
-      upsertMemoryFactSegFts(numId, nextContent);
-      try { db.prepare(`DELETE FROM memory_embeddings WHERE fact_id = ?`).run(numId); } catch {}
+    if (nextContent !== cur.content || nextKey !== (cur.fact_key || '')) {
+      upsertMemoryFactSegFts(numId, nextContent, nextKey);
+      if (nextContent !== cur.content) {
+        try { db.prepare(`DELETE FROM memory_embeddings WHERE fact_id = ?`).run(numId); } catch {}
+      }
     }
     writeAudit('update', 'fact', cur.scope, String(numId), `[${nextCat}] ${nextContent.slice(0, 80)}`, nowMs);
     return { ok: true, id: numId };
@@ -1840,9 +2108,52 @@ export function createSqliteMemoryEngine({
     const numId = Number(id);
     if (!Number.isSafeInteger(numId) || numId <= 0) return false;
     const cur = db.prepare(`SELECT scope, content FROM memory_facts WHERE id = ?`).get(numId);
-    const res = db.prepare(`UPDATE memory_facts SET archived = 0, updated_at = ? WHERE id = ? AND archived = 1`).run(nowMs, numId);
+    const res = db.prepare(`UPDATE memory_facts SET archived = 0, superseded_by = 0, updated_at = ? WHERE id = ? AND archived = 1`).run(nowMs, numId);
     if (res.changes > 0 && cur) writeAudit('restore', 'fact', cur.scope, String(numId), cur.content.slice(0, 80), nowMs);
     return res.changes > 0;
+  }
+
+  /**
+   * 一键撤销「同键新替旧」：恢复被取代的旧记忆（清零 superseded_by），同时归档取代它的新记忆以防新旧冲突并存。
+   */
+  function undoSupersedeFact(id, nowMs = Date.now()) {
+    if (closed) return { ok: false, reason: 'closed' };
+    const numId = Number(id);
+    if (!Number.isSafeInteger(numId) || numId <= 0) return { ok: false, reason: 'invalid_id' };
+    const cur = db.prepare(`SELECT * FROM memory_facts WHERE id = ?`).get(numId);
+    if (!cur) return { ok: false, reason: 'not_found' };
+    const successorId = Number(cur.superseded_by) || 0;
+    if (!cur.archived && successorId <= 0) {
+      return { ok: false, reason: 'not_superseded' };
+    }
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare(`UPDATE memory_facts SET archived = 0, superseded_by = 0, updated_at = ? WHERE id = ?`).run(nowMs, numId);
+      let archivedSuccessor = false;
+      if (successorId > 0) {
+        const sRes = db.prepare(`UPDATE memory_facts SET archived = 1, updated_at = ? WHERE id = ? AND archived = 0`).run(nowMs, successorId);
+        archivedSuccessor = sRes.changes > 0;
+      }
+      db.exec('COMMIT');
+      writeAudit(
+        'undo_supersede',
+        'fact',
+        cur.scope,
+        String(numId),
+        `撤销取代：恢复旧记忆 #${numId}${successorId ? `，归档新记忆 #${successorId}` : ''}`,
+        nowMs,
+      );
+      return {
+        ok: true,
+        id: numId,
+        restoredId: numId,
+        archivedSuccessorId: successorId,
+        archivedSuccessor,
+      };
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch {}
+      return { ok: false, reason: err?.message ?? String(err) };
+    }
   }
 
   function deleteFact(id) {
@@ -1874,52 +2185,111 @@ export function createSqliteMemoryEngine({
     return true;
   }
 
-  function getEmbeddingStats() {
-    if (closed) return { totalFacts: 0, embeddedFacts: 0, missingFacts: 0, models: [] };
+  function getEmbeddingStats(targetModel = '') {
+    if (closed) return { totalFacts: 0, embeddedFacts: 0, missingFacts: 0, mismatchedFacts: 0, models: [] };
+    const cleanTarget = String(targetModel || '').trim();
+    const hasTarget = Boolean(cleanTarget && cleanTarget !== 'none');
     const totalFacts = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_facts WHERE archived = 0`).get()?.c) || 0;
     const embeddedFacts = Number(db.prepare(`
       SELECT COUNT(*) AS c FROM memory_embeddings e
       JOIN memory_facts f ON f.id = e.fact_id
       WHERE f.archived = 0
     `).get()?.c) || 0;
-    const models = db.prepare(`SELECT DISTINCT model, dim FROM memory_embeddings`).all().map((r) => ({
+    const mismatchedFacts = hasTarget
+      ? (Number(db.prepare(`
+          SELECT COUNT(*) AS c FROM memory_embeddings e
+          JOIN memory_facts f ON f.id = e.fact_id
+          WHERE f.archived = 0 AND COALESCE(e.model, '') <> ?
+        `).get(cleanTarget)?.c) || 0)
+      : 0;
+    const models = db.prepare(`
+      SELECT e.model AS model, e.dim AS dim, COUNT(*) AS count
+      FROM memory_embeddings e
+      JOIN memory_facts f ON f.id = e.fact_id
+      WHERE f.archived = 0
+      GROUP BY e.model, e.dim
+      ORDER BY count DESC
+    `).all().map((r) => ({
       model: String(r.model || ''),
       dim: Number(r.dim) || 0,
+      count: Number(r.count) || 0,
     }));
     return {
       totalFacts,
       embeddedFacts,
       missingFacts: Math.max(0, totalFacts - embeddedFacts),
+      mismatchedFacts,
+      ...(hasTarget ? { targetModel: cleanTarget, matchedFacts: Math.max(0, embeddedFacts - mismatchedFacts) } : {}),
       models,
     };
   }
 
-  async function syncMissingEmbeddings({ embedFn = null, modelName = '', limit = 60 } = {}) {
+  async function syncMissingEmbeddings({
+    embedFn = null,
+    modelName = '',
+    limit = 200,
+    includeMismatched = true,
+    forceAll = false,
+  } = {}) {
     if (closed || typeof embedFn !== 'function') {
-      return { processed: 0, embedded: 0, failed: 0 };
+      return { processed: 0, embedded: 0, upgraded: 0, failed: 0 };
     }
-    const lim = Math.min(200, Math.max(1, Math.round(Number(limit) || 60)));
-    const rows = db.prepare(`
-      SELECT f.id, f.content FROM memory_facts f
-      LEFT JOIN memory_embeddings e ON f.id = e.fact_id
-      WHERE f.archived = 0 AND e.fact_id IS NULL
-      ORDER BY f.importance DESC, f.updated_at DESC
-      LIMIT ?
-    `).all(lim);
+    const lim = Math.min(2000, Math.max(1, Math.round(Number(limit) || 200)));
+    const cleanModel = String(modelName || '').trim();
+    const checkMismatch = Boolean(includeMismatched && cleanModel && cleanModel !== 'none');
+    let rows;
+    if (forceAll) {
+      rows = db.prepare(`
+        SELECT f.id, f.content, e.model AS prev_model FROM memory_facts f
+        LEFT JOIN memory_embeddings e ON f.id = e.fact_id
+        WHERE f.archived = 0
+        ORDER BY f.importance DESC, f.updated_at DESC
+        LIMIT ?
+      `).all(lim);
+    } else if (checkMismatch) {
+      rows = db.prepare(`
+        SELECT f.id, f.content, e.model AS prev_model FROM memory_facts f
+        LEFT JOIN memory_embeddings e ON f.id = e.fact_id
+        WHERE f.archived = 0 AND (e.fact_id IS NULL OR COALESCE(e.model, '') <> ?)
+        ORDER BY CASE WHEN e.fact_id IS NULL THEN 0 ELSE 1 END, f.importance DESC, f.updated_at DESC
+        LIMIT ?
+      `).all(cleanModel, lim);
+    } else {
+      rows = db.prepare(`
+        SELECT f.id, f.content, e.model AS prev_model FROM memory_facts f
+        LEFT JOIN memory_embeddings e ON f.id = e.fact_id
+        WHERE f.archived = 0 AND e.fact_id IS NULL
+        ORDER BY f.importance DESC, f.updated_at DESC
+        LIMIT ?
+      `).all(lim);
+    }
 
     let embedded = 0;
+    let upgraded = 0;
     let failed = 0;
+    let lastError = '';
     for (const r of rows) {
       try {
         const vec = await embedFn(r.content);
-        if (Array.isArray(vec) && vec.length > 0 && upsertFactEmbedding({ factId: r.id, model: modelName, vector: vec })) {
+        if (Array.isArray(vec) && vec.length > 0 && upsertFactEmbedding({ factId: r.id, model: cleanModel, vector: vec })) {
           embedded += 1;
+          if (r.prev_model && r.prev_model !== cleanModel) upgraded += 1;
+        } else {
+          failed += 1;
+          if (!lastError) lastError = 'Embedding 返回空向量';
         }
-      } catch {
+      } catch (err) {
         failed += 1;
+        if (!lastError) lastError = String(err?.message ?? err).slice(0, 180);
       }
     }
-    return { processed: rows.length, embedded, failed };
+    return {
+      processed: rows.length,
+      embedded,
+      upgraded,
+      failed,
+      ...(lastError ? { lastError } : {}),
+    };
   }
 
   function upsertProfile({
@@ -2798,31 +3168,113 @@ export function createSqliteMemoryEngine({
     };
   }
 
-  function recall({ scope = '', query = '', limit = 6, includeDm = false, includeNoInject = false, ownerUid = '' } = {}) {
+  const DEFAULT_AUTO_INJECT_MIN_EVIDENCE_C = 0.25;
+  const DEFAULT_EXPLICIT_LOOKUP_MIN_EVIDENCE_C = 0.12;
+
+  function isPrivateMemoryScope(rawScope = '') {
+    const s = String(rawScope || '').trim();
+    return /^desktop:pet$/i.test(s) || /^(?:(?:qq|wechat):)?private:/i.test(s);
+  }
+
+  function buildOwnerInteropPlan(rawScope = '', isPrivate = false, cleanOwner = '', isWechatScope = false, ownerInterop = null) {
+    const sc = String(rawScope || '').trim();
+    const baseScopes = sc && sc !== 'global'
+      ? [...expandQqCompatibleScopes(/^desktop:pet$/i.test(sc) ? 'desktop:pet' : sc), 'global']
+      : ['global'];
+    const hasInterop = Boolean(isPrivate && ownerInterop && typeof ownerInterop === 'object');
+    if (!hasInterop) {
+      const uniqScopes = [...new Set(baseScopes)];
+      const wcFlag = isWechatScope ? 1 : 0;
+      return {
+        scopes: uniqScopes,
+        crossScopeOwnerFts: (isPrivate && cleanOwner)
+          ? " OR (f.owner_uid = ? AND ((? = 1 AND LOWER(f.scope) LIKE 'wechat:%') OR (? = 0 AND LOWER(f.scope) NOT LIKE 'wechat:%')))"
+          : '',
+        crossScopeOwnerPlain: (isPrivate && cleanOwner)
+          ? " OR (owner_uid = ? AND ((? = 1 AND LOWER(scope) LIKE 'wechat:%') OR (? = 0 AND LOWER(scope) NOT LIKE 'wechat:%')))"
+          : '',
+        crossOwnerArgs: (isPrivate && cleanOwner) ? [cleanOwner, wcFlag, wcFlag] : [],
+      };
+    }
+    const iQq = String(ownerInterop.ownerQq ?? ownerInterop.ownerQQ ?? '').trim();
+    const iWx = String(ownerInterop.ownerWechatId ?? '').trim().replace(/^wechat:private:/i, '');
+    const extraScopes = ['desktop:pet'];
+    if (/^\d{1,24}$/.test(iQq)) extraScopes.push(`private:${iQq}`, `qq:private:${iQq}`);
+    if (/^\d{1,24}$/.test(iWx)) extraScopes.push(`wechat:private:${iWx}`);
+    const uniqScopes = [...new Set([...baseScopes, ...extraScopes])];
+    const ftsParts = [];
+    const plainParts = [];
+    const args = [];
+    if (iQq) {
+      ftsParts.push("(f.owner_uid = ? AND LOWER(f.scope) NOT LIKE 'wechat:%')");
+      plainParts.push("(owner_uid = ? AND LOWER(scope) NOT LIKE 'wechat:%')");
+      args.push(iQq);
+    }
+    if (iWx) {
+      ftsParts.push("(f.owner_uid = ? AND (LOWER(f.scope) LIKE 'wechat:%' OR LOWER(f.scope) = 'desktop:pet'))");
+      plainParts.push("(owner_uid = ? AND (LOWER(scope) LIKE 'wechat:%' OR LOWER(scope) = 'desktop:pet'))");
+      args.push(iWx);
+    }
+    if (!iQq && !iWx && cleanOwner) {
+      const wcFlag = isWechatScope ? 1 : 0;
+      ftsParts.push("(f.owner_uid = ? AND ((? = 1 AND LOWER(f.scope) LIKE 'wechat:%') OR (? = 0 AND LOWER(f.scope) NOT LIKE 'wechat:%')))");
+      plainParts.push("(owner_uid = ? AND ((? = 1 AND LOWER(scope) LIKE 'wechat:%') OR (? = 0 AND LOWER(scope) NOT LIKE 'wechat:%')))");
+      args.push(cleanOwner, wcFlag, wcFlag);
+    }
+    return {
+      scopes: uniqScopes,
+      crossScopeOwnerFts: ftsParts.length ? ` OR ${ftsParts.join(' OR ')}` : '',
+      crossScopeOwnerPlain: plainParts.length ? ` OR ${plainParts.join(' OR ')}` : '',
+      crossOwnerArgs: args,
+    };
+  }
+
+  function recall({
+    scope = '',
+    query = '',
+    limit = 6,
+    includeDm = false,
+    includeNoInject = false,
+    ownerUid = '',
+    ownerInterop = null,
+    minEvidenceC = undefined,
+    nowMs = Date.now(),
+  } = {}) {
     if (closed) return [];
     const lim = Math.min(20, Math.max(1, Number(limit) || 6));
     const q = String(query ?? '').trim();
-    const isPrivate = /^(?:(?:qq|wechat):)?private:/i.test(String(scope || ''));
+    const isPrivate = isPrivateMemoryScope(scope);
     const allowDm = Boolean(includeDm || isPrivate);
     const cleanOwner = String(ownerUid || '').trim();
-    const scopes = scope && scope !== 'global'
-      ? [...new Set([...expandQqCompatibleScopes(scope), 'global'])]
-      : ['global'];
+    const isWechatScope = /^wechat:/i.test(String(scope || ''));
+    const interopPlan = buildOwnerInteropPlan(scope, isPrivate, cleanOwner, isWechatScope, ownerInterop);
+    const scopes = interopPlan.scopes;
     const placeholders = scopes.map(() => '?').join(', ');
-    const visClause = allowDm ? '1 = 1' : "(COALESCE(f.visibility, 'public') <> 'dm' AND f.scope NOT LIKE 'private:%' AND f.scope NOT LIKE '%:private:%')";
-    const visClausePlain = allowDm ? '1 = 1' : "(COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%')";
+    const visClause = allowDm ? '1 = 1' : "(COALESCE(f.visibility, 'public') <> 'dm' AND f.scope NOT LIKE 'private:%' AND f.scope NOT LIKE '%:private:%' AND LOWER(f.scope) <> 'desktop:pet')";
+    const visClausePlain = allowDm ? '1 = 1' : "(COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%' AND LOWER(scope) <> 'desktop:pet')";
     const noInjectClauseF = includeNoInject ? '1 = 1' : 'COALESCE(f.no_inject, 0) = 0';
     const noInjectClausePlain = includeNoInject ? '1 = 1' : 'COALESCE(no_inject, 0) = 0';
-    const isWechatScope = /^wechat:/i.test(String(scope || ''));
-    const wcScopeFlag = isWechatScope ? 1 : 0;
-    // 仅私聊模式允许同平台跨群召回本人 owner_uid 事实；严禁跨 QQ/微信 平台串台
-    const crossScopeOwnerFts = (isPrivate && cleanOwner)
-      ? " OR (f.owner_uid = ? AND ((? = 1 AND LOWER(f.scope) LIKE 'wechat:%') OR (? = 0 AND LOWER(f.scope) NOT LIKE 'wechat:%')))"
+    const crossScopeOwnerFts = interopPlan.crossScopeOwnerFts;
+    const crossScopeOwnerPlain = interopPlan.crossScopeOwnerPlain;
+    const crossOwnerArgs = interopPlan.crossOwnerArgs;
+
+    const recentOwnerFilter = (!isPrivate && cleanOwner)
+      ? "AND (COALESCE(owner_uid, '') = '' OR owner_uid = ?)"
       : '';
-    const crossScopeOwnerPlain = (isPrivate && cleanOwner)
-      ? " OR (owner_uid = ? AND ((? = 1 AND LOWER(scope) LIKE 'wechat:%') OR (? = 0 AND LOWER(scope) NOT LIKE 'wechat:%')))"
-      : '';
-    const crossOwnerArgs = (isPrivate && cleanOwner) ? [cleanOwner, wcScopeFlag, wcScopeFlag] : [];
+    const recentOwnerArgs = (!isPrivate && cleanOwner) ? [cleanOwner] : [];
+
+    // 1. 猫的记忆「低信息量闲聊门控」：自动注入遇到早安/晚安/哈哈哈等闲聊短句直接 <0.1ms 短路，仅保留 ★5 置顶核心记忆
+    if (q && !includeNoInject && !passesMemoryQueryGate(q)) {
+      return db.prepare(`
+        SELECT * FROM memory_facts
+        WHERE archived = 0 AND COALESCE(no_inject, 0) = 0 AND importance >= 5
+          AND ${visClausePlain}
+          AND (scope IN (${placeholders})${crossScopeOwnerPlain})
+          ${recentOwnerFilter}
+        ORDER BY updated_at DESC
+        LIMIT ?
+      `).all(...scopes, ...crossOwnerArgs, ...recentOwnerArgs, lim);
+    }
 
     const pool = new Map();
     if (q) {
@@ -2870,9 +3322,10 @@ export function createSqliteMemoryEngine({
           }
         } catch {}
 
-        // 修复 FTS5 unicode61 中文分词 0 命中：对词元做转义 SQL LIKE 双通道初筛，确保超过 60 条后老中文记忆仍能召回
         const likeTokens = tokens.slice(0, 6).map((t) => `%${t.replace(/[\\%_]/g, '\\$&')}%`);
-        const likeOrSql = likeTokens.map(() => "content LIKE ? ESCAPE '\\'").join(' OR ');
+        const likeOrSql = likeTokens.map(() => "(content LIKE ? ESCAPE '\\' OR fact_key LIKE ? ESCAPE '\\')").join(' OR ');
+        const likePairArgs = [];
+        for (const lt of likeTokens) likePairArgs.push(lt, lt);
         try {
           const likeRows = db.prepare(`
             SELECT * FROM memory_facts
@@ -2881,7 +3334,7 @@ export function createSqliteMemoryEngine({
               AND (${likeOrSql})
             ORDER BY importance DESC, updated_at DESC
             LIMIT 60
-          `).all(...scopes, ...crossOwnerArgs, ...likeTokens);
+          `).all(...scopes, ...crossOwnerArgs, ...likePairArgs);
           for (const r of likeRows) {
             if (!pool.has(r.id)) pool.set(r.id, r);
           }
@@ -2889,12 +3342,7 @@ export function createSqliteMemoryEngine({
       }
     }
 
-    // 近期兜底流：当指定了当前说话人 cleanOwner 时，仅兜底群公共事实 (owner_uid='') 或说话人本人的事实，
-    // 严禁在无关键词匹配时把其他群友的私人事实塞进所有人的固定 Top 4！
-    const recentOwnerFilter = (!isPrivate && cleanOwner)
-      ? "AND (COALESCE(owner_uid, '') = '' OR owner_uid = ?)"
-      : '';
-    const recentOwnerArgs = (!isPrivate && cleanOwner) ? [cleanOwner] : [];
+    // 补充近期与 ★5 置顶候选进评分池（使 BM25 文档频率统计完整；但有具体 query 时不再用无证据命中硬凑槽位）
     const recentRows = db.prepare(`
       SELECT * FROM memory_facts
       WHERE archived = 0 AND ${noInjectClausePlain} AND ${visClausePlain}
@@ -2909,32 +3357,67 @@ export function createSqliteMemoryEngine({
     const allCandidates = [...pool.values()];
     if (!allCandidates.length) return [];
 
-    const nowMs = Date.now();
+    const evalNow = Number(nowMs) || Date.now();
     const factDecay = (row) => computeMemoryDecayFactor(
       Number(row.updated_at) || Number(row.created_at) || 0,
-      nowMs,
+      evalNow,
       { isTransient: isShortTermStateFact(row.content), importance: Number(row.importance) || 3 },
     );
     const aliveCandidates = allCandidates.filter((r) => factDecay(r) > 0);
     if (!aliveCandidates.length) return [];
 
-    const bm25Hits = q
-      ? rankByBm25(aliveCandidates, q, { getText: (r) => r.content, minScore: 0.05 }).map((x) => x.item)
-      : [];
-    // 若无 BM25 关键词命中且指定了说话人，过滤掉可能仅因单字擦边混入的非本人事实
-    const recencyPool = (!isPrivate && cleanOwner)
-      ? aliveCandidates.filter((r) => !r.owner_uid || String(r.owner_uid) === cleanOwner || bm25Hits.includes(r))
-      : aliveCandidates;
-    const recencyRanked = [...recencyPool].sort(
-      (a, b) => (Number(b.importance) - Number(a.importance))
-        || ((Number(b.updated_at) || Number(b.created_at) || 0) - (Number(a.updated_at) || Number(a.created_at) || 0)),
-    );
-    const rrfChannels = bm25Hits.length > 0
-      ? [
-          { items: bm25Hits, weight: 1.85 },
-          { items: recencyRanked, weight: 0.65 },
-        ]
-      : [{ items: recencyRanked, weight: 1.0 }];
+    // 无 query（如全局列表/概览拉取）：维持重要度 + 时间 + MMR 多样性排序
+    if (!q) {
+      const recencyRanked = [...aliveCandidates].sort(
+        (a, b) => (Number(b.importance) - Number(a.importance))
+          || ((Number(b.updated_at) || Number(b.created_at) || 0) - (Number(a.updated_at) || Number(a.created_at) || 0)),
+      );
+      return fuseRrfAndMmr(
+        [{ items: recencyRanked, weight: 1.0 }],
+        {
+          limit: lim,
+          getId: (r) => r.id,
+          getText: (r) => r.content,
+          getDecay: factDecay,
+        },
+      );
+    }
+
+    // 2. 猫的记忆「证据门槛只卡 C」：门槛仅校验稀有词证据饱和度 evidenceC，淡忘系数只参与过槛后的最终排序
+    const effMinC = Number.isFinite(Number(minEvidenceC))
+      ? Math.max(0, Number(minEvidenceC))
+      : (includeNoInject ? DEFAULT_EXPLICIT_LOOKUP_MIN_EVIDENCE_C : DEFAULT_AUTO_INJECT_MIN_EVIDENCE_C);
+    const bm25Ranked = rankByBm25(aliveCandidates, q, {
+      getText: (r) => `${r.fact_key ? `${r.fact_key} ` : ''}${r.content}`,
+      minScore: 0.05,
+      minEvidenceC: effMinC,
+    });
+    const bm25Hits = bm25Ranked.map((x) => x.item);
+
+    // 主动按需检索（includeNoInject=true）只返回真正命中证据的记忆，不夹带无关置顶；自动注入保留 ★5 核心置顶常驻
+    const pinnedCore = includeNoInject
+      ? []
+      : aliveCandidates
+        .filter((r) => Number(r.importance) >= 5 && (isPrivate || !cleanOwner || !r.owner_uid || String(r.owner_uid) === cleanOwner))
+        .sort((a, b) => (Number(b.updated_at) || 0) - (Number(a.updated_at) || 0));
+
+    if (bm25Hits.length === 0 && pinnedCore.length === 0) {
+      return [];
+    }
+
+    const rrfChannels = [];
+    if (bm25Hits.length > 0) {
+      rrfChannels.push({ items: bm25Hits, weight: 2.0 });
+      const hitImportanceOrder = [...bm25Hits].sort(
+        (a, b) => (Number(b.importance) - Number(a.importance))
+          || ((Number(b.updated_at) || 0) - (Number(a.updated_at) || 0)),
+      );
+      rrfChannels.push({ items: hitImportanceOrder, weight: 0.45 });
+    }
+    if (pinnedCore.length > 0) {
+      rrfChannels.push({ items: pinnedCore, weight: 0.55 });
+    }
+
     return fuseRrfAndMmr(
       rrfChannels,
       {
@@ -2946,6 +3429,272 @@ export function createSqliteMemoryEngine({
     );
   }
 
+  /**
+   * 猫的记忆白盒召回诊断器（「为什么想起来 / 为什么没想起来」）：
+   * 对指定会话与 query 逐条输出候选池中的证据饱和度 C、时间衰减系数、命中词元及入选/落选原因。
+   */
+  function explainRecall({
+    scope = '',
+    query = '',
+    speakerId = '',
+    ownerInterop = null,
+    limit = 4,
+    maxChars = 640,
+    includeDm = undefined,
+    nowMs = Date.now(),
+  } = {}) {
+    if (closed) return { ok: false, selected: [], rejected: [] };
+    ensureOwnerFirstEraSynced();
+    const sc = String(scope || '').trim() || 'global';
+    const q = String(query ?? '').trim();
+    const isPrivate = isPrivateMemoryScope(sc);
+    const allowDm = includeDm !== undefined ? Boolean(includeDm) : isPrivate;
+    const gm = /^(?:(?:qq|wechat):)?(group|private):(\d+)$/i.exec(sc);
+    const cleanSpeaker = String(speakerId || '').replace(/\D/g, '') || (isPrivate && gm ? gm[2] : (/^desktop:pet$/i.test(sc) ? resolveOwnerQq() : ''));
+    const lim = Math.min(20, Math.max(1, Number(limit) || 4));
+    const thresholdC = DEFAULT_AUTO_INJECT_MIN_EVIDENCE_C;
+    const gatedByChitchat = Boolean(q && !passesMemoryQueryGate(q));
+
+    const isWechatScope = /^wechat:/i.test(sc);
+    const interopPlan = buildOwnerInteropPlan(sc, isPrivate, cleanSpeaker, isWechatScope, ownerInterop);
+    const scopes = interopPlan.scopes;
+    const placeholders = scopes.map(() => '?').join(', ');
+    const wcFlag = isWechatScope ? 1 : 0;
+
+    // 拉取该会话相关候选（含已取代归档、永久不注入卡、以及该说话人的私聊事实以解释为何被隔离）
+    const extraOwnerSql = interopPlan.crossScopeOwnerPlain || (cleanSpeaker
+      ? " OR (owner_uid = ? AND ((? = 1 AND LOWER(scope) LIKE 'wechat:%') OR (? = 0 AND LOWER(scope) NOT LIKE 'wechat:%')))"
+      : '');
+    const extraOwnerArgs = interopPlan.crossScopeOwnerPlain
+      ? interopPlan.crossOwnerArgs
+      : (cleanSpeaker ? [cleanSpeaker, wcFlag, wcFlag] : []);
+    const inspectRows = db.prepare(`
+      SELECT * FROM memory_facts
+      WHERE scope IN (${placeholders})${extraOwnerSql}
+      ORDER BY archived ASC, importance DESC, updated_at DESC
+      LIMIT 100
+    `).all(...scopes, ...extraOwnerArgs);
+
+    const actualSelected = recall({
+      scope: sc,
+      query: q,
+      limit: lim,
+      includeDm: allowDm,
+      includeNoInject: false,
+      ownerUid: cleanSpeaker,
+      ownerInterop,
+      nowMs,
+    });
+    const selectedIds = new Set(actualSelected.map((r) => r.id));
+    const selectedTokenSets = actualSelected.map((r) => ({
+      id: r.id,
+      tokens: new Set(tokenizeMultilingual(r.content)),
+    }));
+
+    const isRowDm = (r) => (r.visibility || 'public') === 'dm'
+      || /^desktop:pet$/i.test(String(r.scope || ''))
+      || /^private:/i.test(String(r.scope || ''))
+      || /:private:/i.test(String(r.scope || ''));
+    const computeRowDecay = (r) => computeMemoryDecayFactor(
+      Number(r.updated_at) || Number(r.created_at) || 0,
+      nowMs,
+      { isTransient: isShortTermStateFact(r.content), importance: Number(r.importance) || 3 },
+    );
+    const factRankText = (r) => `${r.fact_key ? `${r.fact_key} ` : ''}${r.content}`;
+    // 仅在与 recall() 完全一致的同场有效候选池上计算 BM25 IDF，杜绝已隔离私聊/归档/no_inject 行稀释词频导致 C 失真
+    const eligibleActive = inspectRows.filter((r) => (
+      Number(r.archived) === 0
+      && Number(r.no_inject) === 0
+      && (allowDm || !isRowDm(r))
+      && (isPrivate || scopes.includes(r.scope))
+      && computeRowDecay(r) > 0
+    ));
+    const bm25Eligible = (q && !gatedByChitchat && eligibleActive.length > 0)
+      ? rankByBm25(eligibleActive, q, {
+          getText: factRankText,
+          minScore: 0.0001,
+          minEvidenceC: 0,
+        })
+      : [];
+    const bm25ById = new Map(bm25Eligible.map((x) => [x.item.id, x]));
+    for (const r of inspectRows) {
+      if (!q || gatedByChitchat || bm25ById.has(r.id)) continue;
+      if (!allowDm && isRowDm(r)) continue;
+      const probe = rankByBm25([...eligibleActive, r], q, {
+        getText: factRankText,
+        minScore: 0.0001,
+        minEvidenceC: 0,
+      }).find((x) => x.item.id === r.id);
+      if (probe) bm25ById.set(r.id, probe);
+    }
+
+    const selected = [];
+    const rejected = [];
+
+    for (const row of inspectRows) {
+      const isDmRow = isRowDm(row);
+      const decay = computeRowDecay(row);
+      const bm = bm25ById.get(row.id);
+      const evidenceC = bm ? bm.evidenceC : 0;
+      const bm25Score = bm ? bm.score : 0;
+      const matchedTerms = bm ? bm.matchedTerms : [];
+      const finalScore = Math.round(evidenceC * Math.max(0, decay) * 10000) / 10000;
+      const supersededBy = Number(row.superseded_by) || 0;
+
+      const clarity = computeMemoryClarity(row, nowMs);
+      const baseInfo = {
+        id: row.id,
+        scope: row.scope,
+        category: row.category || '其他',
+        factKey: row.fact_key || '',
+        ownerUid: row.owner_uid || '',
+        visibility: isDmRow ? 'dm' : 'public',
+        importance: Number(row.importance) || 3,
+        hits: Number(row.hits) || 1,
+        firstEraProtected: Boolean(row.first_era),
+        clarityTier: clarity.tier,
+        clarityLabel: clarity.label,
+        retentionScore: clarity.retentionScore,
+        noInject: Boolean(row.no_inject),
+        archived: Boolean(row.archived),
+        supersededBy,
+        // 群聊诊断视图下若遇到被物理隔离的私聊事实，对正文做脱敏掩码防窥屏，仅提示隔离原因
+        content: (!allowDm && isDmRow)
+          ? `[私聊专属事实 #${row.id} · 已由物理隐私墙隔离]`
+          : row.content,
+        evidenceC,
+        bm25Score,
+        decay: Math.round(decay * 1000) / 1000,
+        finalScore,
+        matchedTerms,
+      };
+
+      if (selectedIds.has(row.id)) {
+        let selCode = 'evidence_hit';
+        let selReason = '';
+        if (!q) {
+          const isStar5 = Number(row.importance) >= 5;
+          selCode = isStar5 ? 'pinned_core' : 'default_recency';
+          selReason = isStar5
+            ? '★5 核心记忆置顶常驻（无关键词默认预览）'
+            : '无关键词默认按重要度与新鲜度入选';
+        } else if (gatedByChitchat) {
+          selCode = 'pinned_core';
+          selReason = '闲聊门控短路下 ★5 核心记忆常驻';
+        } else if (Number(row.importance) >= 5 && evidenceC < thresholdC) {
+          selCode = 'pinned_core';
+          selReason = '★5 核心记忆置顶常驻';
+        } else {
+          selCode = 'evidence_hit';
+          selReason = `证据过槛入选 (C=${evidenceC} ≥ ${thresholdC}${matchedTerms.length ? `，命中: ${matchedTerms.slice(0, 5).join('/')}` : ''})`;
+        }
+        selected.push({
+          ...baseInfo,
+          status: 'selected',
+          reasonCode: selCode,
+          reason: selReason,
+        });
+        continue;
+      }
+
+      let reasonCode = 'below_evidence';
+      let reason = '';
+      if (!allowDm && isDmRow) {
+        reasonCode = 'dm_isolated';
+        reason = '私聊隐私物理隔离（群聊严禁自动注入）';
+      } else if (Number(row.archived) === 1) {
+        if (supersededBy > 0) {
+          reasonCode = 'superseded';
+          reason = `已被同键新记忆 #${supersededBy} 即时取代`;
+        } else {
+          reasonCode = 'archived';
+          reason = '已归档停用';
+        }
+      } else if (Number(row.no_inject) === 1) {
+        reasonCode = 'no_inject_card';
+        reason = '📌 永久不自动注入卡（仅猫猫主动 <lookup> 时调阅）';
+      } else if (!isPrivate && !scopes.includes(row.scope)) {
+        reasonCode = 'other_group_isolated';
+        reason = `跨群作用域隔离 (${row.scope})`;
+      } else if (decay <= 0) {
+        reasonCode = 'transient_expired';
+        reason = '短期瞬时状态已超 36h TTL 自然淡忘';
+      } else if (gatedByChitchat) {
+        reasonCode = 'chitchat_gated';
+        reason = '低信息量闲聊门控短路（仅保留 ★5 置顶核心记忆）';
+      } else if (q && evidenceC < thresholdC) {
+        reasonCode = evidenceC > 0 ? 'below_evidence' : 'zero_overlap';
+        reason = evidenceC > 0
+          ? `证据饱和度未过门槛 (C=${evidenceC} < ${thresholdC}，弱匹配: ${matchedTerms.join('/')})`
+          : '与当前话题无词级重合 (C=0)';
+      } else {
+        const rowToks = new Set(tokenizeMultilingual(row.content));
+        let dupOfId = 0;
+        for (const sel of selectedTokenSets) {
+          if (computeJaccardSimilarity(rowToks, sel.tokens) >= 0.55) {
+            dupOfId = sel.id;
+            break;
+          }
+        }
+        if (dupOfId > 0) {
+          reasonCode = 'mmr_dedup';
+          reason = `与已入选记忆 #${dupOfId} 表述近似，被 MMR 多样性去重`;
+        } else {
+          reasonCode = 'budget_trimmed';
+          reason = `排序靠后，超出单轮 Top ${lim} 条或 ${maxChars} 字注入预算`;
+        }
+      }
+
+      rejected.push({
+        ...baseInfo,
+        status: 'rejected',
+        reasonCode,
+        reason,
+      });
+    }
+
+    selected.sort((a, b) => actualSelected.findIndex((x) => x.id === a.id) - actualSelected.findIndex((x) => x.id === b.id));
+    rejected.sort((a, b) => (b.evidenceC - a.evidenceC) || (Number(a.archived) - Number(b.archived)) || (b.importance - a.importance));
+
+    return {
+      ok: true,
+      scope: sc,
+      query: q,
+      speakerId: cleanSpeaker,
+      gatedByChitchat,
+      thresholdC,
+      selected,
+      rejected: rejected.slice(0, 30),
+    };
+  }
+
+  const RECENT_EMBED_QUERY_CACHE_MAX = 64;
+  const RECENT_EMBED_QUERY_TTL_MS = 5 * 60_000;
+  const recentEmbedQueryCache = new Map();
+
+  function getCachedQueryEmbedding(queryKey, nowMs = Date.now()) {
+    const hit = recentEmbedQueryCache.get(queryKey);
+    if (!hit) return null;
+    if (nowMs - hit.at > RECENT_EMBED_QUERY_TTL_MS) {
+      recentEmbedQueryCache.delete(queryKey);
+      return null;
+    }
+    recentEmbedQueryCache.delete(queryKey);
+    recentEmbedQueryCache.set(queryKey, hit);
+    return hit.vec;
+  }
+
+  function rememberQueryEmbedding(queryKey, vec) {
+    if (!queryKey || !Array.isArray(vec) || vec.length === 0) return;
+    if (recentEmbedQueryCache.has(queryKey)) recentEmbedQueryCache.delete(queryKey);
+    while (recentEmbedQueryCache.size >= RECENT_EMBED_QUERY_CACHE_MAX) {
+      const oldestKey = recentEmbedQueryCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      recentEmbedQueryCache.delete(oldestKey);
+    }
+    recentEmbedQueryCache.set(queryKey, { vec, at: Date.now() });
+  }
+
   async function recallAsync({
     scope = '',
     query = '',
@@ -2953,23 +3702,52 @@ export function createSqliteMemoryEngine({
     includeDm = false,
     includeNoInject = false,
     ownerUid = '',
+    ownerInterop = null,
     embedFn = null,
+    embedTimeoutMs = 0,
     vectorWeight = 0.35,
   } = {}) {
     if (closed) return [];
     const lim = Math.min(20, Math.max(1, Number(limit) || 6));
     const q = String(query ?? '').trim();
     if (!q || typeof embedFn !== 'function') {
-      return recall({ scope, query, limit: lim, includeDm, includeNoInject, ownerUid });
+      return recall({ scope, query, limit: lim, includeDm, includeNoInject, ownerUid, ownerInterop });
     }
 
     const poolSize = Math.max(12, lim * 3);
-    const textHits = recall({ scope, query: q, limit: poolSize, includeDm, includeNoInject, ownerUid });
-    let queryVec = [];
-    try {
-      queryVec = await embedFn(q);
-    } catch {
-      return textHits.slice(0, lim);
+    const textHits = recall({ scope, query: q, limit: poolSize, includeDm, includeNoInject, ownerUid, ownerInterop });
+    let queryVec = getCachedQueryEmbedding(q);
+    if (!queryVec) {
+      const embedTask = Promise.resolve().then(() => embedFn(q)).then((vec) => {
+        if (Array.isArray(vec) && vec.length > 0) {
+          rememberQueryEmbedding(q, vec);
+          return vec;
+        }
+        return null;
+      });
+      const budgetMs = Number(embedTimeoutMs);
+      if (Number.isFinite(budgetMs) && budgetMs > 0) {
+        let timer = null;
+        try {
+          const timeoutTask = new Promise((resolve) => {
+            timer = setTimeout(() => resolve(null), Math.max(20, Math.round(budgetMs)));
+            timer.unref?.();
+          });
+          // 保底吞掉超时后才迟到失败的 Promise rejection，迟到成功则已由上方 rememberQueryEmbedding 缓存供下一轮 0ms 复用
+          embedTask.catch(() => null);
+          queryVec = await Promise.race([embedTask, timeoutTask]);
+        } catch {
+          queryVec = null;
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      } else {
+        try {
+          queryVec = await embedTask;
+        } catch {
+          queryVec = null;
+        }
+      }
     }
     if (!Array.isArray(queryVec) || queryVec.length === 0) {
       return textHits.slice(0, lim);
@@ -3054,14 +3832,25 @@ export function createSqliteMemoryEngine({
     );
   }
 
-  function buildPromptInjection({ scope = '', query = '', speakerId = '', maxChars = 640, recordTrace = false, precomputedFacts = null } = {}) {
+  function buildPromptInjection({
+    scope = '',
+    query = '',
+    speakerId = '',
+    ownerInterop = null,
+    maxChars = 640,
+    recordTrace = false,
+    precomputedFacts = null,
+    nowMs = Date.now(),
+  } = {}) {
     if (closed) return '';
     const sc = String(scope || '');
     const gm = /^(?:(?:qq|wechat):)?(group|private):(\d+)$/i.exec(sc);
-    const isWechatScope = /^wechat:/i.test(sc);
+    const isDesktopPet = /^desktop:pet$/i.test(sc.trim());
+    const isWechatScope = !isDesktopPet && /^wechat:/i.test(sc);
     const wcFlag = isWechatScope ? 1 : 0;
-    const isPrivate = Boolean(gm && gm[1].toLowerCase() === 'private');
+    const isPrivate = isDesktopPet || Boolean(gm && gm[1].toLowerCase() === 'private');
     const cleanSpeaker = String(speakerId || '').replace(/\D/g, '');
+    const resolvedOwnerUid = cleanSpeaker || (gm && gm[1].toLowerCase() === 'private' ? gm[2] : (isDesktopPet ? resolveOwnerQq() : ''));
     const facts = Array.isArray(precomputedFacts)
       ? precomputedFacts.filter((f) => f && !f.no_inject && !f.noInject)
       : recall({
@@ -3070,7 +3859,9 @@ export function createSqliteMemoryEngine({
         limit: 4,
         includeDm: isPrivate,
         includeNoInject: false,
-        ownerUid: cleanSpeaker || (isPrivate ? gm[2] : ''),
+        ownerUid: resolvedOwnerUid,
+        ownerInterop,
+        nowMs,
       });
     const ownerNickCache = new Map();
     const resolveFactOwnerLabel = (fOwnerUid) => {
@@ -3106,7 +3897,8 @@ export function createSqliteMemoryEngine({
           ? `[群友 ${nick}] `
           : `[${nick}] `;
       }
-      lines.push(`- ${dmTag}${ownerTag}${f.content}`);
+      const renderedLine = formatFactByClarity(f, nowMs, { dmTag, ownerTag });
+      if (renderedLine) lines.push(renderedLine);
     }
     if (gm && (speakerId || isPrivate)) {
       const profGid = isWechatScope ? (isPrivate ? 'wechat:private' : `wechat:${gm[2]}`) : (isPrivate ? 'private' : gm[2]);
@@ -3182,7 +3974,7 @@ export function createSqliteMemoryEngine({
         db.prepare(`
           INSERT INTO memory_recalls(scope, speaker_id, query, hit_count, preview, created_at)
           VALUES (?, ?, ?, ?, ?, ?)
-        `).run(sc.slice(0, 64), String(speakerId || '').slice(0, 48), String(query || '').slice(0, 120), lines.length, finalText.slice(0, 240), Date.now());
+        `).run(sc.slice(0, 64), String(speakerId || '').slice(0, 48), String(query || '').slice(0, 120), lines.length, finalText.slice(0, 240), nowMs);
         const rCnt = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_recalls`).get()?.c) || 0;
         if (rCnt > 300) {
           const cut = db.prepare(`SELECT id FROM memory_recalls ORDER BY id DESC LIMIT 1 OFFSET 299`).get();
@@ -3319,6 +4111,66 @@ export function createSqliteMemoryEngine({
         updated += 1;
       }
     }
+    // 3) 猫的记忆 0-Token 每日轻量日记页（若该会话当日尚未生成 LLM 日记，自动汇总当日活跃发言热词与新事实）
+    const dayWindowStart = nowMs - 24 * 3600_000;
+    const todayStr = getAffectionBeijingDate(nowMs);
+    const activeDayScopes = db.prepare(`
+      SELECT scope, COUNT(*) AS cnt FROM raw_events
+      WHERE created_at >= ? AND is_self = 0 AND (
+        scope LIKE 'group:%' OR scope LIKE 'private:%'
+        OR scope LIKE 'qq:group:%' OR scope LIKE 'qq:private:%'
+        OR scope LIKE 'wechat:group:%' OR scope LIKE 'wechat:private:%'
+      )
+      GROUP BY scope
+      HAVING cnt >= 6
+      ORDER BY cnt DESC LIMIT 6
+    `).all(dayWindowStart);
+    for (const row of activeDayScopes) {
+      const sc = String(row.scope || '').trim();
+      if (!sc) continue;
+      const diaryKey = `diary:${sc}:${todayStr}`;
+      const existingDiary = db.prepare(`SELECT wiki_key, markdown FROM memory_wiki WHERE wiki_key = ?`).get(diaryKey);
+      if (existingDiary && String(existingDiary.markdown || '').includes('<!-- llm-diary -->')) {
+        continue;
+      }
+      const evs = db.prepare(`
+        SELECT nickname, user_id, text FROM raw_events
+        WHERE scope = ? AND created_at >= ? AND is_self = 0
+        ORDER BY created_at DESC LIMIT 80
+      `).all(sc, dayWindowStart);
+      const speakers = [...new Set(evs.map((e) => sanitizeDisplayName(e.nickname, 24) || e.user_id).filter(Boolean))].slice(0, 8);
+      const hotTags = extractInterestTagsFromTexts(evs.map((e) => e.text), 6);
+      const isPriv = /^(?:(?:qq|wechat):)?private:/i.test(sc);
+      const dayFacts = db.prepare(`
+        SELECT category, content FROM memory_facts
+        WHERE scope = ? AND archived = 0 AND updated_at >= ?
+          AND (${isPriv ? '1 = 1' : "COALESCE(visibility, 'public') <> 'dm'"})
+        ORDER BY importance DESC, updated_at DESC LIMIT 8
+      `).all(sc, dayWindowStart);
+      const md = [
+        `# ${todayStr} · ${isPriv ? '私聊日记' : '群聊日常纪要'} (${sc})`,
+        '',
+        `- **活跃发言**: ${evs.length} 条（${speakers.length ? `主要参与：${speakers.join('、')}` : '日常互动'}）`,
+        hotTags.length ? `- **高频话题词**: ${hotTags.join(' / ')}` : '',
+        '',
+      ].filter(Boolean);
+      if (dayFacts.length > 0) {
+        md.push('## 当日沉淀事实');
+        for (const df of dayFacts) md.push(`- [${df.category || '记录'}] ${df.content}`);
+        md.push('');
+      }
+      if (upsertWikiPageRow({
+        wikiKey: diaryKey,
+        kind: 'diary',
+        scope: sc,
+        title: `${todayStr} · ${isPriv ? '私聊日记' : '群聊纪要'} (${sc})`,
+        markdown: md.join('\n'),
+        factCount: dayFacts.length,
+        nowMs,
+      })) {
+        updated += 1;
+      }
+    }
     return updated;
   }
 
@@ -3416,9 +4268,10 @@ export function createSqliteMemoryEngine({
           const added = addFact({
             scope: sc,
             kind: 'llm_sleep',
+            source: 'sleep_llm',
             category: f.category || '其他',
             factKey: f.factKey || '',
-            ownerUid,
+            ownerUid: f.ownerUid || ownerUid,
             visibility: isPriv ? 'dm' : 'public',
             content: f.content,
             importance: f.importance || 3,
@@ -3427,6 +4280,9 @@ export function createSqliteMemoryEngine({
           if (added.ok && !added.merged) factsAdded += 1;
         }
         if (!isPriv && out?.summary) saveGroupMemory({ scope: sc, summary: out.summary, nowMs });
+        if (payload.maxEventId > 0) {
+          setWatermark(sc, { lastEventId: payload.maxEventId, lastEventTs: payload.maxEventTs || nowMs, nowMs });
+        }
       } else if (row.task_type === 'member_consolidate_llm') {
         const fn = llmMemberConsolidate || llmConsolidate;
         if (typeof fn !== 'function') throw new Error('llmMemberConsolidate 未配置');
@@ -3488,22 +4344,43 @@ export function createSqliteMemoryEngine({
     };
   }
 
-  function listWikiPages({ scope = '', kind = '', limit = 50 } = {}) {
+  function listWikiPages({ scope = '', kind = '', query = '', includeGroupMembers = true, includeDm = undefined, limit = 50 } = {}) {
     if (closed) return [];
     const cap = Math.min(200, Math.max(1, Math.round(Number(limit) || 50)));
     const cleanScope = String(scope || '').trim();
     const cleanKind = String(kind || '').trim();
-    let rows;
-    if (cleanScope && cleanKind) {
-      rows = db.prepare(`SELECT * FROM memory_wiki WHERE scope = ? AND kind = ? ORDER BY updated_at DESC LIMIT ?`).all(cleanScope, cleanKind, cap);
-    } else if (cleanScope) {
-      rows = db.prepare(`SELECT * FROM memory_wiki WHERE scope = ? ORDER BY updated_at DESC LIMIT ?`).all(cleanScope, cap);
-    } else if (cleanKind) {
-      rows = db.prepare(`SELECT * FROM memory_wiki WHERE kind = ? ORDER BY updated_at DESC LIMIT ?`).all(cleanKind, cap);
-    } else {
-      rows = db.prepare(`SELECT * FROM memory_wiki ORDER BY updated_at DESC LIMIT ?`).all(cap);
+    const cleanQuery = String(query || '').trim();
+    const isPrivScope = /^(?:(?:qq|wechat):)?private:/i.test(cleanScope);
+    const allowDm = includeDm !== undefined ? Boolean(includeDm || isPrivScope) : (!cleanScope || isPrivScope);
+
+    const clauses = [];
+    const params = [];
+    if (cleanScope) {
+      const compatScopes = expandQqCompatibleScopes(cleanScope);
+      const scopeHolders = compatScopes.map(() => '?').join(', ');
+      const gm = /^(?:(qq|wechat):)?group:(\d+)$/i.exec(cleanScope);
+      if (gm && includeGroupMembers !== false) {
+        const isWc = (gm[1] || '').toLowerCase() === 'wechat';
+        const memberPrefix = isWc ? `member:wechat:${gm[2]}:%` : `member:${gm[2]}:%`;
+        clauses.push(`(scope IN (${scopeHolders}) OR wiki_key LIKE ?)`);
+        params.push(...compatScopes, memberPrefix);
+      } else {
+        clauses.push(`scope IN (${scopeHolders})`);
+        params.push(...compatScopes);
+      }
     }
-    return rows.map((row) => ({
+    if (cleanKind) {
+      clauses.push('kind = ?');
+      params.push(cleanKind);
+    }
+    if (!allowDm) {
+      clauses.push("scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%' AND wiki_key NOT LIKE 'member:private:%' AND wiki_key NOT LIKE 'member:wechat:private:%'");
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const fetchCap = cleanQuery ? Math.max(cap * 3, 120) : cap;
+    const rows = db.prepare(`SELECT * FROM memory_wiki ${whereSql} ORDER BY updated_at DESC LIMIT ?`).all(...params, fetchCap);
+
+    const mapped = rows.map((row) => ({
       wikiKey: row.wiki_key,
       kind: row.kind,
       scope: row.scope,
@@ -3513,6 +4390,27 @@ export function createSqliteMemoryEngine({
       version: Number(row.version) || 1,
       updatedAt: Number(row.updated_at) || 0,
     }));
+
+    if (!cleanQuery || !mapped.length) {
+      return mapped.slice(0, cap);
+    }
+
+    const qLow = cleanQuery.toLowerCase();
+    const substrHits = [];
+    const substrSet = new Set();
+    for (const item of mapped) {
+      if (`${item.title} ${item.wikiKey} ${item.markdown}`.toLowerCase().includes(qLow)) {
+        substrHits.push(item);
+        substrSet.add(item.wikiKey);
+      }
+    }
+    const bm25Pool = mapped.filter((item) => !substrSet.has(item.wikiKey));
+    const bm25Hits = rankByBm25(bm25Pool, cleanQuery, {
+      getText: (it) => `${it.title} ${it.markdown}`,
+      minScore: 0.08,
+    }).map((r) => r.item);
+
+    return [...substrHits, ...bm25Hits].slice(0, cap);
   }
 
   function rebuildWikiPages({ nowMs = Date.now(), maxPages = 60 } = {}) {
@@ -3528,12 +4426,72 @@ export function createSqliteMemoryEngine({
     }
   }
 
+  function getWatermark(scope = '') {
+    if (closed) return null;
+    const sc = String(scope || '').trim();
+    if (!sc) return null;
+    const compat = expandQqCompatibleScopes(sc);
+    const holders = compat.map(() => '?').join(', ');
+    const row = db.prepare(`
+      SELECT * FROM memory_watermarks WHERE scope IN (${holders})
+      ORDER BY last_event_id DESC LIMIT 1
+    `).get(...compat);
+    if (!row) return null;
+    return {
+      scope: row.scope,
+      lastEventId: Number(row.last_event_id) || 0,
+      lastEventTs: Number(row.last_event_ts) || 0,
+      processedBatches: Number(row.processed_batches) || 0,
+      updatedAt: Number(row.updated_at) || 0,
+    };
+  }
+
+  function setWatermark(scope = '', { lastEventId = 0, lastEventTs = 0, incrementBatch = true, nowMs = Date.now() } = {}) {
+    if (closed) return false;
+    const sc = String(scope || '').trim();
+    const evId = Math.max(0, Math.round(Number(lastEventId) || 0));
+    if (!sc || evId <= 0) return false;
+    const evTs = Math.max(0, Math.round(Number(lastEventTs) || 0));
+    const inc = incrementBatch ? 1 : 0;
+    db.prepare(`
+      INSERT INTO memory_watermarks(scope, last_event_id, last_event_ts, processed_batches, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(scope) DO UPDATE SET
+        last_event_id = MAX(memory_watermarks.last_event_id, excluded.last_event_id),
+        last_event_ts = MAX(memory_watermarks.last_event_ts, excluded.last_event_ts),
+        processed_batches = memory_watermarks.processed_batches + ?,
+        updated_at = excluded.updated_at
+    `).run(sc, evId, evTs, inc, nowMs, inc);
+    return true;
+  }
+
+  function listWatermarks({ limit = 50 } = {}) {
+    if (closed) return [];
+    const cap = Math.min(200, Math.max(1, Math.round(Number(limit) || 50)));
+    const rows = db.prepare(`SELECT * FROM memory_watermarks ORDER BY updated_at DESC LIMIT ?`).all(cap);
+    return rows.map((r) => {
+      const compat = expandQqCompatibleScopes(r.scope);
+      const pendingEvents = Number(db.prepare(`
+        SELECT COUNT(*) AS c FROM raw_events
+        WHERE scope IN (${compat.map(() => '?').join(', ')}) AND id > ? AND is_self = 0
+      `).get(...compat, r.last_event_id)?.c) || 0;
+      return {
+        scope: r.scope,
+        lastEventId: Number(r.last_event_id) || 0,
+        lastEventTs: Number(r.last_event_ts) || 0,
+        processedBatches: Number(r.processed_batches) || 0,
+        pendingEvents,
+        updatedAt: Number(r.updated_at) || 0,
+      };
+    });
+  }
+
   /**
    * 夜间 4 阶段记忆巩固引擎（4-Phase Sleep Consolidation）：
    * - 阶段 1 (Deduplicate)：高相似度与同键重复碎片合并累加命中；
    * - 阶段 2 (Decay & Prune)：长周期未触达碎片权重温和衰减 + 30天低权重噪音清理 + L0 裁剪；
    * - 阶段 3 (Conflict Resolve)：对新旧跨度明显、置信权重占优的挂起冲突自动新替旧消解；
-   * - 阶段 4 (Wiki Synthesis)：自动汇总沉淀结构化群组/人物 Markdown Wiki 知识页。
+   * - 阶段 4 (Wiki Synthesis)：自动汇总沉淀结构化群组/人物/每日纪要 Markdown Wiki 知识页。
    */
   function runSleepConsolidation({ nowMs = Date.now(), maxRawEvents = 8000 } = {}) {
     if (closed) {
@@ -3542,6 +4500,7 @@ export function createSqliteMemoryEngine({
         updatedProfiles: 0, wikiPagesUpdated: 0, trimmedEvents: 0,
       };
     }
+    episodes.consolidate(nowMs);
     let mergedFacts = 0;
     let prunedFacts = 0;
     let decayedFacts = 0;
@@ -3571,7 +4530,14 @@ export function createSqliteMemoryEngine({
               && jaccardBigram(k.content, r.content) >= 0.78,
           );
           if (dup) {
-            db.prepare(`UPDATE memory_facts SET hits = hits + ?, updated_at = MAX(updated_at, ?) WHERE id = ?`).run(r.hits, r.updated_at, dup.id);
+            db.prepare(`
+              UPDATE memory_facts
+              SET hits = hits + ?,
+                  first_era = MAX(COALESCE(first_era, 0), ?),
+                  created_at = CASE WHEN created_at > 0 AND ? > 0 THEN MIN(created_at, ?) ELSE MAX(created_at, ?) END,
+                  updated_at = MAX(updated_at, ?)
+              WHERE id = ?
+            `).run(r.hits, Number(r.first_era) || 0, r.created_at, r.created_at, r.created_at, r.updated_at, dup.id);
             db.prepare(`DELETE FROM memory_facts WHERE id = ?`).run(r.id);
             try { db.prepare(`DELETE FROM memory_embeddings WHERE fact_id = ?`).run(r.id); } catch {}
             mergedFacts += 1;
@@ -3581,17 +4547,21 @@ export function createSqliteMemoryEngine({
         }
       }
 
-      // 阶段 2：时间衰减（>21 天未更新且 hits<=1 的中权重事实温和降权 1 档）+ 30 天低价值噪音清理
+      // 阶段 2：初遇 30 天主人记忆保护对齐 + 时间衰减（>21 天未更新且 hits<=1 的中权重事实温和降权 1 档）+ 30 天低价值噪音清理
+      syncOwnerFirstEraFactsInTx();
       const decayCutoff = nowMs - 21 * 24 * 60 * 60 * 1000;
       const decRes = db.prepare(`
         UPDATE memory_facts SET importance = importance - 1
-        WHERE importance BETWEEN 3 AND 4 AND hits <= 1 AND updated_at < ? AND archived = 0 AND COALESCE(no_inject, 0) = 0
+        WHERE importance BETWEEN 3 AND 4 AND hits <= 1 AND updated_at < ?
+          AND archived = 0 AND COALESCE(no_inject, 0) = 0 AND COALESCE(first_era, 0) = 0
       `).run(decayCutoff);
       decayedFacts += Number(decRes.changes) || 0;
 
       const staleCutoff = nowMs - 30 * 24 * 60 * 60 * 1000;
       const delRes = db.prepare(`
-        DELETE FROM memory_facts WHERE importance <= 2 AND hits <= 1 AND updated_at < ? AND archived = 0 AND COALESCE(no_inject, 0) = 0
+        DELETE FROM memory_facts
+        WHERE importance <= 2 AND hits <= 1 AND updated_at < ?
+          AND archived = 0 AND COALESCE(no_inject, 0) = 0 AND COALESCE(first_era, 0) = 0
       `).run(staleCutoff);
       prunedFacts += Number(delRes.changes) || 0;
 
@@ -3599,7 +4569,7 @@ export function createSqliteMemoryEngine({
         db.prepare(`DELETE FROM memory_conflicts WHERE left_fact_id NOT IN (SELECT id FROM memory_facts) OR right_fact_id NOT IN (SELECT id FROM memory_facts)`).run();
       } catch {}
 
-      // 阶段 3：陈旧挂起冲突自动消解（新事实比旧事实晚 >=7 天且重要性不低于旧事实，自动采纳新事实并归档旧事实）
+      // 阶段 3：陈旧挂起冲突自动消解（新事实比旧事实晚 >=7 天且重要性不低于旧事实，自动采纳新事实并记录 superseded_by）
       const pendingConflicts = db.prepare(`
         SELECT c.id, c.scope, c.left_fact_id, c.right_fact_id,
                l.importance AS l_imp, l.hits AS l_hits, l.updated_at AS l_ts,
@@ -3616,8 +4586,9 @@ export function createSqliteMemoryEngine({
         const lNewer = (Number(cf.l_ts) - Number(cf.r_ts)) >= MIN_SUPERSEDE_GAP_MS && Number(cf.l_imp) >= Number(cf.r_imp);
         if (rNewer || lNewer) {
           const dropId = rNewer ? cf.left_fact_id : cf.right_fact_id;
+          const keepId = rNewer ? cf.right_fact_id : cf.left_fact_id;
           const resLabel = rNewer ? 'auto_keep_right' : 'auto_keep_left';
-          db.prepare(`UPDATE memory_facts SET archived = 1, updated_at = ? WHERE id = ?`).run(nowMs, dropId);
+          db.prepare(`UPDATE memory_facts SET archived = 1, superseded_by = ?, updated_at = ? WHERE id = ?`).run(keepId, nowMs, dropId);
           db.prepare(`UPDATE memory_conflicts SET status = ?, resolved_at = ? WHERE id = ?`).run(resLabel, nowMs, cf.id);
           resolvedConflicts += 1;
         }
@@ -3647,7 +4618,7 @@ export function createSqliteMemoryEngine({
         }
       }
 
-      // 阶段 4：自动汇总生成人物 / 群组结构化 Markdown Wiki 知识页
+      // 阶段 4：自动汇总生成人物 / 群组 / 日记结构化 Markdown Wiki 知识页
       wikiPagesUpdated = synthesizeWikiPagesInTx(nowMs, 40);
 
       // 裁剪过旧的 L0 原始流，保留最近 maxRawEvents 条
@@ -3699,97 +4670,188 @@ export function createSqliteMemoryEngine({
     embedFn = null,
     embedModel = '',
     maxScopes = 4,
+    batchSize = 45,
+    maxBatchesPerScope = 2,
     offThreadSanitizeFn = null,
   } = {}) {
     const base = runSleepConsolidation({ nowMs, maxRawEvents });
     if (closed) {
-      return { ...base, llmFactsAdded: 0, llmScopesProcessed: 0, embeddingsSynced: 0, dlqEnqueued: 0, firewallDropped: 0 };
+      return {
+        ...base,
+        llmFactsAdded: 0,
+        llmScopesProcessed: 0,
+        watermarkBatchesAdvanced: 0,
+        diariesUpdated: 0,
+        embeddingsSynced: 0,
+        dlqEnqueued: 0,
+        firewallDropped: 0,
+      };
     }
 
     let llmFactsAdded = 0;
     let llmScopesProcessed = 0;
+    let watermarkBatchesAdvanced = 0;
+    let diariesUpdated = 0;
     let dlqEnqueued = 0;
     let firewallDropped = 0;
-    if (typeof llmConsolidate === 'function') {
-      const sinceMs = nowMs - 24 * 60 * 60 * 1000;
-      const scopeCap = Math.min(10, Math.max(1, Math.round(Number(maxScopes) || 4)));
-      const activeScopes = db.prepare(`
-        SELECT scope, COUNT(*) AS cnt FROM raw_events
-        WHERE created_at >= ? AND is_self = 0 AND (
-          scope LIKE 'group:%' OR scope LIKE 'private:%'
-          OR scope LIKE 'qq:group:%' OR scope LIKE 'qq:private:%'
-          OR scope LIKE 'wechat:group:%' OR scope LIKE 'wechat:private:%'
-        )
-        GROUP BY scope
-        HAVING cnt >= 4
-        ORDER BY cnt DESC
-        LIMIT ?
-      `).all(sinceMs, scopeCap);
 
-      for (const row of activeScopes) {
+    if (typeof llmConsolidate === 'function') {
+      const firstRunWindowMs = nowMs - 7 * 24 * 60 * 60 * 1000;
+      const scopeCap = Math.min(10, Math.max(1, Math.round(Number(maxScopes) || 4)));
+      const sliceLimit = Math.min(120, Math.max(15, Math.round(Number(batchSize) || 60)));
+      const batchCap = Math.min(5, Math.max(1, Math.round(Number(maxBatchesPerScope) || 2)));
+
+      const candidateScopes = db.prepare(`
+        SELECT r.scope,
+               COALESCE(w.last_event_id, 0) AS wm_id,
+               COUNT(*) AS pending_cnt
+        FROM raw_events r
+        LEFT JOIN memory_watermarks w ON w.scope = r.scope
+        WHERE r.is_self = 0
+          AND r.id > COALESCE(w.last_event_id, 0)
+          AND (COALESCE(w.last_event_id, 0) > 0 OR r.created_at >= ?)
+          AND (
+            r.scope LIKE 'group:%' OR r.scope LIKE 'private:%'
+            OR r.scope LIKE 'qq:group:%' OR r.scope LIKE 'qq:private:%'
+            OR r.scope LIKE 'wechat:group:%' OR r.scope LIKE 'wechat:private:%'
+          )
+        GROUP BY r.scope
+        HAVING pending_cnt >= 4
+        ORDER BY pending_cnt DESC
+        LIMIT ?
+      `).all(firstRunWindowMs, scopeCap);
+
+      for (const row of candidateScopes) {
         const sc = String(row.scope || '').trim();
         if (!sc) continue;
-        const rawEvents = db.prepare(`
-          SELECT id, user_id AS userId, nickname, text, is_self AS isSelf, created_at AS createdAt
-          FROM raw_events
-          WHERE scope = ? AND created_at >= ?
-          ORDER BY created_at DESC LIMIT 45
-        `).all(sc, sinceMs).reverse();
-        let events = [];
-        if (typeof offThreadSanitizeFn === 'function') {
-          try {
-            const off = await offThreadSanitizeFn(rawEvents);
-            events = Array.isArray(off?.events) ? off.events : [];
-            firewallDropped += Number(off?.strippedSelfSpeculation) || 0;
-          } catch {
+        let cursorId = Math.max(Number(row.wm_id) || 0, getWatermark(sc)?.lastEventId || 0);
+        if (cursorId <= 0) {
+          const anchor = db.prepare(`
+            SELECT id FROM raw_events
+            WHERE scope = ? AND created_at >= ?
+            ORDER BY id DESC LIMIT 1 OFFSET 239
+          `).get(sc, firstRunWindowMs);
+          if (anchor?.id) cursorId = Math.max(0, Number(anchor.id) - 1);
+        }
+
+        let scopeProcessed = false;
+        for (let bIdx = 0; bIdx < batchCap; bIdx += 1) {
+          const rawEvents = db.prepare(`
+            SELECT id, user_id AS userId, nickname, text, is_self AS isSelf, created_at AS createdAt
+            FROM raw_events
+            WHERE scope = ? AND id > ? AND (? > 0 OR created_at >= ?)
+            ORDER BY id ASC
+            LIMIT ?
+          `).all(sc, cursorId, cursorId, firstRunWindowMs, sliceLimit);
+
+          if (!rawEvents.length) break;
+          const nonSelfInSlice = rawEvents.filter((e) => !e.isSelf).length;
+          // A long run of self messages must not permanently block later human messages.
+          if (nonSelfInSlice < (bIdx === 0 ? 4 : 3) && rawEvents.length < sliceLimit) break;
+
+          const maxEventId = Number(rawEvents[rawEvents.length - 1].id) || 0;
+          const maxEventTs = Number(rawEvents[rawEvents.length - 1].createdAt) || nowMs;
+
+          let events = [];
+          if (typeof offThreadSanitizeFn === 'function') {
+            try {
+              const off = await offThreadSanitizeFn(rawEvents);
+              events = Array.isArray(off?.events) ? off.events : [];
+              firewallDropped += Number(off?.strippedSelfSpeculation) || 0;
+            } catch {
+              const fw = filterEventsWithAntiFeedbackFirewall(rawEvents);
+              events = fw.events;
+              firewallDropped += fw.droppedBotMessages;
+            }
+          } else {
             const fw = filterEventsWithAntiFeedbackFirewall(rawEvents);
             events = fw.events;
             firewallDropped += fw.droppedBotMessages;
           }
-        } else {
-          const fw = filterEventsWithAntiFeedbackFirewall(rawEvents);
-          events = fw.events;
-          firewallDropped += fw.droppedBotMessages;
-        }
-        if (!events.some((e) => !e.isSelf)) continue;
+          if (!events.some((e) => !e.isSelf)) {
+            setWatermark(sc, { lastEventId: maxEventId, lastEventTs: maxEventTs, nowMs });
+            cursorId = maxEventId;
+            continue;
+          }
 
-        try {
-          const out = await llmConsolidate({ scope: sc, events });
-          llmScopesProcessed += 1;
-          const privM = /^(?:(?:qq|wechat):)?private:(\d+)/i.exec(sc);
-          const isPriv = Boolean(privM);
-          const ownerUid = privM ? privM[1] : '';
-          for (const f of (Array.isArray(out?.facts) ? out.facts : [])) {
-            const added = addFact({
+          try {
+            const out = await llmConsolidate({ scope: sc, events });
+            if (!scopeProcessed) {
+              llmScopesProcessed += 1;
+              scopeProcessed = true;
+            }
+            const privM = /^(?:(?:qq|wechat):)?private:(\d+)/i.exec(sc);
+            const isPriv = Boolean(privM);
+            const ownerUid = privM ? privM[1] : '';
+            const batchFacts = [];
+            for (const f of (Array.isArray(out?.facts) ? out.facts : [])) {
+              const added = addFact({
+                scope: sc,
+                kind: 'llm_sleep',
+                source: 'sleep_llm',
+                category: f.category || '其他',
+                factKey: f.factKey || '',
+                ownerUid: f.ownerUid || ownerUid,
+                visibility: isPriv ? 'dm' : 'public',
+                content: f.content,
+                importance: f.importance || 3,
+                nowMs,
+              });
+              if (added.ok && !added.merged) llmFactsAdded += 1;
+              if (added.ok && f.content) batchFacts.push(f);
+            }
+            if (!isPriv && out?.summary) {
+              saveGroupMemory({ scope: sc, summary: out.summary, nowMs });
+            }
+
+            if (out?.summary || batchFacts.length > 0) {
+              const diaryDate = getAffectionBeijingDate(maxEventTs || nowMs);
+              const diaryKey = `diary:${sc}:${diaryDate}`;
+              const prevDiary = getWikiPage(diaryKey);
+              const sectionLines = [
+                `<!-- llm-diary -->`,
+                `# ${diaryDate} · ${isPriv ? '私聊日记' : '群聊纪要'} (${sc})`,
+                '',
+                out?.summary ? `## 阶段对话纪要\n${String(out.summary).trim()}\n` : '',
+                batchFacts.length
+                  ? `## 新提炼事实\n${batchFacts.map((bf) => `- [${bf.category || '记录'}${bf.factKey ? ` · ${bf.factKey}` : ''}] ${bf.content}`).join('\n')}\n`
+                  : '',
+              ].filter(Boolean);
+              const mergedMd = (prevDiary && prevDiary.markdown && prevDiary.markdown.includes('<!-- llm-diary -->'))
+                ? `${prevDiary.markdown.trim()}\n\n### 增量批次 (#${maxEventId})\n${out?.summary ? `${String(out.summary).trim()}\n` : ''}${batchFacts.map((bf) => `- ${bf.content}`).join('\n')}`.slice(0, 4000)
+                : sectionLines.join('\n');
+              if (upsertWikiPageRow({
+                wikiKey: diaryKey,
+                kind: 'diary',
+                scope: sc,
+                title: `${diaryDate} · ${isPriv ? '私聊日记' : '群聊纪要'} (${sc})`,
+                markdown: mergedMd,
+                factCount: (prevDiary?.factCount || 0) + batchFacts.length,
+                nowMs,
+              })) {
+                diariesUpdated += 1;
+              }
+            }
+
+            setWatermark(sc, { lastEventId: maxEventId, lastEventTs: maxEventTs, nowMs });
+            watermarkBatchesAdvanced += 1;
+            cursorId = maxEventId;
+          } catch (err) {
+            const errMsg = err?.message ?? String(err);
+            const dlqRes = enqueueDlq({
+              taskType: 'sleep_scope_llm',
               scope: sc,
-              kind: 'llm_sleep',
-              category: f.category || '其他',
-              factKey: f.factKey || '',
-              ownerUid,
-              visibility: isPriv ? 'dm' : 'public',
-              content: f.content,
-              importance: f.importance || 3,
+              payload: { scope: sc, events, maxEventId, maxEventTs },
+              errorMessage: errMsg,
               nowMs,
             });
-            if (added.ok && !added.merged) llmFactsAdded += 1;
+            if (dlqRes.ok) dlqEnqueued += 1;
+            log(`[memory-sqlite] Sleep LLM 归纳会话 ${sc} 失败，水位保持在 #${cursorId}，已转入 DLQ (#${dlqRes.id ?? '?'}): ${errMsg}`);
+            break;
           }
-          if (!isPriv && out?.summary) {
-            saveGroupMemory({ scope: sc, summary: out.summary, nowMs });
-          }
-        } catch (err) {
-          const errMsg = err?.message ?? String(err);
-          const dlqRes = enqueueDlq({
-            taskType: 'sleep_scope_llm',
-            scope: sc,
-            payload: { scope: sc, events },
-            errorMessage: errMsg,
-            nowMs,
-          });
-          if (dlqRes.ok) dlqEnqueued += 1;
-          log(`[memory-sqlite] Sleep LLM 归纳会话 ${sc} 失败，已转入 DLQ 死信队列 (#${dlqRes.id ?? '?'}): ${errMsg}`);
         }
       }
-      if (llmFactsAdded > 0) {
+      if (llmFactsAdded > 0 || diariesUpdated > 0) {
         try { rebuildWikiPages({ nowMs, maxPages: 30 }); } catch {}
       }
     }
@@ -3804,6 +4866,8 @@ export function createSqliteMemoryEngine({
       ...base,
       llmFactsAdded,
       llmScopesProcessed,
+      watermarkBatchesAdvanced,
+      diariesUpdated,
       embeddingsSynced,
       dlqEnqueued,
       firewallDropped,
@@ -4219,8 +5283,10 @@ export function createSqliteMemoryEngine({
     const resMode = String(resolution || '').trim();
     if (resMode === 'keep_left') {
       archiveFact(c.right_fact_id, nowMs);
+      try { db.prepare(`UPDATE memory_facts SET superseded_by = ? WHERE id = ?`).run(c.left_fact_id, c.right_fact_id); } catch {}
     } else if (resMode === 'keep_right') {
       archiveFact(c.left_fact_id, nowMs);
+      try { db.prepare(`UPDATE memory_facts SET superseded_by = ? WHERE id = ?`).run(c.right_fact_id, c.left_fact_id); } catch {}
     } else if (resMode === 'archive_both') {
       archiveFact(c.left_fact_id, nowMs);
       archiveFact(c.right_fact_id, nowMs);
@@ -4365,8 +5431,10 @@ export function createSqliteMemoryEngine({
     // 4. 客观事实与偏好（支持长期特征 fact 与短期事件 episodic）：LLM 提炼优先 + 0 Token 自述兜底
     const scope = formatProfileScope(gid, uid);
     const visibility = isPrivate ? 'dm' : 'public';
+    const llmFactList = Array.isArray(llmResult?.facts) ? llmResult.facts : [];
+    const llmFactSet = new Set(llmFactList);
     const candidateFacts = [
-      ...(Array.isArray(llmResult?.facts) ? llmResult.facts : []),
+      ...llmFactList,
       ...extractMemberFactsFromTexts(msgs, 4),
     ];
     let factsAdded = 0;
@@ -4389,6 +5457,7 @@ export function createSqliteMemoryEngine({
         content,
         importance: Math.min(5, Math.max(1, Math.round(Number(f?.importance) || 3))),
         nowMs,
+        source: llmFactSet.has(f) ? 'member_llm' : 'member_rule',
       });
       if (added?.ok && added?.id && !added?.merged) {
         factsAdded += 1;
@@ -4604,12 +5673,17 @@ export function createSqliteMemoryEngine({
     if (closed) return { ok: false };
     const sleep = runSleepConsolidation({ nowMs });
     let newConflicts = 0;
-    const scopes = db.prepare(`SELECT DISTINCT scope FROM memory_facts WHERE archived = 0`).all().map((r) => r.scope);
-    for (const sc of scopes) {
+    const rawScopes = db.prepare(`SELECT DISTINCT scope FROM memory_facts WHERE archived = 0`).all()
+      .map((r) => String(r.scope || '').trim())
+      .filter(Boolean);
+    const canonScopes = [...new Set(rawScopes.map((sc) => sc.replace(/^qq:(?=(?:group|private):)/i, '')))];
+    for (const canonSc of canonScopes) {
+      const compat = expandQqCompatibleScopes(canonSc);
       const rows = db.prepare(`
-        SELECT * FROM memory_facts WHERE scope = ? AND archived = 0
+        SELECT * FROM memory_facts
+        WHERE scope IN (${compat.map(() => '?').join(', ')}) AND archived = 0
         ORDER BY updated_at DESC LIMIT 120
-      `).all(sc);
+      `).all(...compat);
       for (let i = 0; i < rows.length; i += 1) {
         newConflicts += maybeRecordConflict(rows[i], rows.slice(i + 1), nowMs);
       }
@@ -4618,24 +5692,52 @@ export function createSqliteMemoryEngine({
     return { ok: true, sleep, newConflicts };
   }
 
-  function getOverview({ groupId = '', factQuery = '' } = {}) {
+  function getOverview({ groupId = '', scope = '', factQuery = '' } = {}) {
     if (closed) return { ok: false };
     const l0Count = Number(db.prepare(`SELECT COUNT(*) AS c FROM raw_events`).get()?.c) || 0;
     const l1Count = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_facts WHERE archived = 0`).get()?.c) || 0;
     const l2Count = Number(db.prepare(`SELECT COUNT(*) AS c FROM member_profiles`).get()?.c) || 0;
     const conflictCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_conflicts WHERE status = 'pending'`).get()?.c) || 0;
     const archivedCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_facts WHERE archived = 1`).get()?.c) || 0;
+    const supersededCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_facts WHERE archived = 1 AND COALESCE(superseded_by, 0) > 0`).get()?.c) || 0;
     const dmProfCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM member_profiles WHERE dm_summary <> '' OR dm_nickname <> '' OR dm_relation <> ''`).get()?.c) || 0;
     const wikiCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_wiki`).get()?.c) || 0;
     const dlqPendingCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_dlq WHERE status = 'pending'`).get()?.c) || 0;
+    const watermarkCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_watermarks`).get()?.c) || 0;
     const lastSleep = db.prepare(`SELECT * FROM sleep_runs ORDER BY id DESC LIMIT 1`).get() || null;
-    const facts = factQuery
-      ? recall({ scope: groupId ? `group:${groupId}` : 'global', query: factQuery, limit: 35, includeDm: false, includeNoInject: true })
-      : db.prepare(`
+    const rawScope = String(scope || '').trim();
+    const cleanGroup = normalizeProfileGroupId(groupId);
+    const targetScope = rawScope || (cleanGroup && !isPrivateProfileGroupId(cleanGroup) ? formatProfileScope(cleanGroup, '') : '');
+    const cleanFactQuery = String(factQuery || '').trim();
+    let facts;
+    if (cleanFactQuery) {
+      if (targetScope) {
+        facts = recall({ scope: targetScope, query: cleanFactQuery, limit: 35, includeDm: false, includeNoInject: true });
+        if (targetScope !== 'global') {
+          const compatSet = new Set(expandQqCompatibleScopes(targetScope));
+          facts = facts.filter((f) => compatSet.has(f.scope));
+        }
+      } else {
+        const allPublicFacts = db.prepare(`
           SELECT * FROM memory_facts
-          WHERE archived = 0 AND COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%'
-          ORDER BY updated_at DESC LIMIT 50
+          WHERE archived = 0 AND COALESCE(visibility, 'public') <> 'dm'
+            AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%'
+          ORDER BY importance DESC, updated_at DESC LIMIT 400
         `).all();
+        facts = rankByBm25(allPublicFacts, cleanFactQuery, {
+          getText: (r) => `${r.fact_key ? `${r.fact_key} ` : ''}${r.content}`,
+          limit: 35,
+          minScore: 0.05,
+          minEvidenceC: DEFAULT_EXPLICIT_LOOKUP_MIN_EVIDENCE_C,
+        }).map((x) => x.item);
+      }
+    } else {
+      facts = db.prepare(`
+        SELECT * FROM memory_facts
+        WHERE archived = 0 AND COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%'
+        ORDER BY updated_at DESC LIMIT 50
+      `).all();
+    }
     const profiles = listProfiles({ groupId, limit: 60 });
     return {
       ok: true,
@@ -4647,13 +5749,425 @@ export function createSqliteMemoryEngine({
         l2: l2Count,
         conflicts: conflictCount,
         archived: archivedCount,
+        superseded: supersededCount,
         dmProfiles: dmProfCount,
         wikiPages: wikiCount,
         dlqPending: dlqPendingCount,
+        watermarks: watermarkCount,
       },
       lastSleep,
+      watermarks: listWatermarks({ limit: 20 }),
       facts,
       profiles,
+    };
+  }
+
+  /**
+   * 猫的记忆全景档案目录索引（供空 query 的 <lookup type="wiki" query=""/> 0 膨胀渐进翻阅）。
+   */
+  function getArchiveIndex({ scope = '', includeDm = false } = {}) {
+    if (closed) return { ok: false, formatted: '' };
+    const sc = String(scope || '').trim() || 'global';
+    const isPriv = /^(?:(?:qq|wechat):)?private:/i.test(sc);
+    const allowDm = Boolean(includeDm || isPriv);
+    const compatScopes = sc !== 'global' ? expandQqCompatibleScopes(sc) : ['global'];
+    const scopePlaceholders = compatScopes.map(() => '?').join(', ');
+
+    const groupMeta = !isPriv && sc !== 'global' ? getGroupMemory(sc) : { summary: '' };
+    const wikiPages = listWikiPages({
+      scope: sc === 'global' ? '' : sc,
+      includeGroupMembers: true,
+      includeDm: allowDm,
+      limit: 30,
+    });
+    const diaries = wikiPages.filter((w) => w.kind === 'diary').slice(0, 5);
+    const memberWikis = wikiPages.filter((w) => w.kind === 'member').slice(0, 10);
+    const groupWikis = wikiPages.filter((w) => w.kind === 'group').slice(0, 3);
+
+    const visSql = allowDm
+      ? '1 = 1'
+      : "(COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%')";
+    const permanentCards = db.prepare(`
+      SELECT id, category, fact_key, content, updated_at
+      FROM memory_facts
+      WHERE archived = 0 AND COALESCE(no_inject, 0) = 1 AND ${visSql}
+        AND (scope IN (${scopePlaceholders}) OR scope = 'global')
+      ORDER BY importance DESC, updated_at DESC
+      LIMIT 15
+    `).all(...compatScopes);
+
+    const activeFactCount = Number(db.prepare(`
+      SELECT COUNT(*) AS c FROM memory_facts
+      WHERE archived = 0 AND COALESCE(no_inject, 0) = 0 AND ${visSql}
+        AND (scope IN (${scopePlaceholders}) OR scope = 'global')
+    `).get(...compatScopes)?.c) || 0;
+
+    const l0Stat = sc !== 'global'
+      ? db.prepare(`
+          SELECT COUNT(*) AS cnt, MIN(created_at) AS minTs, MAX(created_at) AS maxTs
+          FROM raw_events WHERE scope IN (${scopePlaceholders})
+        `).get(...compatScopes)
+      : db.prepare(`SELECT COUNT(*) AS cnt, MIN(created_at) AS minTs, MAX(created_at) AS maxTs FROM raw_events`).get();
+    const wm = sc !== 'global' ? getWatermark(sc) : null;
+
+    const fmtDate = (ts) => (Number(ts) > 0 ? getAffectionBeijingDate(Number(ts)) : '');
+    const lines = [`[猫的记忆全景档案目录 · ${sc}]`];
+    if (groupMeta?.summary) {
+      lines.push(`- 群聊概况：${String(groupMeta.summary).slice(0, 120)}`);
+    }
+    lines.push(
+      `- 记忆储备：活跃长期事实 ${activeFactCount} 条 · 永久归档卡 ${permanentCards.length} 张 · Wiki 档案 ${wikiPages.length} 页 · L0 原始消息 ${Number(l0Stat?.cnt) || 0} 条${l0Stat?.minTs ? ` (${fmtDate(l0Stat.minTs)} ~ ${fmtDate(l0Stat.maxTs)})` : ''}${wm?.lastEventId ? ` · Sleep水位 #${wm.lastEventId}` : ''}`,
+    );
+    if (permanentCards.length > 0) {
+      const cardPreview = permanentCards
+        .slice(0, 6)
+        .map((c) => `#${c.id}[${c.category || '卡片'}${c.fact_key ? `/${c.fact_key}` : ''}] ${String(c.content || '').slice(0, 28)}`)
+        .join('；');
+      lines.push(`- 📌 永久不注入卡索引（可用 <lookup type="memory" query="关键词"/> 调阅全文）：${cardPreview}`);
+    }
+    if (diaries.length > 0) {
+      lines.push(`- 📔 近期日记页（可用 <lookup type="wiki" query="日期或话题"/> 翻阅）：${diaries.map((d) => d.title).join(' | ')}`);
+    }
+    if (groupWikis.length > 0 || memberWikis.length > 0) {
+      const names = [...groupWikis.map((g) => g.title), ...memberWikis.map((m) => m.title.replace(/^成员 Wiki · /, ''))];
+      lines.push(`- 👤 已建档人物/群组页：${names.join('、')}`);
+    }
+    lines.push('（全景档案索引已加载；本轮请直接基于上述线索回复，后续回合可按需用 <lookup type="wiki" query="人物名/日期/关键词"/> 或 <lookup type="memory" query="关键词"/> 深翻具体档案）');
+
+    return {
+      ok: true,
+      scope: sc,
+      activeFactCount,
+      permanentCards,
+      diaries: diaries.map((d) => ({ wikiKey: d.wikiKey, title: d.title, updatedAt: d.updatedAt })),
+      memberWikis: memberWikis.map((m) => ({ wikiKey: m.wikiKey, title: m.title, updatedAt: m.updatedAt })),
+      l0Total: Number(l0Stat?.cnt) || 0,
+      watermark: wm,
+      formatted: lines.join('\n'),
+    };
+  }
+
+  /**
+   * 构建猫的记忆 2D 星空记忆与人际图谱数据（严格过滤私聊 DM 隐私，绝不在群星图中暴露私密节点）。
+   */
+  function getStarMapGraph({ groupId = '', scope = '', limitNodes = 140, nowMs = Date.now() } = {}) {
+    if (closed) return { ok: false, nodes: [], edges: [], stats: {} };
+    const rawTarget = String(scope || groupId || '').trim();
+    const privM = /^(?:(qq|wechat):)?private:([^:\s]+)$/i.exec(rawTarget);
+    const privPlatform = privM?.[1] ? privM[1].toLowerCase() : '';
+    const privUid = privM?.[2] ? String(privM[2]).trim() : '';
+    const cleanGid = normalizeProfileGroupId(groupId || scope);
+    const isPriv = Boolean(privM) || isPrivateProfileGroupId(cleanGid) || /^(?:(?:qq|wechat):)?private:/i.test(String(scope || ''));
+    const privCompatScopes = privM
+      ? expandQqCompatibleScopes(`${privPlatform ? `${privPlatform}:` : ''}private:${privUid}`)
+      : [];
+    const maxTotalNodes = Math.min(240, Math.max(30, Math.round(Number(limitNodes) || 140)));
+
+    const nodes = [];
+    const nodeMap = new Map();
+    const edges = [];
+    const edgeSet = new Set();
+    const relationEdgeByPair = new Map();
+
+    const addNode = (node) => {
+      if (!node?.id || nodeMap.has(node.id) || nodes.length >= maxTotalNodes) return false;
+      nodeMap.set(node.id, node);
+      nodes.push(node);
+      return true;
+    };
+    const addEdge = (source, target, kind, label = '', weight = 1) => {
+      if (!source || !target || source === target) return;
+      if (!nodeMap.has(source) || !nodeMap.has(target)) return;
+      if (kind === 'relation') {
+        const relPairKey = [source, target].sort().join('<->');
+        const cleanLabel = String(label || '').trim().slice(0, 32);
+        const existing = relationEdgeByPair.get(relPairKey);
+        if (existing) {
+          const parts = existing.label ? existing.label.split(' / ').filter(Boolean) : [];
+          if (cleanLabel && !parts.includes(cleanLabel) && parts.length < 2) {
+            existing.label = [...parts, cleanLabel].join(' / ').slice(0, 32);
+          }
+          existing.bidirectional = true;
+          existing.weight = Math.min(1.5, Math.round(((Number(existing.weight) || 1) + 0.25) * 100) / 100);
+          return;
+        }
+        const edge = { source, target, kind, label: cleanLabel, weight };
+        relationEdgeByPair.set(relPairKey, edge);
+        edges.push(edge);
+        return;
+      }
+      const pairKey = `${kind}:${[source, target].sort().join('<->')}:${label}`;
+      if (edgeSet.has(pairKey)) return;
+      edgeSet.add(pairKey);
+      edges.push({ source, target, kind, label: String(label || '').slice(0, 32), weight });
+    };
+
+    // 1. 群组中心恒星节点
+    const groupProfList = listProfiles({ groupId: cleanGid, limit: cleanGid ? 60 : 45 })
+      .filter((p) => (isPriv || !isPrivateProfileGroupId(p.groupId)) && (!privUid || String(p.userId) === privUid));
+    const groupIdsInView = [...new Set(groupProfList.map((p) => p.groupId).filter(Boolean))];
+    if (cleanGid && !groupIdsInView.includes(cleanGid)) groupIdsInView.unshift(cleanGid);
+
+    for (const gid of groupIdsInView.slice(0, 10)) {
+      const gScope = privCompatScopes[0] || formatProfileScope(gid, '');
+      const gm = getGroupMemory(gScope);
+      addNode({
+        id: `group:${gid}`,
+        type: 'group',
+        label: isPrivateProfileGroupId(gid) ? (privUid ? `私聊猫窝 (${privUid})` : '私聊猫窝') : `群 ${gid}`,
+        groupId: gid,
+        scope: gScope,
+        brightness: 1,
+        radius: 16,
+        summary: gm.summary || '',
+        updatedAt: gm.updatedAt || nowMs,
+      });
+    }
+
+    // 2. 成员星辰节点（近期活跃度 + 好感度映射星光亮度与星体半径）
+    const memberByUid = new Map();
+    const memberByName = new Map();
+    const tagToMembers = new Map();
+
+    for (const p of groupProfList) {
+      if (nodes.length >= Math.floor(maxTotalNodes * 0.55)) break;
+      if (groupIdsInView.length > 0 && !nodeMap.has(`group:${p.groupId}`)) continue;
+      const nid = `member:${p.groupId}:${p.userId}`;
+      const ageHours = p.lastSeenAt > 0 ? Math.max(0, (nowMs - Number(p.lastSeenAt)) / 3_600_000) : 720;
+      const recencyGlow = Math.max(0.28, Math.pow(0.5, ageHours / (14 * 24)));
+      const affGlow = Math.min(1, Math.max(0, (Number(p.affinity) + 20) / 110));
+      const brightness = Math.round(Math.min(1, 0.35 + recencyGlow * 0.4 + affGlow * 0.25) * 100) / 100;
+      const radius = Math.round(Math.min(14.5, Math.max(7.8, 7.2 + Math.log2(1 + (Number(p.msgCount) || 0)) * 0.9 + Math.max(0, Number(p.affinity) || 0) * 0.035)) * 10) / 10;
+      const recentQuotes = listMemberEvents({ groupId: p.groupId, userId: p.userId, limit: 3 })
+        .filter((e) => !e.isSelf)
+        .map((e) => ({ id: e.id, text: String(e.text || '').slice(0, 100), createdAt: e.createdAt }));
+
+      if (addNode({
+        id: nid,
+        type: 'member',
+        label: p.nickname || p.userId,
+        userId: p.userId,
+        groupId: p.groupId,
+        affinity: p.affinity,
+        trust: p.trust,
+        intimacy: p.intimacy,
+        stageKey: p.affinityStage?.key || '',
+        stageLabel: p.affinityStage?.label || '',
+        relation: p.relation || '',
+        tags: Array.isArray(p.tags) ? p.tags : [],
+        aliases: Array.isArray(p.aliases) ? p.aliases : [],
+        summary: p.summary || '',
+        msgCount: p.msgCount || 0,
+        brightness,
+        radius,
+        recentQuotes,
+        updatedAt: p.lastSeenAt || p.updatedAt || 0,
+      })) {
+        memberByUid.set(`${p.groupId}:${p.userId}`, nid);
+        if (!memberByUid.has(p.userId)) memberByUid.set(p.userId, nid);
+        if (p.nickname) memberByName.set(`${p.groupId}:${p.nickname}`, nid);
+        if (nodeMap.has(`group:${p.groupId}`)) {
+          addEdge(`group:${p.groupId}`, nid, 'hub', '', 0.4);
+        }
+        for (const rawTag of (Array.isArray(p.tags) ? p.tags : [])) {
+          const t = String(rawTag || '').trim().toLowerCase();
+          if (!t) continue;
+          const tagKey = `${p.groupId || ''}\u0000${t}`;
+          if (!tagToMembers.has(tagKey)) tagToMembers.set(tagKey, []);
+          tagToMembers.get(tagKey).push({ nid, rawTag });
+        }
+      }
+    }
+
+    // 3. 人物显式关系实线星座边（member_relations）
+    const relRows = isPriv
+      ? (privCompatScopes.length > 0
+          ? db.prepare(`
+              SELECT * FROM member_relations
+              WHERE scope IN (${privCompatScopes.map(() => '?').join(', ')})
+              ORDER BY updated_at DESC LIMIT 80
+            `).all(...privCompatScopes)
+          : db.prepare(`SELECT * FROM member_relations ORDER BY updated_at DESC LIMIT 80`).all())
+      : db.prepare(`
+          SELECT * FROM member_relations
+          WHERE scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%'
+          ORDER BY updated_at DESC LIMIT 100
+        `).all();
+    for (const r of relRows) {
+      const gm = /^(?:(?:qq|wechat):)?group:(\d+)/i.exec(String(r.scope || ''));
+      const rGid = gm ? (String(r.scope).toLowerCase().startsWith('wechat:') ? `wechat:${gm[1]}` : gm[1]) : cleanGid;
+      if (cleanGid && rGid && rGid !== cleanGid) continue;
+      const srcNid = memberByUid.get(`${rGid}:${r.owner_uid}`) || memberByUid.get(r.owner_uid);
+      const dstNid = (r.target_uid && (memberByUid.get(`${rGid}:${r.target_uid}`) || memberByUid.get(r.target_uid)))
+        || (r.target_name && memberByName.get(`${rGid}:${r.target_name}`));
+      if (srcNid && dstNid) {
+        addEdge(srcNid, dstNid, 'relation', r.relation || '关联', 1.0);
+      }
+    }
+
+    // 4. L1 事实星点 + 归属连线 + 共享属性键/罕见词橙色弱共振边
+    ensureOwnerFirstEraSynced();
+    const factScopeFilter = cleanGid && !isPrivateProfileGroupId(cleanGid)
+      ? expandQqCompatibleScopes(formatProfileScope(cleanGid, ''))
+      : [];
+    const factRows = factScopeFilter.length > 0
+      ? db.prepare(`
+          SELECT * FROM memory_facts
+          WHERE archived = 0 AND COALESCE(visibility, 'public') <> 'dm'
+            AND scope IN (${factScopeFilter.map(() => '?').join(', ')})
+          ORDER BY importance DESC, hits DESC, updated_at DESC
+          LIMIT 65
+        `).all(...factScopeFilter)
+      : (privCompatScopes.length > 0
+          ? db.prepare(`
+              SELECT * FROM memory_facts
+              WHERE archived = 0
+                AND (scope IN (${privCompatScopes.map(() => '?').join(', ')}) OR (COALESCE(visibility, 'public') <> 'dm' AND owner_uid = ?))
+              ORDER BY importance DESC, hits DESC, updated_at DESC
+              LIMIT 65
+            `).all(...privCompatScopes, privUid)
+          : db.prepare(`
+              SELECT * FROM memory_facts
+              WHERE archived = 0
+                AND (${isPriv ? '1 = 1' : "COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%'"})
+              ORDER BY importance DESC, hits DESC, updated_at DESC
+              LIMIT 65
+            `).all());
+
+    if (!cleanGid && factRows.some((f) => f.scope === 'global') && !nodeMap.has('group:global')) {
+      const gmGlobal = getGroupMemory('global');
+      addNode({
+        id: 'group:global',
+        type: 'group',
+        label: '🌐 全局共识',
+        groupId: 'global',
+        scope: 'global',
+        brightness: 0.95,
+        radius: 14,
+        summary: gmGlobal.summary || '',
+        updatedAt: gmGlobal.updatedAt || nowMs,
+      });
+    }
+
+    const keywordToFactNodes = new Map();
+    for (const f of factRows) {
+      if (nodes.length >= maxTotalNodes - 10) break;
+      const fnid = `fact:${f.id}`;
+      const clarity = computeMemoryClarity(f, nowMs);
+      const brightness = Math.round(
+        Math.min(1, Math.max(0.22, clarity.retentionScore * (0.58 + (Number(f.importance) || 3) * 0.085))) * 100,
+      ) / 100;
+      const radius = Math.round((3.4 + (Number(f.importance) || 3) * 0.65 + (Number(f.no_inject) ? 0.8 : 0)) * 10) / 10;
+      const fgm = /^(?:(?:qq|wechat):)?group:(\d+)/i.exec(String(f.scope || ''));
+      const fGid = f.scope === 'global'
+        ? 'global'
+        : (fgm ? (String(f.scope).toLowerCase().startsWith('wechat:') ? `wechat:${fgm[1]}` : fgm[1]) : cleanGid);
+
+      if (addNode({
+        id: fnid,
+        type: 'fact',
+        factId: f.id,
+        label: String(f.content || '').slice(0, 26),
+        content: f.content,
+        category: f.category || '其他',
+        factKey: f.fact_key || '',
+        ownerUid: f.owner_uid || '',
+        scope: f.scope || '',
+        importance: Number(f.importance) || 3,
+        hits: Number(f.hits) || 1,
+        firstEraProtected: Boolean(f.first_era),
+        clarityTier: clarity.tier,
+        clarityLabel: clarity.label,
+        retentionScore: clarity.retentionScore,
+        noInject: Boolean(f.no_inject),
+        brightness,
+        radius,
+        updatedAt: Number(f.updated_at) || Number(f.created_at) || 0,
+      })) {
+        const ownerNid = f.owner_uid
+          ? (memberByUid.get(`${fGid}:${f.owner_uid}`) || memberByUid.get(f.owner_uid))
+          : null;
+        if (ownerNid) {
+          addEdge(ownerNid, fnid, 'ownership', f.fact_key || f.category || '', 0.7);
+        } else if (fGid && nodeMap.has(`group:${fGid}`)) {
+          addEdge(`group:${fGid}`, fnid, 'ownership', f.category || '', 0.5);
+        }
+
+        const keyPrefix = f.fact_key ? String(f.fact_key).split('.')[0].trim() : '';
+        const terms = new Set([
+          ...(keyPrefix.length >= 2 ? [keyPrefix] : []),
+          ...tokenizeMultilingual(f.content).filter((t) => t.length >= 2 && !STOP_TAGS.has(t)).slice(0, 6),
+        ]);
+        for (const t of terms) {
+          const kwKey = `${fGid || ''}\u0000${t}`;
+          if (!keywordToFactNodes.has(kwKey)) keywordToFactNodes.set(kwKey, { kw: t, fnids: [] });
+          keywordToFactNodes.get(kwKey).fnids.push(fnid);
+        }
+      }
+    }
+
+    // 5. 日记与知识页星云节点
+    const diaryPages = listWikiPages({
+      scope: privCompatScopes[0] || (cleanGid ? formatProfileScope(cleanGid, '') : ''),
+      kind: 'diary',
+      includeDm: isPriv,
+      limit: 10,
+    });
+    for (const d of diaryPages) {
+      if (nodes.length >= maxTotalNodes) break;
+      const wnid = `wiki:${d.wikiKey}`;
+      const dgm = /^(?:(?:qq|wechat):)?group:(\d+)/i.exec(String(d.scope || ''));
+      const dGid = dgm ? (String(d.scope).toLowerCase().startsWith('wechat:') ? `wechat:${dgm[1]}` : dgm[1]) : cleanGid;
+      if (addNode({
+        id: wnid,
+        type: 'wiki',
+        wikiKey: d.wikiKey,
+        label: d.title,
+        scope: d.scope,
+        summary: String(d.markdown || '').slice(0, 220),
+        brightness: 0.78,
+        radius: 5.2,
+        updatedAt: d.updatedAt,
+      }) && dGid && nodeMap.has(`group:${dGid}`)) {
+        addEdge(`group:${dGid}`, wnid, 'diary', '日记', 0.45);
+      }
+    }
+
+    // 6. 猫的记忆「共享兴趣标签 / 罕见词」橙色弱连线（控制稀疏度，仅连接 2~4 个节点共有的高辨识度特征）
+    let weakEdgeCount = 0;
+    for (const [, list] of tagToMembers.entries()) {
+      if (weakEdgeCount >= 28) break;
+      if (list.length < 2 || list.length > 5) continue;
+      for (let i = 0; i < list.length; i += 1) {
+        for (let j = i + 1; j < list.length; j += 1) {
+          if (weakEdgeCount >= 28) break;
+          addEdge(list[i].nid, list[j].nid, 'shared_topic', `#${list[i].rawTag}`, 0.55);
+          weakEdgeCount += 1;
+        }
+      }
+    }
+    for (const { kw, fnids } of keywordToFactNodes.values()) {
+      if (weakEdgeCount >= 48) break;
+      const uniq = [...new Set(fnids)];
+      if (uniq.length < 2 || uniq.length > 3) continue;
+      addEdge(uniq[0], uniq[1], 'shared_topic', kw, 0.38);
+      weakEdgeCount += 1;
+    }
+
+    return {
+      ok: true,
+      groupId: cleanGid,
+      nodes,
+      edges,
+      stats: {
+        totalNodes: nodes.length,
+        totalEdges: edges.length,
+        members: nodes.filter((n) => n.type === 'member').length,
+        facts: nodes.filter((n) => n.type === 'fact').length,
+        wikis: nodes.filter((n) => n.type === 'wiki').length,
+        relationEdges: edges.filter((e) => e.kind === 'relation').length,
+        sharedTopicEdges: edges.filter((e) => e.kind === 'shared_topic').length,
+      },
     };
   }
 
@@ -4842,8 +6356,11 @@ export function createSqliteMemoryEngine({
     try { db.close(); } catch {}
   }
 
+  const episodes = createGroupEpisodes(db, log);
   return {
     dbPath,
+    episodes,
+    lastSleepTime: () => db.prepare('SELECT ran_at FROM sleep_runs ORDER BY id DESC LIMIT 1').get()?.ran_at || 0,
     getSchemaVersion,
     createHotBackup,
     recordEvent,
@@ -4851,6 +6368,7 @@ export function createSqliteMemoryEngine({
     updateFact,
     archiveFact,
     restoreFact,
+    undoSupersedeFact,
     deleteFact,
     upsertProfile,
     deleteProfile,
@@ -4873,6 +6391,9 @@ export function createSqliteMemoryEngine({
     flushBacklog,
     recall,
     recallAsync,
+    touchRecalledFacts,
+    getFirstOwnerAt: () => resolveFirstOwnerAt(resolveOwnerQq()),
+    explainRecall,
     upsertFactEmbedding,
     getEmbeddingStats,
     syncMissingEmbeddings,
@@ -4886,6 +6407,9 @@ export function createSqliteMemoryEngine({
     applyAffectionDelta,
     listAffectionLogs,
     getAffectionOverview,
+    getWatermark,
+    setWatermark,
+    listWatermarks,
     runSleepConsolidation,
     runSleepConsolidationAsync,
     enqueueDlq,
@@ -4897,6 +6421,8 @@ export function createSqliteMemoryEngine({
     getWikiPage,
     listWikiPages,
     rebuildWikiPages,
+    getArchiveIndex,
+    getStarMapGraph,
     backfillFromSocialV2,
     getOverview,
     close,

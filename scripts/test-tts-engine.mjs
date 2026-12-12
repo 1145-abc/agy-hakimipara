@@ -9,12 +9,15 @@ import {
   DOUBAO_TTS_VOICES,
   EDGE_TTS_VOICES,
   GOOGLECLOUD_TTS_VOICES,
+  GPTSOVITS_SPLIT_METHODS,
   cleanTextForTts,
   generateSecMsGecV2,
   maskTtsConfig,
   normalizeTtsConfig,
+  resolveRoleTtsConfig,
   synthesizeBreezeTts,
   synthesizeGoogleCloudTts,
+  synthesizeGptSovitsTts,
   synthesizeSpeech,
   volcanoResourceFor,
 } from '../src/tts-engine.js';
@@ -596,6 +599,113 @@ test('tts-engine: BreezeBlue 云端语音原生 xi-api-key 接口配置归一化
       assert.equal(cancelled, true, `${label} 非 2xx 错误流应在 2KB 截断后立即 cancel`);
       assert.ok(pulls <= 4, `${label} 错误流只应拉取前几 KB (pulls=${pulls})`);
     }
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test('tts-engine: GPT-SoVITS cut0 短句直出切分、角色专属声线绑定与 strictRoleVoice 防串音保护', async () => {
+  assert.deepEqual(GPTSOVITS_SPLIT_METHODS, ['cut0', 'cut1', 'cut2', 'cut3', 'cut4', 'cut5']);
+  assert.equal(DEFAULT_TTS_CONFIG.gptsovitsSplitMethod, 'cut0');
+  assert.equal(DEFAULT_TTS_CONFIG.strictRoleVoice, false);
+
+  const norm = normalizeTtsConfig({
+    engine: 'openai',
+    openaiApiKey: 'sk-test-key',
+    openaiVoice: 'alloy',
+    gptsovitsSplitMethod: 'invalid_cut',
+    strictRoleVoice: true,
+    fallbackToSystem: true,
+    roleVoices: {
+      '丰川祥子': {
+        engine: 'gptsovits',
+        gptsovitsUrl: 'http://127.0.0.1:9880/tts',
+        gptsovitsRefAudio: '/models/sakiko.wav',
+        gptsovitsPromptText: '贵安。',
+        gptsovitsSplitMethod: 'cut0',
+      },
+      'Gemini猫耳娘': {
+        openaiVoice: 'nova',
+      },
+      '空配置角色': {},
+    },
+  });
+  assert.equal(norm.gptsovitsSplitMethod, 'cut0', '非法切分枚举应安全回退 cut0 整句直出');
+  assert.equal(norm.strictRoleVoice, true);
+  assert.deepEqual(Object.keys(norm.roleVoices), ['丰川祥子', 'Gemini猫耳娘']);
+
+  // 1. 命中绑定角色：自动覆盖引擎与参考音频，同时 strictRoleVoice 强制关闭 fallbackToSystem
+  const resSakiko = resolveRoleTtsConfig(norm, '丰川祥子');
+  assert.equal(resSakiko.hasRoleBinding, true);
+  assert.equal(resSakiko.blockedByStrictRole, false);
+  assert.equal(resSakiko.config.engine, 'gptsovits');
+  assert.equal(resSakiko.config.gptsovitsRefAudio, '/models/sakiko.wav');
+  assert.equal(resSakiko.config.fallbackToSystem, false);
+
+  // 2. 大小写不敏感命中仅覆盖音色的角色
+  const resGemini = resolveRoleTtsConfig(norm, 'gemini猫耳娘');
+  assert.equal(resGemini.hasRoleBinding, true);
+  assert.equal(resGemini.config.engine, 'openai');
+  assert.equal(resGemini.config.openaiVoice, 'nova');
+
+  // 3. 未绑定角色 + strictRoleVoice=true：严禁回退全局默认音色串音
+  const resUnbound = resolveRoleTtsConfig(norm, '千早爱音');
+  assert.equal(resUnbound.hasRoleBinding, false);
+  assert.equal(resUnbound.blockedByStrictRole, true);
+  assert.match(resUnbound.strictBlockReason, /千早爱音.*尚未绑定专属声线/);
+
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-tts-role-'));
+  try {
+    await assert.rejects(
+      () => synthesizeSpeech({
+        text: '大家一起组乐队吧！',
+        config: norm,
+        roleName: '千早爱音',
+        cacheDir: outDir,
+      }),
+      /千早爱音.*尚未绑定专属声线/,
+    );
+
+    // 4. 验证 GPT-SoVITS 请求体默认发送 text_split_method: cut0 及角色参考音频
+    let capturedBody = null;
+    const fakeWav = Buffer.alloc(512);
+    fakeWav.write('RIFF', 0, 'ascii');
+    fakeWav.writeUInt32LE(504, 4);
+    fakeWav.write('WAVEfmt ', 8, 'ascii');
+    const synthOk = await synthesizeSpeech({
+      text: '早安，今天也要精神满满哦！',
+      config: norm,
+      roleName: '丰川祥子',
+      cacheDir: outDir,
+      fetchImpl: async (_url, init) => {
+        capturedBody = JSON.parse(init.body);
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([['content-type', 'audio/wav']]),
+          arrayBuffer: async () => fakeWav.buffer.slice(fakeWav.byteOffset, fakeWav.byteOffset + fakeWav.byteLength),
+        };
+      },
+    });
+    assert.equal(synthOk.ok, true);
+    assert.equal(synthOk.engineUsed, 'gptsovits');
+    assert.equal(synthOk.roleName, '丰川祥子');
+    assert.equal(synthOk.hasRoleBinding, true);
+    assert.equal(capturedBody?.text_split_method, 'cut0');
+    assert.equal(capturedBody?.ref_audio_path, '/models/sakiko.wav');
+    assert.equal(capturedBody?.prompt_text, '贵安。');
+
+    // 5. 验证直接调用 synthesizeGptSovitsTts 自定义 cut3
+    await synthesizeGptSovitsTts('第一句。第二句。', { gptsovitsUrl: 'http://127.0.0.1:9880/tts', gptsovitsSplitMethod: 'cut3' }, async (_u, init) => {
+      capturedBody = JSON.parse(init.body);
+      return {
+        ok: true,
+        status: 200,
+        headers: new Map([['content-type', 'audio/wav']]),
+        arrayBuffer: async () => fakeWav.buffer.slice(fakeWav.byteOffset, fakeWav.byteOffset + fakeWav.byteLength),
+      };
+    });
+    assert.equal(capturedBody?.text_split_method, 'cut3');
   } finally {
     fs.rmSync(outDir, { recursive: true, force: true });
   }

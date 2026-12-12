@@ -604,6 +604,7 @@ async function sendSingleProxiedHttpRequest(targetUrl, init, proxyUrl) {
     return new Promise((resolve, reject) => {
       let settled = false;
       let req = null;
+      let activeRes = null;
 
       const cleanup = () => {
         if (signal) {
@@ -622,7 +623,16 @@ async function sendSingleProxiedHttpRequest(targetUrl, init, proxyUrl) {
         reject(err);
       };
 
-      const onAbort = () => fail(new DOMException('The operation was aborted.', 'AbortError'), false);
+      const onAbort = () => {
+        const abortErr = new DOMException('The operation was aborted.', 'AbortError');
+        if (!settled) {
+          fail(abortErr, false);
+          return;
+        }
+        cleanup();
+        try { activeRes?.destroy(abortErr); } catch {}
+        try { req?.destroy(abortErr); } catch {}
+      };
       if (signal) signal.addEventListener('abort', onAbort, { once: true });
 
       try {
@@ -639,12 +649,22 @@ async function sendSingleProxiedHttpRequest(targetUrl, init, proxyUrl) {
             return;
           }
           settled = true;
-          cleanup();
           const fetchHeaders = incomingHeadersToFetchHeaders(res.headers);
           const status = res.statusCode || 200;
-          const bodyStream = (method === 'HEAD' || NULL_BODY_STATUSES.has(status))
-            ? (res.resume(), null)
-            : Readable.toWeb(res);
+          const isNullBody = method === 'HEAD' || NULL_BODY_STATUSES.has(status);
+          let bodyStream = null;
+          if (isNullBody) {
+            res.resume();
+            cleanup();
+          } else {
+            activeRes = res;
+            bodyStream = Readable.toWeb(res);
+            res.once('end', cleanup);
+            res.once('close', cleanup);
+          }
+          if (signal?.aborted && !isNullBody) {
+            onAbort();
+          }
           const response = new Response(bodyStream, {
             status,
             statusText: res.statusMessage || '',
@@ -678,6 +698,7 @@ async function sendSingleProxiedHttpRequest(targetUrl, init, proxyUrl) {
     let settled = false;
     let req = null;
     let tlsSocket = null;
+    let activeRes = null;
 
     const cleanup = () => {
       if (signal) {
@@ -695,7 +716,18 @@ async function sendSingleProxiedHttpRequest(targetUrl, init, proxyUrl) {
       reject(err);
     };
 
-    const onAbort = () => fail(new DOMException('The operation was aborted.', 'AbortError'));
+    const onAbort = () => {
+      const abortErr = new DOMException('The operation was aborted.', 'AbortError');
+      if (!settled) {
+        fail(abortErr);
+        return;
+      }
+      cleanup();
+      try { activeRes?.destroy(abortErr); } catch {}
+      try { req?.destroy(abortErr); } catch {}
+      try { tlsSocket?.destroy(); } catch {}
+      try { tunnelSocket?.destroy(); } catch {}
+    };
     if (signal?.aborted) {
       onAbort();
       return;
@@ -727,20 +759,27 @@ async function sendSingleProxiedHttpRequest(targetUrl, init, proxyUrl) {
           return;
         }
         settled = true;
-        cleanup();
         const fetchHeaders = incomingHeadersToFetchHeaders(res.headers);
         const status = res.statusCode || 200;
-        const bodyStream = (method === 'HEAD' || NULL_BODY_STATUSES.has(status))
-          ? (res.resume(), null)
-          : Readable.toWeb(res);
-        res.once('end', () => {
+        const isNullBody = method === 'HEAD' || NULL_BODY_STATUSES.has(status);
+        const finishSockets = () => {
+          cleanup();
           try { tlsSocket?.destroy(); } catch {}
           try { tunnelSocket?.destroy(); } catch {}
-        });
-        res.once('close', () => {
-          try { tlsSocket?.destroy(); } catch {}
-          try { tunnelSocket?.destroy(); } catch {}
-        });
+        };
+        let bodyStream = null;
+        if (isNullBody) {
+          res.resume();
+          finishSockets();
+        } else {
+          activeRes = res;
+          bodyStream = Readable.toWeb(res);
+          res.once('end', finishSockets);
+          res.once('close', finishSockets);
+        }
+        if (signal?.aborted && !isNullBody) {
+          onAbort();
+        }
         const response = new Response(bodyStream, {
           status,
           statusText: res.statusMessage || '',

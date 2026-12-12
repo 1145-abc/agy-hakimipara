@@ -475,11 +475,11 @@ export async function runSystemDoctor({
     const status = !ssrfGuardOk ? 'fail' : ((!sandboxOk || extErrs > 0 || unlockedRisks.length > 0) ? 'warn' : 'ok');
     pushCheck(checks, {
       id: 'security_sandbox_ssrf',
-      title: '防 SSRF 固定 IP、22 项细粒度权限与插件沙箱',
+      title: `防 SSRF 固定 IP、${PERMISSION_ACTIONS.length} 项细粒度权限与插件沙箱`,
       status,
       detail: [
         `防SSRF=${ssrfGuardOk ? 'IP固定校验正常' : '异常'}`,
-        `权限表=${PERMISSION_ACTIONS.length}项不可变(${unlockedRisks.length ? `已放开高危:${unlockedRisks.join(',')}` : '6项高危默认锁死'})`,
+        `权限表=${PERMISSION_ACTIONS.length}项不可变(${unlockedRisks.length ? `已放开高危:${unlockedRisks.join(',')}` : `${HIGH_RISK_PERMISSION_ACTIONS.length}项高危默认锁死`})`,
         extStats
           ? `扩展沙箱=${sandboxOk ? '无密钥子进程' : '主进程'}(启用=${extStats.enabledCount}/${extStats.total}${extErrs ? `, 异常=${extErrs}` : ''})`
           : '扩展沙箱=无密钥子进程就绪',

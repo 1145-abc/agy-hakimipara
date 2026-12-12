@@ -226,17 +226,26 @@ export function createUsageAndSystemRoutes(ctx) {
           promptDiet: fp.promptDiet !== false,
           debouncePrewarm: fp.debouncePrewarm !== false,
           punctFastDebounce: fp.punctFastDebounce !== false,
+          adaptiveQuestions: fp.adaptiveQuestions !== false,
+          streamClosedShort: fp.streamClosedShort !== false,
           lazyToolGuides: fp.lazyToolGuides !== false,
           asyncVisionBackfill: fp.asyncVisionBackfill !== false,
           scopedReadOnlyMcp: fp.scopedReadOnlyMcp ?? 'auto',
         };
       };
+      const speedupSnapshot = () => {
+        const metrics = runtimeMetrics?.getSnapshot?.()?.clientLsSpeedup || null;
+        return {
+          backendMode: String(cfg?.agy?.backendMode || 'auto'),
+          actualBackend: metrics?.actualBackend ?? null,
+          fastPath: buildFastPathSummary(),
+          metrics,
+        };
+      };
       if (req.method === 'GET' && url.pathname === '/api/system/client-ls-speedup') {
         sendJson({
           ok: true,
-          backendMode: String(cfg?.agy?.mode || 'auto'),
-          fastPath: buildFastPathSummary(),
-          metrics: runtimeMetrics?.getSnapshot?.()?.clientLsSpeedup || null,
+          ...speedupSnapshot(),
         });
         return true;
       }
@@ -254,10 +263,8 @@ export function createUsageAndSystemRoutes(ctx) {
           });
           sendJson({
             ok: true,
-            backendMode: String(cfg?.agy?.mode || 'auto'),
-            fastPath: buildFastPathSummary(),
+            ...speedupSnapshot(),
             probe,
-            metrics: runtimeMetrics?.getSnapshot?.()?.clientLsSpeedup || null,
           });
         } catch (err) {
           sendJson({ ok: false, error: err?.message ?? String(err) }, 500, { safeError: true });

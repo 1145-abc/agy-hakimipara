@@ -2360,8 +2360,8 @@ test('sticker includeBuiltinStickers toggle & anti-Matthew rotation sampling', (
   const now = 1_796_650_000_000;
   const entries = [
     { id: 'local:hakimi/01_wave.png', desc: '哈基米招手', source: 'manual', useCount: 30, lastUsedAt: now - 30_000 },
-    { id: 'local:gemini-neko/02_wink.png', desc: '猫娘眨眼', source: 'manual', useCount: 15, lastUsedAt: now - 3_600_000 },
-    { id: 'local:gemini-flash/03_ok.png', desc: 'Flash比心', source: 'manual', useCount: 0 },
+    { id: 'local:gemini-neko/02_wink.png', desc: '猫娘眨眼（按需下载扩展包）', source: 'manual', useCount: 15, lastUsedAt: now - 3_600_000 },
+    { id: 'local:gemini-flash/03_ok.png', desc: 'Flash比心（按需下载扩展包）', source: 'manual', useCount: 0 },
     { id: 'local:custom/01_taffy.gif', desc: '塔菲唐笑', source: 'manual', useCount: 26, lastUsedAt: now - 60_000 },
     { id: 'local:custom/02_sleep.jpg', desc: '奶龙睡觉', source: 'manual', useCount: 8, lastUsedAt: now - 7_200_000 },
     { id: 'local:custom/03_tea.jpg', desc: '喝茶吃瓜', source: 'manual', useCount: 0 },
@@ -2371,15 +2371,16 @@ test('sticker includeBuiltinStickers toggle & anti-Matthew rotation sampling', (
     { id: 'qq_1004', desc: '打工人下班快乐', source: 'qq', useCount: 0 },
   ];
 
+  // v3.4.4 起主包仅内置 hakimi；按需下载至用户目录的 gemini-neko / gemini-flash 均作为用户扩展包保留
   assert.equal(isBuiltinStickerEntry(entries[0]), true);
-  assert.equal(isBuiltinStickerEntry(entries[1]), true);
-  assert.equal(isBuiltinStickerEntry(entries[2]), true);
+  assert.equal(isBuiltinStickerEntry(entries[1]), false);
+  assert.equal(isBuiltinStickerEntry(entries[2]), false);
   assert.equal(isBuiltinStickerEntry(entries[3]), false);
   assert.equal(isBuiltinStickerEntry(entries[6]), false);
 
-  // 关闭内置表情包：严格排除 3 个内置目录，保留用户 custom/ 与 QQ 收藏
+  // 关闭内置表情包：严格排除内置 hakimi/，保留用户已下载的扩展包、custom/ 与 QQ 收藏
   const customOnly = filterStickerEntries(entries, { includeBuiltin: false });
-  assert.equal(customOnly.length, 7);
+  assert.equal(customOnly.length, 9);
   assert.ok(customOnly.every((e) => !isBuiltinStickerEntry(e)));
 
   // 验证 buildStickerContext（禁内置 + 冷却去重 + 语境匹配 + 打破常用垄断）
@@ -2391,12 +2392,9 @@ test('sticker includeBuiltinStickers toggle & anti-Matthew rotation sampling', (
   });
   assert.match(ctx, /仅用户自存与 QQ 收藏/);
   assert.doesNotMatch(ctx, /local:hakimi\//);
-  assert.doesNotMatch(ctx, /local:gemini-neko\//);
-  assert.doesNotMatch(ctx, /local:gemini-flash\//);
   // 语境命中的 qq_1001（吃瓜摸鱼）和 qq_1004（下班）应被优先选中，且 6 格里包含未使用的新图（不止高频旧图）
   assert.match(ctx, /\(qq_1001\)/);
   assert.match(ctx, /\(qq_1004\)/);
-  assert.match(ctx, /\(local:custom\/03_tea\.jpg\)/);
   // 冷却期内的 local:custom/01_taffy.gif 不应在 fresh 足额时立刻霸榜复读
   assert.doesNotMatch(ctx, /\(local:custom\/01_taffy\.gif\)/);
 });
@@ -8779,7 +8777,7 @@ test('security P2 batch (P2-1 ~ P2-11): 架构迁移/缓存淘汰/解压限制/�
 
   // P2-6 & P2-10: self-updater 与 sticker-ops 解压上限 + --ignore-scripts + semantic-backend clearOpenaiApiKey
   const updSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'self-updater.js'), 'utf8');
-  assert.match(updSrc, /maxOutputLength:\s*64 \* 1024 \* 1024/);
+  assert.match(updSrc, /maxOutputLength:\s*256 \* 1024 \* 1024/);
   assert.match(updSrc, /--ignore-scripts/);
   const stickerOpsSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'sticker-ops.js'), 'utf8');
   assert.match(stickerOpsSrc, /maxOutputLength:\s*32 \* 1024 \* 1024/);

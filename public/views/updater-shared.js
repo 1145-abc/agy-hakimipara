@@ -795,16 +795,13 @@ document.getElementById('v2ApplyWakeSlidersBtn')?.addEventListener('click', asyn
       },
       ...(stickerProb !== null ? { sticker: { sendProbability: stickerProb } } : {}),
       ...(concVal !== null ? { maxConcurrentTurns: concVal } : {}),
+      activePreset: '',
       smartChime: collectSmartChimeFormPayload(),
       forceSyncSessions: true,
     });
     if (r && r.ok) {
-      try {
-        const cp = await api('/api/socialV2/custom-preset', 'POST', { action: 'save' });
-        if (cp?.ok && typeof renderV2CustomPresetCard === 'function') renderV2CustomPresetCard(cp.customPreset || null);
-      } catch {}
       if (typeof loadV2Config === 'function') await loadV2Config();
-      if (typeof syncV2PresetCards === 'function') syncV2PresetCards('custom');
+      if (typeof syncV2PresetCards === 'function') syncV2PresetCards('');
       if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
       const countText = r.forceSyncedCount ? `，已刷新 ${r.forceSyncedCount} 个存量会话` : '';
       const stkText = stickerProb !== null ? ` · 表情 ${Math.round(stickerProb * 100)}%` : '';
@@ -2042,6 +2039,8 @@ document.getElementById('cgSaveBtn')?.addEventListener('click', async function (
     const rawPrivCarry = String(document.getElementById('cgPrivCarryover')?.value ?? '').trim();
     const payload = {
       enabled: document.getElementById('cgEnabled').checked,
+      qqGroupsOnly: !!document.getElementById('cgQQGroupsOnly')?.checked,
+      warmGroupGrace: !!document.getElementById('cgWarmGroup')?.checked,
       maxContextTokens: Number(document.getElementById('cgMaxTokens').value) || 80000,
       maxTurnsPerConv: Number(document.getElementById('cgMaxTurns').value) || 25,
       idleResetMinutes: rawIdle === '' ? 55 : Number(rawIdle),
@@ -2594,6 +2593,47 @@ function buildStickerImageSrc(id) {
   return `/api/stickers/image?${q.toString()}`;
 }
 
+const stickerImageInflightMap = new Map();
+const refImageInflightMap = new Map();
+
+async function fetchChunkedImageDataUrl(baseUrl, { concurrency = 3 } = {}) {
+  const r = await api(baseUrl);
+  if (!r || !r.ok) return r || { ok: false };
+  if (typeof r.dataUrl === 'string' && r.dataUrl) return r;
+  const total = Number(r.totalChunks) || 0;
+  if (!r.chunked || total <= 0) return r;
+  const parts = new Array(total);
+  const sep = baseUrl.includes('?') ? '&' : '?';
+  let nextIdx = 0;
+  let failedErr = null;
+  const workerCount = Math.min(Math.max(1, Number(concurrency) || 3), total);
+  const runWorker = async () => {
+    while (!failedErr) {
+      const idx = nextIdx;
+      nextIdx += 1;
+      if (idx >= total) break;
+      const cr = await api(`${baseUrl}${sep}chunk=${idx}`);
+      if (!cr || !cr.ok || typeof cr.data !== 'string') {
+        failedErr = new Error(cr?.error || `图片分块 #${idx} 拉取失败`);
+        break;
+      }
+      parts[idx] = cr.data;
+    }
+  };
+  const workers = [];
+  for (let w = 0; w < workerCount; w += 1) workers.push(runWorker());
+  await Promise.all(workers);
+  if (failedErr) throw failedErr;
+  const mime = r.mimeType || 'image/png';
+  return {
+    ...r,
+    dataUrl: `data:${mime};base64,${parts.join('')}`,
+  };
+}
+if (typeof window !== 'undefined') {
+  window.__catFetchChunkedImageDataUrl = fetchChunkedImageDataUrl;
+}
+
 function attachStickerImageThumb(imgEl, id) {
   if (!imgEl || !id) return;
   imgEl.dataset.stickerId = String(id);
@@ -2606,7 +2646,13 @@ function attachStickerImageThumb(imgEl, id) {
   const loadViaApi = () => {
     if (imgEl.dataset.fallbackTried === '1') return;
     imgEl.dataset.fallbackTried = '1';
-    void api(`/api/stickers/image?id=${encodeURIComponent(id)}&format=json`).then((r) => {
+    let task = stickerImageInflightMap.get(id);
+    if (!task) {
+      task = fetchChunkedImageDataUrl(`/api/stickers/image?id=${encodeURIComponent(id)}&format=json`)
+        .finally(() => { stickerImageInflightMap.delete(id); });
+      stickerImageInflightMap.set(id, task);
+    }
+    void task.then((r) => {
       if (r?.ok && r.dataUrl) {
         if (stickerDataUrlCache.size >= 200) {
           const oldestKey = stickerDataUrlCache.keys().next().value;
@@ -2892,9 +2938,213 @@ function renderStickerManageGrid(data) {
   updateStickerSelBadge();
 }
 
+let officialPacksReqSeq = 0;
+
+function formatOfficialPackBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n <= 0) return '';
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+  return `${Math.round(n)} B`;
+}
+
+function renderOfficialStickerPacks(data) {
+  const grid = document.getElementById('officialStickerPacksGrid');
+  if (!grid) return;
+  const packs = Array.isArray(data?.packs) ? data.packs : [];
+  const installingSet = new Set(Array.isArray(data?.installing) ? data.installing : []);
+  if (!packs.length) {
+    grid.innerHTML = '<div class="meta">暂无可下载的官方扩展表情包</div>';
+    return;
+  }
+  grid.replaceChildren();
+  for (const pack of packs) {
+    const card = document.createElement('div');
+    card.style.cssText = 'display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:10px;border:1px solid var(--border-subtle);background:var(--surface)';
+
+    const top = document.createElement('div');
+    top.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap';
+    const titleWrap = document.createElement('div');
+    titleWrap.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap';
+    const title = document.createElement('strong');
+    title.style.fontSize = '13.5px';
+    title.textContent = pack.name || pack.id;
+    const idCode = document.createElement('code');
+    idCode.style.fontSize = '11px';
+    idCode.textContent = `${pack.id} · v${pack.version || '1.0.0'}`;
+    titleWrap.append(title, idCode);
+
+    const badge = document.createElement('span');
+    const isBusy = installingSet.has(pack.id);
+    if (isBusy) {
+      badge.className = 'pill b';
+      badge.textContent = '⏳ 下载中…';
+    } else if (pack.installed) {
+      badge.className = pack.packDisabled ? 'pill y' : 'pill g';
+      badge.textContent = pack.packDisabled
+        ? `⏸ 已安装 (${pack.installedCount} 张 · 组已禁)`
+        : `✅ 已安装 (${pack.installedCount} 张)`;
+    } else {
+      badge.className = 'pill';
+      badge.textContent = `未安装 · ${pack.count || 0} 张`;
+    }
+    top.append(titleWrap, badge);
+
+    const desc = document.createElement('div');
+    desc.className = 'meta';
+    desc.style.lineHeight = '1.5';
+    desc.textContent = pack.description || '';
+
+    const metaLine = document.createElement('div');
+    metaLine.className = 'meta';
+    metaLine.style.fontSize = '11.5px';
+    const sizeText = pack.installed && pack.bytesOnDisk > 0
+      ? `本地占用 ${formatOfficialPackBytes(pack.bytesOnDisk)}`
+      : (pack.archiveBytes > 0 ? `下载包约 ${formatOfficialPackBytes(pack.archiveBytes)}` : '');
+    const tagPart = Array.isArray(pack.tags) && pack.tags.length ? `标签：${pack.tags.join(' / ')}` : '';
+    metaLine.textContent = [sizeText, tagPart, pack.license ? `许可：${pack.license}` : ''].filter(Boolean).join(' · ');
+
+    const actions = document.createElement('div');
+    actions.className = 'row';
+    actions.style.cssText = 'gap:8px;margin-top:auto;flex-wrap:wrap;align-items:center';
+
+    const dlBtn = document.createElement('button');
+    dlBtn.type = 'button';
+    dlBtn.className = pack.installed && !pack.hasUpdate ? 'small' : 'small primary';
+    dlBtn.disabled = isBusy;
+    dlBtn.textContent = isBusy
+      ? '⏳ 正在下载解压…'
+      : (pack.installed
+        ? (pack.hasUpdate ? `⬆ 更新至 v${pack.version}` : '🔄 重新下载覆盖')
+        : `⬇ 一键下载安装 (${pack.count || 0}张)`);
+    dlBtn.addEventListener('click', async () => {
+      const msgEl = document.getElementById('officialStickerPacksMsg');
+      dlBtn.disabled = true;
+      const origText = dlBtn.textContent;
+      dlBtn.textContent = '⏳ 正在从 GitHub 下载并校验解压…';
+      if (msgEl) {
+        msgEl.textContent = `⏳ 正在下载官方扩展表情包「${pack.name}」（约 ${formatOfficialPackBytes(pack.archiveBytes) || '数 MB'}，受系统代理自动加速），请稍候…`;
+        msgEl.className = 'meta';
+      }
+      try {
+        const r = await api('/api/stickers/official-packs/install', 'POST', { packId: pack.id });
+        if (r?.ok) {
+          if (msgEl) {
+            msgEl.textContent = `✅ 已安装「${r.name || pack.name}」共 ${r.installedCount} 张表情（含精修情绪标签），已存入独立数据目录永久保留！`;
+            msgEl.className = 'meta ok';
+          }
+          showConsoleToast(`🎉 已安装「${r.name || pack.name}」（${r.installedCount} 张）`);
+          if (Array.isArray(r.packs)) renderOfficialStickerPacks({ packs: r.packs });
+          else void loadOfficialStickerPacks();
+          await loadStickerManager({ page: 1 });
+        } else {
+          if (msgEl) {
+            msgEl.textContent = `❌ 安装「${pack.name}」失败：${r?.error || '未知错误'}`;
+            msgEl.className = 'meta err';
+          }
+          showConsoleToast('❌ ' + (r?.error || '下载安装失败'));
+          dlBtn.disabled = false;
+          dlBtn.textContent = origText;
+        }
+      } catch (err) {
+        if (msgEl) {
+          msgEl.textContent = `❌ 安装「${pack.name}」失败：${err?.message ?? err}`;
+          msgEl.className = 'meta err';
+        }
+        showConsoleToast('❌ ' + (err?.message ?? err));
+        dlBtn.disabled = false;
+        dlBtn.textContent = origText;
+      }
+    });
+    actions.appendChild(dlBtn);
+
+    if (pack.installed) {
+      const filterBtn = document.createElement('button');
+      filterBtn.type = 'button';
+      filterBtn.className = 'small';
+      filterBtn.textContent = '🔍 查看此包表情';
+      filterBtn.addEventListener('click', () => {
+        const packSel = document.getElementById('stickerFilterPack');
+        const srcSel = document.getElementById('stickerFilterSource');
+        if (srcSel) srcSel.value = 'all';
+        if (packSel && [...packSel.options].some((o) => o.value === pack.id)) {
+          packSel.value = pack.id;
+        }
+        void loadStickerManager({ page: 1 });
+      });
+      actions.appendChild(filterBtn);
+
+      const rmBtn = document.createElement('button');
+      rmBtn.type = 'button';
+      rmBtn.className = 'small danger';
+      rmBtn.disabled = isBusy;
+      rmBtn.textContent = '🗑 卸载扩展包';
+      rmBtn.addEventListener('click', async () => {
+        if (!(await uiConfirm(`确定从本地独立数据目录卸载扩展表情包「${pack.name} (${pack.installedCount} 张)」吗？卸载后随时可重新一键下载。`))) return;
+        rmBtn.disabled = true;
+        const msgEl = document.getElementById('officialStickerPacksMsg');
+        try {
+          const r = await api('/api/stickers/official-packs/uninstall', 'POST', { packId: pack.id });
+          if (r?.ok) {
+            const packSel = document.getElementById('stickerFilterPack');
+            if (packSel && packSel.value === pack.id) packSel.value = 'all';
+            if (msgEl) {
+              msgEl.textContent = `🗑 已卸载「${pack.name}」，释放本地空间 ${formatOfficialPackBytes(r.freedBytes) || '0 B'}`;
+              msgEl.className = 'meta ok';
+            }
+            showConsoleToast(`🗑 已卸载扩展包「${pack.name}」`);
+            if (Array.isArray(r.packs)) renderOfficialStickerPacks({ packs: r.packs });
+            else void loadOfficialStickerPacks();
+            await loadStickerManager({ page: 1 });
+          } else {
+            if (msgEl) {
+              msgEl.textContent = '❌ ' + (r?.error || '卸载失败');
+              msgEl.className = 'meta err';
+            }
+            showConsoleToast('❌ ' + (r?.error || '卸载失败'));
+          }
+        } finally {
+          rmBtn.disabled = false;
+        }
+      });
+      actions.appendChild(rmBtn);
+    }
+
+    card.append(top, desc, metaLine, actions);
+    grid.appendChild(card);
+  }
+}
+
+async function loadOfficialStickerPacks({ refreshRemote = false } = {}) {
+  const grid = document.getElementById('officialStickerPacksGrid');
+  if (!grid) return;
+  const seq = ++officialPacksReqSeq;
+  try {
+    const qs = refreshRemote ? '?refresh=1' : '';
+    const r = await api(`/api/stickers/official-packs${qs}`);
+    if (seq !== officialPacksReqSeq || !r?.ok) return;
+    renderOfficialStickerPacks(r);
+  } catch (err) {
+    if (seq === officialPacksReqSeq) {
+      grid.innerHTML = `<div class="meta err">读取官方表情包商店失败：${esc(err?.message ?? err)}</div>`;
+    }
+  }
+}
+
+document.getElementById('officialPacksRefreshBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  try {
+    await loadOfficialStickerPacks({ refreshRemote: true });
+    showConsoleToast('📦 已刷新官方扩展表情包商店目录');
+  } finally {
+    this.disabled = false;
+  }
+});
+
 async function loadStickerManager({ page } = {}) {
   const grid = document.getElementById('stickerManageGrid');
   if (!grid) return;
+  void loadOfficialStickerPacks({ refreshRemote: false });
   if (typeof page === 'number' && page >= 1) stickerMgrPage = page;
   const seq = ++stickerMgrReqSeq;
   const q = new URLSearchParams({
@@ -3120,6 +3370,7 @@ function buildRefImageSrc(id) {
 
 function attachRefImageThumb(imgEl, id) {
   if (!imgEl || !id) return;
+  imgEl.dataset.refId = String(id);
   const cached = refImageDataUrlCache.get(id);
   if (cached) {
     imgEl.src = cached;
@@ -3128,14 +3379,22 @@ function attachRefImageThumb(imgEl, id) {
   const loadViaApi = () => {
     if (imgEl.dataset.fallbackTried === '1') return;
     imgEl.dataset.fallbackTried = '1';
-    void api(`/api/ref-images/image?id=${encodeURIComponent(id)}&format=json`).then((r) => {
+    let task = refImageInflightMap.get(id);
+    if (!task) {
+      task = fetchChunkedImageDataUrl(`/api/ref-images/image?id=${encodeURIComponent(id)}&format=json`)
+        .finally(() => { refImageInflightMap.delete(id); });
+      refImageInflightMap.set(id, task);
+    }
+    void task.then((r) => {
       if (r?.ok && r.dataUrl) {
         if (refImageDataUrlCache.size >= 120) {
           const oldestKey = refImageDataUrlCache.keys().next().value;
           if (oldestKey !== undefined) refImageDataUrlCache.delete(oldestKey);
         }
         refImageDataUrlCache.set(id, r.dataUrl);
-        imgEl.src = r.dataUrl;
+        if (imgEl.dataset.refId === String(id)) {
+          imgEl.src = r.dataUrl;
+        }
       }
     }).catch(() => {});
   };
@@ -3741,13 +4000,21 @@ document.getElementById('refOutfitExtractBtn')?.addEventListener('click', async 
       extraHint,
       includeAccessories,
       autoSave,
+      omitLargeInlinePreview: Boolean(window.__CAT_MCP_APP__ && autoSave),
     });
     if (!r?.ok) {
       if (msgEl) { msgEl.textContent = '❌ ' + (r?.error || '提取失败'); msgEl.className = 'meta err'; }
       return;
     }
     if (wrapEl) wrapEl.hidden = false;
-    if (prevImg && r.previewDataUrl) prevImg.src = r.previewDataUrl;
+    if (prevImg) {
+      if (r.previewDataUrl) {
+        prevImg.src = r.previewDataUrl;
+      } else if (r.item?.id) {
+        prevImg.dataset.fallbackTried = '';
+        attachRefImageThumb(prevImg, r.item.id);
+      }
+    }
     if (r.saved) {
       refOutfitPreviewPayload = null;
       if (saveBtn) saveBtn.hidden = true;

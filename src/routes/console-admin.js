@@ -52,6 +52,7 @@ import { SENSITIVE_RE } from '../sensitive.js';
 import { evaluateReplyGuard } from '../v2-hybrid-speedup.js';
 import { createSlangEntry, normalizeSlangScope, SLANG_STATUS } from '../slang-learner.js';
 import { filterRealFriends } from '../contacts-filter.js';
+import { sendChunkableImageJson } from './extensions-and-stickers.js';
 
 const AGY_DEFAULT_MODEL = DEFAULT_AGY_MODEL;
 const AGY_DEFAULT_EFFORT = 'low';
@@ -2019,6 +2020,7 @@ export function createConsoleAdminRoutes(ctx) {
       sendJson({
         security: {
           interceptNotify: sec.interceptNotify !== false,
+          interceptNotifyOwner: sec.interceptNotifyOwner !== false,
           normalSessionPolicy: sec.normalSessionPolicy === 'conservative' ? 'conservative' : 'permissive',
         },
         stateDir: {
@@ -2047,6 +2049,11 @@ export function createConsoleAdminRoutes(ctx) {
       } else if (next.interceptNotify === undefined) {
         next.interceptNotify = true;
       }
+      if (body.interceptNotifyOwner !== undefined) {
+        next.interceptNotifyOwner = Boolean(body.interceptNotifyOwner);
+      } else if (next.interceptNotifyOwner === undefined) {
+        next.interceptNotifyOwner = true;
+      }
       if (body.normalSessionPolicy !== undefined) {
         next.normalSessionPolicy = body.normalSessionPolicy === 'conservative' ? 'conservative' : 'permissive';
       } else {
@@ -2055,7 +2062,7 @@ export function createConsoleAdminRoutes(ctx) {
       file.security = next;
       atomicWriteJson(configFile, file);
       cfg.security = { ...(cfg.security ?? {}), ...next };
-      log(`控制台：安全与权限策略已更新（interceptNotify=${cfg.security.interceptNotify}, normalSessionPolicy=${cfg.security.normalSessionPolicy}）`);
+      log(`控制台：安全与权限策略已更新（interceptNotify=${cfg.security.interceptNotify}, interceptNotifyOwner=${cfg.security.interceptNotifyOwner}, normalSessionPolicy=${cfg.security.normalSessionPolicy}）`);
       sendJson({ ok: true, security: cfg.security });
       return true;
     }
@@ -2716,14 +2723,21 @@ export function createConsoleAdminRoutes(ctx) {
           _res.end(buf);
           return true;
         }
-        sendJson({
-          ok: true,
+        const bgMeta = {
           hasBg: true,
-          mimeType: sniff.mime,
           ext: sniff.ext,
-          bytes: buf.length,
           updatedAt: bgInfo.mtimeMs,
           fileName: prefs.fileName || `ui-custom-bg.${sniff.ext}`,
+        };
+        if (url.searchParams.get('chunked') === '1' || url.searchParams.get('chunk') !== null) {
+          sendChunkableImageJson({ url, sendJson, buffer: buf, mimeType: sniff.mime, extraMeta: bgMeta });
+          return true;
+        }
+        sendJson({
+          ok: true,
+          ...bgMeta,
+          mimeType: sniff.mime,
+          bytes: buf.length,
           dataUrl: `data:${sniff.mime};base64,${buf.toString('base64')}`,
         });
         return true;

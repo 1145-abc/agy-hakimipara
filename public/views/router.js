@@ -400,8 +400,10 @@ function resolveActivePanelsForSubTabTrack(track) {
     const inner = Array.from(document.querySelectorAll('#section-social-v2 [data-v2-panel]')).filter(isSubTabElVisible);
     const fact = document.getElementById('section-v2-factcheck');
     const trpg = document.getElementById('section-v2-trpg');
+    const qzone = document.getElementById('section-v2-qzone');
     if (isSubTabElVisible(fact)) inner.push(fact);
     if (isSubTabElVisible(trpg)) inner.push(trpg);
+    if (isSubTabElVisible(qzone)) inner.push(qzone);
     return inner;
   }
   if (id === 'slangMainTabs') {
@@ -878,7 +880,7 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     window.syncOnboardingSectionVisibility();
   }
   if (page === 'social-v2' && typeof setV2MainTab === 'function') {
-    if (target === 'section-v2-factcheck' || target === 'section-v2-trpg') {
+    if (target === 'section-v2-factcheck' || target === 'section-v2-trpg' || target === 'section-v2-qzone') {
       setV2MainTab('addons', { animate: false });
     } else {
       setV2MainTab(typeof currentV2MainTab === 'string' ? currentV2MainTab : 'wake', { animate: false });
@@ -886,8 +888,10 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   } else {
     const factSec = document.getElementById('section-v2-factcheck');
     const trpgSec = document.getElementById('section-v2-trpg');
+    const qzoneSec = document.getElementById('section-v2-qzone');
     if (factSec) factSec.hidden = true;
     if (trpgSec) trpgSec.hidden = true;
+    if (qzoneSec) qzoneSec.hidden = true;
   }
   if (page === 'persona' && typeof setPersonaMainTab === 'function') {
     const targetPersonaPanel = target ? document.getElementById(target)?.dataset?.personaPanel : '';
@@ -1443,7 +1447,27 @@ function renderClientLsSpeedupPanel(cls, socialV2Cfg) {
     const fmtMs = (ms) => (Number(ms) > 0 ? formatObsMs(Number(ms)) : '—');
     setChip('ovClsRpcMs', fmtMs(stages.rpcDispatchP50Ms));
     setChip('ovClsFirstDeltaMs', fmtMs(stages.firstDeltaP50Ms));
-    setChip('ovClsFirstBubbleMs', fmtMs(stages.firstBubbleP50Ms));
+    setChip('ovClsFirstText', stages.firstTextCount
+      ? `${fmtMs(stages.firstTextP50Ms)} / ${fmtMs(stages.firstTextP95Ms)} · ${stages.firstTextCount} 轮` : '—');
+    const tools = cls.tools;
+    setChip('ovClsToolUsage', tools?.turns
+      ? `${tools.noToolTurns} / ${tools.turns} · ${tools.steps} / ${tools.calls}` : '—');
+    setChip('ovClsFirstBubbleMs', stages.firstBubbleP50Ms
+      ? `${fmtMs(stages.firstBubbleP50Ms)} / ${fmtMs(stages.firstBubbleP95Ms)}` : '—');
+    const d = cls.delivery;
+    setChip('ovDeliveryTotal', d?.sampleCount ? `${fmtMs(d.endToEndMs.p50)} / ${fmtMs(d.endToEndMs.p95)} · ${d.sampleCount} 轮` : '—');
+    const byScene = Object.entries({ private: '私聊', group: '群聊', image: '含图', text: '纯文字' })
+      .filter(([key]) => d?.breakdown?.[key]?.sampleCount)
+      .map(([key, label]) => {
+        const row = d.breakdown[key];
+        return `${label} ${fmtMs(row.p50)} / ${fmtMs(row.p95)}（${row.sampleCount}）`;
+      });
+    setChip('ovDeliveryBreakdown', byScene.join(' · ') || '—');
+    setChip('ovDeliveryRetry', d?.retryCount
+      ? `${d.retryCount} 次 · ${fmtMs(d.retryWaitMs.p50)} / ${fmtMs(d.retryWaitMs.p95)}` : '—');
+    setChip('ovDeliveryParts', d?.sampleCount ? [d.intakeMs, d.debounceMs, d.prepareMs, d.queueMs].map(x => x.p50).join(' / ') + ' ms' : '—');
+    setChip('ovDeliveryOutbound', d?.outboundCount
+      ? [d.beforeSendMs, d.sendQueueMs, d.transportMs].map(x => `${x.p50} / ${x.p95}`).join(' · ') + ' ms' : '—');
     setChip('ovClsTotalMs', fmtMs(stages.totalTurnP50Ms));
     const savedMs = Number(cls.savedLeadMs) || 0;
     setChip('ovClsSavedMs', savedMs > 0 ? `-${formatObsMs(savedMs)}` : '—');
@@ -1632,18 +1656,31 @@ function matchesOvCustomPreset(c, customPreset) {
 function detectOverviewPresetLabel(c) {
   if (c && typeof c === 'object') {
     const saved = String(c.activePreset || '').trim();
+    if (saved.startsWith('custom:')) {
+      const targetId = saved.slice(7);
+      const list = Array.isArray(c.customPresets) ? c.customPresets : [];
+      const found = list.find((p) => p && p.id === targetId);
+      if (found) {
+        __ovSelectedPresetId = '';
+        return found.name || '自定义预设';
+      }
+    }
     const explicitValid = ['eco', 'balanced', 'lively', 'full'].includes(saved)
       || (saved === 'custom' && Boolean(c.customPreset));
     if (explicitValid && OV_PRESET_LABELS[saved]) {
       __ovSelectedPresetId = saved;
       return OV_PRESET_LABELS[saved];
     }
+    if (Array.isArray(c.customPresets) && c.customPresets.length > 0) {
+      const hitNamed = c.customPresets.find((p) => matchesOvCustomPreset(c, p));
+      if (hitNamed) return hitNamed.name || '自定义预设';
+    }
   }
   if (__ovSelectedPresetId && OV_PRESET_LABELS[__ovSelectedPresetId]) {
     return OV_PRESET_LABELS[__ovSelectedPresetId];
   }
   if (!c || typeof c !== 'object') return '默认配置';
-  if (matchesOvCustomPreset(c, c.customPreset)) return '自定义配置';
+  if (matchesOvCustomPreset(c, c.customPreset)) return c.customPreset?.name || '自定义配置';
   const w = c.wake || {};
   const pa = c.proactive || {};
   const curProb = Number(w.recommendedProbability ?? 0.05);
@@ -2719,7 +2756,7 @@ searchInput.addEventListener('input', () => {
       const v2Panel = entry.target.closest('[data-v2-panel]');
       if (v2Panel && typeof setV2MainTab === 'function') {
         setV2MainTab(v2Panel.dataset.v2Panel);
-      } else if ((hostSec?.id === 'section-v2-factcheck' || hostSec?.id === 'section-v2-trpg') && typeof setV2MainTab === 'function') {
+      } else if ((hostSec?.id === 'section-v2-factcheck' || hostSec?.id === 'section-v2-trpg' || hostSec?.id === 'section-v2-qzone') && typeof setV2MainTab === 'function') {
         setV2MainTab('addons');
       }
       if (hostSec && typeof window.revealSectionInSubTabs === 'function') {

@@ -151,6 +151,15 @@ export function createSlowWorkerPool({
     }
   }
 
+  function syncWorkerRef(w = worker) {
+    if (!w) return;
+    if (pending.size > 0) {
+      w.ref?.();
+    } else {
+      w.unref?.();
+    }
+  }
+
   function ensureWorker() {
     if (worker) return worker;
     const w = new Worker(WORKER_SCRIPT, { eval: true, type: 'module' });
@@ -160,6 +169,7 @@ export function createSlowWorkerPool({
       if (!entry) return;
       pending.delete(msg.id);
       clearTimeout(entry.timer);
+      syncWorkerRef(w);
       touchIdle();
       if (msg.ok) entry.resolve(msg.result);
       else entry.reject(new Error(msg.error || 'slow worker error'));
@@ -191,8 +201,8 @@ export function createSlowWorkerPool({
         terminateWorker(new Error(`slow worker task "${op}" timed out (${budget}ms)`));
         reject(new Error(`slow worker task "${op}" timed out (${budget}ms)`));
       }, budget);
-      timer.unref?.();
       pending.set(id, { resolve, reject, timer });
+      syncWorkerRef(w);
       w.postMessage({ id, op, payload });
     });
   }

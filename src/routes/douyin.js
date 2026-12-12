@@ -142,14 +142,15 @@ export function createDouyinRoutes(ctx) {
             result = await douyinWatch.listenCurrentVideo({ seconds: body?.seconds ?? 8 });
           } else if (action === 'contacts') {
             result = await douyinCdp.listChatContacts();
+            if (Array.isArray(result?.contactProfiles)) douyinWatch.learnFromContactProfiles?.(result.contactProfiles);
           } else if (action === 'forward') {
             result = await douyinWatch.forwardVideoToFriend({ recipientName: body?.recipientName });
           } else if (action === 'spark') {
             result = await douyinWatch.sendSparkGreeting({ recipientName: body?.recipientName, customText: body?.text });
           } else if (action === 'comment') {
-            result = await douyinWatch.commentCurrentVideo({ text: body?.text, videoId: body?.videoId });
+            result = await douyinWatch.commentCurrentVideo({ text: body?.text, videoId: body?.videoId, mentions: body?.mentions });
           } else if (action === 'reply_dm') {
-            result = await douyinWatch.replyDirectMessage({ recipientName: body?.recipientName, text: body?.text });
+            result = await douyinWatch.replyDirectMessage({ recipientName: body?.recipientName, text: body?.text, mentions: body?.mentions });
           } else if (action === 'poll_chat') {
             result = await douyinWatch.pollChatOnce({ force: true });
           } else if (action === 'clear_pause') {
@@ -289,7 +290,9 @@ export function createDouyinRoutes(ctx) {
               allowedEndHour: dCfg.allowedEndHour,
               sessionMinutes: dCfg.sessionMinutes,
               syncToSharedMemory: dCfg.syncToSharedMemory,
-              ...(isOwnerCaller ? { allowedFriends: dCfg.allowedFriends } : {}),
+              ...(isOwnerCaller ? { allowedFriends: dCfg.allowedFriends, ownerSecUid: dCfg.ownerSecUid } : {}),
+              groupAtOnly: dCfg.groupAtOnly,
+              autoWatchSharedVideo: dCfg.autoWatchSharedVideo,
               allowForwardVideo: dCfg.allowForwardVideo,
               allowSparkGreeting: dCfg.allowSparkGreeting,
               allowAutoReply: dCfg.allowAutoReply,
@@ -477,6 +480,7 @@ export function createDouyinRoutes(ctx) {
           const res = await douyinWatch.replyDirectMessage({
             recipientName: body?.recipientName,
             text: body?.text,
+            mentions: body?.mentions,
           });
           if (res?.ok === false) {
             sendJson(res, (res.blocked || res.paused) ? 409 : 400);
@@ -502,12 +506,14 @@ export function createDouyinRoutes(ctx) {
           if (action === 'status') {
             res = {
               ok: true,
-              ...(!isWatchOnlyCaller ? { allowedFriends: dCfg.allowedFriends } : {}),
+              ...(!isWatchOnlyCaller ? { allowedFriends: dCfg.allowedFriends, ownerSecUid: dCfg.ownerSecUid } : {}),
               switches: {
                 allowForwardVideo: dCfg.allowForwardVideo,
                 allowSparkGreeting: dCfg.allowSparkGreeting,
                 allowAutoReply: dCfg.allowAutoReply,
                 allowPublicComment: dCfg.allowPublicComment,
+                groupAtOnly: dCfg.groupAtOnly,
+                autoWatchSharedVideo: dCfg.autoWatchSharedVideo,
               },
               limits: {
                 dailyForwardLimit: dCfg.dailyForwardLimit,
@@ -521,14 +527,15 @@ export function createDouyinRoutes(ctx) {
             };
           } else if (action === 'contacts') {
             res = await douyinCdp.listChatContacts();
+            if (Array.isArray(res?.contactProfiles)) douyinWatch.learnFromContactProfiles?.(res.contactProfiles);
           } else if (action === 'forward') {
             res = await douyinWatch.forwardVideoToFriend({ recipientName: body?.recipientName });
           } else if (action === 'spark') {
             res = await douyinWatch.sendSparkGreeting({ recipientName: body?.recipientName, customText: body?.text });
           } else if (action === 'comment') {
-            res = await douyinWatch.commentCurrentVideo({ text: body?.text, videoId: body?.videoId });
+            res = await douyinWatch.commentCurrentVideo({ text: body?.text, videoId: body?.videoId, mentions: body?.mentions });
           } else if (action === 'reply') {
-            res = await douyinWatch.replyDirectMessage({ recipientName: body?.recipientName, text: body?.text });
+            res = await douyinWatch.replyDirectMessage({ recipientName: body?.recipientName, text: body?.text, mentions: body?.mentions });
           } else if (action === 'poll_chat') {
             res = await douyinWatch.pollChatOnce({ force: true });
           } else {

@@ -428,6 +428,9 @@ function renderDouyinStatus(data, { fillForm = false } = {}) {
     setVal('dyBrowserPath', cfg.browserPath || '');
 
     setVal('dyAllowedFriends', Array.isArray(cfg.allowedFriends) ? cfg.allowedFriends.join(', ') : '');
+    setVal('dyOwnerSecUid', cfg.ownerSecUid || '');
+    setChk('dyGroupAtOnly', cfg.groupAtOnly !== false);
+    setChk('dyAutoWatchSharedVideo', cfg.autoWatchSharedVideo !== false);
     setChk('dyAllowForwardVideo', cfg.allowForwardVideo === true);
     setVal('dyDailyForwardLimit', cfg.dailyForwardLimit ?? 3);
     setChk('dyAllowSparkGreeting', cfg.allowSparkGreeting === true);
@@ -506,6 +509,9 @@ async function saveDouyinConfig(triggerBtn) {
       debugPort: Number(document.getElementById('dyDebugPort')?.value ?? 9322),
       browserPath: document.getElementById('dyBrowserPath')?.value?.trim() || '',
       allowedFriends: document.getElementById('dyAllowedFriends')?.value || '',
+      ownerSecUid: document.getElementById('dyOwnerSecUid')?.value?.trim() || '',
+      groupAtOnly: Boolean(document.getElementById('dyGroupAtOnly')?.checked),
+      autoWatchSharedVideo: Boolean(document.getElementById('dyAutoWatchSharedVideo')?.checked),
       allowForwardVideo: Boolean(document.getElementById('dyAllowForwardVideo')?.checked),
       dailyForwardLimit: Number(document.getElementById('dyDailyForwardLimit')?.value ?? 3),
       allowSparkGreeting: Boolean(document.getElementById('dyAllowSparkGreeting')?.checked),

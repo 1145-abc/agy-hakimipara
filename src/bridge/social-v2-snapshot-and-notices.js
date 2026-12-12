@@ -33,6 +33,7 @@ export function createSnapshotAndNoticesRuntime({
   isOwnerQqSessionKey,
   onOwnerPrivateIncomingV2,
   onOwnerPrivateSentV2,
+  onOwnerCrossChannelBubble = null,
   recordSmartChimeReply,
   redactKnownTokensOnly,
   resolveSessionRole,
@@ -104,16 +105,34 @@ export function createSnapshotAndNoticesRuntime({
     return msg;
   }
 
-  function readThroughSeqV2(st, additional = []) {
+  function createReadCursor(st) {
     const seen = new Set(st.modelSeenSeqs || []);
-    for (const msg of additional) if (Number.isSafeInteger(msg?.seq) && msg.seq > 0) seen.add(msg.seq);
-    const seqs = st.unread.map((m) => m.seq).filter((seq) => Number.isSafeInteger(seq) && seq > 0);
-    const lowestBuffered = seqs.length ? Math.min(...seqs) : Infinity;
-    const lastUnread = Number.isSafeInteger(st.lastUnreadSeq) ? st.lastUnreadSeq : 0;
-    let through = Number.isSafeInteger(st.lastReadThroughSeq) ? st.lastReadThroughSeq : 0;
-    const reachable = (seq) => seen.has(seq) || (seq < lowestBuffered && seq <= lastUnread);
-    while (through < lastUnread && reachable(through + 1)) through += 1;
-    return through;
+    const last = Number.isSafeInteger(st.lastUnreadSeq) ? st.lastUnreadSeq : 0;
+    const read = Number.isSafeInteger(st.lastReadThroughSeq) ? st.lastReadThroughSeq : 0;
+    // 已从有限缓冲区淘汰的前缀可直接跳过，不能逐个遍历历史序号。
+    let firstBuffered = Infinity;
+    for (const m of st.unread) {
+      if (Number.isSafeInteger(m.seq) && m.seq > 0) firstBuffered = Math.min(firstBuffered, m.seq);
+    }
+    const advance = (through, candidate) => {
+      while (through < last && (through + 1 === candidate || seen.has(through + 1))) through += 1;
+      return through;
+    };
+    return {
+      through: advance(Math.max(read, Math.min(last, firstBuffered - 1))),
+      add(seq) {
+        if (!Number.isSafeInteger(seq) || seq <= this.through) return;
+        seen.add(seq);
+        this.through = advance(this.through);
+      },
+      preview(seq) { return advance(this.through, seq); },
+    };
+  }
+
+  function readThroughSeqV2(st, additional = []) {
+    const cursor = createReadCursor(st);
+    for (const msg of additional) cursor.add(msg?.seq);
+    return cursor.through;
   }
 
   function noteModelMessagesV2(st, messages) {
@@ -183,6 +202,9 @@ export function createSnapshotAndNoticesRuntime({
       onOwnerPrivateSentV2(key, st, list);
     }
     const joinedSent = list.map((x) => String(x ?? '')).join('\n');
+    if (list.length > 0 && typeof onOwnerCrossChannelBubble === 'function') {
+      try { onOwnerCrossChannelBubble(key, 'out', joinedSent); } catch {}
+    }
     const pendingFc = pendingFactCheckByKey.get(key);
     if (pendingFc && (now - pendingFc.at) < 10 * 60_000 && joinedSent.includes('【基米求真】')) {
       factCheckStore.saveRecord({
@@ -509,73 +531,97 @@ export function createSnapshotAndNoticesRuntime({
     return `${lines.join('\n')}\n\n`;
   }
 
-  async function preCacheWakeSnapshotImages(key, wakeSnapshot, { maxImages = 2, timeoutMs = 2200 } = {}) {
-    try {
-      const msgs = Array.isArray(wakeSnapshot?.messages) ? wakeSnapshot.messages : [];
-      if (!msgs.length || typeof findMessageMedia !== 'function' || typeof fetchMediaData !== 'function') return [];
-      const candidates = [];
-      for (let i = msgs.length - 1; i >= 0 && candidates.length < maxImages; i -= 1) {
-        const m = msgs[i];
-        if (!m) continue;
-        const msgRef = m.messageId ?? m.seq;
-        if (msgRef === undefined || msgRef === null || msgRef === '') continue;
-        const media = findMessageMedia(key, String(msgRef));
-        if (!Array.isArray(media) || !media.length) continue;
-        const imgItems = media.filter((it) => it && it.kind !== 'video' && it.kind !== 'record' && it.kind !== 'audio');
-        if (!imgItems.length) continue;
-        candidates.push({ messageId: m.messageId ?? m.seq, items: imgItems.slice(0, maxImages - candidates.length) });
+  const imageExtensions = new Map([
+    ['image/png', 'png'], ['image/jpeg', 'jpg'], ['image/jpg', 'jpg'],
+    ['image/webp', 'webp'], ['image/gif', 'gif'],
+  ]);
+  const imageLoads = new Map();
+  const imageWrites = new Map();
+  let nextCleanupAt = 0;
+
+  async function trimImageCache(dir) {
+    if (Date.now() < nextCleanupAt) return;
+    nextCleanupAt = Date.now() + 60_000;
+    const rows = [];
+    for (const name of await fs.promises.readdir(dir)) {
+      if (!/^img_[0-9a-f]{12,40}\.(?:png|jpe?g|webp|gif)$/i.test(name)) continue;
+      const file = path.join(dir, name);
+      const stat = await fs.promises.stat(file).catch(() => null);
+      if (stat) rows.push({ file, at: stat.mtimeMs });
+    }
+    rows.sort((a, b) => b.at - a.at);
+    for (const row of rows.slice(40)) {
+      if (!imageWrites.has(row.file) && row.at < Date.now() - 60_000) {
+        await fs.promises.unlink(row.file).catch(() => {});
       }
-      if (!candidates.length) return [];
+    }
+  }
 
-      const cacheDir = path.join(STATE_DIR, 'media-cache');
-      fs.mkdirSync(cacheDir, { recursive: true });
-      const MIME_EXT = {
-        'image/png': 'png',
-        'image/jpeg': 'jpg',
-        'image/jpg': 'jpg',
-        'image/webp': 'webp',
-        'image/gif': 'gif',
-      };
+  function loadSnapshotImages(key, messageId, items) {
+    const id = JSON.stringify([key, messageId, items]);
+    if (imageLoads.has(id)) return imageLoads.get(id);
+    const dir = path.join(STATE_DIR, 'media-cache');
+    const entry = { ready: [] };
+    const seen = new Set();
+    const onImage = async (item) => {
+      if (!item?.data || seen.has(item)) return;
+      seen.add(item);
+      const ext = imageExtensions.get(String(item.mimeType || '').toLowerCase());
+      if (!ext) return;
+      const buf = Buffer.from(item.data, 'base64');
+      if (!buf.length || buf.length > 4 * 1024 * 1024) return;
+      const hash = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
+      const filePath = path.join(dir, `img_${hash}.${ext}`);
+      if (!imageWrites.has(filePath)) {
+        const write = fs.promises.mkdir(dir, { recursive: true })
+          .then(() => fs.promises.writeFile(filePath, buf, { flag: 'wx' }))
+          .catch((e) => {
+            if (e.code !== 'EEXIST') throw e;
+            const now = new Date();
+            return fs.promises.utimes(filePath, now, now);
+          }).finally(() => imageWrites.delete(filePath));
+        imageWrites.set(filePath, write);
+      }
+      await imageWrites.get(filePath);
+      entry.ready.push({ messageId, filePath });
+    };
+    // 同一消息内仍由媒体管线统一执行张数、像素和总字节上限。
+    entry.done = Promise.resolve().then(async () => {
+      const fetched = await fetchMediaData(items, { sessionKey: key, onImage });
+      for (const item of fetched || []) await onImage(item);
+    }).catch(() => {}).finally(() => {
+      imageLoads.delete(id);
+      if (entry.ready.length) void trimImageCache(dir).catch(() => {});
+    });
+    imageLoads.set(id, entry);
+    return entry;
+  }
 
-      const job = Promise.all(candidates.map(async (cand) => {
-        const fetched = await fetchMediaData(cand.items, { sessionKey: key }).catch(() => []);
-        const saved = [];
-        for (const item of (Array.isArray(fetched) ? fetched : [])) {
-          if (!item?.data || !item?.mimeType) continue;
-          const ext = MIME_EXT[String(item.mimeType).toLowerCase()];
-          if (!ext) continue;
-          const buf = Buffer.from(item.data, 'base64');
-          if (!buf.length || buf.length > 4 * 1024 * 1024) continue;
-          const hash = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
-          const fileName = `img_${hash}.${ext}`;
-          const filePath = path.join(cacheDir, fileName);
-          if (!fs.existsSync(filePath)) {
-            fs.writeFileSync(filePath, buf);
-          }
-          saved.push({ messageId: cand.messageId, filePath });
-        }
-        return saved;
-      })).then((groups) => groups.flat().slice(0, maxImages));
-
-      const timerPromise = new Promise((resolve) => setTimeout(() => resolve([]), Math.max(300, timeoutMs)));
-      const results = await Promise.race([job, timerPromise]);
-
-      try {
-        const imgEntries = fs.readdirSync(cacheDir)
-          .filter((n) => /^img_[0-9a-f]{12,40}\.(?:png|jpe?g|webp|gif)$/i.test(n))
-          .map((n) => {
-            const p = path.join(cacheDir, n);
-            return { p, mtimeMs: fs.statSync(p).mtimeMs || 0 };
-          })
-          .sort((a, b) => b.mtimeMs - a.mtimeMs);
-        for (const stale of imgEntries.slice(40)) {
-          try { fs.unlinkSync(stale.p); } catch {}
-        }
-      } catch {}
-
-      return Array.isArray(results) ? results : [];
-    } catch {
-      return [];
+  async function preCacheWakeSnapshotImages(key, wakeSnapshot, { maxImages = 2, timeoutMs = 2200 } = {}) {
+    if (typeof findMessageMedia !== 'function' || typeof fetchMediaData !== 'function') return [];
+    const msgs = wakeSnapshot?.messages || [];
+    const jobs = [];
+    let remaining = maxImages;
+    for (let i = msgs.length - 1; i >= 0 && remaining > 0; i--) {
+      const ref = msgs[i]?.messageId ?? msgs[i]?.seq;
+      if (ref == null || ref === '') continue;
+      const media = findMessageMedia(key, String(ref));
+      if (!Array.isArray(media)) continue;
+      const items = media.filter(it => it && !['video', 'record', 'audio'].includes(it.kind)).slice(0, remaining);
+      if (!items.length) continue;
+      jobs.push(loadSnapshotImages(key, ref, items));
+      remaining -= items.length;
+    }
+    if (!jobs.length) return [];
+    let timer;
+    try {
+      await Promise.race([
+        Promise.all(jobs.map(job => job.done)),
+        new Promise(resolve => { timer = setTimeout(resolve, Math.max(150, Number(timeoutMs) || 2200)); }),
+      ]);
+      return jobs.flatMap(job => job.ready).slice(0, maxImages);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -588,12 +634,12 @@ export function createSnapshotAndNoticesRuntime({
       const value = Number(context[name] ?? fallback);
       return Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : fallback;
     };
-    const maxChars = bounded('wakeMaxChars', 6000, 500, 20000);
+    const maxChars = Math.min(bounded('wakeMaxChars', 6000, 500, 20000), opts.snapshotLimit || Infinity);
     const maxUnread = bounded('wakeMessageLimit', 12, 1, 100);
     const maxRecent = bounded('wakeRecentLimit', 4, 0, 20);
     const now = Date.now();
-    const newestIncoming = [...(Array.isArray(st.unread) ? st.unread : [])].reverse()
-      .find((m) => m && !m.isSelf) || null;
+    const cursor = createReadCursor(st);
+    const newestIncoming = st.unread.findLast(m => m && !m.isSelf);
     const newestAgo = newestIncoming ? describeAge(newestIncoming.time, now) : '';
     const packet = {
       messages: [],
@@ -602,21 +648,28 @@ export function createSnapshotAndNoticesRuntime({
       ...(newestAgo ? { newestAgo } : {}),
       unreadCount: st.unread.length,
       includedUnreadCount: 0,
-      readThroughSeq: readThroughSeqV2(st),
+      readThroughSeq: cursor.through,
       partial: st.unread.length > 0,
     };
+    // 数组括号已计入空包。每条只序列化一次，另计逗号、计数位数和 true/false 的长度差。
+    let chars = JSON.stringify(packet).length;
     const tryAdd = (field, msg) => {
-      const previousThrough = packet.readThroughSeq;
-      packet[field].push(compactModelMessage(msg, { now }));
-      packet.includedUnreadCount = packet.messages.length;
-      packet.readThroughSeq = readThroughSeqV2(st, [...packet.messages, ...packet.recent]);
-      packet.partial = packet.messages.length < st.unread.length;
-      if (JSON.stringify(packet).length <= maxChars) return true;
-      packet[field].pop();
-      packet.includedUnreadCount = packet.messages.length;
-      packet.readThroughSeq = previousThrough;
-      packet.partial = packet.messages.length < st.unread.length;
-      return false;
+      const item = compactModelMessage(msg, { now });
+      const count = packet.messages.length + (field === 'messages' ? 1 : 0);
+      const through = cursor.preview(item?.seq);
+      const partial = count < st.unread.length;
+      const size = chars + JSON.stringify([item]).length - 2 + (packet[field].length ? 1 : 0)
+        + String(count).length - String(packet.includedUnreadCount).length
+        + String(through).length - String(packet.readThroughSeq).length
+        + String(partial).length - String(packet.partial).length;
+      if (size > maxChars) return false;
+      cursor.add(item?.seq);
+      packet[field].push(item);
+      packet.includedUnreadCount = count;
+      packet.readThroughSeq = cursor.through;
+      packet.partial = partial;
+      chars = size;
+      return true;
     };
     if (v2ToolEnabled('getUnread')) {
       for (const msg of st.unread.slice(0, maxUnread)) if (!tryAdd('messages', msg)) break;

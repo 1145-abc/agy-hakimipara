@@ -585,6 +585,7 @@ export function createSandboxedPluginHost({
   function syncChildRefState(proc = child) {
     if (!proc) return;
     if (pending.size > 0) {
+      proc.ref?.();
       proc.stdout?.ref?.();
     } else {
       proc.unref?.();
@@ -616,7 +617,6 @@ export function createSandboxedPluginHost({
               resolve();
             };
             const guard = setTimeout(finish, 1500);
-            guard.unref?.();
             proc.once('exit', finish);
             proc.once('close', finish);
             proc.once('error', finish);
@@ -701,7 +701,6 @@ export function createSandboxedPluginHost({
         killChild(`plugin rpc "${method}" timed out (${budget}ms)`);
         reject(new Error(`plugin rpc "${method}" timed out (${budget}ms)`));
       }, budget);
-      timer.unref?.();
       pending.set(id, { resolve, reject, timer });
       syncChildRefState(proc);
       try {
@@ -717,7 +716,7 @@ export function createSandboxedPluginHost({
 
   async function reload({ disabledIds = [] } = {}) {
     if (closed) return [];
-    killChild('hot reload');
+    await killChild('hot reload');
     const entries = listCandidateExtensionFiles(targetDir);
     if (entries.length === 0) {
       cachedManifests = [];

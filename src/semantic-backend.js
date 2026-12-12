@@ -185,10 +185,31 @@ export function parseStrictJsonObject(rawText) {
   throw new Error(`无法解析模型 JSON 输出: ${s.slice(0, 80)}`);
 }
 
+/**
+ * 规范化 LLM 产出的属性键（factKey）：
+ * 保持「分类.属性」或精简属性标识（如 `外设.键盘`、`居住.城市`、`居住城市`），
+ * 自动剥离误写入键名的 `=具体值` / `:具体值` 或第三段具体取值（如 `外设.键盘.青轴` -> `外设.键盘`）。
+ */
+export function sanitizeCanonicalFactKey(rawKey = '') {
+  let k = String(rawKey ?? '').trim().replace(/^["'`「【]+|["'`」】]+$/g, '');
+  if (!k) return '';
+  k = k.split(/[=＝:：]/)[0].trim();
+  if (!k || k.length > 28 || /[\s，,。！？!?；;（）()\[\]]/.test(k)) return '';
+  const parts = k.split(/[\.·\/]/).map((p) => p.trim()).filter(Boolean);
+  if (parts.length === 0) return '';
+  if (parts.length >= 2) {
+    return `${parts[0].slice(0, 12)}.${parts[1].slice(0, 14)}`;
+  }
+  return parts[0].slice(0, 24);
+}
+
 function buildApiUrl(baseUrl, suffixPath) {
   const cleanBase = String(baseUrl || '').trim().replace(/\/+$/, '');
   if (!cleanBase) throw new Error('未配置 API Base URL');
   const cleanSuffix = suffixPath.startsWith('/') ? suffixPath : `/${suffixPath}`;
+  if (cleanBase.toLowerCase().endsWith(cleanSuffix.toLowerCase())) {
+    return cleanBase;
+  }
   return `${cleanBase}${cleanSuffix}`;
 }
 
@@ -265,22 +286,34 @@ export function createSemanticAuxClient({
     }
     const tok = cfg.embeddingApiKey || cfg.openaiApiKey;
     const model = cfg.embeddingModel || 'text-embedding-3-small';
-    const endpoint = buildApiUrl(base, '/embeddings');
+    const trimmedBase = String(base).trim().replace(/\/+$/, '');
+    const isLegacyOllamaEmbeddings = /\/api\/embeddings$/i.test(trimmedBase);
+    const isOllamaApiEmbed = /\/api\/embed$/i.test(trimmedBase);
+    const endpoint = (isLegacyOllamaEmbeddings || isOllamaApiEmbed)
+      ? trimmedBase
+      : buildApiUrl(trimmedBase, '/embeddings');
     const headers = { 'content-type': 'application/json' };
     if (tok) headers.authorization = `Bearer ${tok}`;
+    // OpenAI 兼容接口（如 Gemini OpenAI 兼容层 /v1beta/openai/embeddings）对未知字段 prompt 严格返回 400，仅传 { model, input }
+    const payload = isLegacyOllamaEmbeddings
+      ? { model, prompt: clean }
+      : { model, input: clean };
 
     const res = await fetchImpl(endpoint, {
       method: 'POST',
       headers,
       signal: AbortSignal.timeout(effTimeout),
-      body: JSON.stringify({ model, input: clean, prompt: clean }),
+      body: JSON.stringify(payload),
     });
     const rawText = await res.text();
     if (!res.ok) {
       throw new Error(`Embedding HTTP ${res.status}: ${rawText.slice(0, 160)}`);
     }
     const json = JSON.parse(rawText);
-    const vec = json?.data?.[0]?.embedding ?? json?.embedding ?? null;
+    const vec = json?.data?.[0]?.embedding
+      ?? (Array.isArray(json?.embeddings?.[0]) ? json.embeddings[0] : null)
+      ?? json?.embedding
+      ?? null;
     if (!Array.isArray(vec) || vec.length === 0) {
       throw new Error('Embedding 接口返回向量为空');
     }
@@ -309,26 +342,40 @@ export function createSemanticAuxClient({
   }
 
   async function consolidateEventsWithLlm({ scope = '', events = [] } = {}) {
-    const list = Array.isArray(events) ? events.slice(-40) : [];
+    // The caller advances its watermark over the whole batch (up to 120 rows).
+    // Use the same bounded batch here, including the oldest human messages.
+    const list = Array.isArray(events) ? events.slice(0,120) : [];
     if (!list.length) return { facts: [], summary: '' };
-    const lines = list.map((e) => `[${e.isSelf ? '我' : (e.nickname || e.userId || '群友')}] ${String(e.text || '').slice(0, 120)}`).join('\n');
+    const validUids = new Set();
+    const lines = list.map((e) => {
+      const uid = !e?.isSelf && /^\d{5,20}$/.test(String(e?.userId || '').trim()) ? String(e.userId).trim() : '';
+      if (uid) validUids.add(uid);
+      const tag = e?.isSelf ? '我(Bot)' : `${e?.nickname || e?.userId || '群友'}${uid ? `(UID:${uid})` : ''}`;
+      return `[${tag}] ${String(e?.text || '').slice(0, 120)}`;
+    }).join('\n');
     const systemPrompt = [
-      '你是群聊长期记忆夜间归纳整理器（无状态、仅输出严格 JSON）。',
-      '从单会话近期消息中提炼最多 3 条稳定客观事实/兴趣偏好，不要编造，不要包含密码/Token/密钥。',
-      '返回 JSON：{"summary":"一句话近况归纳(<=100字)","facts":[{"content":"客观事实","category":"兴趣|关系|事件|偏好|其他","importance":1到5整数,"factKey":"可选英文或短属性键"}]}',
+      '你是群聊/私聊长期记忆夜间增量归纳器（无状态、仅输出严格 JSON）。',
+      '从近期消息切片中提炼最多 4 条稳定客观事实、状态变更或重要约定，不要编造，忽略带 [Bot提问参考-严禁作为群友既定事实提炼] 的内容，严禁包含密码/Token/密钥。',
+      'factKey 规范：仅当属于「单值属性或当前主力状态」（未来改状态应自动新替旧）时，填「分类.属性」（如 居住.城市、情感.状态、职业.岗位、外设.键盘、主力.编辑器、作息.习惯）；严禁把具体取值写进 factKey（错误：外设.青轴，正确：外设.键盘）；多值兴趣或一次性事件一律填 ""。',
+      'ownerUid 规范：若事实明确归属于某位带 (UID:数字) 的成员则填该数字 UID，属于全群共识/群活动则填 ""。',
+      '返回 JSON：{"summary":"本批对话近况纪要(<=110字)","facts":[{"content":"客观第三人称事实","category":"喜好|生活|事件|技术|身份|关系|共识|其他","importance":1到5整数,"factKey":"分类.属性 或 空串","ownerUid":"数字UID 或 空串"}]}',
     ].join('\n');
-    const userPrompt = `会话范围: ${scope}\n近期聊天流:\n${lines}`;
+    const userPrompt = `会话范围: ${scope}\n近期聊天切片:\n${lines}`;
     const parsed = await chatJson({ systemPrompt, userPrompt });
     const facts = (Array.isArray(parsed.facts) ? parsed.facts : [])
-      .slice(0, 3)
-      .map((f) => ({
-        content: String(f?.content || '').trim().slice(0, 200),
-        category: String(f?.category || '其他').trim().slice(0, 16) || '其他',
-        importance: Math.min(5, Math.max(1, Math.round(Number(f?.importance) || 3))),
-        factKey: String(f?.factKey || '').trim().slice(0, 40),
-      }))
+      .slice(0, 4)
+      .map((f) => {
+        const rawOwner = String(f?.ownerUid || '').replace(/\D/g, '');
+        return {
+          content: String(f?.content || '').trim().slice(0, 200),
+          category: String(f?.category || '其他').trim().slice(0, 16) || '其他',
+          importance: Math.min(5, Math.max(1, Math.round(Number(f?.importance) || 3))),
+          factKey: sanitizeCanonicalFactKey(f?.factKey),
+          ownerUid: (rawOwner && (validUids.size === 0 || validUids.has(rawOwner))) ? rawOwner : '',
+        };
+      })
       .filter((f) => f.content.length >= 4);
-    const summary = String(parsed.summary || '').trim().slice(0, 160);
+    const summary = String(parsed.summary || '').trim().slice(0, 180);
     return { facts, summary };
   }
 
@@ -410,7 +457,7 @@ export function createSemanticAuxClient({
       '2. relation: 目标成员与「哈基米」的具体互动关系定位（8~24字，有个性细节，如「常聊IMAX与单机、爱立flag的熟识群友」「爱抛梗斗嘴的损友」，不要写干瘪的「高频互动活跃群友」）。',
       '3. tags: 3~6 个准确的兴趣领域、圈层或鲜明性格标签（如「IMAX观影」「单机游戏」「Steam」「数码硬件」「玩梗整活」），禁止输出无意义动词碎片或标点实体。',
       '4. summary: 50~150 字的立体人物画像摘要（综合概括TA的核心兴趣圈层、说话风格与性格特点、在群里的互动角色以及近期常聊焦点，自然生动，不要写成机械统计句）。',
-      '5. facts: 最多 8 条关于★目标成员本人的客观事实、偏好、身份特征或近期具体事件/flag（避免与【已有事实】完全重复；禁止把机器人单方面编造且用户未认领的玩笑当成用户事实；禁止把A说的关于C的事误安在目标成员头上）。每条格式：{"content":"8~55字客观第三人称陈述（外号或事件若有由来请写清）","kind":"fact(长期特征/偏好/身份/外号) 或 episodic(近期事件/短期动态/flag)","category":"喜好|生活|事件|性格|技术|身份|称呼|关系|其他","factKey":"仅严格单值属性填 对象.方面（如 情感.状态、居住.城市、职业.岗位），多值偏好或事件一律填 \\"\\"","eventDate":"YYYY-MM-DD 或 \\"\\"","importance":1到5整数}。',
+      '5. facts: 最多 8 条关于★目标成员本人的客观事实、偏好、身份特征或近期具体事件/flag（避免与【已有事实】完全重复；若状态已更新如换城市/换键盘请输出最新事实并对齐相同 factKey 以自动新替旧；禁止把机器人单方面编造且用户未认领的玩笑当成用户事实；禁止把A说的关于C的事误安在目标成员头上）。每条格式：{"content":"8~55字客观第三人称陈述（外号或事件若有由来请写清）","kind":"fact(长期特征/偏好/身份/外号) 或 episodic(近期事件/短期动态/flag)","category":"喜好|生活|事件|性格|技术|身份|称呼|关系|其他","factKey":"单值属性或当前主力状态填规范 分类.属性（如 情感.状态、居住.城市、职业.岗位、外设.键盘、主力.编辑器、作息.习惯），严禁把具体取值写进键名（禁写 外设.青轴）；多值偏好或一次性事件一律填 \\"\\"","eventDate":"YYYY-MM-DD 或 \\"\\"","importance":1到5整数}。',
       '6. jokes: 最多 5 条目标成员亲自参与、被群友或哈基米反复调侃的共同梗、名场面或立下的 flag（10~55字，写清梗点；如无则 []）。',
       '7. relations: 最多 4 条对话中明确体现的目标成员与其他真实群友的互动关系（targetUid 只能从【同群互动成员名录】中选取真实数字QQ，禁止包含机器人或目标成员自己；如无把握则返回 []）。格式：[{"targetUid":"数字QQ","targetName":"对方昵称","relation":"关系定位如常互动群友/互损损友/游戏搭子","note":"简短互动依据"}]。',
       '严格返回 JSON：{"relation":"","aliases":[],"tags":[],"summary":"","facts":[],"jokes":[],"relations":[]}',
@@ -462,7 +509,7 @@ export function createSemanticAuxClient({
         kind: String(f?.kind || 'fact').trim().toLowerCase() === 'episodic' ? 'episodic' : 'fact',
         category: normalizeCat(f?.category),
         importance: Math.min(5, Math.max(1, Math.round(Number(f?.importance) || 3))),
-        factKey: String(f?.factKey || '').trim().slice(0, 40),
+        factKey: sanitizeCanonicalFactKey(f?.factKey),
         eventDate: /^\d{4}-\d{2}-\d{2}$/.test(String(f?.eventDate || '').trim()) ? String(f.eventDate).trim() : '',
       }))
       .filter((f) => f.content.length >= 4);

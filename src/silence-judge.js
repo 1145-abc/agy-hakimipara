@@ -163,6 +163,7 @@ export function createSilenceJudge(initialConfig = DEFAULT_SILENCE_JUDGE_CONFIG)
     isDirect = false,
     nowMs = Date.now(),
     llmJudge = null,
+    backgroundShadow = false,
   } = {}) {
     const base = evaluate({ key, reason, text, recentMessages, isDirect, nowMs });
     if (base.bypassed || typeof llmJudge !== 'function') {
@@ -172,9 +173,19 @@ export function createSilenceJudge(initialConfig = DEFAULT_SILENCE_JUDGE_CONFIG)
       return base;
     }
 
+    const mode = config.mode;
+    const traces = stats.recentDecisions;
+    const trace = traces.at(-1);
+    const review = reviewWithLlm({ base, key, text, recentMessages, llmJudge, mode, traces, trace });
+    if (backgroundShadow && mode === 'shadow') return base;
+    return review;
+  }
+
+  async function reviewWithLlm({ base, key, text, recentMessages, llmJudge, mode, traces, trace }) {
     stats.llmEvaluated += 1;
     try {
       const llmRes = await llmJudge({ key, text, recentMessages });
+      if (stats.recentDecisions !== traces) return base; // 已清空统计，丢弃迟到结果
       const conf = Number(llmRes?.confidence);
       if (!llmRes || typeof llmRes.speak !== 'boolean' || (Number.isFinite(conf) && conf < 0.6)) {
         stats.llmFallbacks += 1;
@@ -182,7 +193,7 @@ export function createSilenceJudge(initialConfig = DEFAULT_SILENCE_JUDGE_CONFIG)
       }
 
       const nextWouldSkip = !llmRes.speak;
-      const nextBlocked = config.mode === 'active' && nextWouldSkip;
+      const nextBlocked = mode === 'active' && nextWouldSkip;
       const changedDirection = nextWouldSkip !== base.wouldSkip;
       if (changedDirection) {
         stats.llmOverrides += 1;
@@ -201,10 +212,9 @@ export function createSilenceJudge(initialConfig = DEFAULT_SILENCE_JUDGE_CONFIG)
       }
 
       const finalReason = `${base.reason} -> LLM:${llmRes.reason || (llmRes.speak ? '建议接话' : '建议略过')}`;
-      const latestTrace = stats.recentDecisions[stats.recentDecisions.length - 1];
-      if (latestTrace && latestTrace.ts === nowMs && latestTrace.key === key) {
-        latestTrace.verdict = nextBlocked ? 'blocked' : (nextWouldSkip ? 'shadow_skip' : 'pass');
-        latestTrace.reason = finalReason;
+      if (trace) {
+        trace.verdict = nextBlocked ? 'blocked' : (nextWouldSkip ? 'shadow_skip' : 'pass');
+        trace.reason = finalReason;
       }
 
       return {
@@ -218,7 +228,7 @@ export function createSilenceJudge(initialConfig = DEFAULT_SILENCE_JUDGE_CONFIG)
         llmOverride: changedDirection,
       };
     } catch {
-      stats.llmFallbacks += 1;
+      if (stats.recentDecisions === traces) stats.llmFallbacks += 1;
       return { ...base, llmFallback: true };
     }
   }

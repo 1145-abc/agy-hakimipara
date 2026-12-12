@@ -495,7 +495,7 @@ document.getElementById('biliRoamNowBtn')?.addEventListener('click', async funct
       msgEl.className = 'meta warn';
     } else {
       const covNote = Array.isArray(r.coverSentTargets) && r.coverSentTargets.length
-        ? `（含封面图：${r.coverSentTargets.join(', ')}）`
+        ? `（开口分享时自动附封面：${r.coverSentTargets.join(', ')}）`
         : '';
       const warnNote = r.warn ? ` · ⚠️ ${r.warn}` : '';
       msgEl.textContent = `✅ 已刷到《${r.title}》(${r.bvid})，已投递给 ${r.deliveredTo}${covNote}${warnNote}！可前往「实时围观」查看`;
@@ -1706,7 +1706,10 @@ window.addEventListener('beforeunload', () => {
           applyHydratedPrefsFromBackend(r.prefs, r.optics);
         }
         if (r.hasCustomBg) {
-          return api('/api/ui-prefs/bg').then(function (bgRes) {
+          var fetchBgFn = typeof window.__catFetchChunkedImageDataUrl === 'function'
+            ? function () { return window.__catFetchChunkedImageDataUrl('/api/ui-prefs/bg?chunked=1'); }
+            : function () { return api('/api/ui-prefs/bg'); };
+          return fetchBgFn().then(function (bgRes) {
             if (uiBgEditGen !== bootBgGen) return;
             if (bgRes && bgRes.ok && bgRes.hasBg && bgRes.dataUrl) {
               uiBgEditGen += 1;

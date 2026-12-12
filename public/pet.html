@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>🐾 哈基米桌宠 · GEMINI 桌宠 · HAKIMI☆PARA</title>
+  <style>
+    :root {
+      --bg-grad-a: #f5f3ff;
+      --bg-grad-b: #eef2ff;
+      --card-bg: rgba(255, 255, 255, 0.84);
+      --card-border: rgba(139, 92, 246, 0.22);
+      --text-main: #1e1b4b;
+      --text-sub: #64748b;
+      --accent: #7c3aed;
+      --accent-soft: rgba(124, 58, 237, 0.12);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg-grad-a: #0f172a;
+        --bg-grad-b: #1e1b4b;
+        --card-bg: rgba(15, 23, 42, 0.82);
+        --card-border: rgba(167, 139, 250, 0.25);
+        --text-main: #f8fafc;
+        --text-sub: #94a3b8;
+        --accent: #a78bfa;
+        --accent-soft: rgba(167, 139, 250, 0.16);
+      }
+    }
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: radial-gradient(circle at 50% 25%, var(--bg-grad-a), var(--bg-grad-b));
+      color: var(--text-main);
+    }
+    .pet-shell {
+      position: relative; width: 100%; height: 100%;
+      display: flex; flex-direction: column; justify-content: space-between;
+    }
+    .pet-topbar {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      padding: 8px 10px; z-index: 20; flex-wrap: wrap;
+    }
+    .pet-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .pet-pill {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 3px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+      background: var(--card-bg); border: 1px solid var(--card-border);
+      backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+    }
+    .pet-btn {
+      cursor: pointer; border: 1px solid var(--card-border); background: var(--card-bg);
+      color: var(--text-main); border-radius: 999px; padding: 3px 9px; font-size: 11.5px;
+      font-weight: 600; transition: transform .15s ease, background .15s ease;
+    }
+    .pet-btn:hover { transform: translateY(-1px); }
+    .pet-btn.is-on { background: var(--accent); color: #fff; border-color: transparent; }
+
+    .pet-stage {
+      position: relative; flex: 1; width: 100%; overflow: hidden;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .pet-actor {
+      position: absolute; width: 200px; height: 220px;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      cursor: grab; touch-action: none; will-change: transform;
+      transform-origin: 50% 18%;
+    }
+    .pet-actor:active { cursor: grabbing; }
+
+    /* 自适应漫画对话框 */
+    .pet-bubble {
+      position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%);
+      min-width: 168px; max-width: min(290px, 86vw);
+      padding: 9px 12px; border-radius: 16px;
+      background: var(--card-bg); border: 1.5px solid var(--card-border);
+      backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+      box-shadow: 0 10px 26px rgba(15, 23, 42, 0.14);
+      font-size: 13px; line-height: 1.48; color: var(--text-main);
+      user-select: text; -webkit-user-select: text;
+      transition: opacity .22s ease, transform .22s ease;
+      z-index: 15;
+    }
+    .pet-bubble[hidden] { display: none; }
+    .pet-bubble::after {
+      content: ""; position: absolute; top: 100%; left: 50%; transform: translateX(-50%);
+      border-width: 7px 7px 0 7px; border-style: solid;
+      border-color: var(--card-bg) transparent transparent transparent;
+    }
+    .pet-bubble-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      font-size: 11px; color: var(--text-sub); margin-bottom: 3px;
+    }
+    .pet-bubble-text { word-break: break-word; white-space: pre-wrap; }
+
+    .pet-rig-wrap {
+      width: 185px; height: 195px; position: relative;
+      display: flex; align-items: center; justify-content: center;
+      filter: drop-shadow(0 12px 18px rgba(124, 58, 237, 0.18));
+    }
+    #petCrossPetImg {
+      width: 186px; height: 186px; object-fit: contain; pointer-events: none;
+    }
+    #petRigSvg { width: 100%; height: 100%; overflow: visible; }
+    #petSpriteCanvas { width: 180px; height: 180px; image-rendering: auto; }
+    #petCustomAvatar {
+      width: 146px; height: 146px; border-radius: 36px; object-fit: cover;
+      border: 3px solid rgba(167, 139, 250, 0.55);
+      box-shadow: 0 10px 24px rgba(124, 58, 237, 0.22);
+    }
+
+    .pet-shadow {
+      width: 104px; height: 16px; border-radius: 50%;
+      background: radial-gradient(ellipse at center, rgba(109, 40, 217, 0.22), transparent 72%);
+      margin-top: -8px; pointer-events: none;
+    }
+
+    .pet-heart {
+      position: absolute; font-size: 16px; pointer-events: none;
+      animation: floatHeart .95s ease-out forwards;
+    }
+    @keyframes floatHeart {
+      0% { opacity: 1; transform: translateY(0) scale(0.8); }
+      100% { opacity: 0; transform: translateY(-48px) scale(1.25); }
+    }
+
+    .pet-dock {
+      padding: 8px 10px 10px; z-index: 20;
+      display: flex; flex-direction: column; gap: 5px;
+    }
+    .pet-interop-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      font-size: 11px; color: var(--text-sub); padding: 0 4px;
+    }
+    .pet-chat-form {
+      display: flex; align-items: center; gap: 6px;
+      background: var(--card-bg); border: 1.5px solid var(--card-border);
+      border-radius: 999px; padding: 4px 6px 4px 12px;
+      backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+      box-shadow: 0 6px 18px rgba(15, 23, 42, 0.08);
+    }
+    .pet-chat-input {
+      flex: 1; border: none; outline: none; background: transparent;
+      color: var(--text-main); font-size: 13px; min-width: 0;
+      user-select: text; -webkit-user-select: text;
+    }
+    .pet-chat-send {
+      border: none; border-radius: 999px; padding: 6px 13px;
+      background: linear-gradient(135deg, #7c3aed, #6366f1);
+      color: #fff; font-size: 12.5px; font-weight: 600; cursor: pointer;
+    }
+    .pet-chat-send:disabled { opacity: 0.55; cursor: wait; }
+  </style>
+</head>
+<body>
+  <div class="pet-shell">
+    <header class="pet-topbar">
+      <div class="pet-pills">
+        <span class="pet-pill" id="petNamePill">🐾 Gemini 猫耳娘</span>
+        <span class="pet-pill" id="petStatusPill">✨ 待机中</span>
+        <span class="pet-pill" id="petCircadianPill" title="连续三态作息与心情">☀️ 清醒</span>
+      </div>
+      <div class="pet-pills">
+        <button type="button" class="pet-btn" id="petFocusBtn" title="开启后暂停自动主动搭话打扰">🎯 专注</button>
+        <button type="button" class="pet-btn" id="petVoiceBtn" title="桌宠回复同步语音播报">🔊 语音</button>
+        <button type="button" class="pet-btn" id="petCompactBtn" title="演示压缩上下文坐行李箱姿态">🧳 行李箱</button>
+        <button type="button" class="pet-btn" id="petSkinBtn" title="切换 CrossPet猫娘 / Q版猫耳娘 / Aboutme原版 / 自设头像">🎨 换装</button>
+        <button type="button" class="pet-btn" id="petPopBtn" title="唤起桌面透明置顶悬浮桌宠（或独立小窗）" hidden>✨ 飘到桌面</button>
+      </div>
+    </header>
+
+    <main class="pet-stage" id="petStage">
+      <div class="pet-actor" id="petActor" title="拖拽拎起摇晃 · 双击摸头 · 单击对话">
+        <div class="pet-bubble" id="petBubble">
+          <div class="pet-bubble-head">
+            <span id="petBubbleChannel">🐾 桌面萌宠</span>
+            <span id="petBubbleEmotion">✨ confident</span>
+          </div>
+          <div class="pet-bubble-text" id="petBubbleText">喵呜～主人今天想聊点什么？我在 QQ 和微信记下的事也都记得哦！</div>
+          <button type="button" class="pet-btn" id="petAudioReplayBtn" style="margin-top:5px" hidden>🔈 重播语音</button>
+        </div>
+
+        <div class="pet-rig-wrap">
+          <img id="petCrossPetImg" alt="CrossPet 哈基米猫娘" hidden>
+          <!-- 内置 100% 离线 Q 版紫发猫耳娘 Gemini 矢量骨骼 -->
+          <svg id="petRigSvg" viewBox="0 0 200 210" xmlns="http://www.w3.org/2000/svg" aria-label="Gemini 猫耳娘">
+            <defs>
+              <linearGradient id="gHair" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#a78bfa"/>
+                <stop offset="55%" stop-color="#7c3aed"/>
+                <stop offset="100%" stop-color="#4c1d95"/>
+              </linearGradient>
+              <linearGradient id="gDress" x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" stop-color="#6366f1"/>
+                <stop offset="100%" stop-color="#312e81"/>
+              </linearGradient>
+              <linearGradient id="gStar" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#38bdf8"/>
+                <stop offset="50%" stop-color="#a855f7"/>
+                <stop offset="100%" stop-color="#f472b6"/>
+              </linearGradient>
+            </defs>
+            <!-- 摇摆猫尾 -->
+            <g id="rigTail" transform="translate(132,158)">
+              <path d="M0,0 C28,-6 36,-34 18,-46 C8,-52 2,-42 12,-35 C20,-29 14,-12 -4,-8 Z" fill="url(#gHair)"/>
+            </g>
+            <!-- 后发 -->
+            <path d="M52,72 C36,105 38,152 54,172 C66,162 72,146 74,132 L126,132 C128,146 134,162 146,172 C162,152 164,105 148,72 Z" fill="url(#gHair)"/>
+            <!-- 身体与小斗篷连衣裙 -->
+            <g id="rigBody">
+              <ellipse cx="86" cy="186" rx="10" ry="13" fill="#fde6d8"/>
+              <ellipse cx="114" cy="186" rx="10" ry="13" fill="#fde6d8"/>
+              <ellipse cx="86" cy="194" rx="11" ry="6" fill="#312e81"/>
+              <ellipse cx="114" cy="194" rx="11" ry="6" fill="#312e81"/>
+              <path d="M72,126 L128,126 L140,176 C116,184 84,184 60,176 Z" fill="url(#gDress)"/>
+              <!-- Gemini 星芒胸针 -->
+              <path d="M100,135 Q102,143 110,145 Q102,147 100,155 Q98,147 90,145 Q98,143 100,135 Z" fill="url(#gStar)"/>
+            </g>
+            <!-- 头部组 -->
+            <g id="rigHead">
+              <!-- 左猫耳 -->
+              <g id="rigEarL">
+                <path d="M54,64 L42,22 L82,44 Z" fill="url(#gHair)"/>
+                <path d="M57,58 L49,31 L75,45 Z" fill="#fbcfe8"/>
+              </g>
+              <!-- 右猫耳 -->
+              <g id="rigEarR">
+                <path d="M146,64 L158,22 L118,44 Z" fill="url(#gHair)"/>
+                <path d="M143,58 L151,31 L125,45 Z" fill="#fbcfe8"/>
+              </g>
+              <!-- 脸庞 -->
+              <rect x="56" y="48" width="88" height="80" rx="38" fill="#ffe8d6"/>
+              <!-- 腮红 -->
+              <ellipse cx="70" cy="102" rx="9" ry="5" fill="#fda4af" opacity="0.55"/>
+              <ellipse cx="130" cy="102" rx="9" ry="5" fill="#fda4af" opacity="0.55"/>
+
+              <!-- 表情层：confident -->
+              <g id="emoConfident">
+                <ellipse cx="78" cy="90" rx="8.5" ry="10" fill="#3b0764"/>
+                <ellipse cx="122" cy="90" rx="8.5" ry="10" fill="#3b0764"/>
+                <circle cx="75" cy="86" r="3.2" fill="#fff"/>
+                <circle cx="119" cy="86" r="3.2" fill="#fff"/>
+                <circle cx="81" cy="94" r="1.6" fill="#c084fc"/>
+                <circle cx="125" cy="94" r="1.6" fill="#c084fc"/>
+              </g>
+              <!-- 表情层：curious -->
+              <g id="emoCurious" style="display:none">
+                <circle cx="78" cy="90" r="10.5" fill="#3b0764"/>
+                <circle cx="122" cy="90" r="10.5" fill="#3b0764"/>
+                <path d="M78,82 Q79,87 84,88 Q79,89 78,94 Q77,89 72,88 Q77,87 78,82 Z" fill="#fff"/>
+                <path d="M122,82 Q123,87 128,88 Q123,89 122,94 Q121,89 116,88 Q121,87 122,82 Z" fill="#fff"/>
+                <text x="148" y="54" fill="#7c3aed" font-size="22" font-weight="800">?</text>
+              </g>
+              <!-- 表情层：shocked -->
+              <g id="emoShocked" style="display:none">
+                <circle cx="78" cy="90" r="11" fill="#fff" stroke="#3b0764" stroke-width="3"/>
+                <circle cx="122" cy="90" r="11" fill="#fff" stroke="#3b0764" stroke-width="3"/>
+                <circle cx="78" cy="90" r="4.5" fill="#3b0764"/>
+                <circle cx="122" cy="90" r="4.5" fill="#3b0764"/>
+                <text x="148" y="52" fill="#ef4444" font-size="23" font-weight="900">!</text>
+              </g>
+              <!-- 表情层：sleepy -->
+              <g id="emoSleepy" style="display:none">
+                <path d="M68,91 Q78,98 88,91" fill="none" stroke="#3b0764" stroke-width="3.4" stroke-linecap="round"/>
+                <path d="M112,91 Q122,98 132,91" fill="none" stroke="#3b0764" stroke-width="3.4" stroke-linecap="round"/>
+                <text x="144" y="48" fill="#6366f1" font-size="16" font-weight="700">Zzz</text>
+              </g>
+              <!-- 表情层：dizzy -->
+              <g id="emoDizzy" style="display:none">
+                <circle cx="78" cy="90" r="8" fill="none" stroke="#7c3aed" stroke-width="2.6" stroke-dasharray="9 4"/>
+                <circle cx="122" cy="90" r="8" fill="none" stroke="#7c3aed" stroke-width="2.6" stroke-dasharray="9 4"/>
+              </g>
+
+              <!-- 嘴巴（支持 12fps 说话口型切换） -->
+              <path id="rigMouthClosed" d="M92,108 Q96,113 100,109 Q104,113 108,108" fill="none" stroke="#9f1239" stroke-width="2.6" stroke-linecap="round"/>
+              <ellipse id="rigMouthOpen" cx="100" cy="110" rx="6.5" ry="5.5" fill="#fb7185" style="display:none"/>
+
+              <!-- 刘海与侧发 -->
+              <path d="M54,78 C56,44 144,44 146,78 C134,62 124,68 116,78 C108,62 92,62 84,78 C76,68 66,62 54,78 Z" fill="url(#gHair)"/>
+              <!-- 呆毛 -->
+              <path id="rigAhoge" d="M100,44 C96,24 114,18 118,28 C110,27 104,33 103,44 Z" fill="url(#gHair)"/>
+              <!-- Gemini 四芒星发卡 -->
+              <path d="M131,58 Q134,66 142,69 Q134,72 131,80 Q128,72 120,69 Q128,66 131,58 Z" fill="url(#gStar)"/>
+            </g>
+          </svg>
+          <canvas id="petSpriteCanvas" width="256" height="256" hidden></canvas>
+          <img id="petCustomAvatar" alt="猫猫自设桌宠" hidden>
+        </div>
+        <div class="pet-shadow"></div>
+      </div>
+    </main>
+
+    <footer class="pet-dock">
+      <div class="pet-interop-bar">
+        <span id="petInteropHint">🔗 猫的记忆跨端互通：检测中…</span>
+        <span id="petFpsHint">12fps 动画 · 60fps 物理</span>
+      </div>
+      <form class="pet-chat-form" id="petChatForm" autocomplete="off">
+        <input type="text" class="pet-chat-input" id="petChatInput" maxlength="500" placeholder="和桌宠猫猫说句话（与 QQ / 微信共用记忆）…">
+        <button type="submit" class="pet-chat-send" id="petChatSendBtn">发送</button>
+      </form>
+    </footer>
+  </div>
+  <audio id="petVoiceAudio" hidden></audio>
+  <script src="/views/pet-stage.js"></script>
+</body>
+</html>

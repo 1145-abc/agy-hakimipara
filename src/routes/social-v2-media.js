@@ -11,6 +11,7 @@ import { getImageDimensions, mimeFromBuffer, mimeFromUrl } from '../bridge/media
 import { truncateText } from '../md-to-plain.js';
 import { extractVideoStoryboardGrid, prepareNativeAudioFile, prepareNativeVideoFile } from '../native-media.js';
 import { SENSITIVE_RE } from '../sensitive.js';
+import { sanitizeCanonicalFactKey } from '../semantic-backend.js';
 import { evaluateReplyGuard } from '../v2-hybrid-speedup.js';
 import {
   buildSlangContext,
@@ -389,6 +390,7 @@ export function createSocialV2MediaRoutes(ctx) {
           if (refBuffers.length >= 3) break;
         }
 
+        const studioCfg = ctx.refImageStore?.getStudioConfig?.({ maskSecret: false });
         const appliedRefImages = [];
         if (refBuffers.length < 3 && body.disableAutoRef !== true && ctx.refImageStore) {
           const stForRef = typeof ctx.getSocialV2State === 'function' ? ctx.getSocialV2State(canonicalKey) : null;
@@ -400,18 +402,72 @@ export function createSocialV2MediaRoutes(ctx) {
                 .filter(Boolean)
             : [];
           const baseText = [promptText, ...recentUserTexts].filter(Boolean).join('\n');
-          const needScheduleLink = ctx.agyDailySchedule && /自拍|自设|本人|穿搭|衣服|此刻|现在|在哪|日常|照片|cat|猫猫|哈基米/i.test(baseText);
+          const roleName = typeof ctx.resolveSessionRole === 'function' ? String(ctx.resolveSessionRole(canonicalKey) || '').trim() : '';
+          const selfDisp = typeof ctx.getSelfDisplayName === 'function' ? String(ctx.getSelfDisplayName() || '').trim() : '';
+          const selfNames = [roleName, selfDisp].filter((s) => s.length >= 2);
+          const lowerBase = baseText.toLowerCase();
+          const wantSelfRef = selfNames.some((n) => lowerBase.includes(n.toLowerCase()))
+            || /画(?:一?[张幅个下点]*(?:你自己|自己|你|本人|自画像|头像)|你|自己|本人|自画像)|(?:把|给)(?:你自己|自己|你|本人)画|你(?:自己|本人|的)?(?:自拍|照片|写真|穿搭|衣服|样子|形象|立绘|头像)|自拍|自设|本人|自画像|看看你|(?:拍|发|来|整)一?[张幅个](?:照|照片|自拍|写真)|穿搭|衣服|此刻|现在|在哪|日常|照片|cat|猫猫|哈基米|基米/i.test(baseText);
+          const needScheduleLink = ctx.agyDailySchedule && wantSelfRef;
           const linkText = needScheduleLink ? String(ctx.agyDailySchedule.getActiveStudioLinkText() || '') : '';
           const matchText = [baseText, linkText].filter(Boolean).join('\n');
           const explicitTagIds = Array.isArray(body.referenceTagIds)
             ? body.referenceTagIds.map((x) => String(x ?? '').trim()).filter(Boolean)
             : [];
+
+          let pinnedSelfId = '';
+          if (wantSelfRef && studioCfg?.autoSelfRefInImages !== false && refBuffers.length < 3) {
+            const selfEntry = typeof ctx.refImageStore.getSelfEntry === 'function' ? ctx.refImageStore.getSelfEntry() : null;
+            if (selfEntry?.id) {
+              try {
+                const selfData = ctx.refImageStore.readFileBuffer(selfEntry.id);
+                refBuffers.push({
+                  buffer: selfData.buffer,
+                  mimeType: selfData.mimeType || 'image/png',
+                  label: selfEntry.name,
+                  note: selfEntry.note || '本人主设参考图，人物外貌特征请严格以此图为准',
+                });
+                pinnedSelfId = selfEntry.id;
+                appliedRefImages.push({
+                  id: selfEntry.id,
+                  name: selfEntry.name,
+                  isSelf: true,
+                  matchedTags: ['⭐本人主设'],
+                });
+              } catch (selfErr) {
+                ctx.log(`[codex-imagegen] 读取本人主设图 ${selfEntry.id} 失败: ${selfErr?.message ?? selfErr}`);
+              }
+            } else if (typeof ctx.resolveSelfAvatarPath === 'function') {
+              const fallbackAvatar = String(ctx.resolveSelfAvatarPath() || '').trim();
+              if (fallbackAvatar && fs.existsSync(fallbackAvatar)) {
+                try {
+                  const avatarBuf = fs.readFileSync(fallbackAvatar);
+                  if (avatarBuf.length > 0 && avatarBuf.length <= 8 * 1024 * 1024) {
+                    refBuffers.push({
+                      buffer: avatarBuf,
+                      mimeType: mimeFromBuffer(avatarBuf) || 'image/png',
+                      label: '默认猫猫本人主设',
+                      note: '未上传自定义主设图时默认沿用内置形象，人物外貌特征请严格以此图为准',
+                    });
+                    appliedRefImages.push({
+                      id: '__builtin_self_avatar__',
+                      name: '默认猫猫本人主设',
+                      isSelf: true,
+                      matchedTags: ['⭐本人默认主设'],
+                    });
+                  }
+                } catch {}
+              }
+            }
+          }
+
           const matchedRefs = ctx.refImageStore.matchByText(matchText, {
-            maxCount: Math.max(0, 3 - refBuffers.length),
+            maxCount: Math.max(0, 3 - refBuffers.length + (pinnedSelfId ? 1 : 0)),
             explicitIds: explicitTagIds,
           });
           for (const m of matchedRefs) {
             if (refBuffers.length >= 3) break;
+            if (pinnedSelfId && m.id === pinnedSelfId) continue;
             try {
               const fileData = ctx.refImageStore.readFileBuffer(m.id);
               refBuffers.push({
@@ -430,8 +486,6 @@ export function createSocialV2MediaRoutes(ctx) {
             }
           }
         }
-
-        const studioCfg = ctx.refImageStore?.getStudioConfig?.({ maskSecret: false });
         const useComfyUiStudio = studioCfg?.provider === 'comfyui' && Boolean(studioCfg.comfyuiBaseUrl);
         const useOpenAiStudio = studioCfg?.provider === 'openai-compat' && Boolean(studioCfg.apiBaseUrl && studioCfg.apiKey);
         const genRes = useComfyUiStudio
@@ -783,9 +837,10 @@ export function createSocialV2MediaRoutes(ctx) {
       const draft = (body && typeof body.config === 'object' && body.config) ? body.config : {};
       const merged = normFn({ ...draft, enabled: true }, prev);
       const previewText = String(body?.text || '主人好呀，这是一条测试语音，听起来自然吗？').trim();
+      const previewRoleName = String(body?.roleName || '').trim().slice(0, 64);
       try {
         const cacheDir = path.join(ctx.STATE_DIR, 'voice-cache');
-        const res = await synthFn({ text: previewText, config: merged, cacheDir, log: ctx.log });
+        const res = await synthFn({ text: previewText, config: merged, roleName: previewRoleName, cacheDir, log: ctx.log });
         const buf = fs.readFileSync(res.filePath);
         try { fs.unlinkSync(res.filePath); } catch {}
         sendJson({
@@ -794,6 +849,8 @@ export function createSocialV2MediaRoutes(ctx) {
           audioBase64: buf.toString('base64'),
           bytes: res.bytes,
           engineUsed: res.engineUsed,
+          roleName: res.roleName || '',
+          hasRoleBinding: Boolean(res.hasRoleBinding),
           cleanText: res.cleanText,
         });
       } catch (error) {
@@ -1848,7 +1905,15 @@ export function createSocialV2MediaRoutes(ctx) {
           const parsedImp = parsePlatformKey(key);
           ctx.sqliteMemory.upsertProfile({ groupId: parsedImp?.id || '', userId: String(extra.target || ''), nickname: String(extra.target || ''), summary: content });
         } else {
-          const addRes = ctx.sqliteMemory.addFact({ scope: key, kind: category, content, importance: 3 });
+          const addRes = ctx.sqliteMemory.addFact({
+            scope: key,
+            kind: category,
+            factKey: sanitizeCanonicalFactKey(extra?.factKey),
+            ownerUid: String(extra?.ownerUid ?? extra?.userId ?? '').trim().replace(/\D/g, ''),
+            content,
+            importance: 3,
+            source: req.headers['x-agent-token'] ? 'agent' : '',
+          });
           if (addRes?.ok && addRes?.id) void ctx.embedSingleFactQuietly(addRes.id, content);
         }
       }

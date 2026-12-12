@@ -191,6 +191,7 @@ const ITEMS_TO_SYNC = [
   'config.example.json',
   'assets',
   'cat-workspace',
+  'desktop',
   'hooks',
   'public',
   'roles',
@@ -217,7 +218,9 @@ const REQUIRED_VERIFY_FILES = [
   ['src', 'codex-imagegen.js'],
   ['src', 'mcp-onebot-safe.js'],
   ['src', 'mcp-console-app.js'],
+  ['desktop', 'main.mjs'],
   ['sidecars', 'cat_studio', 'main.mjs'],
+  ['sidecars', 'pet', 'main.mjs'],
   ['public', 'console.html'],
   ['public', 'views', 'core.js'],
   ['public', 'views', 'router.js'],
@@ -644,6 +647,7 @@ function verifyStagingIntegrity(stagingDir) {
     const f = path.join(stagingDir, ...segs);
     // 兼容远端早期分支或离线模拟更新测试目录尚无新增模块时的回退校验：核心至少 bridge.js / console.html 必须非空
     if (segs[1] === 'views') continue;
+    if (segs[0] === 'desktop' || (segs[0] === 'sidecars' && segs[1] === 'pet')) continue;
     if (['self-updater.js', 'bili-client.js', 'bili-qr.js', 'shared-memory.js', 'bm25-search.js', 'qq-card-parser.js', 'generic-adapter.js', 'group-enhancements.js', 'bot-permissions.js', 'silence-judge.js', 'memory-sqlite.js'].includes(segs[1])) continue;
     if (!fs.existsSync(f) || fs.statSync(f).size === 0) {
       throw new Error(`下载的更新包不完整：缺失或空文件 ${segs.join('/')}`);
@@ -1053,14 +1057,410 @@ export function parseGitProgressChunk(chunkText) {
 }
 
 /**
- * 异步非阻塞子进程执行器（防止在线更新期间阻塞 bridge.js 事件循环导致 OneBot 掉线或代理超时）。
+ * 计算 Git 标准 Blob SHA-1（`blob <byteLength>\0<content>`），用于增量热更新逐文件字节级防篡改/防截断校验。
  */
-export function runCommandAsync(cmd, args, { cwd, timeoutMs = 90_000, windowsVerbatimArguments = false, onStderr = null } = {}) {
+export function computeGitBlobSha1(buf) {
+  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf ?? '');
+  return crypto.createHash('sha1').update(`blob ${b.byteLength}\0`, 'utf8').update(b).digest('hex');
+}
+
+function isSafeSyncRelativePath(relPath = '') {
+  const raw = String(relPath ?? '').trim();
+  if (!raw || raw.startsWith('/') || raw.includes('\\')) return false;
+  if (/[\u0000-\u001f]/.test(raw)) return false;
+  const segs = raw.split('/');
+  if (segs.some((s) => !s || s === '.' || s === '..')) return false;
+  return true;
+}
+
+function isSyncRelevantRelPath(relPath = '') {
+  if (!isSafeSyncRelativePath(relPath)) return false;
+  const top = relPath.split('/')[0];
+  return ITEMS_TO_SYNC.includes(relPath) || ITEMS_TO_SYNC.includes(top);
+}
+
+const MAX_INCREMENTAL_COMPARE_FILES = 120;
+const INCREMENTAL_CONCURRENCY = 4;
+
+/**
+ * 带空闲无数据看门狗（Idle Watchdog）的响应体字节读取器：
+ * - 只要上游代理持续有数据块流入，即自动续期空闲计时器（允许慢速代理平稳下完大包，总上限默认 15 分钟）；
+ * - 一旦连续 `idleTimeoutMs`（默认 35 秒）无任何新字节到达，立即通过 `Promise.race` + `AbortController` 双保险中断并抛错，根除死锁挂起。
+ */
+export async function readResponseBytesWithIdleTimeout(res, {
+  idleTimeoutMs = 35_000,
+  maxTotalMs = 900_000,
+  maxBytes = 192 * 1024 * 1024,
+  abortController = null,
+  onChunkProgress = null,
+  label = '更新压缩包',
+} = {}) {
+  const effIdleMs = Math.max(200, Number(idleTimeoutMs) || 35_000);
+  const effMaxTotalMs = Math.max(effIdleMs, Number(maxTotalMs) || 900_000);
+  const startedAt = Date.now();
+  const totalBytes = Math.max(0, Number(res?.headers?.get?.('content-length')) || 0);
+  if (totalBytes > maxBytes) {
+    throw new Error(`下载${label}失败：文件体积 (${(totalBytes / 1024 / 1024).toFixed(1)}MB) 超出安全上限`);
+  }
+
+  if (!res?.body || typeof res.body.getReader !== 'function') {
+    let timer = null;
+    try {
+      const ab = await Promise.race([
+        res.arrayBuffer(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            try { abortController?.abort(); } catch {}
+            reject(new Error(`下载${label}超时（连续 ${Math.round(effIdleMs / 1000)} 秒未收到完整响应），请检查网络或切换更稳定的代理节点`));
+          }, effIdleMs);
+          timer.unref?.();
+        }),
+      ]);
+      const out = Buffer.from(ab);
+      if (out.byteLength > maxBytes) {
+        throw new Error(`下载${label}失败：响应体积超出安全上限`);
+      }
+      return { buffer: out, totalBytes: totalBytes || out.byteLength, speedBps: 0 };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  const reader = res.body.getReader();
+  const chunks = [];
+  let downloadedBytes = 0;
+  let winBytes = 0;
+  let winStart = startedAt;
+  let lastEmitAt = 0;
+  let lastSpeedBps = 0;
+
+  const readNextChunk = () => {
+    const elapsedTotal = Date.now() - startedAt;
+    const remainTotal = effMaxTotalMs - elapsedTotal;
+    if (remainTotal <= 0) {
+      try { abortController?.abort(); } catch {}
+      return Promise.reject(new Error(`下载${label}超出最大允许时长（${Math.round(effMaxTotalMs / 60000)} 分钟），请切换更快的代理节点后重试`));
+    }
+    const waitMs = Math.min(effIdleMs, remainTotal);
+    let chunkTimer = null;
+    return Promise.race([
+      reader.read(),
+      new Promise((_, reject) => {
+        chunkTimer = setTimeout(() => {
+          try { abortController?.abort(); } catch {}
+          reject(new Error(
+            waitMs === remainTotal && remainTotal < effIdleMs
+              ? `下载${label}超出最大允许时长（${Math.round(effMaxTotalMs / 60000)} 分钟），请切换更快的代理节点后重试`
+              : `下载${label}中断：连续 ${Math.max(1, Math.round(effIdleMs / 1000))} 秒未收到新数据，请检查网络或切换更快的代理节点`,
+          ));
+        }, waitMs);
+        chunkTimer.unref?.();
+      }),
+    ]).finally(() => {
+      if (chunkTimer) clearTimeout(chunkTimer);
+    });
+  };
+
+  try {
+    while (true) {
+      const { done, value } = await readNextChunk();
+      if (done) break;
+      if (!value || !value.byteLength) continue;
+      downloadedBytes += value.byteLength;
+      if (downloadedBytes > maxBytes) {
+        try { abortController?.abort(); } catch {}
+        throw new Error(`下载${label}失败：已接收数据超出安全上限`);
+      }
+      chunks.push(Buffer.from(value));
+      const now = Date.now();
+      winBytes += value.byteLength;
+      const winElapsed = now - winStart;
+      if (winElapsed >= 400) {
+        lastSpeedBps = Math.round((winBytes * 1000) / Math.max(1, winElapsed));
+        if (winElapsed >= 1000) {
+          winBytes = 0;
+          winStart = now;
+        }
+      }
+      if (typeof onChunkProgress === 'function' && now - lastEmitAt >= 250) {
+        lastEmitAt = now;
+        const speedNow = lastSpeedBps || Math.round((winBytes * 1000) / Math.max(100, now - winStart));
+        onChunkProgress({ downloadedBytes, totalBytes, speedBps: speedNow, now });
+      }
+    }
+  } catch (err) {
+    try { await reader.cancel(); } catch {}
+    throw err;
+  }
+
+  const finalSpeed = lastSpeedBps || Math.round((downloadedBytes * 1000) / Math.max(100, Date.now() - startedAt));
+  return {
+    buffer: Buffer.concat(chunks),
+    totalBytes: totalBytes || downloadedBytes,
+    speedBps: finalSpeed,
+  };
+}
+
+async function fetchSingleIncrementalFile({ slug, headSha, relPosix, expectedBlobSha = '', fetchImpl = proxyAwareFetch }) {
+  const encodedPath = relPosix.split('/').map((seg) => encodeURIComponent(seg)).join('/');
+  const verifyBlob = (buf) => {
+    if (expectedBlobSha && /^[0-9a-f]{40}$/i.test(expectedBlobSha)) {
+      const actual = computeGitBlobSha1(buf);
+      if (actual !== expectedBlobSha.toLowerCase()) {
+        throw new Error(`增量文件 ${relPosix} 校验值不匹配（期望 ${expectedBlobSha.slice(0, 7)}，实际 ${actual.slice(0, 7)}）`);
+      }
+    }
+    return buf;
+  };
+
+  // 优先走不可变 commitSha 的 raw.githubusercontent.com（无 5 分钟分支缓存）
+  try {
+    const rawAc = new AbortController();
+    let hdrTimer = setTimeout(() => rawAc.abort(), 18_000);
+    hdrTimer.unref?.();
+    let rawRes;
+    try {
+      rawRes = await fetchImpl(`https://raw.githubusercontent.com/${slug}/${encodeURIComponent(headSha)}/${encodedPath}`, {
+        headers: { 'User-Agent': 'agy-hakimipara-updater', 'Cache-Control': 'no-cache' },
+        signal: rawAc.signal,
+      });
+    } finally {
+      clearTimeout(hdrTimer);
+    }
+    if (rawRes && rawRes.ok) {
+      const { buffer } = await readResponseBytesWithIdleTimeout(rawRes, {
+        idleTimeoutMs: 20_000,
+        maxTotalMs: 120_000,
+        maxBytes: 32 * 1024 * 1024,
+        abortController: rawAc,
+        label: `增量文件 ${relPosix}`,
+      });
+      return verifyBlob(buffer);
+    }
+  } catch {}
+
+  // 回退同源 api.github.com Git Blobs / Contents 接口（绕开部分网络环境下 raw 域名阻断）
+  if (expectedBlobSha && /^[0-9a-f]{40}$/i.test(expectedBlobSha)) {
+    const blobRes = await fetchImpl(
+      `https://api.github.com/repos/${slug}/git/blobs/${encodeURIComponent(expectedBlobSha)}`,
+      {
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'agy-hakimipara-updater' },
+        signal: AbortSignal.timeout(25_000),
+      },
+    );
+    if (blobRes && blobRes.ok) {
+      const bJson = await blobRes.json();
+      const b64 = String(bJson?.content || '').replace(/\s+/g, '');
+      if (bJson?.encoding === 'base64' && b64 !== undefined) {
+        return verifyBlob(Buffer.from(b64, 'base64'));
+      }
+    }
+  }
+
+  const contentsRes = await fetchImpl(
+    `https://api.github.com/repos/${slug}/contents/${encodedPath}?ref=${encodeURIComponent(headSha)}`,
+    {
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'agy-hakimipara-updater' },
+      signal: AbortSignal.timeout(25_000),
+    },
+  );
+  if (contentsRes && contentsRes.ok) {
+    const cJson = await contentsRes.json();
+    const b64 = String(cJson?.content || '').replace(/\s+/g, '');
+    if (cJson?.encoding === 'base64') {
+      return verifyBlob(Buffer.from(b64, 'base64'));
+    }
+  }
+
+  throw new Error(`拉取增量文件失败：${relPosix}`);
+}
+
+/**
+ * 方式 0：基于本地已安装版本 Commit SHA 的 GitHub 增量极速同步。
+ * 仅在 `status === 'ahead' && behind_by === 0`（纯前向迭代）且变更文件数可控时启用，
+ * 免去每次小版本更新重复下载 55MB+ 未变动内置表情包；任一环节不满足或校验不通过立即无感回退全量拉取。
+ */
+async function tryIncrementalPatchToStaging({
+  slug,
+  baseDir,
+  baseSha,
+  headSha,
+  tmpBase,
+  fetchImpl = proxyAwareFetch,
+  onDownloadProgress = null,
+}) {
+  if (!baseDir || !fs.existsSync(path.join(baseDir, 'package.json'))) return null;
+  if (!/^[0-9a-f]{40}$/i.test(String(baseSha || '')) || !/^[0-9a-f]{40}$/i.test(String(headSha || ''))) return null;
+  if (String(baseSha).toLowerCase() === String(headSha).toLowerCase()) return null;
+  try {
+    verifyStagingIntegrity(baseDir);
+  } catch {
+    return null;
+  }
+
+  const incStagingDir = path.join(tmpBase, 'staging-incremental');
+  try {
+    const cmpRes = await fetchImpl(
+      `https://api.github.com/repos/${slug}/compare/${encodeURIComponent(baseSha)}...${encodeURIComponent(headSha)}`,
+      {
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'agy-hakimipara-updater' },
+        signal: AbortSignal.timeout(15_000),
+      },
+    );
+    if (!cmpRes || !cmpRes.ok) return null;
+    const cmpJson = await cmpRes.json();
+    if (!cmpJson || cmpJson.status !== 'ahead' || Number(cmpJson.behind_by || 0) !== 0) return null;
+    if (cmpJson.merge_base_commit?.sha && String(cmpJson.merge_base_commit.sha).toLowerCase() !== String(baseSha).toLowerCase()) {
+      return null;
+    }
+    // GitHub Compare API 单页最多返回 300 个变更项；纯删除项无需下载，允许最多 280 个比较项且实际需下载文件 <= 120
+    if (!Array.isArray(cmpJson.files) || cmpJson.files.length > 280) return null;
+
+    const pathsToRemoveInStage = new Set();
+    const trackedRemovedForProd = new Set();
+    const filesToDownload = [];
+
+    for (const f of cmpJson.files) {
+      if (!f || typeof f !== 'object') return null;
+      const fname = String(f.filename || '').trim();
+      const prevName = String(f.previous_filename || '').trim();
+      const st = String(f.status || '').trim().toLowerCase();
+      if (!isSafeSyncRelativePath(fname)) return null;
+      if (prevName && !isSafeSyncRelativePath(prevName)) return null;
+      if (st === 'submodule' || String(f.mode || '') === '160000') return null;
+
+      const curRelevant = isSyncRelevantRelPath(fname);
+      const prevRelevant = prevName ? isSyncRelevantRelPath(prevName) : false;
+      if (!curRelevant && !prevRelevant) continue;
+
+      if (st === 'removed') {
+        if (curRelevant) {
+          pathsToRemoveInStage.add(fname);
+          if (!fname.startsWith('roles/')) trackedRemovedForProd.add(fname);
+        }
+        continue;
+      }
+      if (st === 'renamed' && prevRelevant && prevName !== fname) {
+        pathsToRemoveInStage.add(prevName);
+        if (!prevName.startsWith('roles/')) trackedRemovedForProd.add(prevName);
+      }
+      if (curRelevant) {
+        filesToDownload.push({
+          filename: fname,
+          sha: String(f.sha || '').trim().toLowerCase(),
+        });
+      }
+    }
+
+    if (filesToDownload.length > MAX_INCREMENTAL_COMPARE_FILES) return null;
+    // 确保 package.json 始终与远端 headSha 对齐
+    if (!filesToDownload.some((x) => x.filename === 'package.json')) {
+      filesToDownload.push({ filename: 'package.json', sha: '' });
+    }
+
+    fs.mkdirSync(incStagingDir, { recursive: true });
+    const copyFilter = (p) => !p.includes('node_modules') && !p.endsWith('.tmp') && !p.endsWith('.bak');
+    for (const rel of ITEMS_TO_SYNC) {
+      const srcItem = path.join(baseDir, rel);
+      if (!fs.existsSync(srcItem)) continue;
+      copyTreeSafeSync(srcItem, path.join(incStagingDir, rel), {
+        filter: copyFilter,
+        guardRoot: incStagingDir,
+      });
+    }
+
+    const rootResolved = path.resolve(incStagingDir);
+    for (const rmRel of pathsToRemoveInStage) {
+      const target = path.resolve(rootResolved, ...rmRel.split('/'));
+      const relChk = path.relative(rootResolved, target);
+      if (!relChk || relChk.startsWith('..') || path.isAbsolute(relChk)) continue;
+      try { fs.rmSync(target, { recursive: true, force: true }); } catch {}
+    }
+
+    let completedCount = 0;
+    let downloadedBytes = 0;
+    const startedAt = Date.now();
+    if (typeof onDownloadProgress === 'function') {
+      onDownloadProgress({
+        percent: 26,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        speedBps: 0,
+        detail: `检测到差量更新，正在极速同步 ${filesToDownload.length} 个变更文件…`,
+        lastDataAt: startedAt,
+      });
+    }
+
+    let cursor = 0;
+    const workerCount = Math.min(INCREMENTAL_CONCURRENCY, Math.max(1, filesToDownload.length));
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+      while (cursor < filesToDownload.length) {
+        const idx = cursor;
+        cursor += 1;
+        const item = filesToDownload[idx];
+        const buf = await fetchSingleIncrementalFile({
+          slug,
+          headSha,
+          relPosix: item.filename,
+          expectedBlobSha: item.sha,
+          fetchImpl,
+        });
+        const dstPath = path.resolve(rootResolved, ...item.filename.split('/'));
+        const relChk = path.relative(rootResolved, dstPath);
+        if (!relChk || relChk.startsWith('..') || path.isAbsolute(relChk)) {
+          throw new Error(`拒绝越界增量路径: ${item.filename}`);
+        }
+        fs.mkdirSync(path.dirname(dstPath), { recursive: true });
+        fs.writeFileSync(dstPath, buf);
+        trackedRemovedForProd.delete(item.filename);
+        completedCount += 1;
+        downloadedBytes += buf.byteLength;
+        if (typeof onDownloadProgress === 'function') {
+          const now = Date.now();
+          const speedBps = Math.round((downloadedBytes * 1000) / Math.max(100, now - startedAt));
+          const pct = 26 + Math.round((completedCount / Math.max(1, filesToDownload.length)) * 35);
+          onDownloadProgress({
+            percent: Math.min(61, pct),
+            downloadedBytes,
+            totalBytes: 0,
+            speedBps,
+            detail: `正在增量同步变更文件 (${completedCount}/${filesToDownload.length})…`,
+            lastDataAt: now,
+          });
+        }
+      }
+    }));
+
+    verifyStagingIntegrity(incStagingDir);
+    if (!fs.existsSync(path.join(incStagingDir, 'package.json'))) return null;
+    return {
+      method: 'incremental-patch',
+      stagingDir: incStagingDir,
+      changedFilesCount: filesToDownload.length,
+      removedRelPaths: [...trackedRemovedForProd],
+    };
+  } catch {
+    try { fs.rmSync(incStagingDir, { recursive: true, force: true }); } catch {}
+    return null;
+  }
+}
+
+/**
+ * 异步非阻塞子进程执行器（防止在线更新期间阻塞 bridge.js 事件循环导致 OneBot 掉线或代理超时）。
+ * 支持 `idleTimeoutMs`：只要子进程持续输出进度（如 git clone --progress），即自动续期空闲看门狗，不被固定短超时误杀。
+ */
+export function runCommandAsync(
+  cmd,
+  args,
+  { cwd, timeoutMs = 90_000, idleTimeoutMs = 0, windowsVerbatimArguments = false, onStderr = null } = {},
+) {
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
     let settled = false;
     let timedOut = false;
+    let idleTimedOut = false;
+    let idleTimer = null;
 
     const childEnv = { ...process.env };
     applySystemProxyToEnv(childEnv, { includeNodeUseEnvProxy: false });
@@ -1073,15 +1473,7 @@ export function runCommandAsync(cmd, args, { cwd, timeoutMs = 90_000, windowsVer
       windowsVerbatimArguments,
     });
 
-    const finish = (status, error = null) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve({ status, stdout, stderr, timedOut, error });
-    };
-
-    const timer = setTimeout(() => {
-      timedOut = true;
+    const killChildTree = () => {
       try {
         if (process.platform === 'win32' && child.pid) {
           spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).unref();
@@ -1089,13 +1481,40 @@ export function runCommandAsync(cmd, args, { cwd, timeoutMs = 90_000, windowsVer
           child.kill('SIGKILL');
         }
       } catch {}
+    };
+
+    const armIdleTimer = () => {
+      if (!(idleTimeoutMs > 0) || settled) return;
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        timedOut = true;
+        idleTimedOut = true;
+        killChildTree();
+      }, idleTimeoutMs);
+      idleTimer.unref?.();
+    };
+
+    const finish = (status, error = null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (idleTimer) clearTimeout(idleTimer);
+      resolve({ status, stdout, stderr, timedOut, idleTimedOut, error });
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killChildTree();
     }, timeoutMs);
     timer.unref?.();
+    armIdleTimer();
 
     child.stdout?.on('data', (chunk) => {
+      armIdleTimer();
       if (stdout.length < 65536) stdout += chunk.toString('utf8');
     });
     child.stderr?.on('data', (chunk) => {
+      armIdleTimer();
       const text = chunk.toString('utf8');
       if (stderr.length < 65536) stderr += text;
       if (typeof onStderr === 'function') {
@@ -1107,122 +1526,137 @@ export function runCommandAsync(cmd, args, { cwd, timeoutMs = 90_000, windowsVer
   });
 }
 
-async function downloadSourceToStaging({ slug, branch, tmpBase, fetchImpl = proxyAwareFetch, onDownloadProgress = null }) {
-  // 方式 A：在独立子目录 staging-git 中异步执行 git shallow clone（带低速超时与实时 --progress）
-  const gitStagingDir = path.join(tmpBase, 'staging-git');
-  let gitLastBytes = 0;
-  let gitLastAt = Date.now();
-  const gitClone = await runCommandAsync(
-    'git',
-    [
-      '-c', 'http.lowSpeedLimit=1024',
-      '-c', 'http.lowSpeedTime=20',
-      'clone', '--progress', '--depth', '1', '--branch', branch,
-      `https://github.com/${slug}.git`,
-      gitStagingDir,
-    ],
-    {
-      timeoutMs: 75_000,
-      onStderr: (chunkText) => {
-        if (typeof onDownloadProgress !== 'function') return;
-        const parsed = parseGitProgressChunk(chunkText);
-        if (!parsed) return;
-        const now = Date.now();
-        if (parsed.downloadedBytes > gitLastBytes) {
-          gitLastBytes = parsed.downloadedBytes;
-          gitLastAt = now;
-        }
-        const pct = parsed.phase === 'receiving'
-          ? 25 + Math.round((parsed.pct / 100) * 33)
-          : (parsed.phase === 'resolving' ? 58 + Math.round((parsed.pct / 100) * 4) : 62);
-        const detail = parsed.phase === 'receiving'
-          ? `正在通过 Git 拉取源码 (${parsed.pct}%)…`
-          : (parsed.phase === 'resolving' ? `正在索引 Git 对象 (${parsed.pct}%)…` : '正在检出文件…');
-        onDownloadProgress({
-          percent: pct,
-          downloadedBytes: parsed.downloadedBytes || gitLastBytes,
-          totalBytes: 0,
-          speedBps: parsed.speedBps,
-          detail,
-          lastDataAt: gitLastAt,
-        });
-      },
-    },
-  );
-  if (gitClone.status === 0 && fs.existsSync(path.join(gitStagingDir, 'package.json'))) {
-    return { method: 'git-clone', stagingDir: gitStagingDir };
+async function downloadSourceToStaging({
+  slug,
+  branch,
+  tmpBase,
+  baseDir = '',
+  baseSha = '',
+  headSha = '',
+  fetchImpl = proxyAwareFetch,
+  allowGitClone = fetchImpl === proxyAwareFetch,
+  tarballIdleTimeoutMs = 35_000,
+  tarballMaxTotalMs = 900_000,
+  onDownloadProgress = null,
+}) {
+  // 方式 0：当本地已有旧版 Commit SHA 时，优先尝试 GitHub Compare 差量极速同步（仅下载百 KB 级变更源码，跳过 55MB+ 未变表情包）
+  const incRes = await tryIncrementalPatchToStaging({
+    slug,
+    baseDir,
+    baseSha,
+    headSha,
+    tmpBase,
+    fetchImpl,
+    onDownloadProgress,
+  });
+  if (incRes) {
+    return incRes;
   }
-  // Windows 下被杀死的 git 进程可能短暂持有目录句柄，忽略清理异常并改用全新独立目录 staging-tarball，根除 EPERM！
-  try { fs.rmSync(gitStagingDir, { recursive: true, force: true }); } catch {}
 
-  // 方式 B：在全新的独立目录 staging-tarball 流式下载 GitHub 官方 tar.gz 并使用纯 Node.js UTF-8 解包器落盘
+  // 方式 A：在独立子目录 staging-git 中异步执行 git shallow clone（空闲无输出 45s 自动判定断流，有持续进度最长放宽至 15 分钟）
+  if (allowGitClone) {
+    const gitStagingDir = path.join(tmpBase, 'staging-git');
+    let gitLastBytes = 0;
+    let gitLastAt = Date.now();
+    const gitClone = await runCommandAsync(
+      'git',
+      [
+        '-c', 'http.lowSpeedLimit=1024',
+        '-c', 'http.lowSpeedTime=25',
+        'clone', '--progress', '--depth', '1', '--branch', branch,
+        `https://github.com/${slug}.git`,
+        gitStagingDir,
+      ],
+      {
+        timeoutMs: 900_000,
+        idleTimeoutMs: 45_000,
+        onStderr: (chunkText) => {
+          if (typeof onDownloadProgress !== 'function') return;
+          const parsed = parseGitProgressChunk(chunkText);
+          if (!parsed) return;
+          const now = Date.now();
+          if (parsed.downloadedBytes > gitLastBytes) {
+            gitLastBytes = parsed.downloadedBytes;
+            gitLastAt = now;
+          }
+          const pct = parsed.phase === 'receiving'
+            ? 25 + Math.round((parsed.pct / 100) * 33)
+            : (parsed.phase === 'resolving' ? 58 + Math.round((parsed.pct / 100) * 4) : 62);
+          const detail = parsed.phase === 'receiving'
+            ? `正在通过 Git 拉取源码 (${parsed.pct}%)…`
+            : (parsed.phase === 'resolving' ? `正在索引 Git 对象 (${parsed.pct}%)…` : '正在检出文件…');
+          onDownloadProgress({
+            percent: pct,
+            downloadedBytes: parsed.downloadedBytes || gitLastBytes,
+            totalBytes: 0,
+            speedBps: parsed.speedBps,
+            detail,
+            lastDataAt: gitLastAt,
+          });
+        },
+      },
+    );
+    if (gitClone.status === 0 && fs.existsSync(path.join(gitStagingDir, 'package.json'))) {
+      return { method: 'git-clone', stagingDir: gitStagingDir, removedRelPaths: [] };
+    }
+    // Windows 下被杀死的 git 进程可能短暂持有目录句柄，忽略清理异常并改用全新独立目录 staging-tarball，根除 EPERM！
+    try { fs.rmSync(gitStagingDir, { recursive: true, force: true }); } catch {}
+  }
+
+  // 方式 B：在全新的独立目录 staging-tarball 流式下载 GitHub 官方 tar.gz（基于数据活动的空闲超时看门狗，慢速不误杀、断流不挂死）
   const tarStagingDir = path.join(tmpBase, 'staging-tarball');
   fs.mkdirSync(tarStagingDir, { recursive: true });
   const tarUrl = `https://codeload.github.com/${slug}/tar.gz/refs/heads/${encodeURIComponent(branch)}`;
-  const res = await fetchImpl(tarUrl, {
-    headers: { 'User-Agent': 'agy-hakimipara-updater' },
-    signal: AbortSignal.timeout(90_000),
-  });
+  const tarAc = new AbortController();
+  const headerTimeoutMs = Math.max(500, Math.min(30_000, Number(tarballIdleTimeoutMs) || 30_000));
+  let headerTimer = setTimeout(() => tarAc.abort(), headerTimeoutMs);
+  headerTimer.unref?.();
+  let res;
+  try {
+    res = await fetchImpl(tarUrl, {
+      headers: { 'User-Agent': 'agy-hakimipara-updater' },
+      signal: tarAc.signal,
+    });
+  } catch (err) {
+    if (tarAc.signal.aborted) {
+      throw new Error(`连接 GitHub 下载压缩包超时（${Math.max(1, Math.round(headerTimeoutMs / 1000))} 秒未响应），请检查代理节点是否畅通`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(headerTimer);
+  }
   if (!res.ok) {
     throw new Error(`下载更新压缩包失败（HTTP ${res.status}）`);
   }
-  let buf;
-  if (res.body && typeof res.body.getReader === 'function') {
-    const totalBytes = Math.max(0, Number(res.headers?.get?.('content-length')) || 0);
-    const reader = res.body.getReader();
-    const chunks = [];
-    let downloadedBytes = 0;
-    let winBytes = 0;
-    let winStart = Date.now();
-    let lastEmitAt = 0;
-    let lastSpeedBps = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value || !value.byteLength) continue;
-      chunks.push(Buffer.from(value));
-      const now = Date.now();
-      downloadedBytes += value.byteLength;
-      winBytes += value.byteLength;
-      const winElapsed = now - winStart;
-      if (winElapsed >= 400) {
-        lastSpeedBps = Math.round((winBytes * 1000) / Math.max(1, winElapsed));
-        if (winElapsed >= 1000) {
-          winBytes = 0;
-          winStart = now;
-        }
-      }
-      if (typeof onDownloadProgress === 'function' && now - lastEmitAt >= 250) {
-        lastEmitAt = now;
-        const speedNow = lastSpeedBps || Math.round((winBytes * 1000) / Math.max(100, now - winStart));
-        const pct = totalBytes > 0
-          ? 25 + Math.round((Math.min(1, downloadedBytes / totalBytes)) * 37)
-          : Math.min(58, 25 + Math.floor(downloadedBytes / 122880));
-        onDownloadProgress({
-          percent: pct,
-          downloadedBytes,
-          totalBytes,
-          speedBps: speedNow,
-          detail: '正在从 GitHub 下载压缩包…',
-          lastDataAt: now,
-        });
-      }
-    }
-    buf = Buffer.concat(chunks);
-    if (typeof onDownloadProgress === 'function') {
-      const now = Date.now();
-      const speedFinal = lastSpeedBps || Math.round((downloadedBytes * 1000) / Math.max(100, now - winStart));
+  const { buffer: buf, totalBytes, speedBps: speedFinal } = await readResponseBytesWithIdleTimeout(res, {
+    idleTimeoutMs: tarballIdleTimeoutMs,
+    maxTotalMs: tarballMaxTotalMs,
+    abortController: tarAc,
+    label: '更新压缩包',
+    onChunkProgress: ({ downloadedBytes, totalBytes: tot, speedBps, now }) => {
+      if (typeof onDownloadProgress !== 'function') return;
+      const pct = tot > 0
+        ? 25 + Math.round((Math.min(1, downloadedBytes / tot)) * 37)
+        : Math.min(58, 25 + Math.floor(downloadedBytes / 122880));
       onDownloadProgress({
-        percent: 62,
+        percent: pct,
         downloadedBytes,
-        totalBytes: totalBytes || downloadedBytes,
-        speedBps: speedFinal,
-        detail: '源码压缩包下载完成，准备解压…',
+        totalBytes: tot,
+        speedBps,
+        detail: '正在从 GitHub 下载压缩包…',
         lastDataAt: now,
       });
-    }
-  } else {
-    buf = Buffer.from(await res.arrayBuffer());
+    },
+  });
+  if (typeof onDownloadProgress === 'function') {
+    onDownloadProgress({
+      percent: 62,
+      downloadedBytes: buf.byteLength,
+      totalBytes: totalBytes || buf.byteLength,
+      speedBps: speedFinal,
+      detail: '源码压缩包下载完成，准备解压…',
+      lastDataAt: Date.now(),
+    });
   }
   try {
     extractTarGzBufferSync(buf, tarStagingDir, { stripComponents: 1 });
@@ -1232,7 +1666,7 @@ async function downloadSourceToStaging({ slug, branch, tmpBase, fetchImpl = prox
   if (!fs.existsSync(path.join(tarStagingDir, 'package.json'))) {
     throw new Error('解压更新包失败：未找到有效插件根目录 package.json');
   }
-  return { method: 'tarball', stagingDir: tarStagingDir };
+  return { method: 'tarball', stagingDir: tarStagingDir, removedRelPaths: [] };
 }
 
 /**
@@ -1290,6 +1724,7 @@ export async function performOnlineUpdate({
 
   try {
     let method = 'local-mock';
+    let removedRelPaths = [];
     if (sourceTarballDir && fs.existsSync(sourceTarballDir)) {
       emit('download', 32, '读取离线更新源…');
       copyTreeSafeSync(sourceTarballDir, stagingDir);
@@ -1320,6 +1755,9 @@ export async function performOnlineUpdate({
         slug,
         branch: effectiveBranch,
         tmpBase,
+        baseDir: dstDir,
+        baseSha: localBefore.commitSha,
+        headSha: remoteInfo.commitSha,
         fetchImpl,
         onDownloadProgress: (dp) => {
           emit('download', dp.percent, dp.detail || '正在从 GitHub 下载最新源码…', {
@@ -1332,7 +1770,8 @@ export async function performOnlineUpdate({
       });
       method = dl.method;
       stagingDir = dl.stagingDir;
-      emit('download', 62, '源码下载完成，准备校验…', { speedBps: 0 });
+      removedRelPaths = Array.isArray(dl.removedRelPaths) ? dl.removedRelPaths : [];
+      emit('download', 62, method === 'incremental-patch' ? '增量源码同步完成，准备校验…' : '源码下载完成，准备校验…', { speedBps: 0 });
       const gitHead = readGitHeadMeta(stagingDir);
       if (gitHead?.commitSha) {
         remoteInfo.commitSha = gitHead.commitSha;
@@ -1396,6 +1835,50 @@ export async function performOnlineUpdate({
           guardRoot: dstDir,
           skipExisting: rel === 'roles',
         });
+      }
+
+      // 若全量包或增量包已将历史内置扩展表情迁出 assets/stickers/，自动纳入带回滚备份的清理清单（仅限插件代码目录）
+      const effectiveRemovedRels = new Set(removedRelPaths);
+      if (fs.existsSync(path.join(stagingDir, 'assets', 'stickers'))) {
+        for (const retiredPack of ['gemini-neko', 'gemini-flash']) {
+          if (fs.existsSync(path.join(stagingDir, 'assets', 'stickers', retiredPack))) continue;
+          const oldPackDir = path.join(dstDir, 'assets', 'stickers', retiredPack);
+          if (!fs.existsSync(oldPackDir) || findReparsePointInPath(dstDir, oldPackDir)) continue;
+          try {
+            if (!fs.lstatSync(oldPackDir).isDirectory()) continue;
+            for (const ent of fs.readdirSync(oldPackDir, { withFileTypes: true })) {
+              if (ent.isFile()) effectiveRemovedRels.add(`assets/stickers/${retiredPack}/${ent.name}`);
+            }
+          } catch {}
+        }
+      }
+
+      for (const rmRel of effectiveRemovedRels) {
+        if (!isSafeSyncRelativePath(rmRel) || rmRel.startsWith('roles/')) continue;
+        const dstItem = path.join(dstDir, ...rmRel.split('/'));
+        const reparseHit = findReparsePointInPath(dstDir, dstItem);
+        if (reparseHit) {
+          recordProtectedSkip(tracker, rmRel, reparseHit, 'sync');
+          continue;
+        }
+        let st = null;
+        try { st = fs.lstatSync(dstItem); } catch {}
+        if (!st) continue;
+        if (st.isSymbolicLink()) {
+          recordProtectedSkip(tracker, rmRel, { path: dstItem, reason: 'symlink_or_junction' }, 'sync');
+          continue;
+        }
+        if (st.isFile() && syncFilter(dstItem)) {
+          const bakPath = path.join(rollbackDir, rmRel);
+          fs.mkdirSync(path.dirname(bakPath), { recursive: true });
+          fs.copyFileSync(dstItem, bakPath);
+          tracker.overwritten.push({ rel: rmRel, dstPath: dstItem, bakPath });
+          fs.rmSync(dstItem, { force: true });
+          try {
+            const parentDir = path.dirname(dstItem);
+            if (fs.readdirSync(parentDir).length === 0) fs.rmdirSync(parentDir);
+          } catch {}
+        }
       }
 
       if (!depsUnchanged) {

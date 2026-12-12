@@ -266,7 +266,7 @@ test('Batch2-3: executeClientLsTurn 在免思考/低思考模式下从内存 Get
             'utf8',
           );
           isRunning = false;
-        }, 380);
+        }, 520);
         return { ok: true, status: 200, text: async () => '{}' };
       }
       if (u.endsWith('/GetConversation')) {
@@ -322,7 +322,7 @@ test('Batch2-3: executeClientLsTurn 在免思考/低思考模式下从内存 Get
     assert.equal(res.response, '<cat-reply seq="202">先抢发头一个气泡||再慢悠悠写完第二个长气泡</cat-reply>');
     assert.ok(deltas.length >= 2, `期望至少收到 2 段增量流，实测 ${deltas.length}`);
     assert.equal(deltas[0].delta, '<cat-reply seq="202">先抢发头一个气泡||');
-    assert.ok(deltas[0].relMs < 260, `首段流式前缀应在模型结束(380ms)前提前到达，实测 ${deltas[0].relMs}ms`);
+    assert.ok(deltas[0].relMs < 460, `首段流式前缀应在模型结束(520ms)前提前到达，实测 ${deltas[0].relMs}ms`);
     assert.equal(deltas.map((d) => d.delta).join(''), res.response, '增量拼接结果必须与最终回复严丝合缝且零重复');
   } finally {
     await fs.promises.rm(tmpHome, { recursive: true, force: true });
@@ -532,8 +532,15 @@ test('Batch2-4: createMuxAndNoticeRuntime 端到端流式首气泡抢发 + 尾�
     fullText: '<cat-reply seq="77" reply="88001" affection="+2" target="阿杰" reason="早安问候">阿杰早安喵！||',
   });
 
-  // 在 turn/end 发出前等待 40ms：确认第 1 条气泡已经被流式提前抢发！
-  await new Promise((r) => setTimeout(r, 45));
+  const waitForCond = async (pred, timeoutMs = 1500) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!pred() && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 12));
+    }
+  };
+
+  // 在 turn/end 发出前等待首泡到达：确认第 1 条气泡已经被流式提前抢发！
+  await waitForCond(() => sentBatches.filter((b) => b.key === 'qq:group:777000').length >= 1);
   const okBatchesBeforeEnd = sentBatches.filter((b) => b.key === 'qq:group:777000');
   assert.equal(okBatchesBeforeEnd.length, 1, 'turn/end 到达前第 1 条气泡必须已经抢发到 OneBot');
   assert.deepEqual(okBatchesBeforeEnd[0].bubbles, ['阿杰早安喵！']);
@@ -546,7 +553,7 @@ test('Batch2-4: createMuxAndNoticeRuntime 端到端流式首气泡抢发 + 尾�
     message: { role: 'assistant', content: [{ type: 'text', text: fullXml }] },
   });
   emitEv('sess-stream-ok', 'turn/end', { turn: 1, reason: { kind: 'completed' } });
-  await new Promise((r) => setTimeout(r, 55));
+  await waitForCond(() => sentBatches.filter((b) => b.key === 'qq:group:777000').length >= 2 && acknowledgedSeq === 77);
 
   const okBatchesAfterEnd = sentBatches.filter((b) => b.key === 'qq:group:777000');
   assert.equal(okBatchesAfterEnd.length, 2, 'turn/end 时仅补发剩余尾气泡，严禁重发首气泡');

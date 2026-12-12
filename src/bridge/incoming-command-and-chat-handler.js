@@ -643,6 +643,7 @@ export function createIncomingCommandAndChatHandler({
   }
 
   async function handleIncoming(kind, id, event, cfg) {
+    const receivedAt = Date.now();
     const prep = await preprocessIncomingMessage(kind, id, event, cfg);
     if (!prep || prep.handled) return;
     const {
@@ -774,7 +775,7 @@ export function createIncomingCommandAndChatHandler({
         ? (sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id))
         : (sanitizeDisplayName(event.sender?.nickname || event.sender?.card) || '私聊');
       const allForwardIds = [...new Set([...extractForwardIds(event.message ?? []), ...quotedForwardIds])];
-      appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, allForwardIds);
+      appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, allForwardIds, receivedAt);
       if (kind === 'group') {
         observeSmartChimeIncoming(getSocialV2State(key), { isOwner, now: Date.now() });
       }
@@ -913,6 +914,7 @@ export function createIncomingCommandAndChatHandler({
             || isDirectedWakeReason(reason);
           const useLlmSilence = Boolean(cfg.semanticAux?.enabled && cfg.semanticAux?.llmSilenceJudgeEnabled);
           const judge = await silenceJudge.evaluateAsync({
+            backgroundShadow: true,
             key,
             reason,
             text: plainContent,

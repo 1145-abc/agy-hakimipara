@@ -400,12 +400,18 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
     });
     if (!visiblePool.length) return '';
 
+    const cleanQuery = String(contextQuery || '').trim();
     const items = selectHybridMemories(visiblePool, {
-      queryText: contextQuery,
+      queryText: cleanQuery,
       limit: cfg.promptInjectMax,
       getText: (it) => it.content,
       isPinned: (it) => Boolean(it.pinned),
       getTime: (it) => Number(it.updatedAt) || 0,
+      ...(cleanQuery ? {
+        chitchatGate: true,
+        minEvidenceC: 0.28,
+        skipRecencyFillOnNonEmptyQuery: true,
+      } : {}),
     });
     if (!items.length) return '';
 

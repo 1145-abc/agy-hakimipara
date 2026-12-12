@@ -267,7 +267,7 @@ export function createStickerCollectAndNotesRuntime({
         saveStickerStoreSafe();
       }
       stampCollectedScope(emojiId);
-      const synced = await syncStickerLibrary(true);
+      const synced = await syncStickerLibrary(true, { afterMutation: true });
       stampCollectedScope(emojiId);
       if (cleanRemark || cleanTags.length) {
         applyStickerNoteV2(emojiId, cleanRemark || undefined, cleanTags.length ? cleanTags : undefined, undefined, key);

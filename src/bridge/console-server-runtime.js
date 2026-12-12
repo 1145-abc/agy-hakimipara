@@ -567,6 +567,14 @@ export function startConsoleServerRuntime(deps) {
     douyinCdp,
     douyinWatch,
     normalizeDouyinConfig,
+    qzoneClient: deps.qzoneClient,
+    runAutonomousQzonePost: deps.runAutonomousQzonePost,
+    syncQzoneAutoScheduler: deps.syncQzoneAutoScheduler,
+    desktopPetRuntime: deps.desktopPetRuntime,
+    chatWithDesktopPet: deps.chatWithDesktopPet,
+    resolveSelfAvatarPath: deps.resolveSelfAvatarPath,
+    getConsoleToken,
+    appendActivity,
     scheduleBiliWatch,
     triggerBiliRoamShare,
     resolveBiliStickerFilePath,
@@ -693,7 +701,7 @@ export function startConsoleServerRuntime(deps) {
     computeWakeSafetyV2,
     confirmedSlangListV2,
     get consoleToken() { return getConsoleToken(); },
-    set consoleToken(v) { setConsoleToken(v); },
+    set consoleToken(v) { setConsoleToken(v); deps.desktopPetRuntime?.syncManifest?.(); },
     get currentMode() { return getCurrentMode(); },
     set currentMode(v) { setCurrentMode(v); },
     currentRoleHint,
@@ -1243,7 +1251,7 @@ export function startConsoleServerRuntime(deps) {
       return;
     }
     if (consoleToken && !tokenMatches) {
-      if (req.method === 'GET' && url.pathname === '/') {
+      if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/pet' || url.pathname === '/pet.html')) {
         res.writeHead(401, { 'content-type': 'text/html; charset=utf-8', ...SECURITY_HEADERS });
         res.end(renderConsoleAuthHtml(suppliedToken));
       } else {
@@ -1348,6 +1356,7 @@ export function startConsoleServerRuntime(deps) {
           || url.pathname.startsWith('/api/images/')
           || url.pathname.startsWith('/api/bili/agent/')
           || url.pathname.startsWith('/api/douyin/agent/')
+          || url.pathname.startsWith('/api/qzone/agent/')
           || url.pathname.startsWith('/api/ncm/agent/')
           || url.pathname.startsWith('/api/group-admin/agent/')
           || url.pathname === '/api/authorize/read';
@@ -1408,6 +1417,25 @@ export function startConsoleServerRuntime(deps) {
         } catch {
           res.writeHead(500, pageHeaders);
           res.end('控制台页面缺失：public/console.html');
+        }
+        return;
+      }
+      if (req.method === 'GET' && (url.pathname === '/pet' || url.pathname === '/pet.html')) {
+        const petHeaders = {
+          ...SECURITY_HEADERS,
+          ...(isSidecarReq ? {} : { 'X-Frame-Options': 'SAMEORIGIN' }),
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-cache, no-store, must-revalidate',
+        };
+        try {
+          let petHtml = fs.readFileSync(path.join(CODE_ROOT, 'public', 'pet.html'), 'utf8');
+          const verSuffix = encodeURIComponent(getConsoleAssetVer());
+          petHtml = petHtml.replace(/src="(\/views\/[a-z0-9-]+\.js)(?:\?[^"]*)?"/gi, `src="$1?v=${verSuffix}"`);
+          res.writeHead(200, petHeaders);
+          res.end(petHtml);
+        } catch {
+          res.writeHead(500, petHeaders);
+          res.end('桌宠页面缺失：public/pet.html');
         }
         return;
       }
@@ -1533,6 +1561,13 @@ export function startConsoleServerRuntime(deps) {
   });
   server.listen(port, '127.0.0.1', () => {
     const actual = server.address()?.port ?? port;
+    deps.desktopPetRuntime?.bindServerPort?.(actual, (boundP) => {
+      const u = new URL(`http://127.0.0.1:${boundP}/pet`);
+      const liveTok = typeof getConsoleToken === 'function' ? String(getConsoleToken() || '').trim() : '';
+      if (liveTok) u.searchParams.set('token', liveTok);
+      u.searchParams.set('mode', 'popup');
+      return u.toString();
+    });
     log(`本地桥接与反向 WS 网关已启动：http://127.0.0.1:${actual} (反向 WS: ws://127.0.0.1:${actual}${getCfg().onebot?.reversePath || '/onebot/v11/ws'})`);
   });
   server.on('error', (error) => {

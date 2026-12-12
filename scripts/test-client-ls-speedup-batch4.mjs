@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { createRuntimeMetrics } from '../src/runtime-metrics.js';
 import { AgyApiClient } from '../src/agy-client.js';
 import { createWakePromptAndScheduler } from '../src/bridge/wake-prompt-and-scheduler.js';
 import {
@@ -463,4 +464,71 @@ test('Batch4-4: ensureClientLsSlimMcpConfigSynced 自动迁移老环境 mcp_conf
   } finally {
     await fs.promises.rm(tmpHome, { recursive: true, force: true });
   }
+});
+
+
+test('同端点冷启动并行探测且只请求一次，取消的回合不发车，文本与工具分开计时', async () => {
+  const endpointOverride = { address: '127.0.0.1:49132' };
+  const probes = new Map();
+  let poll = 0;
+  const requests = [];
+  const reply = body => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
+  const fetchImpl = async (url, opts) => {
+    const method = url.split('/').at(-1);
+    if (['GetMcpServerStates', 'GetCascadeModelConfigData', 'GetUserStatus'].includes(method)) {
+      probes.set(method, (probes.get(method) || 0) + 1);
+      await sleep(40);
+      if (method === 'GetMcpServerStates') return reply({ states: [{
+        spec: { serverName: 'test_onebot', originalServerName: 'onebot' },
+        status: 'MCP_SERVER_STATUS_READY', tools: [{ name: 'qq_send_message' }],
+      }] });
+      if (method === 'GetCascadeModelConfigData') return reply({
+        clientModelConfigs: [{ label: 'Flash', modelId: 'flash' }],
+      });
+    }
+    if (method === 'CreateConversation') {
+      requests.push(JSON.parse(opts.body));
+      return reply({ conversationId: 'test-cold-b4' });
+    }
+    if (method === 'GetConversation') return reply({ state: { runState: poll ? 'RUN_STATE_IDLE' : 'RUN_STATE_RUNNING' } });
+    if (method === 'GetCascadeTrajectory') {
+      const steps = [{
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'DONE',
+        plannerResponse: { thinking: '准备读取', toolCalls: [{ name: 'tool_a' }, { name: 'tool_b' }] },
+      }];
+      if (poll++) steps.push({
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'DONE',
+        plannerResponse: { response: '已收到' },
+      });
+      return reply({ trajectory: { steps } });
+    }
+    return reply({});
+  };
+  const options = {
+    endpointOverride, fetchImpl, homeDir: os.tmpdir(), registerSandbox: false,
+    promptText: '文本回复测试', guidedWake: true, pollIntervalMs: 25,
+  };
+  const cancel = {};
+  const active = executeClientLsTurn(options);
+  const stopped = executeClientLsTurn({ ...options, turnState: cancel });
+  const startedTogether = [...probes.values()];
+  cancel.aborted = true;
+  const [result, skipped] = await Promise.all([active, stopped]);
+  assert.deepEqual(startedTogether, [1, 1, 1]);
+  assert.deepEqual([...probes.values()], [1, 1, 1]);
+  assert.equal(skipped.aborted, true);
+  assert.equal(requests.length, 1);
+  assert.ok(requests[0].prompt[0].text.includes('test_onebot'));
+  assert.ok(!requests[0].prompt[0].text.includes('qq_send_message('));
+  assert.equal(result.response, '已收到');
+  assert.ok(result.timings.firstTextMs > result.timings.firstDeltaMs);
+  assert.equal(result.timings.toolSteps, 1);
+  assert.equal(result.timings.toolCallsTotal, 2);
+  const metrics = createRuntimeMetrics();
+  metrics.recordTurnOutcome({ stageTimings: result.timings });
+  metrics.recordTurnOutcome({ stageTimings: { firstTextMs: 0, firstDeltaMs: 10, toolSteps: 0, toolCallsTotal: 0 } });
+  const { stages, tools } = metrics.getSnapshot().clientLsSpeedup;
+  assert.equal(stages.firstTextCount, 1);
+  assert.equal(stages.firstTextP95Ms, result.timings.firstTextMs);
+  assert.deepEqual(tools, { turns: 2, noToolTurns: 1, calls: 2, steps: 1 });
 });

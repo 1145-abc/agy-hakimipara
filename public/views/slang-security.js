@@ -595,6 +595,8 @@ document.getElementById('slangConfigSave').addEventListener('click', async () =>
 function loadSecurity() {
   api('/api/security').then(r => {
     document.getElementById('secInterceptNotify').checked = r.security?.interceptNotify !== false;
+    const ownerNotifyEl = document.getElementById('secInterceptNotifyOwner');
+    if (ownerNotifyEl) ownerNotifyEl.checked = r.security?.interceptNotifyOwner !== false;
     const polSel = document.getElementById('secNormalSessionPolicy');
     if (polSel) {
       polSel.value = r.security?.normalSessionPolicy === 'conservative' ? 'conservative' : 'permissive';
@@ -614,8 +616,10 @@ function loadSecurity() {
 }
 document.getElementById('secSave').addEventListener('click', async () => {
   const polSel = document.getElementById('secNormalSessionPolicy');
+  const ownerNotifyEl = document.getElementById('secInterceptNotifyOwner');
   const r = await api('/api/security', 'POST', {
     interceptNotify: document.getElementById('secInterceptNotify').checked,
+    ...(ownerNotifyEl ? { interceptNotifyOwner: ownerNotifyEl.checked } : {}),
     ...(polSel ? { normalSessionPolicy: polSel.value } : {}),
   });
   const msg = document.getElementById('secMsg');

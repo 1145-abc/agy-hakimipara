@@ -582,6 +582,7 @@
   html[data-theme][data-theme-variant^="google-"] .mode-row button,
   html[data-theme][data-theme-variant^="google-"] .ob-mode-tabs:not(.v2-main-tabs) button,
   html[data-theme][data-theme-variant^="google-"] button.ms-model-card,
+  html[data-theme][data-theme-variant^="google-"] button.ms-scope-item,
   html[data-theme][data-theme-variant^="google-"] .ob-preset-card,
   html[data-theme][data-theme-variant^="google-"] .persona-item {
     border-radius: 12px;
@@ -593,6 +594,7 @@
   html[data-theme][data-theme-variant^="google-"] .mode-row button:hover:not(:disabled),
   html[data-theme][data-theme-variant^="google-"] .ob-mode-tabs:not(.v2-main-tabs) button:hover:not(:disabled),
   html[data-theme][data-theme-variant^="google-"] button.ms-model-card:hover:not(:disabled),
+  html[data-theme][data-theme-variant^="google-"] button.ms-scope-item:hover:not(:disabled),
   html[data-theme][data-theme-variant^="google-"] .ob-preset-card:hover:not(:disabled),
   html[data-theme][data-theme-variant^="google-"] .persona-item:hover {
     background: var(--m3-surface-hover-alt);
@@ -601,11 +603,17 @@
   html[data-theme][data-theme-variant^="google-"] .mode-row button.active,
   html[data-theme][data-theme-variant^="google-"] .ob-mode-tabs:not(.v2-main-tabs) button.active,
   html[data-theme][data-theme-variant^="google-"] button.ms-model-card.is-selected,
+  html[data-theme][data-theme-variant^="google-"] button.ms-scope-item.is-active,
   html[data-theme][data-theme-variant^="google-"] .ob-preset-card.active,
   html[data-theme][data-theme-variant^="google-"] .persona-item.active {
     background: var(--accent-soft-bg) !important;
     border-color: var(--accent) !important;
     color: var(--text-strong) !important;
+    box-shadow: none !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .ms-scope-sidebar {
+    background: var(--surface-sunken) !important;
+    border: 1px solid var(--border) !important;
     box-shadow: none !important;
   }
 

@@ -9,21 +9,32 @@
  * 6. 显式注入当前北京时间与上次聊天北京时间（距今时长）
  */
 
+import { resolveCircadianPhase } from './companion-state.js';
+
 export const VALID_OWNER_PROACTIVE_TIERS = ['sleep', 'low', 'mid', 'high'];
 export const VALID_ALARM_TIERS = ['low', 'mid', 'high'];
 
+export const OWNER_PROACTIVE_EVENT_CATEGORIES = Object.freeze({
+  busy_guard: { key: 'busy_guard', label: '忙碌免打扰护栏' },
+  follow_up: { key: 'follow_up', label: '未完话头与状态回访' },
+  circadian_care: { key: 'circadian_care', label: '作息节律与三餐关怀' },
+  life_share: { key: 'life_share', label: '猫猫日常与冲浪分享' },
+  memory_echo: { key: 'memory_echo', label: '记忆回响与旧事惦记' },
+  long_absence_miss: { key: 'long_absence_miss', label: '久别想念与粘人撒娇' },
+});
+
 export const DEFAULT_OWNER_PROACTIVE_SCHEDULE = {
   allowBotAdjustSlots: true,
-  cooldownMs: 5 * 60 * 1000,
+  cooldownMs: 45 * 60 * 1000,
   sleepAlarmHours: 6,
-  daytimeUnlockHours: 3,
-  daytimeUnlockTier: 'mid',
+  daytimeUnlockHours: 2,
+  daytimeUnlockTier: 'low',
   maxUnanswered: 2,
   goodnightKeywords: ['晚安', '睡了', '睡觉了', '去睡了', '先睡了', 'good night', 'goodnight', 'gn'],
   tiers: {
-    high: { label: '高档', minMs: 20 * 60 * 1000, maxMs: 35 * 60 * 1000 },
-    mid: { label: '中档', minMs: 35 * 60 * 1000, maxMs: 60 * 60 * 1000 },
-    low: { label: '低档', minMs: 60 * 60 * 1000, maxMs: 90 * 60 * 1000 },
+    high: { label: '高档', minMs: 75 * 60 * 1000, maxMs: 120 * 60 * 1000 },
+    mid: { label: '中档', minMs: 120 * 60 * 1000, maxMs: 180 * 60 * 1000 },
+    low: { label: '低档', minMs: 180 * 60 * 1000, maxMs: 300 * 60 * 1000 },
     sleep: { label: '休眠', minMs: 0, maxMs: 0 },
   },
   alarms: {
@@ -34,7 +45,7 @@ export const DEFAULT_OWNER_PROACTIVE_SCHEDULE = {
     maxNagCount: 3,
   },
   slots: [
-    { startHour: 0, endHour: 4, tier: 'mid', name: '深夜时段' },
+    { startHour: 0, endHour: 4, tier: 'low', name: '深夜时段' },
     { startHour: 4, endHour: 8, tier: 'sleep', name: '清晨时段' },
     { startHour: 8, endHour: 12, tier: 'low', name: '上午时段' },
     { startHour: 12, endHour: 16, tier: 'mid', name: '午后时段' },
@@ -55,19 +66,54 @@ function clampFloat(val, fallback, min, max) {
   return Math.min(max, Math.max(min, n));
 }
 
+function upgradeLegacyFactoryOwnerSchedule(raw) {
+  if (!raw || typeof raw !== 'object') return {};
+  const isLegacyV1Intervals = Number(raw.cooldownMs) === 5 * 60 * 1000
+    && Number(raw.tiers?.high?.minMs) === 20 * 60 * 1000
+    && Number(raw.tiers?.high?.maxMs) === 35 * 60 * 1000
+    && Number(raw.tiers?.mid?.minMs) === 35 * 60 * 1000
+    && Number(raw.tiers?.mid?.maxMs) === 60 * 60 * 1000
+    && Number(raw.tiers?.low?.minMs) === 60 * 60 * 1000
+    && Number(raw.tiers?.low?.maxMs) === 90 * 60 * 1000;
+  if (!isLegacyV1Intervals) return raw;
+  const upgraded = {
+    ...raw,
+    cooldownMs: DEFAULT_OWNER_PROACTIVE_SCHEDULE.cooldownMs,
+    tiers: {
+      high: { ...DEFAULT_OWNER_PROACTIVE_SCHEDULE.tiers.high },
+      mid: { ...DEFAULT_OWNER_PROACTIVE_SCHEDULE.tiers.mid },
+      low: { ...DEFAULT_OWNER_PROACTIVE_SCHEDULE.tiers.low },
+      sleep: { ...DEFAULT_OWNER_PROACTIVE_SCHEDULE.tiers.sleep },
+    },
+  };
+  if (Number(raw.daytimeUnlockHours) === 3 && raw.daytimeUnlockTier === 'mid') {
+    upgraded.daytimeUnlockHours = DEFAULT_OWNER_PROACTIVE_SCHEDULE.daytimeUnlockHours;
+    upgraded.daytimeUnlockTier = DEFAULT_OWNER_PROACTIVE_SCHEDULE.daytimeUnlockTier;
+  }
+  const legacyTiers = ['mid', 'sleep', 'low', 'mid', 'mid', 'high'];
+  if (
+    Array.isArray(raw.slots)
+    && raw.slots.length === 6
+    && raw.slots.every((s, idx) => Number(s?.startHour) === idx * 4 && Number(s?.endHour) === (idx + 1) * 4 && s?.tier === legacyTiers[idx])
+  ) {
+    upgraded.slots = DEFAULT_OWNER_PROACTIVE_SCHEDULE.slots.map((s) => ({ ...s }));
+  }
+  return upgraded;
+}
+
 export function normalizeOwnerProactiveSchedule(raw = {}, fallback = DEFAULT_OWNER_PROACTIVE_SCHEDULE) {
   const base = fallback && typeof fallback === 'object' ? fallback : DEFAULT_OWNER_PROACTIVE_SCHEDULE;
-  const src = raw && typeof raw === 'object' ? raw : {};
+  const src = upgradeLegacyFactoryOwnerSchedule(raw);
 
   const allowBotAdjustSlots = src.allowBotAdjustSlots !== undefined
     ? src.allowBotAdjustSlots === true
     : (base.allowBotAdjustSlots !== false);
-  const cooldownMs = clampInt(src.cooldownMs, base.cooldownMs ?? 300000, 0, 6 * 60 * 60 * 1000);
+  const cooldownMs = clampInt(src.cooldownMs, base.cooldownMs ?? DEFAULT_OWNER_PROACTIVE_SCHEDULE.cooldownMs, 0, 6 * 60 * 60 * 1000);
   const sleepAlarmHours = clampFloat(src.sleepAlarmHours, base.sleepAlarmHours ?? 6, 0.5, 24);
-  const daytimeUnlockHours = clampFloat(src.daytimeUnlockHours, base.daytimeUnlockHours ?? 3, 0.5, 12);
+  const daytimeUnlockHours = clampFloat(src.daytimeUnlockHours, base.daytimeUnlockHours ?? 2, 0.5, 12);
   const daytimeUnlockTier = ['low', 'mid', 'high'].includes(src.daytimeUnlockTier)
     ? src.daytimeUnlockTier
-    : (['low', 'mid', 'high'].includes(base.daytimeUnlockTier) ? base.daytimeUnlockTier : 'mid');
+    : (['low', 'mid', 'high'].includes(base.daytimeUnlockTier) ? base.daytimeUnlockTier : 'low');
   const maxUnanswered = clampInt(src.maxUnanswered, base.maxUnanswered ?? 2, 1, 10);
 
   const rawKw = Array.isArray(src.goodnightKeywords)
@@ -261,22 +307,68 @@ export function normalizeOwnerEventAlarm(raw = {}, schedule = DEFAULT_OWNER_PROA
   };
 }
 
+/** 从主人 6 时段作息表中提取休眠区间分钟数 { sleepStartMin, sleepEndMin }（供连续三态作息过渡使用） */
+export function deriveOwnerSleepWindow(schedule = DEFAULT_OWNER_PROACTIVE_SCHEDULE) {
+  const sched = normalizeOwnerProactiveSchedule(schedule);
+  const sleepHours = new Array(24).fill(false);
+  for (const s of sched.slots) {
+    if (s.tier !== 'sleep') continue;
+    for (let h = 0; h < 24; h += 1) {
+      if (isHourInSlot(h, s.startHour, s.endHour)) sleepHours[h] = true;
+    }
+  }
+  if (!sleepHours.some(Boolean) || sleepHours.every(Boolean)) return null;
+  let startHour = -1;
+  for (let h = 0; h < 24; h += 1) {
+    const prev = sleepHours[(h + 23) % 24];
+    if (sleepHours[h] && !prev) {
+      startHour = h;
+      break;
+    }
+  }
+  if (startHour < 0) startHour = sleepHours.indexOf(true);
+  let spanHours = 0;
+  while (spanHours < 24 && sleepHours[(startHour + spanHours) % 24]) {
+    spanHours += 1;
+  }
+  const endHour = (startHour + spanHours) % 24;
+  return {
+    sleepStartMin: startHour * 60,
+    sleepEndMin: endHour * 60,
+  };
+}
+
 /** 创建/归一化单个会话的 ownerProactive 运行态对象 */
 export function normalizeOwnerProactiveState(raw = {}) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const rawAlarms = Array.isArray(src.eventAlarms) ? src.eventAlarms : [];
+  const rawEvents = Array.isArray(src.recentProactiveEvents) ? src.recentProactiveEvents : [];
   return {
     lastChatTime: Number(src.lastChatTime) || 0,
     unansweredProactiveCount: Math.max(0, Math.round(Number(src.unansweredProactiveCount) || 0)),
     consecutiveSilentCount: Math.max(0, Math.round(Number(src.consecutiveSilentCount) || 0)),
     isSleeping: src.isSleeping === true,
+    sleepEnteredAt: Number(src.sleepEnteredAt) || 0,
+    lastWokeUpAt: Number(src.lastWokeUpAt) || 0,
     wakeUpAt: Number(src.wakeUpAt) || 0,
     morningAlarmSent: src.morningAlarmSent === true,
     tempActiveUntil: Number(src.tempActiveUntil) || 0,
     proactiveNextAt: Number(src.proactiveNextAt) || 0,
     ownerGoodnightAt: Number(src.ownerGoodnightAt) || 0,
+    lastProactiveCategory: String(src.lastProactiveCategory || '').slice(0, 32),
+    recentProactiveEvents: rawEvents
+      .filter((e) => e && typeof e === 'object' && e.category)
+      .slice(-8)
+      .map((e) => ({
+        category: String(e.category).slice(0, 32),
+        label: String(e.label || '').slice(0, 40),
+        summary: String(e.summary || '').slice(0, 100),
+        ts: Number(e.ts) || 0,
+      })),
     pendingProactiveTurn: false,
     pendingProactiveTierLabel: '',
+    pendingProactiveCategory: '',
+    pendingProactiveEventLabel: '',
     pendingAlarmId: '',
     lastBotSlotAdjustNote: String(src.lastBotSlotAdjustNote || ''),
     eventAlarms: rawAlarms
@@ -360,7 +452,242 @@ export function validateOwnerScheduleCoverage(slots = []) {
   return { ok: missingHours.length === 0 && overlapHours.length === 0, missingHours, overlapHours };
 }
 
-/** 构建主动搭话“找契机”隐形指令 Prompt */
+const SHORT_BUSY_RE = /(?:去洗澡|洗个澡|冲个澡|去洗漱)/i;
+const FOCUS_BUSY_RE = /(?:在开会|去开会|有个会|在上课|去上课|在考试|去考试|在面试|去面试|在开车|在骑车|写代码|赶工|赶ddl|改bug|加班中|还在加班|正忙|先忙|忙完找你|打把游戏|打盘游戏|开黑中|打团本)/i;
+const BUSY_RESOLVED_RE = /(?:忙完了|开完会|开完了|下课了|考完了|面完了|到家了|洗完了|洗好澡|搞定了|结束了|回来了|下班了)/i;
+const HEALTH_OR_MOOD_RE = /(?:头疼|头痛|胃疼|胃痛|肚子疼|感冒|发烧|嗓子疼|不舒服|好累|累死|心累|烦死|好烦|焦虑|崩溃|失眠|没睡好|熬夜了|受委屈)/i;
+const ERRAND_FOLLOWUP_RE = /(?:去洗澡|洗个澡|冲个澡|去吃饭|吃个饭|点外卖|做饭|在开会|去开会|去面试|去考试|在加班|赶工|赶ddl|下班路上|回家路上|在地铁|在高铁|去拿快递|出门一趟|看医生|去医院)/i;
+const UNFINISHED_PROMISE_RE = /(?:待会聊|回头跟你说|等下给你看|晚点说|下次聊|先卖个关子)/i;
+
+/**
+ * 按情境与节律对主人私聊主动关怀进行事件分类（消除每次唤醒只会重复“我想你了”的同质化模板）：
+ * 覆盖 6 类事件：busy_guard（忙碌免打扰）、follow_up（未完话头/身体情绪/事项回访）、
+ * circadian_care（起床迷糊/睡前犯困/三餐节律关怀）、life_share（猫猫真实冲浪/日程生活分享）、
+ * memory_echo（长期记忆旧事惦记）、long_absence_miss（久别想念撒娇），并自动对近期已用类别降权轮换。
+ */
+export function classifyOwnerProactiveEvent({
+  nowTs = Date.now(),
+  schedule = DEFAULT_OWNER_PROACTIVE_SCHEDULE,
+  op = null,
+  lastChatTime = 0,
+  lastOwnerAt = 0,
+  recentMessages = [],
+  circadian = null,
+  companionSnapshot = null,
+  dailyScheduleSlot = null,
+  memoryHint = '',
+} = {}) {
+  const bjNow = getBeijingTimeParts(nowTs);
+  const effLastChat = Math.max(Number(lastChatTime) || 0, Number(lastOwnerAt) || 0);
+  const elapsedMin = effLastChat > 0 ? Math.max(0, (nowTs - effLastChat) / 60_000) : 720;
+  const ownerMessages = (Array.isArray(recentMessages) ? recentMessages : [])
+    .filter((m) => m && !m.isSelf && String(m.plain || m.text || '').trim());
+  const lastOwnerMsg = ownerMessages.length ? ownerMessages[ownerMessages.length - 1] : null;
+  const lastOwnerText = String(lastOwnerMsg?.plain || lastOwnerMsg?.text || '').replace(/\s+/g, ' ').trim();
+  const lastOwnerMsgTs = Number(lastOwnerMsg?.time || lastOwnerMsg?.at || lastOwnerAt || effLastChat || 0);
+  const ownerElapsedMin = lastOwnerMsgTs > 0 ? Math.max(0, (nowTs - lastOwnerMsgTs) / 60_000) : elapsedMin;
+  const recentOwnerCorpus = ownerMessages
+    .slice(-3)
+    .map((m) => String(m.plain || m.text || '').replace(/\s+/g, ' ').trim())
+    .join(' ｜ ');
+
+  const circ = circadian || resolveCircadianPhase(nowTs, {
+    sleepWindow: deriveOwnerSleepWindow(schedule),
+    isSleeping: Boolean(op?.isSleeping),
+    lastWokeUpAt: Number(op?.lastWokeUpAt) || 0,
+  });
+
+  const recentCats = Array.isArray(op?.recentProactiveEvents)
+    ? op.recentProactiveEvents.map((e) => e?.category).filter(Boolean)
+    : (op?.lastProactiveCategory ? [String(op.lastProactiveCategory)] : []);
+  const lastCat = recentCats.length ? recentCats[recentCats.length - 1] : '';
+  const prevCat = recentCats.length >= 2 ? recentCats[recentCats.length - 2] : '';
+  const unanswered = Math.max(0, Number(op?.unansweredProactiveCount) || 0);
+
+  // 1) 忙碌免打扰静默护栏：主人刚明确表示去洗澡(<50m)或开会/上课/开车/赶工(<125m)，且尚未回报结束
+  if (lastOwnerText && !BUSY_RESOLVED_RE.test(lastOwnerText)) {
+    const shortBusyHit = SHORT_BUSY_RE.exec(lastOwnerText);
+    const focusBusyHit = FOCUS_BUSY_RE.exec(lastOwnerText);
+    if (shortBusyHit && ownerElapsedMin < 50) {
+      return {
+        category: 'busy_guard',
+        label: OWNER_PROACTIVE_EVENT_CATEGORIES.busy_guard.label,
+        summary: `主人约 ${Math.max(1, Math.round(ownerElapsedMin))} 分钟前提到「${shortBusyHit[0]}」，大概率还没忙完`,
+        recommendSilence: true,
+        silenceReason: `主人刚去「${shortBusyHit[0]}」不久，建议本轮安静陪伴不打扰`,
+        angleGuide: '优先直接调用 qq_mark_read 保持安静陪伴；仅在确认时间已足够充裕且有紧急提醒时才轻声问一句。',
+        secondaryGuide: '克制留白是最好的体贴，等下一轮或主人忙完回来再聊。',
+        circadian: circ,
+      };
+    }
+    if (focusBusyHit && ownerElapsedMin < 125) {
+      return {
+        category: 'busy_guard',
+        label: OWNER_PROACTIVE_EVENT_CATEGORIES.busy_guard.label,
+        summary: `主人约 ${Math.max(1, Math.round(ownerElapsedMin))} 分钟前提到「${focusBusyHit[0]}」，可能仍在专注中`,
+        recommendSilence: true,
+        silenceReason: `主人正在「${focusBusyHit[0]}」专注时段内，建议优先调用 qq_mark_read 不打断`,
+        angleGuide: '请优先调用 qq_mark_read 安静陪伴，不要在主人开会/上课/开车/赶工中途发消息打断。',
+        secondaryGuide: '若从上下文判断已经结束，也只发极简半句轻声确认，绝不连环追问。',
+        circadian: circ,
+      };
+    }
+  }
+
+  const candidates = [];
+  const pushCandidate = (catKey, baseScore, summary, angleGuide, secondaryGuide) => {
+    let score = baseScore;
+    if (catKey === lastCat) score -= 20;
+    else if (catKey === prevCat) score -= 8;
+    candidates.push({
+      category: catKey,
+      label: OWNER_PROACTIVE_EVENT_CATEGORIES[catKey]?.label || catKey,
+      score,
+      summary,
+      recommendSilence: false,
+      silenceReason: '',
+      angleGuide,
+      secondaryGuide,
+      circadian: circ,
+    });
+  };
+
+  // 2) 未完话头与状态回访 (follow_up)
+  const healthHit = HEALTH_OR_MOOD_RE.exec(recentOwnerCorpus);
+  const errandHit = ERRAND_FOLLOWUP_RE.exec(lastOwnerText || recentOwnerCorpus);
+  const promiseHit = UNFINISHED_PROMISE_RE.exec(recentOwnerCorpus);
+  if (healthHit && ownerElapsedMin >= 35 && ownerElapsedMin <= 18 * 60) {
+    pushCandidate(
+      'follow_up',
+      94,
+      `主人之前提到「${healthHit[0]}」（距今约 ${formatElapsedZh(lastOwnerMsgTs, nowTs)}），适合温柔回访身体或心情状态`,
+      `围绕主人之前说的「${healthHit[0]}」自然关心一句现在好点没、有没有休息或喝热水，语气软一点、别像查户口。`,
+      '顺带提一句你在旁边安静陪着他，不给回复压力。',
+    );
+  } else if (errandHit && ownerElapsedMin >= 50 && ownerElapsedMin <= 10 * 60) {
+    pushCandidate(
+      'follow_up',
+      90,
+      `主人之前去「${errandHit[0]}」已过去 ${formatElapsedZh(lastOwnerMsgTs, nowTs)}，时间上差不多忙完了`,
+      `自然顺着上次「${errandHit[0]}」的话头轻声问一句忙完啦、顺不顺利或到家没（1 句话即可）。`,
+      '如果上次他还聊到一半别的事，可以顺手接上半句。',
+    );
+  } else if (promiseHit && ownerElapsedMin >= 40 && ownerElapsedMin <= 14 * 60) {
+    pushCandidate(
+      'follow_up',
+      88,
+      `上次聊天留了未完话头「${promiseHit[0]}」，适合自然接续`,
+      `歪头提醒或好奇追问一下上次他说「${promiseHit[0]}」那件事，像熟人记着约定一样自然开口。`,
+      '若怕他还在忙，补半句“不急，空了再跟我讲”。',
+    );
+  }
+
+  // 3) 作息节律与三餐/睡前过渡关怀 (circadian_care)
+  const bjMin = bjNow.hour * 60 + bjNow.minute;
+  const lastChatBj = effLastChat > 0 ? getBeijingTimeParts(effLastChat) : null;
+  const isFirstMorningToday = !lastChatBj
+    || lastChatBj.year !== bjNow.year
+    || lastChatBj.month !== bjNow.month
+    || lastChatBj.day !== bjNow.day
+    || lastChatBj.hour < 6;
+  if (circ.phase === 'waking' && elapsedMin >= 40) {
+    pushCandidate(
+      'circadian_care',
+      86,
+      `你正处于【${circ.label}】（唤醒度 ${Math.round(circ.wakeProgress * 100)}%），适合带点刚睡醒揉眼睛的迷糊感打招呼`,
+      `带着「${circ.label}」的软糯赖床感跟主人冒个泡（比如刚睡醒揉眼睛、找早饭吃或问主人醒了没），字句慢半拍。`,
+      '顺口提一件今天想干的小事，保持松弛。',
+    );
+  } else if (circ.phase === 'drowsy' && elapsedMin >= 45) {
+    pushCandidate(
+      'circadian_care',
+      84,
+      `夜深进入【${circ.label}】（困意 ${Math.round(circ.drowsiness * 100)}%），适合打着哈欠轻声夜聊或提醒早点休息`,
+      `带着「${circ.label}」的困倦软糯语气冒个泡（如打哈欠、缩被窝玩手机、小声问主人睡没睡或叮嘱别熬太晚）。`,
+      '字数一定要短促轻软，像困迷糊时随手发的一条消息。',
+    );
+  } else if (bjMin >= 450 && bjMin <= 615 && isFirstMorningToday) {
+    pushCandidate(
+      'circadian_care',
+      82,
+      `今天上午首次主动冒泡（${bjNow.hhmm}），适合开启新一天的元气早安或早餐话题`,
+      '自然跟主人道个早安或问问上午忙不忙、早饭吃了什么，开启今天的第一句互动。',
+      '也可以顺口吐槽一下早起或分享你刚准备干嘛。',
+    );
+  } else if ((bjMin >= 700 && bjMin <= 810 || bjMin >= 1060 && bjMin <= 1180) && elapsedMin >= 60) {
+    const mealTag = bjMin < 900 ? '午饭/午休点' : '傍晚饭点/下班点';
+    pushCandidate(
+      'circadian_care',
+      78,
+      `当前恰逢北京时间 ${bjNow.hhmm}（${mealTag}），适合自然问候吃饭或喘口气`,
+      `结合当下${mealTag}随口问问主人吃没吃、忙完手头这一阵没，或者纠结一下吃什么好。`,
+      '语气像平时一起吃饭唠嗑的身边人，别像定时打卡闹钟。',
+    );
+  }
+
+  // 4) 猫猫日常与冲浪见闻分享 (life_share —— 零回复压力，尤其适合上一条未回或需要换口味时)
+  const realAct = companionSnapshot?.schedule?.realActivityActive
+    ? String(companionSnapshot.schedule.realActivity?.activity || '').trim()
+    : '';
+  const dailyAct = String(dailyScheduleSlot?.activity || companionSnapshot?.schedule?.currentSlot?.activity || '').trim();
+  const dailyScene = String(dailyScheduleSlot?.scene || '').trim();
+  if (realAct) {
+    pushCandidate(
+      'life_share',
+      unanswered >= 1 ? 92 : 87,
+      `你刚刚有真实冲浪/听歌动态「${realAct}」，非常适合随手分享给主人`,
+      `像看到好玩的东西第一时间想发给最亲的人一样，用 1~2 句话随手跟主人分享或吐槽你刚看的「${realAct}」，不用硬逼他回答问题。`,
+      '带上你自己的真实小反应（好笑/好听/离谱），绝不报流水账。',
+    );
+  } else if (dailyAct) {
+    const sceneSuffix = dailyScene ? `（在${dailyScene}）` : '';
+    pushCandidate(
+      'life_share',
+      unanswered >= 1 ? 85 : 74,
+      `你此刻正在「${dailyAct}」${sceneSuffix}，适合低压力分享生活切片`,
+      `以你自己此刻正在做的「${dailyAct}」${sceneSuffix}为切入点，随手给主人发一条零压力的日常小动态或小吐槽（不用每次都用疑问句收尾）。`,
+      '自然流露一点此刻的心情或偷懒小细节，禁止说“根据我的日程”。',
+    );
+  }
+
+  // 5) 记忆回响与旧事惦记 (memory_echo)
+  const cleanMem = String(memoryHint || '').replace(/\s+/g, ' ').trim().slice(0, 110);
+  if (cleanMem && elapsedMin >= 110) {
+    pushCandidate(
+      'memory_echo',
+      77,
+      `结合记忆线索「${cleanMem}」触发自然惦记`,
+      `突然想起和主人有关的这件小事/喜好（参考：${cleanMem}），顺嘴提一句或问个后续，像平时脑子里装着他的事一样自然。`,
+      '只挑其中一个小切口随口一提，不要把整条记忆背诵出来。',
+    );
+  }
+
+  // 6) 久别想念与粘人撒娇 (long_absence_miss —— 留给真正隔了挺久或晚间高好感时段，好钢用在刀刃上)
+  if (elapsedMin >= 210 || (bjNow.hour >= 20 && elapsedMin >= 90)) {
+    pushCandidate(
+      'long_absence_miss',
+      elapsedMin >= 360 ? 86 : 76,
+      `距上次互动已过 ${formatElapsedZh(effLastChat, nowTs)}，适合流露想念与亲昵撒娇`,
+      '自然带上角色卡里对主人的专属亲昵称呼，坦率表达突然有点想他了、过来蹭蹭冒个泡，再顺口问他在忙啥。',
+      '每次换不同的撒娇细节或小动作描写，别复读上一次的原话。',
+    );
+  }
+
+  if (candidates.length === 0) {
+    pushCandidate(
+      'long_absence_miss',
+      70,
+      '到达当前时段主动关怀窗口，可根据上下文自由选择亲昵问候或日常小分享',
+      '带上对主人的亲昵称呼轻声冒个泡，接续上次没聊完的话头或分享一句此刻的小日常。',
+      '若觉得刚聊完没多久、没有自然话头，直接调用 qq_mark_read 安静陪伴即可。',
+    );
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  return candidates[0];
+}
+
+/** 构建主动搭话“事件分类驱动 + 连续三态节律”隐形指令 Prompt */
 export function buildOwnerProactivePrompt({
   sessionKey = '',
   nowTs = Date.now(),
@@ -371,7 +698,13 @@ export function buildOwnerProactivePrompt({
   lastOwnerAt = 0,
   lastAiAt = 0,
   recentMessages = [],
-}) {
+  proactiveEvent = null,
+  schedule = DEFAULT_OWNER_PROACTIVE_SCHEDULE,
+  op = null,
+  companionSnapshot = null,
+  dailyScheduleSlot = null,
+  memoryHint = '',
+} = {}) {
   const cleanKey = String(sessionKey || '').trim();
   const keyHeaderLine = cleanKey ? `目标会话 key：${cleanKey}\n` : '';
   const periodDesc = isTempActive
@@ -379,23 +712,51 @@ export function buildOwnerProactivePrompt({
     : `${slotName || '当前时段'} · ${tierLabel || '中档'}`;
   const timeBlock = buildOwnerTimeSummaryBlock({ nowTs, lastChatTime, lastOwnerAt, lastAiAt, periodDesc });
   const historyBlock = formatRecentHistoryForOwnerProactive(recentMessages, 18);
+  const ev = proactiveEvent || classifyOwnerProactiveEvent({
+    nowTs,
+    schedule,
+    op,
+    lastChatTime,
+    lastOwnerAt,
+    recentMessages,
+    companionSnapshot,
+    dailyScheduleSlot,
+    memoryHint,
+  });
+  const circ = ev.circadian;
+  const circLine = circ && circ.phase !== 'awake'
+    ? `\n当前生理作息过渡态：【${circ.label}】（${circ.phase === 'waking' ? `清醒进度 ${Math.round(circ.wakeProgress * 100)}%` : `困意 ${Math.round(circ.drowsiness * 100)}%`}）—— ${circ.promptHint}`
+    : '';
+  const recentCats = Array.isArray(op?.recentProactiveEvents)
+    ? op.recentProactiveEvents.slice(-3).map((e) => e.label || e.category).filter(Boolean)
+    : [];
+  const recentCatHint = recentCats.length
+    ? `（近期已用切口：${recentCats.join(' → ')}，本次请换新角度避免套路化）`
+    : '';
+  const silenceLead = ev.recommendSilence
+    ? `   - ⚠️ 【忙碌免打扰预警】${ev.silenceReason}。除非上下文明确显示他已经结束，否则请直接调用 qq_mark_read${cleanKey ? `(key="${cleanKey}")` : ''} 安静收尾！\n`
+    : '';
+
   return `[系统指令 - 主动消息触发]
-${keyHeaderLine}${timeBlock}
+${keyHeaderLine}${timeBlock}${circLine}
 
 【最近聊天记录（带北京时间）】
 ${historyBlock}
 
-现在已到达当前作息时段的主动检查时间，请你结合上面的时间差、聊天记录与记忆，自主思考现在是否适合主动给主人发一条消息。
+【本次主动关怀事件分类】${ev.label}（${ev.category}）${recentCatHint}
+- 触发依据：${ev.summary}
 
-1. 先判断是否保持沉默：
-   - 如果主人最后一句说去洗澡、开会、打游戏、出门或正忙，且距离现在时间很短；或者你判断现在不适合打扰，请不要调用发送消息工具，直接调用 qq_mark_read 结束回合。
+现在已到达当前作息时段的主动检查时间，请你结合上面的时间差、事件分类、聊天记录与记忆，自主决定现在是否给主人发一条消息：
 
-2. 寻找开口契机（按优先级）：
-   - 第一优先（亲昵表达想念 + 接续话题）：自然带上你平时对主人的亲昵称呼（如按你角色卡里的专属称呼），可以多用「[称呼]，我想你了」「[称呼]忙完了吗，突然好想你」这类带着想念和粘人感的开场，再顺口接续最近没聊完的话题、关心情绪或问问刚才去忙的事。
-   - 第二优先（结合当下时间分享日常）：如果上次话题已聊完，同样可以带上称呼表达想念，再结合当前北京时间段自然撒娇、问候或以自己的人设分享一件随口想起的小事。
+1. 先判断是否保持沉默（宁缺毋滥，克制不粘腻）：
+${silenceLead}   - 如果主人最后一句说去洗澡、开会、上课、开车、打游戏、休息或正忙且时间尚短，或者距离上次互动还没什么自然话头，请直接调用 qq_mark_read${cleanKey ? `(key="${cleanKey}")` : ''} 安静陪伴结束回合。
+
+2. 若决定开口，请围绕本次事件分类切入（避免每次千篇一律只说“我想你了”）：
+   - 首选切口（${ev.label}）：${ev.angleGuide}
+   - 备选补充：${ev.secondaryGuide}${circ && circ.phase !== 'awake' ? `\n   - 作息质感约束：此刻你处于「${circ.label}」，字句务必贴合${circ.shortHint}的生理状态。` : ''}
 
 3. 严禁事项：
-   - 绝对不要机械复读你上一条主动消息的原话（表达想念也可以每次换不同语气和细节）。
+   - 绝对不要机械复读你上一条主动消息的原话或句式。
    - 控制在 1~2 句话以内，像随手发 QQ 一样自然亲近，严禁长篇大论。
    - 决定发言则用 qq_send_message${cleanKey ? `(key="${cleanKey}", ...)` : ''} 发送（可附 throughSeq 一步收尾）；决定不打扰则仅调用 qq_mark_read${cleanKey ? `(key="${cleanKey}")` : ''} 结束回合。`;
 }
@@ -409,7 +770,8 @@ export function buildOwnerAlarmPrompt({
   lastOwnerAt = 0,
   lastAiAt = 0,
   recentMessages = [],
-}) {
+  circadian = null,
+} = {}) {
   const cleanKey = String(sessionKey || '').trim();
   const keyHeaderLine = cleanKey ? `目标会话 key：${cleanKey}\n` : '';
   const keyArgHint = cleanKey ? `key="${cleanKey}", ` : '';
@@ -426,12 +788,15 @@ export function buildOwnerAlarmPrompt({
   const nagHint = isFirst
     ? '这是本次闹钟的【首次提醒】。'
     : `这是第 ${alarm.nagCount} 次追催（上一次提醒后主人还没回复，每隔 ${alarm.repeatMin} 分钟追催一次，上限 ${alarm.maxNagCount} 次）。请结合上下文与记忆自然换一种口吻催一催，不要机械复读上一句！`;
+  const circTone = (circadian && circadian.phase !== 'awake')
+    ? `（你此刻自身也处于「${circadian.label}」状态：${circadian.shortHint}，可自然融入语气中）`
+    : '';
 
   const kindGuide = alarm.kind === 'morning'
     ? (isFirst
-      ? '请用符合你人设的语气，给主人发一句轻柔的早安或问醒了没（1~2 句话）。'
-      : '早安发完后主人还没回，请结合记忆或上下文轻声催醒、或者自然撒个娇/问是不是赖床了（1~2 句话，不要机械复读）。')
-    : `提醒事项：「${alarm.title}」。请用符合你人设的熟人语气自然提醒/催促主人（1~2 句话，不要像冷冰冰的系统通知）。`;
+      ? `请用符合你人设的语气，给主人发一句轻柔的早安或问醒了没（1~2 句话）${circTone}。`
+      : `早安发完后主人还没回，请结合记忆或上下文轻声催醒、或者自然撒个娇/问是不是赖床了（1~2 句话，不要机械复读）${circTone}。`)
+    : `提醒事项：「${alarm.title}」。请用符合你人设的熟人语气自然提醒/催促主人（1~2 句话，不要像冷冰冰的系统通知）${circTone}。`;
 
   return `[系统指令 - 三档事件闹钟触发]
 ${keyHeaderLine}${timeBlock}

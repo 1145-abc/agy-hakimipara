@@ -333,7 +333,7 @@ function agentHeaders(extra = {}) {
   const consoleToken = readConsoleToken();
   const extraObj = extra && typeof extra === 'object' ? { ...extra } : {};
   const explicitAgentTok = String(extraObj['x-agent-token'] ?? '').trim();
-  const effectiveAgentTok = explicitAgentTok || BOUND_AGENT_TOKEN_ENV;
+  const effectiveAgentTok = explicitAgentTok || (RAW_SELF_KEY_ENV ? BOUND_AGENT_TOKEN_ENV : '');
   const headers = {
     'content-type': 'application/json',
     ...(consoleToken ? { 'x-console-token': consoleToken } : {}),
@@ -454,7 +454,7 @@ async function legacyReadToolAllowed() {
   return String(status?.mode ?? '') === 'closed-agent';
 }
 
-const server = new McpServer({ name: 'onebot-safe', version: '3.5.0-beta.42' });
+const server = new McpServer({ name: 'onebot-safe', version: '3.5.0-beta.43' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
 //
@@ -707,6 +707,7 @@ const GROUP_ACTION_TOOL_CATEGORY = new Map([
   ['qq_react_emoji', 'reactionOrRecall'],
   ['qq_recall_message', 'reactionOrRecall'],
   ['qq_schedule_adjust', 'scheduleAdjust'],
+  ['qq_qzone', 'qzone'],
 ]);
 
 const CLIENT_LS_SLIM_REDUNDANT_TOOLS = new Set([
@@ -775,7 +776,7 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
   qq_schedule_view: '查看猫猫今日/明日/昨日的完整生活日程与穿搭安排。',
   qq_schedule_adjust: '临时调整猫猫今日/明日日程或穿搭。',
   qq_owner_proactive_control: '主人私聊专用：管理主动搭话、休眠与三档催促闹钟。',
-  bili_read_video: '解析 B 站视频标题、UP主、字幕、热评与 3×3 九宫格画面或封面。',
+  bili_read_video: '解析 B 站视频（BV/av/bilibili.com/b23.tv/bili2233.cn）标题、UP主、字幕、热评与 3×3 九宫格画面或封面。',
   bili_search_videos: '按关键词搜索 B 站视频列表。',
   music_listen: '解析网易云/QQ音乐歌曲信息、歌词、热评及试听音频 filePath（供 read_file 原生收听）。',
   music_search: '在网易云与 QQ 音乐搜索歌曲。',
@@ -857,7 +858,8 @@ function detectDefaultBiliAuthActive(c = cfg) {
   if (c?.bilibili?.enabled === false) return false;
   if (c?.bilibili?.ownerMid && String(c.bilibili.ownerMid).trim()) return true;
   try {
-    return fs.existsSync(path.join(ROOT, 'state', 'bili-auth.json'))
+    return fs.existsSync(path.join(ROOT, 'state', 'bili-credentials.json'))
+      || fs.existsSync(path.join(ROOT, 'state', 'bili-auth.json'))
       || fs.existsSync(path.join(ROOT, 'state', 'bili-cookies.json'));
   } catch {
     return false;
@@ -905,11 +907,16 @@ function detectDefaultGroupAdminActive() {
   }
 }
 
+function detectDefaultQzoneActive(c = cfg) {
+  return c?.qzone?.enabled === true;
+}
+
 const BOOT_DOUYIN_ACTIVE = detectDefaultDouyinActive(cfg);
 const BOOT_BILI_AUTH_ACTIVE = detectDefaultBiliAuthActive(cfg);
 const BOOT_NCM_ACTIVE = detectDefaultNcmActive(cfg);
 const BOOT_REMOTE_TASK_ACTIVE = detectDefaultRemoteTaskActive(cfg);
 const BOOT_GROUP_ADMIN_ACTIVE = detectDefaultGroupAdminActive();
+const BOOT_QZONE_ACTIVE = detectDefaultQzoneActive(cfg);
 
 export function resolveMcpToolRegistrationPolicy(name, {
   selfKey = SELF_KEY,
@@ -926,6 +933,7 @@ export function resolveMcpToolRegistrationPolicy(name, {
   ncmActive = BOOT_NCM_ACTIVE,
   remoteTaskActive = BOOT_REMOTE_TASK_ACTIVE,
   groupAdminActive = BOOT_GROUP_ADMIN_ACTIVE,
+  qzoneActive = BOOT_QZONE_ACTIVE,
 } = {}) {
   const normSelf = canonicalKey(selfKey) || String(selfKey || '').trim().toLowerCase();
   const normProfile = String(mcpProfile || '').trim().toLowerCase();
@@ -953,6 +961,9 @@ export function resolveMcpToolRegistrationPolicy(name, {
   }
   if (name === 'qq_group_admin' && !groupAdminActive) {
     return { allowed: false, reason: 'groupAdminPhysicalOff', profile: effectiveProfile };
+  }
+  if (name === 'qq_qzone' && !qzoneActive) {
+    return { allowed: false, reason: 'qzonePhysicalOff', profile: effectiveProfile };
   }
 
   if ((isGroupSelf || forceGroupProfile) && effectiveProfile !== 'full') {
@@ -1031,7 +1042,20 @@ export const registeredTools = new Map();
     // 判据是「参数表里**声明**了 key」，不是「运行时 arguments 里有没有 key」：
     // 声明才是工具的身份，运行时 arguments 是模型可控的 —— 用它来判断
     // 「该不该校验」等于让攻击者自己选考卷。
-    const schema = rest.length >= 2 ? rest[rest.length - 2] : undefined;
+    const declared = rest.length >= 2 ? rest[rest.length - 2] : undefined;
+    // MCP SDK 先校验入参，再进入 guarded。只为有确定会话目标的工具按进程绑定调整
+    // 输入契约，不能用 .default(令牌)，否则 tools/list 会暴露它。无 key 的群管工具不适用。
+    const sessionTokenRequired = name.startsWith('qq_') && declared?.token && !declared.token.isOptional()
+      && ((declared.key && !declared.key.isOptional())
+        || (name === 'qq_send_burst' && declared.groupId && !declared.groupId.isOptional()));
+    const boundTargetKey = SHARED_MEMORY_KEY_TOOLS.has(name)
+      ? canonicalSharedMemoryKey(RAW_SELF_KEY_ENV)
+      : SELF_KEY;
+    const canUseBinding = Boolean(sessionTokenRequired && boundTargetKey && BOUND_AGENT_TOKEN_ENV
+      && (name !== 'qq_send_burst' || SELF_KEY.startsWith('group:')));
+    const schema = canUseBinding
+      ? { ...declared, token: declared.token.optional().describe('可省略，使用当前会话绑定的令牌') }
+      : declared;
     const handler = rest[rest.length - 1];
     const isClientLsSlim = scopePolicy.profile === 'client_ls_slim';
     const aliases = TOOL_ARGUMENT_ALIASES[name] || {};
@@ -1089,6 +1113,18 @@ export const registeredTools = new Map();
       const biliScopeDenial = enforcePrivateBiliDouyinSelfScope(name, canonicalArgs);
       if (biliScopeDenial) {
         return { content: [{ type: 'text', text: biliScopeDenial }], isError: true };
+      }
+      // 别名、精简模式二次校验和当前会话校验均已通过。显式非空令牌仍由桥接鉴权，
+      // 不用绑定值覆盖错误或过期的令牌，也不修改模型传来的原始参数。
+      if (sessionTokenRequired) {
+        const supplied = canonicalArgs.token;
+        if (supplied !== undefined && typeof supplied !== 'string') {
+          return { content: [{ type: 'text', text: '会话令牌格式无效' }], isError: true };
+        }
+        const token = supplied?.trim() || (canUseBinding ? BOUND_AGENT_TOKEN_ENV : '');
+        if (!token) return { content: [{ type: 'text', text: '缺少当前会话令牌' }], isError: true };
+        canonicalArgs.token = token;
+        if (canUseBinding && declared.key && SELF_KEY_PRESERVED) canonicalArgs.key = SELF_KEY_PRESERVED;
       }
       return handler(canonicalArgs, ...tail);
     };
@@ -2763,9 +2799,9 @@ server.tool(
 
 server.tool(
   'bili_read_video',
-  '读取 B 站视频的标题、UP主、统计、简介、官方/AI 中文字幕时间轴、热门评论，以及 FFmpeg 3×3 九宫格画面雪碧图或高清封面（只读）。当群友或主人在聊天/私信中发来 BV 号、av 号或 bilibili.com / b23.tv 链接时调用。默认 visual="auto" 会在视频无字幕时自动抽取 3×3 九宫格画面雪碧图（仅耗 1 张图 Token 即可看清分镜与硬字幕），有字幕时附带封面；也可显式传 visual="grid" 强制看九宫格画面。',
+  '读取 B 站视频的标题、UP主、统计、简介、官方/AI 中文字幕时间轴、热门评论，以及 FFmpeg 3×3 九宫格画面雪碧图或高清封面（只读）。当群友或主人在聊天/私信中发来 BV 号、av 号或 bilibili.com / b23.tv / bili2233.cn 链接（含 QQ 哔哩哔哩小程序卡片）时调用。默认 visual="auto" 会在视频无字幕时自动抽取 3×3 九宫格画面雪碧图（仅耗 1 张图 Token 即可看清分镜与硬字幕），有字幕时附带封面；也可显式传 visual="grid" 强制看九宫格画面。',
   {
-    target: z.string().describe('视频 BV 号（如 BV1xx411c7mD）、av 号或完整的 bilibili / b23.tv 视频链接（支持 ?p=2 指定分集）'),
+    target: z.string().describe('视频 BV 号（如 BV1xx411c7mD）、av 号或完整的 bilibili.com / b23.tv / bili2233.cn 视频链接（支持 ?p=2 指定分集）'),
     page: z.number().int().min(1).max(200).optional().describe('可选：多 P 视频的分集页码（默认取链接中的 ?p= 或第 1 集）'),
     visual: z.enum(['auto', 'grid', 'cover', 'none']).optional().describe('画面视觉模式：auto（默认，无字幕自动抽 3×3 九宫格雪碧图，有字幕附封面）、grid（强制抽取 3×3 九宫格画面）、cover（仅封面）、none（纯文本最省流）'),
     includeSubtitles: z.boolean().optional().describe('是否拉取视频字幕，默认 true'),
@@ -3301,17 +3337,18 @@ server.tool(
 
 server.tool(
   'douyin_comment_video',
-  '在开启对应开关且未超每日限额与熔断时，在当前抖音视频下发表单条公开评论（每条视频 videoId 永久仅允许评论一次）。',
+  '在开启对应开关且未超每日限额与熔断时，在当前抖音视频下发表单条公开评论（每条视频 videoId 永久仅允许评论一次；支持通过 mentions 或正文 @{昵称} 触发真实 @ 提及）。',
   {
-    text: z.string().min(1).max(120).describe('公开评论内容（<=120 字）'),
+    text: z.string().min(1).max(120).describe('公开评论内容（<=120 字，可用 @{昵称} 标记 @ 位置）'),
+    mentions: z.array(z.string().min(1).max(60)).max(3).optional().describe('可选：需要真实触发抖音 @ 弹窗选中的用户昵称列表（最多 3 个）'),
     token: z.string().optional().describe('可选：当前唤醒会话令牌'),
   },
-  async ({ text, token = '' }) => {
+  async ({ text, mentions, token = '' }) => {
     try {
       const tok = String(token || '').trim();
       const data = await agentApi('/api/douyin/agent/social', {
         method: 'POST',
-        body: JSON.stringify({ action: 'comment', text }),
+        body: JSON.stringify({ action: 'comment', text, ...(Array.isArray(mentions) && mentions.length ? { mentions } : {}) }),
         timeoutMs: 25000,
         ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
       });
@@ -3324,18 +3361,19 @@ server.tool(
 
 server.tool(
   'douyin_reply_dm',
-  '在开启抖音自动回复/聊天开关（allowAutoReply）、目标好友精确命中许可白名单（allowedFriends）且未超今日限额与熔断时，在抖音网页版私信/群聊内发送一条聊天消息。',
+  '在开启抖音自动回复/聊天开关（allowAutoReply）、目标好友精确命中许可白名单（allowedFriends）且未超今日限额与熔断时，在抖音网页版私信/群聊内发送一条聊天消息（群聊支持通过 mentions 或正文 @{昵称} 触发真实 @ 提及）。',
   {
     recipientName: z.string().min(1).max(40).describe('精确匹配许可白名单中的抖音好友或群聊名称'),
-    text: z.string().min(1).max(180).describe('回复聊天文本（<=180 字）'),
+    text: z.string().min(1).max(180).describe('回复聊天文本（<=180 字，可用 @{昵称} 标记 @ 位置）'),
+    mentions: z.array(z.string().min(1).max(60)).max(3).optional().describe('可选：需要真实触发抖音 @ 弹窗选中的群友昵称列表（最多 3 个）'),
     token: z.string().optional().describe('可选：当前唤醒会话令牌'),
   },
-  async ({ recipientName, text, token = '' }) => {
+  async ({ recipientName, text, mentions, token = '' }) => {
     try {
       const tok = String(token || '').trim();
       const data = await agentApi('/api/douyin/agent/reply', {
         method: 'POST',
-        body: JSON.stringify({ recipientName, text }),
+        body: JSON.stringify({ recipientName, text, ...(Array.isArray(mentions) && mentions.length ? { mentions } : {}) }),
         timeoutMs: 25000,
         ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
       });
@@ -4010,6 +4048,41 @@ server.tool(
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
     } catch (error) {
       return { content: [{ type: 'text', text: `群管动作执行失败：${error?.message ?? error}` }], isError: true };
+    }
+  },
+);
+
+server.tool(
+  'qq_qzone',
+  'QQ 空间（Qzone）说说发布、动态读取与互动单聚合工具（仅当控制台开启 QQ 空间物理热插拔总开关且动作权限矩阵放行 postQzone 时可用；严禁在公开说说中写入任何私聊隐私内容）。',
+  {
+    action: z.enum(['status', 'list_feeds', 'publish', 'like', 'comment', 'delete']).describe('动作：status=查看空间状态与今日配额，list_feeds=读取空间说说列表，publish=发布图文说说，like=点赞说说，comment=评论说说，delete=删除说说'),
+    content: z.string().max(800).optional().describe('publish 说说正文（<=800字）或 comment 评论内容（<=240字）'),
+    imagePaths: z.array(z.string().min(1).max(500)).max(9).optional().describe('可选：publish 配图本地路径列表（最多 9 张，仅限 AGY 生图工作室/会话媒体缓存白名单目录）'),
+    tid: z.string().max(80).optional().describe('like / comment / delete 目标说说的 tid'),
+    targetUin: z.string().max(20).optional().describe('可选：目标空间主人 QQ 号（留空默认为机器人自身空间）'),
+    count: z.number().int().min(1).max(20).optional().describe('list_feeds 读取条数（1~20，默认 10）'),
+    token: z.string().optional().describe('可选：当前唤醒会话令牌'),
+  },
+  async ({ action, content, imagePaths, tid, targetUin, count, token = '' }) => {
+    try {
+      const tok = String(token || '').trim();
+      const data = await agentApi('/api/qzone/agent/action', {
+        method: 'POST',
+        ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+        body: JSON.stringify({
+          action,
+          ...(content !== undefined ? { content } : {}),
+          ...(Array.isArray(imagePaths) ? { imagePaths } : {}),
+          ...(tid !== undefined ? { tid } : {}),
+          ...(targetUin !== undefined ? { targetUin } : {}),
+          ...(count !== undefined ? { count } : {}),
+        }),
+        timeoutMs: 30000,
+      });
+      return { content: [{ type: 'text', text: serializeModelData(data) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `QQ 空间操作失败：${error?.message ?? error}` }], isError: true };
     }
   },
 );

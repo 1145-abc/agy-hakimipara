@@ -88,11 +88,16 @@ export function createMemoryV2Routes(ctx) {
       }
       const normFn = typeof normalizeSemanticAuxConfig === 'function' ? normalizeSemanticAuxConfig : ((x) => x);
       const maskFn = typeof maskSemanticAuxConfig === 'function' ? maskSemanticAuxConfig : ((x) => x);
+      const resolveActiveEmbedModel = () => {
+        const lbl = typeof currentEmbeddingModelLabel === 'function' ? String(currentEmbeddingModelLabel() || '').trim() : '';
+        return lbl && lbl !== 'none' ? lbl : '';
+      };
       if (req.method === 'GET' && url.pathname === '/api/semantic-aux') {
+        const activeModel = resolveActiveEmbedModel();
         sendJson({
           ok: true,
           config: maskFn(cfg.semanticAux),
-          embeddingStats: sqliteMemory?.getEmbeddingStats?.() || { totalFacts: 0, embeddedFacts: 0, missingFacts: 0, models: [] },
+          embeddingStats: sqliteMemory?.getEmbeddingStats?.(activeModel) || { totalFacts: 0, embeddedFacts: 0, missingFacts: 0, mismatchedFacts: 0, models: [] },
           silenceStats: silenceJudge?.getStats?.() || {},
         });
         return true;
@@ -105,14 +110,15 @@ export function createMemoryV2Routes(ctx) {
         file.semanticAux = next;
         atomicWriteJson(configFile, file);
         cfg.semanticAux = next;
+        const activeModel = resolveActiveEmbedModel();
         let autoSynced = null;
         if (next.enabled && next.embeddingEnabled && next.embeddingBackend === 'local-hash' && semanticAux && typeof sqliteMemory?.syncMissingEmbeddings === 'function') {
           try {
-            const modelLabel = typeof currentEmbeddingModelLabel === 'function' ? currentEmbeddingModelLabel() : 'local-hash-256d';
+            const modelLabel = activeModel || 'local-hash-256d';
             autoSynced = await sqliteMemory.syncMissingEmbeddings({
               embedFn: (txt) => semanticAux.embedText(txt),
               modelName: modelLabel,
-              limit: 200,
+              limit: 500,
             });
           } catch {}
         }
@@ -121,7 +127,7 @@ export function createMemoryV2Routes(ctx) {
           ok: true,
           config: maskFn(next),
           autoSynced,
-          embeddingStats: sqliteMemory?.getEmbeddingStats?.() || { totalFacts: 0, embeddedFacts: 0, missingFacts: 0, models: [] },
+          embeddingStats: sqliteMemory?.getEmbeddingStats?.(activeModel) || { totalFacts: 0, embeddedFacts: 0, missingFacts: 0, mismatchedFacts: 0, models: [] },
         });
         return true;
       }
@@ -143,14 +149,17 @@ export function createMemoryV2Routes(ctx) {
           return true;
         }
         const body = await readBody();
-        const limit = Math.min(200, Math.max(1, Number(body?.limit) || 60));
-        const modelLabel = typeof currentEmbeddingModelLabel === 'function' ? currentEmbeddingModelLabel() : '';
+        const forceAll = body?.rebuild === true || body?.forceAll === true;
+        const limit = Math.min(2000, Math.max(1, Number(body?.limit) || (forceAll ? 500 : 200)));
+        const modelLabel = resolveActiveEmbedModel();
         const syncRes = await sqliteMemory.syncMissingEmbeddings({
           embedFn: (txt) => semanticAux.embedText(txt),
           modelName: modelLabel,
           limit,
+          includeMismatched: body?.includeMismatched !== false,
+          forceAll,
         });
-        sendJson({ ok: true, ...syncRes, embeddingStats: sqliteMemory.getEmbeddingStats() });
+        sendJson({ ok: true, ...syncRes, embeddingStats: sqliteMemory.getEmbeddingStats(modelLabel) });
         return true;
       }
       sendJson({ ok: false, error: 'not found' }, 404);
@@ -166,9 +175,10 @@ export function createMemoryV2Routes(ctx) {
 
     if (req.method === 'GET' && url.pathname === '/api/memory-v2/overview') {
       const groupId = String(url.searchParams.get('groupId') ?? '').trim();
+      const scope = String(url.searchParams.get('scope') ?? '').trim();
       const query = String(url.searchParams.get('q') ?? '').trim();
       const forceContacts = url.searchParams.get('refresh') === '1';
-      const ov = sqliteMemory.getOverview({ groupId, factQuery: query });
+      const ov = sqliteMemory.getOverview({ groupId, scope, factQuery: query });
       const { friends, friendMap, groupMap, dismissedFriendUids } = await getMemContactsCached(forceContacts);
       const visibleFriends = (Array.isArray(friends) ? friends : []).filter((f) => !isVirtualSystemFriend(f));
       const rawProfiles = Array.isArray(ov.profiles) ? ov.profiles : [];
@@ -242,6 +252,8 @@ export function createMemoryV2Routes(ctx) {
         noInject: Boolean(body?.noInject),
         content: String(body?.content || '').trim(),
         importance: Number(body?.importance) || 3,
+        source: String(body?.source || '').trim(),
+        autoSupersede: body?.autoSupersede !== undefined ? Boolean(body.autoSupersede) : undefined,
       });
       if (res?.ok && res?.id && typeof embedSingleFactQuietly === 'function') {
         void embedSingleFactQuietly(res.id, String(body?.content || '').trim());
@@ -276,6 +288,15 @@ export function createMemoryV2Routes(ctx) {
     if (req.method === 'POST' && url.pathname === '/api/memory-v2/fact-restore') {
       const body = await readBody();
       sendJson({ ok: sqliteMemory.restoreFact(body?.id) });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/memory-v2/fact-undo-supersede') {
+      const body = await readBody();
+      const res = typeof sqliteMemory.undoSupersedeFact === 'function'
+        ? sqliteMemory.undoSupersedeFact(body?.id)
+        : { ok: false, reason: 'not_supported' };
+      sendJson(res, res?.ok ? 200 : 400);
       return true;
     }
 
@@ -576,6 +597,26 @@ export function createMemoryV2Routes(ctx) {
       return true;
     }
 
+    if (url.pathname === '/api/memory-v2/episodes') {
+      if (req.method === 'GET') {
+        const scope = url.searchParams.get('scope') || '';
+        const page = sqliteMemory.episodes.timeline(scope, url.searchParams.get('q') || '', url.searchParams.get('offset'));
+        if (page.ok) {
+          const key = scope.replace(/^qq:/, '');
+          const bills = [key,'qq:'+key].map(sessionKey => ctx.runtimeDb?.queryDailyBill?.({days:1,sessionKey})?.totals);
+          page.input = bills.reduce((sum,b)=>sum+(b?.inputTokens||0),0);
+          page.cached = bills.reduce((sum,b)=>sum+(b?.cacheReadTokens||0),0);
+          page.enabled = cfg.socialV2?.memoryV2?.enabled !== false && cfg.socialV2?.memoryV2?.groupEpisodes !== false;
+        }
+        sendJson(page);
+        return true;
+      }
+      if (req.method === 'POST') {
+        sendJson(sqliteMemory.episodes.manage(await readBody()));
+        return true;
+      }
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/memory-v2/group-detail') {
       const scope = String(url.searchParams.get('scope') ?? 'global').trim();
       sendJson(sqliteMemory.getGroupDetail(scope));
@@ -671,11 +712,101 @@ export function createMemoryV2Routes(ctx) {
       }
       const scope = String(url.searchParams.get('scope') ?? '').trim();
       const kind = String(url.searchParams.get('kind') ?? '').trim();
+      const query = String(url.searchParams.get('q') ?? '').trim();
       const limit = Number(url.searchParams.get('limit') ?? 50) || 50;
       const pages = typeof sqliteMemory.listWikiPages === 'function'
-        ? sqliteMemory.listWikiPages({ scope, kind, limit })
+        ? sqliteMemory.listWikiPages({ scope, kind, query, limit })
         : [];
-      sendJson({ ok: true, pages });
+      const watermarks = typeof sqliteMemory.listWatermarks === 'function'
+        ? sqliteMemory.listWatermarks({ limit: 30 })
+        : [];
+      sendJson({ ok: true, pages, watermarks });
+      return true;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/memory-v2/starmap') {
+      const groupId = String(url.searchParams.get('groupId') ?? '').trim();
+      const scope = String(url.searchParams.get('scope') ?? '').trim();
+      const limitNodes = Number(url.searchParams.get('limitNodes') ?? 140) || 140;
+      const graph = typeof sqliteMemory.getStarMapGraph === 'function'
+        ? sqliteMemory.getStarMapGraph({ groupId, scope, limitNodes })
+        : { ok: false, nodes: [], edges: [], stats: {} };
+      const { friendMap, groupMap } = await getMemContactsCached();
+      const cleanNameFn = typeof sanitizeDisplayName === 'function'
+        ? sanitizeDisplayName
+        : ((s, n = 32) => String(s || '').trim().slice(0, n));
+      const ownerSet = new Set(
+        [
+          cfg.ownerQq,
+          cfg.allow?.owner,
+          ...(Array.isArray(cfg.allow?.owners) ? cfg.allow.owners : []),
+        ]
+          .flatMap((v) => String(v ?? '').split(/[,\s]+/))
+          .map((s) => s.trim())
+          .filter(Boolean),
+      );
+      const privContactMap = new Map();
+      for (const rawU of (Array.isArray(cfg.allow?.users) ? cfg.allow.users : [])) {
+        const u = String(rawU || '').trim().replace(/\D/g, '');
+        if (!u) continue;
+        const fInfo = friendMap.get(u);
+        if (fInfo && isVirtualSystemFriend(fInfo)) continue;
+        privContactMap.set(u, cleanNameFn(fInfo?.remark || fInfo?.nickname || u, 28) || u);
+      }
+      for (const u of ownerSet) {
+        if (/^\d{5,12}$/.test(u) && !privContactMap.has(u)) {
+          const fInfo = friendMap.get(u);
+          privContactMap.set(u, cleanNameFn(fInfo?.remark || fInfo?.nickname || u, 28) || u);
+        }
+      }
+      if (typeof sqliteMemory.listProfiles === 'function') {
+        for (const p of sqliteMemory.listProfiles({ groupId: 'private', limit: 60 })) {
+          const u = String(p?.userId || '').trim();
+          if (!u || u.startsWith('name:')) continue;
+          const fInfo = friendMap.get(u);
+          if (fInfo && isVirtualSystemFriend(fInfo)) continue;
+          const lbl = cleanNameFn(fInfo?.remark || p.nickname || fInfo?.nickname || u, 28) || u;
+          privContactMap.set(u, lbl);
+        }
+      }
+      const privTargetMatch = /^(?:(?:qq|wechat):)?private:([^:\s]+)$/i.exec(scope || groupId);
+      const privTargetUid = privTargetMatch?.[1] ? String(privTargetMatch[1]).trim() : '';
+      const enrichedNodes = (Array.isArray(graph?.nodes) ? graph.nodes : []).map((n) => {
+        if (n.type === 'group') {
+          if (n.groupId === 'private' || n.groupId === 'wechat:private') {
+            const pName = privTargetUid ? (privContactMap.get(privTargetUid) || privTargetUid) : '';
+            return { ...n, label: pName ? `🔒 私聊猫窝 · ${pName}` : '🔒 私聊猫窝' };
+          }
+          if (n.groupId && n.groupId !== 'global') {
+            const gName = groupMap.get(String(n.groupId)) || '';
+            return gName ? { ...n, label: `${gName} (${n.groupId})` } : n;
+          }
+          return n;
+        }
+        if (n.type === 'member' && n.userId) {
+          const uidStr = String(n.userId);
+          const fInfo = friendMap.get(uidStr);
+          const display = cleanNameFn(fInfo?.remark || n.label || fInfo?.nickname || uidStr, 32);
+          return {
+            ...n,
+            label: display || uidStr,
+            isOwner: ownerSet.has(uidStr),
+          };
+        }
+        return n;
+      });
+      const privateContacts = [...privContactMap.entries()].slice(0, 50).map(([uid, label]) => ({
+        uid,
+        label,
+        isOwner: ownerSet.has(uid),
+      }));
+      sendJson({
+        ...graph,
+        nodes: enrichedNodes,
+        groups: cfg.allow?.groups || [],
+        groupNames: Object.fromEntries(groupMap.entries()),
+        privateContacts,
+      });
       return true;
     }
 
@@ -694,6 +825,7 @@ export function createMemoryV2Routes(ctx) {
       const query = String(url.searchParams.get('query') ?? '').trim();
       const speakerId = String(url.searchParams.get('speakerId') ?? '').trim();
       const mode = String(url.searchParams.get('mode') ?? '').trim();
+      const hasExplain = typeof sqliteMemory.explainRecall === 'function';
       if (mode === 'both' || mode === 'group' || mode === 'dm') {
         const privM = /^(?:(?:qq|wechat):)?private:(\d+)$/i.exec(scope);
         const grpM = /^((?:qq|wechat):)?group:(\d+)$/i.exec(scope);
@@ -702,15 +834,25 @@ export function createMemoryV2Routes(ctx) {
         const dmScope = uid ? (privM ? scope : `private:${uid}`) : scope;
         const groupPrompt = sqliteMemory.buildPromptInjection({ scope: groupScope, query, speakerId: uid });
         const dmPrompt = sqliteMemory.buildPromptInjection({ scope: dmScope, query, speakerId: uid });
+        const groupExplain = hasExplain
+          ? sqliteMemory.explainRecall({ scope: groupScope, query, speakerId: uid, limit: 4, includeDm: false })
+          : null;
+        const dmExplain = (hasExplain && uid)
+          ? sqliteMemory.explainRecall({ scope: dmScope, query, speakerId: uid, limit: 4, includeDm: true })
+          : null;
         sendJson({
           ok: true,
           groupPrompt,
           dmPrompt,
           prompt: mode === 'dm' ? dmPrompt : groupPrompt,
+          groupExplain,
+          dmExplain,
+          explain: mode === 'dm' ? dmExplain : groupExplain,
         });
       } else {
         const prompt = sqliteMemory.buildPromptInjection({ scope, query, speakerId });
-        sendJson({ ok: true, prompt });
+        const explain = hasExplain ? sqliteMemory.explainRecall({ scope, query, speakerId, limit: 4 }) : null;
+        sendJson({ ok: true, prompt, explain });
       }
       return true;
     }

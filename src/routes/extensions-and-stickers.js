@@ -20,6 +20,11 @@ import {
   sanitizeStickerText,
 } from '../sticker-lib.js';
 import {
+  installOfficialStickerPack,
+  listOfficialStickerPacks,
+  uninstallOfficialStickerPack,
+} from '../sticker-pack-store.js';
+import {
   buildOutfitExtractionPrompt,
   detectRefImageMime,
   generateImageViaComfyUi,
@@ -31,6 +36,60 @@ import {
   validateLocalComfyUiUrl,
 } from '../ref-image-lib.js';
 import { generateImageWithCodex } from '../codex-imagegen.js';
+
+export const JSON_IMAGE_INLINE_MAX_BYTES = 192 * 1024;
+export const JSON_IMAGE_CHUNK_BYTES = 255 * 1024; // 3 字节整数倍 (261120 % 3 === 0)，保证非末块 Base64 无 '=' 填充，拼接 100% 无损一致
+
+export function sendChunkableImageJson({ url, sendJson, id, buffer, mimeType, extraMeta = {} }) {
+  const totalChunks = Math.max(1, Math.ceil(buffer.length / JSON_IMAGE_CHUNK_BYTES));
+  const rawChunk = url.searchParams.get('chunk');
+  if (rawChunk !== null && rawChunk !== '') {
+    const trimmed = String(rawChunk).trim();
+    if (!/^\d+$/.test(trimmed)) {
+      sendJson({ ok: false, error: '无效的分块索引 chunk', totalChunks }, 400);
+      return;
+    }
+    const chunkIdx = Number(trimmed);
+    if (!Number.isInteger(chunkIdx) || chunkIdx < 0 || chunkIdx >= totalChunks) {
+      sendJson({ ok: false, error: `分块索引越界: ${chunkIdx} (共 ${totalChunks} 块)`, totalChunks }, 400);
+      return;
+    }
+    const start = chunkIdx * JSON_IMAGE_CHUNK_BYTES;
+    const slice = buffer.subarray(start, Math.min(buffer.length, start + JSON_IMAGE_CHUNK_BYTES));
+    sendJson({
+      ok: true,
+      ...(id !== undefined ? { id } : {}),
+      mimeType,
+      chunked: true,
+      chunk: chunkIdx,
+      totalChunks,
+      bytes: buffer.length,
+      data: slice.toString('base64'),
+    });
+    return;
+  }
+  if (buffer.length <= JSON_IMAGE_INLINE_MAX_BYTES) {
+    sendJson({
+      ok: true,
+      ...(id !== undefined ? { id } : {}),
+      mimeType,
+      bytes: buffer.length,
+      ...extraMeta,
+      dataUrl: `data:${mimeType};base64,${buffer.toString('base64')}`,
+    });
+    return;
+  }
+  sendJson({
+    ok: true,
+    ...(id !== undefined ? { id } : {}),
+    mimeType,
+    chunked: true,
+    bytes: buffer.length,
+    chunkBytes: JSON_IMAGE_CHUNK_BYTES,
+    totalChunks,
+    ...extraMeta,
+  });
+}
 
 function readJsonBodyWithLimit(req, maxBytes = 20 * 1024 * 1024, timeoutMs = 30_000) {
   return new Promise((resolve, reject) => {
@@ -195,6 +254,8 @@ export function createExtensionsAndStickersRoutes(ctx) {
     saveStickerStoreSafe?.();
   }
 
+  const installingOfficialPacks = new Set();
+
   return async function handleExtensionsAndStickersRoutes(req, res, url, { readBody, sendJson }) {
     const isExtRoute = url.pathname === '/api/extensions' || url.pathname.startsWith('/api/extensions/');
     const isStickerOpsRoute = url.pathname === '/api/stickers/batch-import'
@@ -204,7 +265,10 @@ export function createExtensionsAndStickersRoutes(ctx) {
       || url.pathname === '/api/stickers/image'
       || url.pathname === '/api/stickers/update'
       || url.pathname === '/api/stickers/delete'
-      || url.pathname === '/api/stickers/batch-action';
+      || url.pathname === '/api/stickers/batch-action'
+      || url.pathname === '/api/stickers/official-packs'
+      || url.pathname === '/api/stickers/official-packs/install'
+      || url.pathname === '/api/stickers/official-packs/uninstall';
     const isRefImageRoute = url.pathname === '/api/ref-images' || url.pathname.startsWith('/api/ref-images/');
 
     if (!isExtRoute && !isStickerOpsRoute && !isRefImageRoute) return false;
@@ -582,12 +646,7 @@ export function createExtensionsAndStickersRoutes(ctx) {
         }
         const mime = detectStickerMime(buf);
         if (url.searchParams.get('format') === 'json') {
-          sendJson({
-            ok: true,
-            id,
-            mimeType: mime,
-            dataUrl: `data:${mime};base64,${buf.toString('base64')}`,
-          });
+          sendChunkableImageJson({ url, sendJson, id, buffer: buf, mimeType: mime });
           return true;
         }
         res.writeHead(200, {
@@ -819,6 +878,147 @@ export function createExtensionsAndStickersRoutes(ctx) {
       return true;
     }
 
+    // ── 官方扩展表情包按需下载商店接口（独立 sticker-packs 分支 -> USER_STICKERS_DIR） ──
+    if (req.method === 'GET' && url.pathname === '/api/stickers/official-packs') {
+      try {
+        const refreshRemote = url.searchParams.get('refresh') === '1';
+        const disabledPacks = normalizeDisabledPacks(cfg?.socialV2?.sticker?.disabledPacks);
+        const out = await listOfficialStickerPacks({
+          userStickersDir: USER_STICKERS_DIR,
+          disabledPacks,
+          repo: cfg?.updater?.repo || '',
+          refreshRemote,
+          ...(typeof ctx.officialPackFetchImpl === 'function' ? { fetchImpl: ctx.officialPackFetchImpl } : {}),
+        });
+        sendJson({
+          ...out,
+          installing: [...installingOfficialPacks],
+        });
+      } catch (err) {
+        sendJson({ ok: false, error: err?.message ?? String(err) }, err?.statusCode || 500);
+      }
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/stickers/official-packs/install') {
+      const body = await readBody();
+      const packId = String(body?.packId || body?.id || '').trim().toLowerCase();
+      if (!packId) {
+        sendJson({ ok: false, error: 'packId 不能为空' }, 400);
+        return true;
+      }
+      if (ctx.stickerStoreWritable === false) {
+        sendJson({ ok: false, error: '表情库处于只读降级状态，暂时无法安装扩展表情包' }, 503);
+        return true;
+      }
+      if (installingOfficialPacks.has(packId)) {
+        sendJson({ ok: false, error: `官方表情包「${packId}」正在下载安装中，请稍候…` }, 409);
+        return true;
+      }
+      installingOfficialPacks.add(packId);
+      try {
+        const installed = await installOfficialStickerPack({
+          packId,
+          userStickersDir: USER_STICKERS_DIR,
+          repo: cfg?.updater?.repo || '',
+          ...(typeof ctx.officialPackFetchImpl === 'function' ? { fetchImpl: ctx.officialPackFetchImpl } : {}),
+        });
+        const curDisabled = normalizeDisabledPacks(cfg?.socialV2?.sticker?.disabledPacks);
+        if (curDisabled.includes(installed.packId)) {
+          persistDisabledPacks(curDisabled.filter((p) => p !== installed.packId));
+        }
+        if (typeof syncStickerLibrary === 'function') {
+          await syncStickerLibrary(true).catch(() => null);
+          saveStickerStoreSafe?.();
+        } else if (typeof scanLocalStickerEntries === 'function') {
+          const scanned = (scanLocalStickerEntries() || []).map(normalizeStickerEntry).filter(Boolean);
+          const prev = (typeof getStickerEntries === 'function' ? getStickerEntries() : []).filter(
+            (e) => e && !String(e.id || '').toLowerCase().startsWith(`local:${installed.packId}/`),
+          );
+          const seen = new Set(prev.map((e) => e.id));
+          const merged = [...prev];
+          for (const s of scanned) {
+            if (!seen.has(s.id)) {
+              merged.push(s);
+              seen.add(s.id);
+            }
+          }
+          persistStickerEntriesStrict(merged);
+        }
+        const latestCatalog = await listOfficialStickerPacks({
+          userStickersDir: USER_STICKERS_DIR,
+          disabledPacks: normalizeDisabledPacks(cfg?.socialV2?.sticker?.disabledPacks),
+          repo: cfg?.updater?.repo || '',
+          refreshRemote: false,
+          ...(typeof ctx.officialPackFetchImpl === 'function' ? { fetchImpl: ctx.officialPackFetchImpl } : {}),
+        });
+        log(`控制台：已按需下载安装官方扩展表情包 ${installed.name} (${installed.packId}，共 ${installed.installedCount} 张)`);
+        sendJson({
+          ...installed,
+          packs: latestCatalog.packs,
+          totalStickers: typeof getStickerEntries === 'function' ? getStickerEntries().length : installed.installedCount,
+        });
+      } catch (err) {
+        sendJson({ ok: false, error: err?.message ?? String(err) }, err?.statusCode || 500);
+      } finally {
+        installingOfficialPacks.delete(packId);
+      }
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/stickers/official-packs/uninstall') {
+      try {
+        const body = await readBody();
+        const packId = String(body?.packId || body?.id || '').trim().toLowerCase();
+        if (!packId) {
+          sendJson({ ok: false, error: 'packId 不能为空' }, 400);
+          return true;
+        }
+        if (installingOfficialPacks.has(packId)) {
+          sendJson({ ok: false, error: `官方表情包「${packId}」正在安装中，请等待完成后再卸载` }, 409);
+          return true;
+        }
+        if (ctx.stickerStoreWritable === false) {
+          sendJson({ ok: false, error: '表情库处于只读降级状态，禁止卸载扩展表情包' }, 503);
+          return true;
+        }
+        const cur = typeof getStickerEntries === 'function' ? [...getStickerEntries()] : [];
+        const prefix = `local:${packId}/`;
+        const nextList = cur.filter((e) => {
+          if (!e) return false;
+          if (isBuiltinStickerEntry(e)) return true;
+          return !String(e.id || '').toLowerCase().startsWith(prefix);
+        });
+        // 先落盘表情索引，再物理清理扩展包目录，确保磁盘写失败时文件不丢失
+        persistStickerEntriesStrict(nextList);
+        const removed = uninstallOfficialStickerPack({
+          packId,
+          userStickersDir: USER_STICKERS_DIR,
+        });
+        const curDisabled = normalizeDisabledPacks(cfg?.socialV2?.sticker?.disabledPacks);
+        if (curDisabled.includes(removed.packId)) {
+          persistDisabledPacks(curDisabled.filter((p) => p !== removed.packId));
+        }
+        const latestCatalog = await listOfficialStickerPacks({
+          userStickersDir: USER_STICKERS_DIR,
+          disabledPacks: normalizeDisabledPacks(cfg?.socialV2?.sticker?.disabledPacks),
+          repo: cfg?.updater?.repo || '',
+          refreshRemote: false,
+          ...(typeof ctx.officialPackFetchImpl === 'function' ? { fetchImpl: ctx.officialPackFetchImpl } : {}),
+        });
+        log(`控制台：已卸载官方扩展表情包 ${removed.packId}（清理 ${removed.removedCount} 张本地图片）`);
+        sendJson({
+          ...removed,
+          entriesRemoved: cur.length - nextList.length,
+          packs: latestCatalog.packs,
+          totalStickers: nextList.length,
+        });
+      } catch (err) {
+        sendJson({ ok: false, error: err?.message ?? String(err) }, err?.statusCode || 500);
+      }
+      return true;
+    }
+
     // ── 本地画图参考图库管理接口（仅控制台管理员） ──────────────────────
     if (isRefImageRoute) {
       if (!refImageStore) {
@@ -968,12 +1168,7 @@ export function createExtensionsAndStickersRoutes(ctx) {
         try {
           const { buffer, mimeType } = refImageStore.readFileBuffer(id);
           if (String(url.searchParams.get('format') || '').toLowerCase() === 'json') {
-            sendJson({
-              ok: true,
-              id,
-              mimeType,
-              dataUrl: `data:${mimeType};base64,${buffer.toString('base64')}`,
-            });
+            sendChunkableImageJson({ url, sendJson, id, buffer, mimeType });
             return true;
           }
           res.writeHead(200, {
@@ -1133,11 +1328,13 @@ export function createExtensionsAndStickersRoutes(ctx) {
               fileName: 'outfit-extracted.png',
             });
             log(`控制台：一键提取服饰入库 [${savedItem.name}] (${engineLabel})，标签=${savedItem.tags.join(',') || '无'}`);
+            const omitInlinePreview = body?.omitLargeInlinePreview === true && outBuf.length > JSON_IMAGE_INLINE_MAX_BYTES;
             sendJson({
               ok: true,
               saved: true,
               item: savedItem,
-              previewDataUrl,
+              previewDataUrl: omitInlinePreview ? '' : previewDataUrl,
+              previewChunkedRefId: omitInlinePreview ? savedItem.id : '',
               engineLabel,
               elapsedMs: Number(genRes?.elapsedMs) || 0,
               promptUsed,

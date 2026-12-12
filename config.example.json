@@ -2,6 +2,13 @@
   "backend": "agy-cli",
   "agy": {
     "backendMode": "auto",
+    "performance": {
+      "metrics": true,
+      "archiveMerge": true,
+      "backgroundArchive": false,
+      "observeSubmission": false,
+      "trialSessions": null
+    },
     "binaryPath": "",
     "workspaceDir": "cat-workspace",
     "model": "gemini-4-hydrogen-low",
@@ -10,6 +17,8 @@
     "maxConcurrentTurns": 2,
     "contextGuard": {
       "enabled": true,
+      "qqGroupsOnly": false,
+      "warmGroupGrace": false,
       "maxContextTokens": 65000,
       "maxTurnsPerConv": 15,
       "idleResetMinutes": 55,
@@ -63,7 +72,8 @@
   "consoleToken": "",
   "pricing": null,
   "security": {
-    "interceptNotify": true
+    "interceptNotify": true,
+    "interceptNotifyOwner": true
   },
   "remoteTask": {
     "enabled": false,
@@ -295,6 +305,7 @@
       "enabled": true,
       "sleepHour": 3,
       "sleepMinute": 30,
+      "groupEpisodes": true,
       "injectMaxChars": 420
     },
     "affection": {

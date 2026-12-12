@@ -1303,7 +1303,7 @@ export function createBiliClient({
   // ── 视频阅读（元信息 + WBI 字幕 + 热评） ───────────────────────────────────
   async function resolveShortUrlIfNeeded(rawInput) {
     const text = String(rawInput || '').trim();
-    const m = text.match(/https?:\/\/b23\.tv\/[A-Za-z0-9_-]+/i);
+    const m = text.match(/https?:\/\/(?:b23\.tv|bili2233\.cn)\/[A-Za-z0-9_-]+/i);
     if (!m) return text;
     try {
       await throttle();

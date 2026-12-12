@@ -191,30 +191,44 @@ function getStandaloneSupportedEfforts(fam) {
   return ['low', 'medium', 'high'];
 }
 
-function syncResolvedModelInputs() {
-  const fam = msFamilies.find((f) => f.baseId === msSelectedBaseId) || msFamilies[0];
-  let finalModelId = msSelectedBaseId;
-  let finalEffort = msSelectedEffort || 'medium';
+function getFamilySupportedEfforts(fam) {
+  if (!fam) return ['low', 'medium', 'high', 'xhigh'];
+  const varKeys = Object.keys(fam.variants || {});
+  if (varKeys.length > 0) return varKeys;
+  return getStandaloneSupportedEfforts(fam);
+}
+
+function resolveModelFamilyRoute(baseId, desiredEffort = 'medium') {
+  const fam = msFamilies.find((f) => f.baseId === baseId) || msFamilies[0] || null;
+  let finalModelId = baseId || '';
+  let finalEffort = String(desiredEffort || 'medium').trim().toLowerCase();
+  if (!finalEffort || finalEffort === 'none') finalEffort = 'medium';
   if (fam) {
-    const varKeys = Object.keys(fam.variants);
+    const varKeys = Object.keys(fam.variants || {});
     if (varKeys.length > 0) {
       if (!fam.variants[finalEffort]) {
         const order = (finalEffort === 'max' || finalEffort === 'xhigh')
           ? ['xhigh', 'high', 'medium', 'low', 'max']
           : (finalEffort === 'low' ? ['low', 'medium', 'high', 'xhigh', 'max'] : ['medium', 'high', 'low', 'xhigh', 'max']);
         finalEffort = order.find((k) => Boolean(fam.variants[k])) || varKeys[0];
-        msSelectedEffort = finalEffort;
       }
       finalModelId = fam.variants[finalEffort];
     } else {
       const allowed = getStandaloneSupportedEfforts(fam);
       if (!allowed.includes(finalEffort)) {
         finalEffort = allowed.includes('high') && finalEffort === 'xhigh' ? 'high' : 'medium';
-        msSelectedEffort = finalEffort;
       }
       finalModelId = fam.standaloneId || fam.baseId;
     }
   }
+  return { fam, modelId: finalModelId, effort: finalEffort };
+}
+
+function syncResolvedModelInputs() {
+  const resolved = resolveModelFamilyRoute(msSelectedBaseId, msSelectedEffort);
+  msSelectedEffort = resolved.effort;
+  const finalModelId = resolved.modelId;
+  const finalEffort = resolved.effort;
   const hidModel = document.getElementById('dshModelSelect');
   const hidEffort = document.getElementById('dshEffortSelect');
   const prevEl = document.getElementById('msResolvedIdPreview');
@@ -958,6 +972,285 @@ document.querySelectorAll('#msVendorTabs [data-ms-vendor]').forEach((tabBtn) => 
   });
 });
 
+let msGlobalModelState = { model: '', effort: 'medium', provider: 'antigravity' };
+let msSessionModelOverrides = {};
+let msSessionTargets = [];
+let msSelectedScopeKey = '';
+
+const MS_EFFORT_SHORT_LABELS = {
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'XHigh',
+  max: 'Max',
+  none: '默认',
+};
+
+function getModelDisplayParts(fullModelId, rawEffort = '') {
+  const rawModel = String(fullModelId || '').trim();
+  const sp = splitModelAndEffort(rawModel, rawModel);
+  const matchedFam = msFamilies.find((f) => f.baseId === sp.baseId);
+  const cleanName = matchedFam?.cleanName || sp.cleanName || rawModel || '未指定';
+  let effort = sp.suffixEffort || String(rawEffort || msGlobalModelState.effort || 'medium').trim().toLowerCase();
+  if (!effort || effort === 'none') effort = 'medium';
+  const effortDef = MS_EFFORT_DEFS.find((d) => d.id === effort);
+  const effortTitle = effortDef ? effortDef.title : effort;
+  const effortShort = MS_EFFORT_SHORT_LABELS[effort] || effort;
+  return {
+    rawModel,
+    baseId: sp.baseId,
+    cleanName,
+    effort,
+    effortTitle,
+    effortShort,
+    summary: `${cleanName} · ${effortShort}`,
+  };
+}
+
+function findSessionModelOverrideClient(key) {
+  const k = String(key || '').trim();
+  if (!k || !msSessionModelOverrides || typeof msSessionModelOverrides !== 'object') return null;
+  const cands = [k];
+  const m = /^(qq|wechat):(group|private):(\d+)$/i.exec(k);
+  if (m) {
+    const canon = `${m[1].toLowerCase()}:${m[2].toLowerCase()}:${m[3]}`;
+    if (!cands.includes(canon)) cands.push(canon);
+    if (m[1].toLowerCase() === 'qq') {
+      const bare = `${m[2].toLowerCase()}:${m[3]}`;
+      if (!cands.includes(bare)) cands.push(bare);
+    }
+  } else if (/^(group|private):(\d+)$/i.test(k)) {
+    const qqCanon = `qq:${k.toLowerCase()}`;
+    if (!cands.includes(qqCanon)) cands.push(qqCanon);
+  }
+  for (const c of cands) {
+    const ov = msSessionModelOverrides[c];
+    if (ov && typeof ov === 'object' && typeof ov.model === 'string' && ov.model.trim()) {
+      return { model: ov.model.trim(), effort: String(ov.effort || '').trim().toLowerCase() };
+    }
+  }
+  return null;
+}
+
+function getEffectiveModelForKey(key, explicitOverride = null) {
+  const ov = (explicitOverride && typeof explicitOverride === 'object' && explicitOverride.model)
+    ? explicitOverride
+    : findSessionModelOverrideClient(key);
+  const effectiveModel = ov?.model || msGlobalModelState.model || '';
+  const effectiveEffort = ov?.effort || msGlobalModelState.effort || 'medium';
+  const parts = getModelDisplayParts(effectiveModel, effectiveEffort);
+  return {
+    isCustom: Boolean(ov),
+    model: effectiveModel,
+    effort: parts.effort,
+    ...parts,
+  };
+}
+
+function resolveChatTargetMetaInfo(targetOrKey) {
+  const target = (targetOrKey && typeof targetOrKey === 'object')
+    ? targetOrKey
+    : (msSessionTargets.find((t) => t.key === targetOrKey) || null);
+  const key = String(target?.key || targetOrKey || '').trim();
+  const parsed = /^(qq|wechat):(group|private):(\d+)$/i.exec(key);
+  const platform = target?.platform || (parsed ? parsed[1].toLowerCase() : 'qq');
+  const kind = target?.kind || (parsed ? parsed[2].toLowerCase() : (/group/i.test(key) ? 'group' : 'private'));
+  const rawId = target?.rawId || (parsed ? parsed[3] : key.replace(/^(?:qq|wechat):(?:group|private):/i, ''));
+  let displayName = String(target?.displayName || '').trim();
+  if (!displayName && typeof getLiveSessionDisplayName === 'function') {
+    displayName = String(getLiveSessionDisplayName(key) || '').trim();
+  }
+  if (!displayName && kind === 'group' && typeof obLoadedGroupsMeta !== 'undefined' && obLoadedGroupsMeta instanceof Map) {
+    const gm = obLoadedGroupsMeta.get(`${platform}:${rawId}`) || obLoadedGroupsMeta.get(rawId);
+    if (gm?.group_name) displayName = String(gm.group_name).trim();
+  }
+  if (!displayName && kind === 'private' && typeof obLoadedFriendsMeta !== 'undefined' && obLoadedFriendsMeta instanceof Map) {
+    const fm = obLoadedFriendsMeta.get(`${platform}:${rawId}`) || obLoadedFriendsMeta.get(rawId);
+    if (fm) displayName = String(fm.remark || fm.nickname || '').trim();
+  }
+  return {
+    key,
+    platform,
+    kind,
+    rawId,
+    owner: Boolean(target?.owner),
+    displayName: displayName || (kind === 'group' ? `群 ${rawId}` : `好友 ${rawId}`),
+    hasName: Boolean(displayName),
+  };
+}
+
+function renderModelScopeSidebar() {
+  const listEl = document.getElementById('msScopeTargetList');
+  const countEl = document.getElementById('msScopeCount');
+  if (!listEl) return;
+
+  const mergedMap = new Map();
+  for (const t of msSessionTargets) {
+    if (t && t.key) mergedMap.set(t.key, t);
+  }
+  for (const ok of Object.keys(msSessionModelOverrides || {})) {
+    if (!mergedMap.has(ok) && /^(?:(?:qq|wechat):)?(?:group|private):\d+$/i.test(ok)) {
+      mergedMap.set(ok, { key: ok });
+    }
+  }
+  const targets = [...mergedMap.values()];
+  if (countEl) countEl.textContent = `${targets.length} 个聊天`;
+
+  const globalParts = getModelDisplayParts(msGlobalModelState.model, msGlobalModelState.effort);
+  const itemsHtml = [];
+  itemsHtml.push(
+    `<button type="button" class="ms-scope-item${!msSelectedScopeKey ? ' is-active' : ''}" data-ms-scope-key="" role="option" aria-selected="${!msSelectedScopeKey ? 'true' : 'false'}">`
+    + `<div class="ms-scope-item-top"><span class="ms-scope-name"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"/></svg>全局默认</span><span class="ms-scope-badge is-global">默认基线</span></div>`
+    + `<div class="ms-scope-sub"><span>所有未单独指定的群聊与私聊</span><span class="ms-scope-model">${esc(globalParts.summary)}</span></div>`
+    + `</button>`
+  );
+
+  if (!targets.length) {
+    itemsHtml.push(`<div class="meta ms-scope-empty">暂无白名单群聊或私聊，接入机器人并保存白名单后会显示在这里。</div>`);
+  } else {
+    for (const t of targets) {
+      const info = resolveChatTargetMetaInfo(t);
+      const eff = getEffectiveModelForKey(info.key, t.override);
+      const isActive = msSelectedScopeKey === info.key;
+      const typeLabel = info.kind === 'group' ? '群聊' : (info.owner ? '主人私聊' : '私聊');
+      const idLabel = info.kind === 'group' ? `群号 ${info.rawId}` : `QQ ${info.rawId}`;
+      const platPrefix = info.platform === 'wechat' ? '微信 · ' : '';
+      itemsHtml.push(
+        `<button type="button" class="ms-scope-item${isActive ? ' is-active' : ''}" data-ms-scope-key="${esc(info.key)}" role="option" aria-selected="${isActive ? 'true' : 'false'}">`
+        + `<div class="ms-scope-item-top"><span class="ms-scope-name" title="${esc(info.displayName)}">${esc(info.displayName)}</span>`
+        + `<span class="ms-scope-badge${eff.isCustom ? ' is-custom' : ''}">${eff.isCustom ? '独立模型' : '跟随全局'}</span></div>`
+        + `<div class="ms-scope-sub"><span>${esc(platPrefix + typeLabel)} · ${esc(idLabel)}</span><span class="ms-scope-model">${esc(eff.summary)}</span></div>`
+        + `</button>`
+      );
+    }
+  }
+
+  listEl.innerHTML = itemsHtml.join('');
+  listEl.querySelectorAll('[data-ms-scope-key]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextKey = String(btn.dataset.msScopeKey || '');
+      selectModelStudioScope(nextKey, { animate: true });
+    });
+  });
+}
+
+function selectModelStudioScope(scopeKey, { animate = true } = {}) {
+  const key = String(scopeKey || '').trim();
+  msSelectedScopeKey = key;
+
+  const scopeBadge = document.getElementById('msScopeActiveBadge');
+  const resetBtn = document.getElementById('msScopeResetGlobal');
+  const saveBtn = document.getElementById('dshEffortSave');
+  const modelTextEl = document.getElementById('dshModelText');
+  const effChipEl = document.getElementById('msActiveEffortChip');
+
+  let activeModel = msGlobalModelState.model || '';
+  let activeEffort = msGlobalModelState.effort || 'medium';
+
+  if (key) {
+    const info = resolveChatTargetMetaInfo(key);
+    const eff = getEffectiveModelForKey(key);
+    activeModel = eff.model || activeModel;
+    activeEffort = eff.effort || activeEffort;
+    if (scopeBadge) {
+      const idText = info.kind === 'group' ? `群 ${info.rawId}` : `QQ ${info.rawId}`;
+      scopeBadge.textContent = `${info.hasName ? `${info.displayName} (${idText})` : idText} · ${eff.isCustom ? '独立' : '跟随全局'}`;
+      scopeBadge.className = `ms-chip${eff.isCustom ? ' accent' : ''}`;
+      scopeBadge.hidden = false;
+    }
+    if (resetBtn) resetBtn.hidden = !eff.isCustom;
+    if (saveBtn) saveBtn.textContent = '应用到此聊天';
+  } else {
+    if (scopeBadge) {
+      scopeBadge.textContent = '全局默认';
+      scopeBadge.className = 'ms-chip';
+      scopeBadge.hidden = false;
+    }
+    if (resetBtn) resetBtn.hidden = true;
+    if (saveBtn) saveBtn.textContent = '应用全局模型与思考强度';
+  }
+
+  const parts = getModelDisplayParts(activeModel, activeEffort);
+  if (modelTextEl) modelTextEl.textContent = parts.cleanName || activeModel || '-';
+  if (effChipEl) effChipEl.textContent = `思考：${parts.effortTitle}`;
+
+  const sp = splitModelAndEffort(activeModel, activeModel);
+  const hasMatchedBase = Boolean(sp.baseId && msFamilies.some((f) => f.baseId === sp.baseId));
+  if (hasMatchedBase) msSelectedBaseId = sp.baseId;
+  else if (!msSelectedBaseId && msFamilies[0]?.baseId) msSelectedBaseId = msFamilies[0].baseId;
+  msSelectedEffort = parts.effort || 'medium';
+
+  document.querySelectorAll('#msScopeTargetList [data-ms-scope-key]').forEach((el) => {
+    const active = String(el.dataset.msScopeKey || '') === msSelectedScopeKey;
+    el.classList.toggle('is-active', active);
+    el.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+
+  renderModelStudioUI({ reason: animate ? 'select-model' : 'init' });
+}
+
+function syncAllModelViews({ refreshWake = true } = {}) {
+  renderModelScopeSidebar();
+  selectModelStudioScope(msSelectedScopeKey, { animate: false });
+  if (refreshWake && typeof renderV2WakeMonitor === 'function') {
+    void renderV2WakeMonitor();
+  }
+}
+
+async function saveSessionModelOverride(key, { model = '', effort = '', inherit = false } = {}) {
+  const payload = inherit
+    ? { key, inherit: true }
+    : { key, model, reasoningEffort: effort };
+  const r = await api('/api/engine/session-model', 'POST', payload);
+  if (!r || !r.ok) {
+    throw new Error(r?.error || '保存单聊模型失败');
+  }
+  if (r.sessionModelOverrides && typeof r.sessionModelOverrides === 'object') {
+    msSessionModelOverrides = r.sessionModelOverrides;
+  } else {
+    if (inherit) delete msSessionModelOverrides[key];
+    else msSessionModelOverrides[key] = { model: r.model || model, effort: r.reasoningEffort || effort };
+  }
+  const target = msSessionTargets.find((t) => t.key === (r.key || key));
+  if (target) {
+    target.override = inherit ? null : { model: r.model || model, effort: r.reasoningEffort || effort };
+    target.effectiveModel = r.model || msGlobalModelState.model;
+    target.effectiveEffort = r.reasoningEffort || msGlobalModelState.effort;
+  }
+  syncAllModelViews({ refreshWake: true });
+  return r;
+}
+
+document.getElementById('msScopeResetGlobal')?.addEventListener('click', async function () {
+  if (!msSelectedScopeKey) return;
+  const msg = document.getElementById('dshEffortMsg');
+  this.disabled = true;
+  if (msg) {
+    msg.textContent = '正在恢复跟随全局…';
+    msg.className = 'meta';
+  }
+  try {
+    const info = resolveChatTargetMetaInfo(msSelectedScopeKey);
+    await saveSessionModelOverride(msSelectedScopeKey, { inherit: true });
+    if (msg) {
+      msg.textContent = `✅ 「${info.displayName}」已恢复跟随全局默认模型`;
+      msg.className = 'meta ok';
+    }
+    if (typeof showConsoleToast === 'function') {
+      showConsoleToast(`已将 ${info.displayName} 恢复跟随全局默认`);
+    }
+    pulseElementClass(document.getElementById('dshModelText'), 'is-ms-chip-pulse', 600);
+    pulseElementClass(document.getElementById('msActiveEffortChip'), 'is-ms-chip-pulse', 600);
+  } catch (err) {
+    if (msg) {
+      msg.textContent = '❌ ' + (err?.message || err);
+      msg.className = 'meta err';
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+
 function populateDshModelSelect(models, currentModel, { stagger = false } = {}) {
   window.__msCatalogLoaded = true;
   msFamilies = buildModelFamilies(models, currentModel);
@@ -967,7 +1260,8 @@ function populateDshModelSelect(models, currentModel, { stagger = false } = {}) 
   if (sp.suffixEffort) {
     msSelectedEffort = sp.suffixEffort;
   }
-  renderModelStudioUI();
+  renderModelScopeSidebar();
+  selectModelStudioScope(msSelectedScopeKey, { animate: false });
   if ((stagger || !window.__msInitialStaggered) && currentConsolePage === 'overview' && typeof window.staggerRevealCards === 'function') {
     window.__msInitialStaggered = true;
     window.staggerRevealCards(
@@ -987,29 +1281,34 @@ async function refreshDshModel(force = false, opts = {}) {
 
     const spActive = splitModelAndEffort(r.model || '', r.model || '');
     const activeEffort = spActive.suffixEffort || String(r.reasoningEffort || 'medium');
-    const effortDef = MS_EFFORT_DEFS.find((d) => d.id === activeEffort);
 
-    document.getElementById('dshModelText').textContent = spActive.cleanName || r.model || '-';
-    const activeEffChip = document.getElementById('msActiveEffortChip');
-    if (activeEffChip) {
-      activeEffChip.textContent = `思考：${effortDef ? effortDef.title : activeEffort}`;
-    }
     document.getElementById('dshProviderText').textContent = r.provider || (isAgy ? 'antigravity' : '-');
 
     const models = Array.isArray(r.models) ? r.models : [];
     msAdvertisedEfforts = Array.isArray(r.options) && r.options.length ? r.options : ['low', 'medium', 'high', 'xhigh'];
     const normalizedEff = (!activeEffort || activeEffort === 'none') ? 'medium' : activeEffort;
-    msSelectedEffort = normalizedEff;
-    const normDef = MS_EFFORT_DEFS.find((d) => d.id === normalizedEff);
-    populateDshModelSelect(models, r.model);
-    const matchedFam = msFamilies.find((f) => f.baseId === spActive.baseId);
-    document.getElementById('dshModelText').textContent = matchedFam?.cleanName || spActive.cleanName || r.model || '-';
-    if (activeEffChip) {
-      activeEffChip.textContent = `思考：${normDef ? normDef.title : normalizedEff}`;
+    msGlobalModelState = {
+      model: String(r.model || ''),
+      effort: normalizedEff,
+      provider: r.provider || (isAgy ? 'antigravity' : '-'),
+    };
+    msSessionModelOverrides = (r.sessionModelOverrides && typeof r.sessionModelOverrides === 'object')
+      ? r.sessionModelOverrides
+      : {};
+    msSessionTargets = Array.isArray(r.sessionTargets) ? r.sessionTargets : [];
+    if (
+      msSelectedScopeKey
+      && !msSessionTargets.some((t) => t.key === msSelectedScopeKey)
+      && !findSessionModelOverrideClient(msSelectedScopeKey)
+    ) {
+      msSelectedScopeKey = '';
     }
+
+    msSelectedEffort = normalizedEff;
+    populateDshModelSelect(models, r.model);
     updateLiveModelChip(r.model || '', normalizedEff);
 
-    document.getElementById('dshEffortNote').textContent = `已聚合 ${msFamilies.length} 款基座模型 · 应用后自动热同步全部活跃会话`;
+    document.getElementById('dshEffortNote').textContent = `已聚合 ${msFamilies.length} 款基座模型 · 应用后自动热同步全部活跃会话（右侧可按群聊或私聊独立覆盖）`;
     document.getElementById('dshEffortSideEffect').textContent = '';
 
     if (!opts.keepMsg && msgEl) {

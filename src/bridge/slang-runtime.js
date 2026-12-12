@@ -184,7 +184,10 @@ export function createSlangRuntime({
 
     const promptText = buildExtractionPrompt(messages);
     try {
-      const accepted = await api.sessions.prompt({ sessionId, mode: 'queue', content: [{ type: 'text', text: promptText }] });
+      const accepted = await api.sessions.prompt({
+        sessionId, mode: 'queue', content: [{ type: 'text', text: promptText }],
+        ...(isAgyBackend ? { priority: 'background' } : {}),
+      });
       if (!accepted.result.ok) {
         log(`黑话提取被拒 (${key}): ${accepted.result.error.code}: ${accepted.result.error.message}`);
         return;

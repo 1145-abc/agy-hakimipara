@@ -13,22 +13,17 @@
 // 表情 md5、图片 URL、消息里的十六进制串本身就是 32-hex，加进去会把正常的表情包与消息
 // 整条拦掉/打码（误伤面远大于收益）。要收紧令牌泄漏，请走精确名单那条路。
 //
-// ── 伪装归一化（为什么需要）────────────────────────────────────────────────
+// ── 伪装归一化与防日常误伤 ──────────────────────────────────────────────────
 //
-// 上面那条正则是**逐字匹配**的，而攻击者只需要让文本"看起来一样、字节不同"就能绕过：
+// 攻击者可通过全角符号（`C：＼Users＼…`）、零宽字符（`C:\u200b\Users\…`）、单字插空格/连字符
+// （`t o k e n = a b c` / `to-ken=abc`）或整段 Base64 编码绕过逐字匹配；但无差别把所有普通英文单词间
+// 的空格全部删光再跑路径和中文「是/为」规则，会把 `选项 A: / B`、`颜文字 T:/ 哈哈`、`cookie 是我最爱吃的`、
+// `The secret: always eat fish!` 全部误拦。
 //
-//   `C:\Users\…`  →  `C：＼Users＼…`（全角冒号 + 全角反斜杠，NFKC 归一后相同）
-//   `C:\Users\…`  →  `C:` + U+200B + `\Users\…`（零宽空格，肉眼不可见）
-//   `token=abc`   →  base64(`token=abc`)（整段编码）
-//
-// 因此判定前先把文本**归一化成若干等价形式**，逐一看是否命中：
-//   · 规范形式：NFKC 归一 + 剥掉零宽/双向控制字符；
-//   · 紧凑形式：再吃掉空白与 `.` `_` `-`（`t o k e n = a b c` / `to-ken=abc`）；
-//   · base64 解码形式：对看起来是 base64 的片段**尝试解码**，解码结果同样过一遍。
-//     只接受"能严格往返"的候选（重新编码后与原文一致）与合法 UTF-8，
-//     避免把随机的十六进制串误当 base64 而误伤正常消息。
-//
-// 注意：归一化只影响**判定**，不改写要发送的原文（脱敏仍在原文上做替换）。
+// 因此这里将检测拆为两层：
+//   1. `BASE_SENSITIVE_RE`：在保留正常词间空格的规范化形式（NFKC + 剥零宽）及严格往返 Base64 解码形式上运行，
+//      覆盖本机路径、高置信令牌前缀（ghp_/AIza/sk-/Bearer）与显式凭据赋值（中文「是/为」仅拦截右侧为 ASCII 凭据串）；
+//   2. `COMPACT_CREDENTIAL_RE`：仅折叠单字符隔空插白与标识符分隔符 `._-`，专门抓混淆形态的显式 `[:=：]` 凭据赋值。
 
 /** NFKC 归一 + 剥掉零宽与双向控制字符。 */
 export function normalizeSensitiveText(value) {
@@ -37,14 +32,27 @@ export function normalizeSensitiveText(value) {
     .replace(/[\u00ad\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g, '');
 }
 
-/** 生成一份文本的等价形式集合，供逐条判定。 */
-export function sensitiveTextForms(value) {
+function compactObfuscatedText(text) {
+  // 1) 折叠单字符隔空插白（如 `t o k e n` -> `token`、`a b c 1 2 3` -> `abc123`、`密 码` -> `密码`），保留多字母英文单词间空格
+  let out = String(text ?? '').replace(
+    /(?<![A-Za-z0-9])[A-Za-z0-9\u4e00-\u9fff](?:[ \t._-]+[A-Za-z0-9\u4e00-\u9fff]){2,}(?![A-Za-z0-9])/g,
+    (run) => run.replace(/[ \t._-]+/g, ''),
+  );
+  // 2) 折叠标识符内部的连字符/点/下划线（如 `to-ken` -> `token`、`api_key` -> `apikey`）与赋值符两侧空白
+  out = out
+    .replace(/(?<=[A-Za-z0-9])[._-]+(?=[A-Za-z0-9])/g, '')
+    .replace(/[ \t]*([:=：])[ \t]*/g, '$1');
+  return out;
+}
+
+function collectCanonicalAndCompactForms(value) {
   const canonical = normalizeSensitiveText(value);
-  const compact = (text) => text.replace(/[\s._-]+/g, '');
-  const forms = new Set([canonical, compact(canonical)]);
-  // 只解码"看起来像 base64"的片段，且要求严格往返 —— 否则随机十六进制串会被误判。
-  for (const form of [...forms]) {
-    for (const match of form.matchAll(/[A-Za-z0-9+/_-]{16,}={0,2}/g)) {
+  const canonicalForms = new Set([canonical]);
+  const compactForms = new Set([compactObfuscatedText(canonical)]);
+
+  const seeds = [canonical, canonical.replace(/[\s]+/g, '')];
+  for (const seed of seeds) {
+    for (const match of seed.matchAll(/[A-Za-z0-9+/_-]{16,}={0,2}/g)) {
       const raw = match[0].replace(/-/g, '+').replace(/_/g, '/');
       const padded = raw.replace(/=+$/, '');
       if (padded.length % 4 === 1) continue;
@@ -54,25 +62,67 @@ export function sensitiveTextForms(value) {
       const decoded = buffer.toString('utf8');
       if (!Buffer.from(decoded, 'utf8').equals(buffer)) continue;           // 非合法 UTF-8
       const text = normalizeSensitiveText(decoded);
-      forms.add(text);
-      forms.add(compact(text));
+      canonicalForms.add(text);
+      compactForms.add(compactObfuscatedText(text));
     }
   }
-  return [...forms];
+  return { canonicalForms: [...canonicalForms], compactForms: [...compactForms] };
 }
 
-const BASE_SENSITIVE_RE = /((?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s"'<>|]+|\\\\[^\\\s"'<>|]+\\[^\s"'<>|]+|(?<![A-Za-z0-9])(?:\/home\/|\/Users\/|\/etc\/|\/var\/|\/root\/)[^\s"'<>|]*|\b(?:ghp|gho|ghu|ghs)_[A-Za-z0-9]{20,}\b|\bAIza[0-9A-Za-z_-]{30,}\b|(?:token|密码|密钥|口令|password|passwd|secret|api[_-]?key|authorization|bearer|access[_-]?key|credential|sessdata|bili[_-]?jct|cookie)["']?(?:\s*(?:[:=：]|是|为)\s*["']?[^\s，。；、"']{3,}|\s+[A-Za-z0-9_\-./]{3,}))/i;
+/** 生成一份文本的等价形式集合，供逐条判定或外部诊断。 */
+export function sensitiveTextForms(value) {
+  const { canonicalForms, compactForms } = collectCanonicalAndCompactForms(value);
+  return [...new Set([...canonicalForms, ...compactForms])];
+}
+
+const WIN_BACKSLASH_PATH_SRC = String.raw`(?<![A-Za-z0-9])[A-Za-z]:\\[A-Za-z0-9_.\u4e00-\u9fff~$-][^\s"'<>|]*`;
+const WIN_SLASH_KNOWN_ROOTS_SRC = String.raw`(?:Users|Windows|Program\s*Files(?:\s*\(x86\))?|ProgramData|AppData|Temp|tmp|inetpub|Documents|Downloads|Desktop|cat-workspace)(?=$|[\\/\s"'<>|，。；！？、)])`;
+const WIN_SLASH_PATH_SRC = String.raw`(?<![A-Za-z0-9])[A-Za-z]:\/(?:${WIN_SLASH_KNOWN_ROOTS_SRC}|[A-Za-z0-9_.\u4e00-\u9fff~$-]+(?:\/[A-Za-z0-9_.\u4e00-\u9fff~$-][^\s"'<>|]*|\.[A-Za-z0-9]{1,10}\b))[^\s"'<>|]*`;
+const UNC_OR_UNIX_PATH_SRC = String.raw`\\\\[^\\\s"'<>|]+\\[^\s"'<>|]+|(?<![A-Za-z0-9])(?:\/home\/|\/Users\/|\/etc\/|\/var\/|\/root\/)[^\s"'<>|]*`;
+const KNOWN_KEY_PREFIX_SRC = String.raw`\b(?:ghp|gho|ghu|ghs)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b|\bAIza[0-9A-Za-z_-]{30,}\b|\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}\b|\bbearer\s+[A-Za-z0-9_\-./+=]{12,}`;
+
+const ALL_CRED_KEYS_SRC = String.raw`(?:(?<![A-Za-z0-9])(?:token|password|passwd|secret|api[_-]?key|authorization|bearer|access[_-]?key|credential|sessdata|bili[_-]?jct|cookie)(?![A-Za-z0-9])|密码|密钥|口令)`;
+const STRICT_COLON_KEYS_SRC = String.raw`(?:(?<![A-Za-z0-9])(?:password|passwd|api[_-]?key|authorization|bearer|access[_-]?key|credential|sessdata|bili[_-]?jct)(?![A-Za-z0-9])|密码|密钥|口令)`;
+const POLYSEMOUS_COLON_KEYS_SRC = String.raw`(?<![A-Za-z0-9])(?:token|secret|cookie)(?![A-Za-z0-9])`;
+const NON_PLACEHOLDER_LOOKAHEAD = String.raw`(?!(?:null|none|true|false|undefined)\b)`;
+
+const CRED_ASSIGN_SRC = [
+  // 1. 显式等号赋值（token=abc、SESSDATA=...、bili_jct=...、密码=1234）
+  String.raw`${ALL_CRED_KEYS_SRC}["']?\s*=\s*["']?${NON_PLACEHOLDER_LOOKAHEAD}[A-Za-z0-9_@#$%^&*+=.~/-]{3,}`,
+  // 2. 明确凭据键的冒号赋值（api_key: xxx、password: xxx、密码: 123456、Authorization: Basic ...）
+  String.raw`${STRICT_COLON_KEYS_SRC}["']?\s*[:：]\s*(?:bearer\s+)?["']?${NON_PLACEHOLDER_LOOKAHEAD}[A-Za-z0-9_@#$%^&*+=.~/-]{4,}`,
+  // 3. 日常多义英文词（token/secret/cookie）冒号赋值：要求值含数字/符号或长度 >= 12，避免误拦 "The secret: always eat fish!"
+  String.raw`${POLYSEMOUS_COLON_KEYS_SRC}["']?\s*[:：]\s*["']?${NON_PLACEHOLDER_LOOKAHEAD}(?:[A-Za-z0-9_@#$%^&*+=.~/-]{12,}|(?=[A-Za-z0-9_@#$%^&*+=.~/-]*[0-9_@#$%^&*+=.~/-])[A-Za-z0-9_@#$%^&*+=.~/-]{4,})`,
+  // 4. 中文系动词「是/为」：仅当右侧为 ASCII 类凭据串（>=4 位）时拦截，放行「密码是什么呀」「口令是哈基米」「cookie 是我最爱吃的」
+  String.raw`${ALL_CRED_KEYS_SRC}["']?\s*(?:是|为)\s*["']?${NON_PLACEHOLDER_LOOKAHEAD}[A-Za-z0-9_@#$%^&*+=.~/-]{4,}`,
+].join('|');
+
+const BASE_SENSITIVE_RE = new RegExp(
+  `(${WIN_BACKSLASH_PATH_SRC}|${WIN_SLASH_PATH_SRC}|${UNC_OR_UNIX_PATH_SRC}|${KNOWN_KEY_PREFIX_SRC}|${CRED_ASSIGN_SRC})`,
+  'i',
+);
+
+// 紧凑混淆形式专用：抓单字符隔空插白或连字符混淆的显式 [:=：] 凭据赋值（如 `t o k e n = a b c 1 2 3`、`to-ken=sk_123`）
+const COMPACT_CREDENTIAL_RE = new RegExp(
+  [
+    String.raw`(?:(?<![A-Za-z0-9])(?:token|password|passwd|secret|apikey|authorization|bearer|accesskey|credential|sessdata|bilijct|cookie)(?![A-Za-z0-9])|密码|密钥|口令)["']?=["']?${NON_PLACEHOLDER_LOOKAHEAD}[A-Za-z0-9_@#$%^&*+=~/.-]{3,}`,
+    String.raw`(?:(?<![A-Za-z0-9])(?:password|passwd|apikey|authorization|bearer|accesskey|credential|sessdata|bilijct)(?![A-Za-z0-9])|密码|密钥|口令)["']?[:：]["']?${NON_PLACEHOLDER_LOOKAHEAD}[A-Za-z0-9_@#$%^&*+=~/.-]{4,}`,
+    String.raw`(?<![A-Za-z0-9])(?:token|secret|cookie)(?![A-Za-z0-9])["']?[:：]["']?${NON_PLACEHOLDER_LOOKAHEAD}(?:[A-Za-z0-9_@#$%^&*+=~/.-]{12,}|(?=[A-Za-z0-9_@#$%^&*+=~/.-]*[0-9_@#$%^&*+=~/.-])[A-Za-z0-9_@#$%^&*+=~/.-]{4,})`,
+  ].join('|'),
+  'i',
+);
 
 /**
- * 结构化敏感判定：`.test()` 会先归一化再匹配（伪装形态也能命中）。
+ * 结构化敏感判定：`.test()` 会先归一化再分层匹配（伪装形态也能命中，且不误伤日常口语）。
  *
  * 保持 `RegExp` 的形状（`source` / `flags` / `.test()`）是为了不改动既有调用方 ——
- * 桥接里有 15 处直接用 `SENSITIVE_RE.test(...)`，还有一处用 `SENSITIVE_RE.source`
- * 动态补 `g` 做替换。
+ * 桥接里有多处直接用 `SENSITIVE_RE.test(...)`，还有一处用 `SENSITIVE_RE.source` 动态补 `g` 做替换。
  */
 export const SENSITIVE_RE = new class StructuredSensitiveRegExp extends RegExp {
   test(value) {
-    return sensitiveTextForms(value).some((form) => BASE_SENSITIVE_RE.test(form));
+    const { canonicalForms, compactForms } = collectCanonicalAndCompactForms(value);
+    if (canonicalForms.some((form) => BASE_SENSITIVE_RE.test(form))) return true;
+    return compactForms.some((form) => COMPACT_CREDENTIAL_RE.test(form));
   }
 }(BASE_SENSITIVE_RE.source, BASE_SENSITIVE_RE.flags);
 

@@ -1,3 +1,5 @@
+import { TURN_CLOCK } from '../turn-performance.js';
+import { beginTextReceipt } from '../runtime-metrics.js';
 import { createTurnCollector } from '../turn-collector.js';
 import { resolveEffectiveContextGuard } from '../agy-client.js';
 import { mdToPlain, truncateText } from '../md-to-plain.js';
@@ -8,6 +10,9 @@ import {
   extractStreamableFastReplyPrefix,
   evaluateReplyGuard,
   executeHostLookup,
+  isDefaultInternalSummaryOutput,
+  sanitizeInterceptPreview,
+  notifyInterceptedReply,
 } from '../v2-hybrid-speedup.js';
 import { stripHiddenProactiveTags } from '../owner-proactive.js';
 import { slangScopeVisible } from '../slang-learner.js';
@@ -88,6 +93,7 @@ export function createMuxAndNoticeRuntime({
   shouldBlockSilentReply,
   shouldAuditKey,
   hasKnownTokenFragment,
+  redactSensitiveText = null,
   isSleepingConfigV2,
   preSleepWaitBlockedV2,
   readThroughSeqV2,
@@ -117,12 +123,25 @@ export function createMuxAndNoticeRuntime({
   reportTurnFailure,
   cleanupOrphanLearnerSession,
   resetThinkingGuardWakeConfig,
-  isInternalSummaryOutput,
+  isInternalSummaryOutput = isDefaultInternalSummaryOutput,
   onStreamFinally,
   sleep,
   appendActivity,
   log,
 }) {
+  const interceptOwnerCooldowns = new Map();
+  function clearPendingRoamCover(targetKey) {
+    const map = biliRuntime?.pendingRoamCovers;
+    if (!(map instanceof Map) || !targetKey) return;
+    map.delete(targetKey);
+    const canon = typeof canonicalV2Key === 'function' ? canonicalV2Key(targetKey) : '';
+    if (canon) map.delete(canon);
+    const parsed = parsePlatformKey(targetKey);
+    if (parsed && (!parsed.platform || parsed.platform === 'qq')) {
+      map.delete(parsed.bareKey);
+      map.delete(`qq:${parsed.bareKey}`);
+    }
+  }
   async function cancelPendingEntry(entry) {
     if (!entry) return;
     const api = getApi();
@@ -299,6 +318,7 @@ export function createMuxAndNoticeRuntime({
 
   const fastStreamStates = new Map();
   const activeTurnIds = new Map();
+  const wakeTimings = new Map();
 
   function emitFastReplyLive(apiInst, { sessionId, key: sessionKey, turnId, text, entries, streamed = false }) {
     if (typeof apiInst?.emitLive !== 'function') return;
@@ -319,16 +339,11 @@ export function createMuxAndNoticeRuntime({
     } catch {}
   }
 
-  async function pumpMux() {
-    let retryMs = 3000;
-    let failureStreak = 0;
-    for (;;) {
-      let framesThisStream = 0;
-      try {
-        log(getIsAgyBackend() ? '连接 AGY CLI 事件流…' : '连接 DSH 事件流…');
-        for await (const envelope of sessionEvents()) {
-          framesThisStream += 1;
-          const frame = envelope.payload;
+  const DEFAULT_MAX_SESSION_LANE_BACKLOG = 512;
+
+  async function processMuxEnvelope(envelope) {
+          const frame = envelope?.payload;
+          if (!frame) return;
           const cfg = getCfg();
           const api = getApi();
           const isAgyBackend = getIsAgyBackend();
@@ -338,7 +353,7 @@ export function createMuxAndNoticeRuntime({
 
           if (frame.type === 'session/snapshot') {
             await handleSessionSnapshot(frame.sessionId, frame.snapshot);
-            continue;
+            return;
           }
           if (frame.type === 'session/event') {
             recordSessionUsage(frame.sessionId, frame.event);
@@ -378,9 +393,9 @@ export function createMuxAndNoticeRuntime({
                   cleanupOrphanLearnerSession(frame);
                 }
               }
-              continue;
+              return;
             }
-            if (!isCurrentSession(key, frame.sessionId)) continue;
+            if (!isCurrentSession(key, frame.sessionId)) return;
             if (frame.event.type === 'turn/start') {
               fastStreamStates.delete(frame.sessionId);
               if (frame.event.data?.turnId) {
@@ -390,7 +405,11 @@ export function createMuxAndNoticeRuntime({
               }
               sendToolSucceededSessions.delete(frame.sessionId);
               pendingSendToolCalls.delete(frame.sessionId);
-              v2TurnStartAt.set(frame.sessionId, Date.now());
+              const timing = frame.event.data?.wakeTiming;
+              const receipt = currentMode === 'reserved2' ? beginTextReceipt(socialV2.conversations.get(key)) : null;
+              wakeTimings.set(frame.sessionId, { timing, receipt, clock: frame.event.data?.[TURN_CLOCK], turn: frame.event.data?.turn });
+              const startedAt = Number(frame.event.time);
+              v2TurnStartAt.set(frame.sessionId, timing && startedAt >= timing.enqueuedAt ? startedAt : Date.now());
               turnLeaseNoted.delete(frame.sessionId);
             }
             if (frame.event.type === 'tool/call') {
@@ -438,6 +457,9 @@ export function createMuxAndNoticeRuntime({
                   if (pendingSet.size === 0) pendingSendToolCalls.delete(frame.sessionId);
                   if (!resultError) {
                     sendToolSucceededSessions.add(frame.sessionId);
+                  } else {
+                    const liveClock = wakeTimings.get(frame.sessionId)?.clock;
+                    if (liveClock) liveClock.sendFailed = true;
                   }
                 }
               }
@@ -446,6 +468,8 @@ export function createMuxAndNoticeRuntime({
               frame.event.type === 'assistant/text_delta'
               && currentMode === 'reserved2'
               && key
+              && wakeTimings.has(frame.sessionId)
+              && (frame.event.data?.turn == null || wakeTimings.get(frame.sessionId).turn === frame.event.data.turn)
               && cfg.socialV2?.fastPath?.enabled !== false
               && cfg.socialV2?.fastPath?.streamFirstBubble !== false
               && cfg.socialV2?.send?.burstEnabled !== false
@@ -495,11 +519,17 @@ export function createMuxAndNoticeRuntime({
               }
               if (stStream.stepIndex === stepNo && !stStream.poisoned && !stStream.abortedByPerm) {
                 const allowSentenceSplit = cfg.socialV2?.fastPath?.streamSentenceSplit !== false;
+                const liveTurn = wakeTimings.get(frame.sessionId);
                 const pref = extractStreamableFastReplyPrefix(stStream.stepText, {
+                  allowClosedShort: Boolean(liveTurn && liveTurn.turn === frame.event.data?.turn
+                    && cfg.socialV2?.fastPath?.streamClosedShort !== false),
                   allowSentenceSplit,
                   consumedPrefix: stStream.sentSentencePrefix,
                 });
-                if (pref.matched && pref.completedBubbles.length > stStream.queuedRawCount) {
+                const stShort = pref.splitMode === 'closed' ? getSocialV2State(key) : null;
+                const validShort = pref.splitMode !== 'closed'
+                  || (pref.throughSeq === readThroughSeqV2(stShort) && pref.throughSeq === stShort?.unread?.at(-1)?.seq);
+                if (validShort && pref.matched && pref.completedBubbles.length > stStream.queuedRawCount) {
                   if (pref.splitMode === 'sentence' && pref.sentencePrefix && !stStream.sentSentencePrefix) {
                     stStream.sentSentencePrefix = pref.sentencePrefix;
                     stStream.splitMode = 'sentence';
@@ -526,6 +556,13 @@ export function createMuxAndNoticeRuntime({
                         return;
                       }
                       const stFastLive = getSocialV2State(key);
+                      if (pref.splitMode === 'closed' && (
+                        wakeTimings.get(frame.sessionId) !== liveTurn
+                        || !isCurrentSession(key, frame.sessionId) || !v2SessionAllowed(key) || !v2ToolEnabled('sendMessage')
+                        || pref.throughSeq !== readThroughSeqV2(stFastLive)
+                        || pref.throughSeq !== stFastLive.unread?.at(-1)?.seq
+                        || rawBubble.length > maxCharsStream
+                      )) return;
                       if (/\[sleep\]/i.test(String(rawBubble || '')) && !stStream.sleepTagNoted) {
                         stStream.sleepTagNoted = true;
                         onOwnerRawSleepTagV2?.(key);
@@ -595,6 +632,7 @@ export function createMuxAndNoticeRuntime({
                         const remMs = pairGap - (Date.now() - stStream.lastSentAt);
                         if (remMs > 15) await new Promise((r) => setTimeout(r, remMs));
                       }
+                      if (liveTurn?.clock) liveTurn.clock.readyAt ??= Date.now();
                       const stampLive = Date.now();
                       stFastLive.sendTimes.push(stampLive);
                       if (stFastLive.sendTimes.length > 500) stFastLive.sendTimes = stFastLive.sendTimes.slice(-500);
@@ -606,8 +644,8 @@ export function createMuxAndNoticeRuntime({
                           stStream.sentCount === 0 ? stStream.actualReplyId : null,
                           null,
                         );
-                        recordSentMessagesV2(key, sentOne);
                         const sentDoneAt = Date.now();
+                        recordSentMessagesV2(key, sentOne);
                         if (!stStream.firstSentAt) stStream.firstSentAt = sentDoneAt;
                         stStream.sentCount += sentOne.length;
                         stStream.streamedRawCount = rawIdx + 1;
@@ -627,6 +665,7 @@ export function createMuxAndNoticeRuntime({
                         }
                         log(`[reserved2] 🚀 流式抢发第 ${stStream.sentCount} 条气泡 ${key}: ${cleanMsg.slice(0, 48)}`);
                       } catch (streamSendErr) {
+                        if (liveTurn?.clock) liveTurn.clock.sendFailed = true;
                         const sIdx = stFastLive.sendTimes.indexOf(stampLive);
                         if (sIdx >= 0) stFastLive.sendTimes.splice(sIdx, 1);
                         stStream.abortedByPerm = true;
@@ -639,9 +678,13 @@ export function createMuxAndNoticeRuntime({
             }
             const { ended } = trackTurnEvent(frame.sessionId, frame.event);
             if (ended) {
+              let keepPendingRoamCover = false;
+              try {
               const streamSt = fastStreamStates.get(frame.sessionId) || null;
               const endedTurnId = String(frame.event?.data?.turnId || streamSt?.turnId || activeTurnIds.get(frame.sessionId) || '');
               activeTurnIds.delete(frame.sessionId);
+              const { timing: wakeTiming, receipt, clock } = wakeTimings.get(frame.sessionId) || {};
+              wakeTimings.delete(frame.sessionId);
               fastStreamStates.delete(frame.sessionId);
               if (streamSt?.chain) {
                 await streamSt.chain.catch(() => {});
@@ -649,6 +692,9 @@ export function createMuxAndNoticeRuntime({
               const silentQueueNow = social.silentTurns.get(frame.sessionId) ?? [];
               const isSilentTurn = silentQueueNow.length > 0;
               let fastEnvelopeHandled = false;
+              let fastEnvelopeMatched = false;
+              let fastSilentPreBlocked = false;
+              let fastReplyFirstSentAt = 0;
               if (
                 currentMode === 'reserved2'
                 && key
@@ -670,6 +716,7 @@ export function createMuxAndNoticeRuntime({
                   saveSocialV2State();
                 }
                 if (fastEnv) {
+                  fastEnvelopeMatched = true;
                   const stFast = getSocialV2State(key);
                   const nowFast = Date.now();
                   if (fastEnv.kind === 'silent') {
@@ -687,12 +734,17 @@ export function createMuxAndNoticeRuntime({
                       if (!stFast.wakeConfig.infinite && !stFast.wakeConfig.sleepUntil) stFast.wakeConfig.infinite = true;
                       ensureWakeableV2(stFast, { key });
                       stFast.wakeConfig.confirmedAt = nowFast;
+                      if (clock) clock.silent = true;
                       stFast.wakeConfig.confirmedBy = 'fast_tag_silent';
                       cancelReplyCheckV2(key);
                       markReadCalledKeys.add(key);
                       saveSocialV2State();
                       fastEnvelopeHandled = true;
                       log(`[reserved2] ⚡ 单轮极速静默标签收尾 ${key}: 标已读 ${markedCnt} 条`);
+                    } else if (preBlocked) {
+                      fastSilentPreBlocked = true;
+                      scheduleReplyCheckV2(key);
+                      log(`[reserved2] ⏳ 极速静默标签命中沉睡前观察窗口，暂缓收尾 (${key})`);
                     }
                   } else if (fastEnv.kind === 'lookup' && v2SessionAllowed(key) && !socialV2.paused) {
                     const canonFastKey = canonicalV2Key(key) || key;
@@ -723,14 +775,16 @@ export function createMuxAndNoticeRuntime({
                       sendToolSucceededSessions.delete(frame.sessionId);
                       pendingSendToolCalls.delete(frame.sessionId);
                       toolCallNames.delete(frame.sessionId);
+                      keepPendingRoamCover = true;
                       log(`[reserved2] 🔍 宿主只读代查 <lookup type="${lkp.lookupType}" query="${lkp.query}"/> (${key}, 命中 ${lkp.hitCount} 条)，投递二轮单飞续写`);
                       void deliverPrompt(key, lkp.continuationPrompt, {
                         silent: true,
                         promptPreview: `[lookup:${lkp.lookupType}] ${lkp.query || '(近期记忆)'}`,
                       }).catch((lkpErr) => {
+                        clearPendingRoamCover(key);
                         log(`[reserved2] <lookup/> 续写投递异常 ${key}: ${lkpErr?.message ?? lkpErr}`);
                       });
-                      continue;
+                      return;
                     } else {
                       acknowledgeMessagesV2(stFast, readThroughSeqV2(stFast));
                       stFast.lastActionAt = nowFast;
@@ -786,15 +840,31 @@ export function createMuxAndNoticeRuntime({
                           onOwnerRawSleepTagV2?.(key);
                         }
                         const allSanitized = cappedRaw.map((m) => truncateText(stripHiddenProactiveTags(m), maxChars)).filter(Boolean);
+                        let failedFastGuardRes = null;
                         const guardFailed = allSanitized.find((m) => {
                           const g = evaluateReplyGuard(m, { shouldAudit: shouldAuditKey(key), hasKnownTokenFragment });
-                          return !g.allowed;
+                          if (!g.allowed) { failedFastGuardRes = g; return true; }
+                          return false;
                         });
                         if (guardFailed) {
                           fastEnvelopeHandled = true;
                           if (alreadyStreamedCnt > 0) sendToolSucceededSessions.add(frame.sessionId);
-                          log(`⚠️ [reply-guard] 极速标签回复被安全策略拦截 (${key})`);
-                          appendActivity(`${key} 极速标签回复被安全守卫拦截（疑似敏感路径/令牌/系统指令片段）`);
+                          const fastReason = failedFastGuardRes?.reason || '疑似敏感路径/令牌/系统指令片段';
+                          const fastSafePreview = sanitizeInterceptPreview(guardFailed, { redactSensitiveText, hasKnownTokenFragment });
+                          log(`⚠️ [reply-guard] 极速标签回复被安全策略拦截 (${key})，${fastReason}`);
+                          appendActivity(`${key} 极速标签回复被安全守卫拦截（${fastReason}）${fastSafePreview ? `｜摘要：${fastSafePreview}` : ''}`);
+                          await notifyInterceptedReply({
+                            key,
+                            rawText: guardFailed,
+                            reason: `极速标签回复：${fastReason}`,
+                            cfg,
+                            sendToQQ,
+                            redactSensitiveText,
+                            hasKnownTokenFragment,
+                            cooldownMap: interceptOwnerCooldowns,
+                            sendSessionNotice: false,
+                            log,
+                          });
                           acknowledgeMessagesV2(stFast, readThroughSeqV2(stFast));
                           markReadCalledKeys.add(key);
                           saveSocialV2State();
@@ -890,8 +960,10 @@ export function createMuxAndNoticeRuntime({
                                 const useFastRet = sendCfg.fastReturnAfterFirst !== false;
                                 let firstFastEmitted = false;
                                 const deferredTailLive = [];
+                                if (clock && bubbles.length) clock.readyAt ??= Date.now();
                                 const sentFast = await sendMessagesV2(key, bubbles, delays, actualReplyId, null, {
                                   returnAfterFirst: useFastRet,
+                                  onFirstBubbleSent: (at) => { fastReplyFirstSentAt = at; },
                                   onTailBubbleSent: (msg, msgIdStr) => {
                                     const single = [msg];
                                     single.messageIds = [msgIdStr];
@@ -919,6 +991,10 @@ export function createMuxAndNoticeRuntime({
                                     },
                                   } : {}),
                                 });
+                                const fastSentDoneAt = Date.now();
+                                if (sentFast.length > 0 && !fastReplyFirstSentAt) {
+                                  fastReplyFirstSentAt = fastSentDoneAt;
+                                }
                                 recordSentMessagesV2(key, sentFast);
                                 firstFastEmitted = true;
                                 if (sentFast.length > 0 || deferredTailLive.length > 0) {
@@ -974,18 +1050,21 @@ export function createMuxAndNoticeRuntime({
                               }
                               const markedCnt = acknowledgeMessagesV2(stFast, effSeq);
                               const preBlocked = isSleepingConfigV2(stFast.wakeConfig) && preSleepWaitBlockedV2(stFast, key);
+                              const doneFastAt = Date.now();
                               if (!preBlocked) {
                                 if (!stFast.wakeConfig.infinite && !stFast.wakeConfig.sleepUntil) stFast.wakeConfig.infinite = true;
                                 ensureWakeableV2(stFast, { key });
-                                stFast.wakeConfig.confirmedAt = nowFast;
+                                stFast.wakeConfig.confirmedAt = doneFastAt;
                                 stFast.wakeConfig.confirmedBy = alreadyStreamedCnt > 0 ? 'fast_tag_stream_reply' : 'fast_tag_reply';
                                 cancelReplyCheckV2(key);
                                 markReadCalledKeys.add(key);
                               } else {
                                 scheduleReplyCheckV2(key);
                               }
-                              stFast.lastAiReplyAt = nowFast;
-                              stFast.lastActionAt = nowFast;
+                              stFast.lastAiReplyAt = (Number(streamSt?.lastSentAt) > 0 && bubbles.length === 0)
+                                ? Number(streamSt.lastSentAt)
+                                : (fastReplyFirstSentAt || doneFastAt);
+                              stFast.lastActionAt = doneFastAt;
                               stFast.wakeConfig.noActionCount = 0;
                               sendToolSucceededSessions.add(frame.sessionId);
                               fastEnvelopeHandled = true;
@@ -996,6 +1075,7 @@ export function createMuxAndNoticeRuntime({
                               log(`[reserved2] ⚡ 单轮极速标签发送 ${key}: 成功 ${totalAccepted}/${totalPlanned} 条${alreadyStreamedCnt > 0 ? ` (流式抢发${alreadyStreamedCnt}条)` : ''}${shouldSendFastSticker ? ' (+1表情)' : ''} (一步标已读 ${markedCnt} 条)`);
                               appendActivity(`${key} [reserved2] 极速单轮回复：${firstPreview}${totalPlanned > 1 ? `（共${totalPlanned}条）` : ''}`);
                             } catch (fastErr) {
+                              if (clock) clock.sendFailed = true;
                               for (let i = 0; i < bubbles.length; i++) {
                                 const idx = stFast.sendTimes.indexOf(nowFast);
                                 if (idx >= 0) stFast.sendTimes.splice(idx, 1);
@@ -1015,7 +1095,7 @@ export function createMuxAndNoticeRuntime({
                 if (isAgyBackend && typeof api.getSessionContextStats === 'function' && elasticRollover) {
                   const cStats = api.getSessionContextStats(frame.sessionId);
                   const effCgPost = resolveEffectiveContextGuard(cfg.agy?.contextGuard, key);
-                  if (cStats?.exists) {
+                  if (cStats?.exists && effCgPost.enabled) {
                     const scheduledPreWash = elasticRollover.maybeSchedulePreWash({
                       key,
                       st,
@@ -1035,8 +1115,8 @@ export function createMuxAndNoticeRuntime({
                 }
                 const turnStart = v2TurnStartAt.get(frame.sessionId) ?? 0;
                 const sendToolHit = sendToolSucceededSessions.has(frame.sessionId);
-                if (turnStart > 0 || sendToolHit) {
-                  const actionTaken = sendToolHit || (turnStart > 0 && st.lastActionAt >= turnStart);
+                if (turnStart > 0 || sendToolHit || fastSilentPreBlocked) {
+                  const actionTaken = sendToolHit || fastSilentPreBlocked || (turnStart > 0 && st.lastActionAt >= turnStart);
                   if (actionTaken) {
                     st.wakeConfig.noActionCount = 0;
                   } else {
@@ -1053,19 +1133,47 @@ export function createMuxAndNoticeRuntime({
                 } else {
                   log(`[reserved2] ${key} 回合结束但缺少 turn/start（重连补发），跳过无行动计数`);
                 }
-                const turnReplied = Boolean(sendToolHit || (turnStart > 0 && st.lastAiReplyAt >= turnStart));
+                const turnReplied = Boolean(receipt?.ackAt || sendToolHit || (turnStart > 0 && st.lastAiReplyAt >= turnStart));
                 const turnLatencyMs = turnStart > 0 ? Math.max(0, Date.now() - turnStart) : 0;
                 const streamedFirst = Number(streamSt?.sentCount) > 0;
-                const firstBubbleAt = (streamedFirst && Number(streamSt?.firstSentAt) > 0)
-                  ? Number(streamSt.firstSentAt)
-                  : ((turnReplied && turnStart > 0 && Number(st.lastAiReplyAt) >= turnStart) ? Number(st.lastAiReplyAt) : 0);
-                const firstBubbleMs = (turnReplied && turnStart > 0 && firstBubbleAt >= turnStart)
-                  ? Math.max(1, firstBubbleAt - turnStart)
-                  : turnLatencyMs;
+                // 只认实际发送确认。拍一拍、语音、工具成功和回合结束都不能代替文字回执。
+                const firstBubbleAt = receipt?.ackAt || streamSt?.firstSentAt || fastReplyFirstSentAt;
+                const firstBubbleMs = turnStart > 0 && firstBubbleAt >= turnStart
+                  ? Math.max(1, firstBubbleAt - turnStart) : 0;
+                if (clock) {
+                  if (receipt?.readyAt) clock.readyAt = Math.min(clock.readyAt || Infinity, receipt.readyAt);
+                  if (receipt?.sendAt) clock.sendAt = receipt.sendAt;
+                  if (firstBubbleAt > 0) clock.ackAt = firstBubbleAt;
+                  const reason = ended.reason || {};
+                  const message = String(reason.message || reason.error?.message || '');
+                  clock.sendFailed ||= receipt?.failed;
+                  clock.timedOut = receipt?.timedOut || /timeout|timed out|超时/i.test(message);
+                  clock.rateLimited = receipt?.rateLimited || /\b429\b|限流|rate limit/i.test(message);
+                  const status = reason.kind === 'aborted' ? 'cancelled'
+                    : reason.kind === 'error' || (clock.sendFailed && !clock.ackAt) ? 'failed'
+                    : clock.ackAt ? 'acknowledged' : clock.silent ? 'silent' : 'missingReceipt';
+                  runtimeMetrics.recordPerformance?.(clock, status);
+                }
                 const rawLsTimings = frame.event?.data?.timings || null;
                 runtimeMetrics.recordTurnOutcome({
                   replied: turnReplied,
                   latencyMs: turnLatencyMs,
+                  delivery: wakeTiming && firstBubbleMs ? {
+                    intakeMs: wakeTiming.scheduledAt - wakeTiming.receivedAt,
+                    debounceMs: wakeTiming.wakeAt - wakeTiming.scheduledAt - (wakeTiming.retryWaitMs || 0),
+                    retryWaitMs: wakeTiming.retryWaitMs || 0,
+                    retryCount: wakeTiming.retryCount || 0,
+                    chat: wakeTiming.chat,
+                    content: wakeTiming.content,
+                    prepareMs: wakeTiming.enqueuedAt - wakeTiming.wakeAt,
+                    queueMs: turnStart - wakeTiming.enqueuedAt,
+                    endToEndMs: firstBubbleAt - wakeTiming.receivedAt,
+                    ...(receipt?.ackAt ? {
+                      beforeSendMs: receipt.readyAt - turnStart,
+                      sendQueueMs: receipt.sendAt - receipt.readyAt,
+                      transportMs: receipt.ackAt - receipt.sendAt,
+                    } : {}),
+                  } : null,
                   key,
                   backend: String(frame.event?.data?.backend || ''),
                   stageTimings: rawLsTimings
@@ -1076,7 +1184,7 @@ export function createMuxAndNoticeRuntime({
                       }
                     : (turnReplied && turnStart > 0 ? { firstBubbleMs, totalTurnMs: turnLatencyMs } : null),
                   streamedFirstBubble: streamedFirst,
-                  streamSplitMode: String(streamSt?.splitMode || ''),
+                  streamSplitMode: streamedFirst ? String(streamSt?.splitMode || '') : '',
                   fastTagUsed: Boolean(fastEnvelopeHandled),
                 });
               }
@@ -1099,7 +1207,7 @@ export function createMuxAndNoticeRuntime({
                 if (silentQueue.length > 0) social.silentTurns.set(frame.sessionId, silentQueue);
                 else social.silentTurns.delete(frame.sessionId);
                 log(`摘要投喂 turn 结束，静默 (${key})`);
-                continue;
+                return;
               }
               const hadExplicitMarkRead = markReadCalledKeys.has(key);
               const hadExplicitWakeConfig = wakeConfigUpdatedKeys.has(key);
@@ -1118,7 +1226,7 @@ export function createMuxAndNoticeRuntime({
                   markReadCalledKeys.delete(key);
                   wakeConfigMissCount.delete(key);
                   replayPendingWakeReasonsV2(key);
-                } else if (hadExplicitWakeConfig || hadExplicitMarkRead) {
+                } else if (fastSilentPreBlocked || hadExplicitWakeConfig || hadExplicitMarkRead) {
                   ensureWakeableV2(getSocialV2State(key), { key });
                   wakeConfigUpdatedKeys.delete(key);
                   markReadCalledKeys.delete(key);
@@ -1176,7 +1284,7 @@ export function createMuxAndNoticeRuntime({
                       log(`社交模式：${key} 空退场回合，回到观望`);
                     }
                   }
-                  continue;
+                  return;
                 }
                 if (isSilentMarker(plain)) {
                   log(`社交模式：AI 选择静默（${SILENT_MARKER}）(${key})`);
@@ -1189,7 +1297,7 @@ export function createMuxAndNoticeRuntime({
                       log(`社交模式：${key} 退场选择静默，回到观望`);
                     }
                   }
-                  continue;
+                  return;
                 }
                 if (sendToolSucceeded) {
                   log(`工具已发送消息，跳过自动转发 (${key})`);
@@ -1202,19 +1310,105 @@ export function createMuxAndNoticeRuntime({
                       log(`社交模式：${key} 工具发送后退场完成，回到观望`);
                     }
                   }
-                  continue;
+                  return;
                 }
-                if (fastEnvelopeHandled) {
-                  continue;
+                if (fastEnvelopeHandled || fastEnvelopeMatched) {
+                  return;
+                }
+                if (!isSocialEnabled() && currentMode === 'reserved2') {
+                  const cleanedPrivate = plain.replace(/^\[abuse\|gpt\]\s*/i, '').trim();
+                  const pst = isPrivateSessionKey(key) ? getSocialV2State(key) : null;
+                  const looksInternal = isInternalSummaryOutput(cleanedPrivate);
+                  const canForwardPrivateFallback = Boolean(
+                    isPrivateSessionKey(key)
+                    && !hadExplicitMarkRead
+                    && !hadExplicitWakeConfig
+                    && !isTimerWakeReason(pst?.lastWakeReason)
+                    && (Array.isArray(pst?.unread) && pst.unread.length > 0)
+                    && cleanedPrivate
+                    && !looksInternal,
+                  );
+                  if (!canForwardPrivateFallback) {
+                    const hasSensitiveInternal = shouldAuditKey(key) && (hasKnownTokenFragment(plain) || SENSITIVE_RE.test(plain));
+                    if (hasSensitiveInternal) {
+                      log(`[reserved2] AI 内部输出（不自动转发，已脱敏）(${key})`);
+                      appendActivity(`${key} [reserved2] AI 内部输出（不自动转发，已脱敏）`);
+                    } else {
+                      log(`[reserved2] AI 内部输出（不自动转发）(${key}): ${plain.slice(0, 80)}`);
+                      appendActivity(`${key} [reserved2] AI 内部输出：${plain.slice(0, 80)}${plain.length > 80 ? '…' : ''}`);
+                    }
+                    return;
+                  }
+                  if (shouldBlockSilentReply(key)) {
+                    log(`静默模式，拦截在途回复 (${key})`);
+                    appendActivity(`${key} 静默模式，拦截在途回复`);
+                    return;
+                  }
+                  const hasKnownToken = hasKnownTokenFragment(cleanedPrivate);
+                  const replyGuardCheck = evaluateReplyGuard(cleanedPrivate, { shouldAudit: shouldAuditKey(key), hasKnownTokenFragment });
+                  if (!replyGuardCheck.allowed || (shouldAuditKey(key) && (SENSITIVE_RE.test(cleanedPrivate) || hasKnownToken))) {
+                    const blockReason = replyGuardCheck.reason || `疑似包含敏感信息${hasKnownToken ? '（含会话令牌）' : ''}`;
+                    const safePrev = sanitizeInterceptPreview(cleanedPrivate, { redactSensitiveText, hasKnownTokenFragment });
+                    log(`⚠️ 回复被安全策略拦截 (${key})，${blockReason}`);
+                    appendActivity(`${key} agent 回复被拦截（${blockReason}）${safePrev ? `｜摘要：${safePrev}` : ''}`);
+                    await notifyInterceptedReply({
+                      key,
+                      rawText: cleanedPrivate,
+                      reason: blockReason,
+                      cfg,
+                      sendToQQ,
+                      redactSensitiveText,
+                      hasKnownTokenFragment,
+                      cooldownMap: interceptOwnerCooldowns,
+                      sendSessionNotice: true,
+                      log,
+                    });
+                    return;
+                  }
+                  const snapSeq = readThroughSeqV2(pst);
+                  log(`[reserved2] 私聊未调发送工具，自动兜底转发文本回复 (${key}) ${cleanedPrivate.length} 字`);
+                  appendActivity(`${key} [reserved2] 私聊兜底回复：${cleanedPrivate.slice(0, 80)}${cleanedPrivate.length > 80 ? '…' : ''}`);
+                  await sendToQQ(key, cleanedPrivate, { ai: true });
+                  if (lastSendSucceeded(key)) {
+                    acknowledgeMessagesV2(pst, snapSeq);
+                    recordSentMessagesV2(key, [cleanedPrivate]);
+                    saveSocialV2State();
+                  }
+                  return;
+                }
+                if (shouldBlockSilentReply(key)) {
+                  log(`静默模式，拦截在途回复 (${key})`);
+                  appendActivity(`${key} 静默模式，拦截在途回复`);
+                  if (isFarewell) {
+                    const st = socialState(key);
+                    if (st.phase === 'exiting') {
+                      st.phase = 'idle';
+                      st.activeDeadlineAt = 0;
+                      st.activeExitAt = 0;
+                      log(`社交模式：${key} 静默模式下退场回合被拦截，回到观望`);
+                    }
+                  }
+                  return;
                 }
                 const hasKnownToken = hasKnownTokenFragment(plain);
                 const replyGuardCheck = evaluateReplyGuard(plain, { shouldAudit: shouldAuditKey(key), hasKnownTokenFragment });
                 if (!replyGuardCheck.allowed || (shouldAuditKey(key) && (SENSITIVE_RE.test(plain) || hasKnownToken))) {
-                  log(`⚠️ 回复被安全策略拦截 (${key})，${replyGuardCheck.reason || `疑似包含敏感信息${hasKnownToken ? '（含会话令牌）' : ''}`}`);
-                  appendActivity(`${key} agent 回复被拦截（${replyGuardCheck.reason || `疑似敏感信息${hasKnownToken ? '/会话令牌' : ''}`}）`);
-                  if (cfg.security?.interceptNotify !== false) {
-                    await sendToQQ(key, '⚠️ 本条回复因疑似包含敏感信息（路径/凭据/会话令牌）被安全策略拦截，已记录并通知管理员。');
-                  }
+                  const blockReason = replyGuardCheck.reason || `疑似包含敏感信息${hasKnownToken ? '（含会话令牌）' : ''}`;
+                  const safePrev = sanitizeInterceptPreview(plain, { redactSensitiveText, hasKnownTokenFragment });
+                  log(`⚠️ 回复被安全策略拦截 (${key})，${blockReason}`);
+                  appendActivity(`${key} agent 回复被拦截（${blockReason}）${safePrev ? `｜摘要：${safePrev}` : ''}`);
+                  await notifyInterceptedReply({
+                    key,
+                    rawText: plain,
+                    reason: blockReason,
+                    cfg,
+                    sendToQQ,
+                    redactSensitiveText,
+                    hasKnownTokenFragment,
+                    cooldownMap: interceptOwnerCooldowns,
+                    sendSessionNotice: true,
+                    log,
+                  });
                   if (isFarewell) {
                     const st = socialState(key);
                     if (st.phase === 'exiting') {
@@ -1224,23 +1418,9 @@ export function createMuxAndNoticeRuntime({
                       log(`社交模式：${key} 退场发言被拦截，回到观望`);
                     }
                   }
-                  continue;
+                  return;
                 }
                 if (isSocialEnabled()) {
-                  if (shouldBlockSilentReply(key)) {
-                    log(`静默模式，拦截在途回复 (${key})`);
-                    appendActivity(`${key} 静默模式，拦截在途回复`);
-                    if (isFarewell) {
-                      const st = socialState(key);
-                      if (st.phase === 'exiting') {
-                        st.phase = 'idle';
-                        st.activeDeadlineAt = 0;
-                        st.activeExitAt = 0;
-                        log(`社交模式：${key} 静默模式下退场回合被拦截，回到观望`);
-                      }
-                    }
-                    continue;
-                  }
                   const timeline = planSocialTimeline(plain, cfg.social);
                   const messages = timeline.main;
                   log(`agent 回复 (${key}) ${plain.length} 字 → ${messages.length} 条`);
@@ -1265,45 +1445,13 @@ export function createMuxAndNoticeRuntime({
                   } else {
                     log(`社交模式：${key} 本轮发言未送达（QQ 发送失败），不刷新活跃时间`);
                   }
-                } else if (currentMode === 'reserved2') {
-                  const cleanedPrivate = plain.replace(/^\[abuse\|gpt\]\s*/i, '').trim();
-                  const pst = isPrivateSessionKey(key) ? getSocialV2State(key) : null;
-                  const looksInternal = isInternalSummaryOutput(cleanedPrivate);
-                  if (
-                    isPrivateSessionKey(key)
-                    && !hadExplicitMarkRead
-                    && !hadExplicitWakeConfig
-                    && !isTimerWakeReason(pst?.lastWakeReason)
-                    && (Array.isArray(pst?.unread) && pst.unread.length > 0)
-                    && cleanedPrivate
-                    && !looksInternal
-                  ) {
-                    if (!shouldBlockSilentReply(key)) {
-                      const snapSeq = readThroughSeqV2(pst);
-                      log(`[reserved2] 私聊未调发送工具，自动兜底转发文本回复 (${key}) ${cleanedPrivate.length} 字`);
-                      appendActivity(`${key} [reserved2] 私聊兜底回复：${cleanedPrivate.slice(0, 80)}${cleanedPrivate.length > 80 ? '…' : ''}`);
-                      await sendToQQ(key, cleanedPrivate, { ai: true });
-                      if (lastSendSucceeded(key)) {
-                        acknowledgeMessagesV2(pst, snapSeq);
-                        recordSentMessagesV2(key, [cleanedPrivate]);
-                        saveSocialV2State();
-                      }
-                    }
-                  } else {
-                    log(`[reserved2] AI 内部输出（不自动转发）(${key}): ${plain.slice(0, 80)}`);
-                    appendActivity(`${key} [reserved2] AI 内部输出：${plain.slice(0, 80)}${plain.length > 80 ? '…' : ''}`);
-                  }
                 } else {
-                  if (shouldBlockSilentReply(key)) {
-                    log(`静默模式，拦截在途回复 (${key})`);
-                    appendActivity(`${key} 静默模式，拦截在途回复`);
-                    continue;
-                  }
                   log(`agent 回复 (${key}) ${plain.length} 字`);
                   appendActivity(`${key} agent 回复：${plain.slice(0, 80)}${plain.length > 80 ? '…' : ''}`);
                   await sendToQQ(key, plain, { ai: true });
                 }
               } else if (ended.reason.kind === 'error') {
+                clearPendingRoamCover(key);
                 const isThinkingGuard = Boolean(ended.reason?.thinkingGuardTripped || ended.reason?.error?.thinkingGuardTripped)
                   || /单步思考超过防卡死上限/.test(String(ended.reason?.message || ended.reason?.error?.message || ''));
                 if (isThinkingGuard) {
@@ -1354,6 +1502,9 @@ export function createMuxAndNoticeRuntime({
                   }
                 }
               }
+              } finally {
+                if (!keepPendingRoamCover && key) clearPendingRoamCover(key);
+              }
             }
           } else if ((frame.type === 'question/requested' || frame.type === 'approval/requested') && learnerSessions.has(frame.sessionId)) {
             try {
@@ -1376,8 +1527,8 @@ export function createMuxAndNoticeRuntime({
             }
           } else if (frame.type === 'question/requested') {
             const key = reverse.get(frame.sessionId);
-            if (!key) continue;
-            if (!isCurrentSession(key, frame.sessionId)) { await cancelPendingEntry({ ...frame, kind: 'question' }); continue; }
+            if (!key) return;
+            if (!isCurrentSession(key, frame.sessionId)) { await cancelPendingEntry({ ...frame, kind: 'question' }); return; }
             const lines = frame.questions.map((q, i) => {
               const qText = String(q.question ?? '');
               const sensitive = shouldAuditKey(key) && SENSITIVE_RE.test(qText);
@@ -1399,8 +1550,8 @@ export function createMuxAndNoticeRuntime({
             await registerPending(key, { kind: 'question', rpcId: envelope.rpcId, sessionId: frame.sessionId, clientId: frame.clientId, eventId: frame.eventId, questions: frame.questions });
           } else if (frame.type === 'approval/requested') {
             const key = reverse.get(frame.sessionId);
-            if (!key) continue;
-            if (!isCurrentSession(key, frame.sessionId)) { await cancelPendingEntry({ ...frame, kind: 'approval' }); continue; }
+            if (!key) return;
+            if (!isCurrentSession(key, frame.sessionId)) { await cancelPendingEntry({ ...frame, kind: 'approval' }); return; }
             const rawReason = frame.reason ?? '';
             const sensitiveReason = shouldAuditKey(key) && SENSITIVE_RE.test(rawReason);
             if (sensitiveReason) log(`⚠️ 审批理由含敏感信息，已隐藏 (${key})`);
@@ -1415,13 +1566,100 @@ export function createMuxAndNoticeRuntime({
           } else if (frame.type === 'stream/error') {
             log('事件流错误:', frame.error);
           }
+  }
+
+  /**
+   * 创建按 sessionId 独立串行调度的轻量事件分发器：
+   * - 同一 sessionId 内部严格按 FIFO 顺序串行执行，杜绝乱序发言或水位竞争；
+   * - 不同群/主人私聊会话之间完全并行，A 群发送慢绝不阻塞 B 群流式抢发与收尾；
+   * - 单会话设置积压上限，满载时仅丢弃过期的中间 text_delta 帧，绝不丢失 turn/start、turn/end 等控制事件。
+   */
+  function createMuxSessionDispatcher({ maxBacklog = DEFAULT_MAX_SESSION_LANE_BACKLOG } = {}) {
+    const cap = Math.max(16, Math.round(Number(maxBacklog) || DEFAULT_MAX_SESSION_LANE_BACKLOG));
+    const sessionLanes = new Map();
+
+    const enqueue = (envelope) => {
+      const rawSid = envelope?.payload?.sessionId;
+      const laneKey = rawSid ? String(rawSid) : '__global__';
+      let lane = sessionLanes.get(laneKey);
+      if (!lane) {
+        lane = { queue: [], running: false, drainPromise: null };
+        sessionLanes.set(laneKey, lane);
+      }
+      if (lane.queue.length >= cap) {
+        const evictIdx = lane.queue.findIndex(
+          (item) => item?.payload?.type === 'session/event' && item?.payload?.event?.type === 'assistant/text_delta',
+        );
+        if (evictIdx >= 0) {
+          lane.queue.splice(evictIdx, 1);
         }
+      }
+      lane.queue.push(envelope);
+      if (!lane.running) {
+        lane.running = true;
+        lane.drainPromise = (async () => {
+          try {
+            while (lane.queue.length > 0) {
+              const nextEnv = lane.queue.shift();
+              try {
+                await processMuxEnvelope(nextEnv);
+              } catch (laneErr) {
+                log(`会话事件处理异常 (${laneKey}):`, laneErr?.message ?? laneErr);
+              }
+            }
+          } finally {
+            lane.running = false;
+            lane.drainPromise = null;
+            if (lane.queue.length === 0 && sessionLanes.get(laneKey) === lane) {
+              sessionLanes.delete(laneKey);
+            }
+          }
+        })();
+      }
+      return lane;
+    };
+
+    const flushAll = async () => {
+      while (sessionLanes.size > 0) {
+        const activePromises = [...sessionLanes.values()].map((l) => l.drainPromise).filter(Boolean);
+        if (activePromises.length === 0) break;
+        await Promise.allSettled(activePromises);
+      }
+    };
+
+    return {
+      enqueue,
+      flushAll,
+      getActiveLaneCount: () => sessionLanes.size,
+    };
+  }
+
+  async function pumpMux() {
+    let retryMs = 3000;
+    let failureStreak = 0;
+    for (;;) {
+      let framesThisStream = 0;
+      const maxBacklogCfg = Number(getCfg()?.socialV2?.fastPath?.maxMuxSessionBacklog) || DEFAULT_MAX_SESSION_LANE_BACKLOG;
+      const dispatcher = createMuxSessionDispatcher({ maxBacklog: maxBacklogCfg });
+      try {
+        log(getIsAgyBackend() ? '连接 AGY CLI 事件流…' : '连接 DSH 事件流…');
+        for await (const envelope of sessionEvents()) {
+          framesThisStream += 1;
+          const lane = dispatcher.enqueue(envelope);
+          if (lane.queue.length >= maxBacklogCfg * 2 && lane.drainPromise) {
+            await lane.drainPromise;
+          }
+        }
+        await dispatcher.flushAll();
         log(`DSH 事件流已结束（本次收到 ${framesThisStream} 帧）`);
       } catch (error) {
         log('事件流中断:', error?.message ?? error);
+        await dispatcher.flushAll();
       } finally {
         const social = getSocial();
         fastStreamStates.clear();
+        wakeTimings.clear();
+        activeTurnIds.clear();
         collectors.clear();
         learnerCollectors.clear();
         onStreamFinally?.();
@@ -1466,6 +1704,8 @@ export function createMuxAndNoticeRuntime({
     handleRecallNotice,
     registerPending,
     trackTurnEvent,
+    processMuxEnvelope,
+    createMuxSessionDispatcher,
     pumpMux,
   };
 }

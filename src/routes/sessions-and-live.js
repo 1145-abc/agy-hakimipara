@@ -359,6 +359,190 @@ export function createSessionsAndLiveRoutes(ctx) {
   const modelCatalogErrorLogged = new Set();
   const liveTranslateCache = new Map(); // origText -> { text, provider } (LRU max 200)
 
+  function normalizeSessionOverrideKey(rawKey, defaultKind = '') {
+    const raw = String(rawKey ?? '').trim();
+    if (!raw || raw === '*') return { ok: false, error: 'key 不能为空或通配符' };
+    let candidate = raw;
+    if (/^\d+$/.test(raw) && (defaultKind === 'group' || defaultKind === 'private')) {
+      candidate = `${defaultKind}:${raw}`;
+    } else if (/^(qq|wechat):(\d+)$/i.test(raw) && (defaultKind === 'group' || defaultKind === 'private')) {
+      const m = /^(qq|wechat):(\d+)$/i.exec(raw);
+      candidate = `${m[1].toLowerCase()}:${defaultKind}:${m[2]}`;
+    }
+    const parsed = parsePlatformKey(candidate);
+    if (!parsed) {
+      return { ok: false, error: 'key 格式应为 qq:group:<id> / qq:private:<id> / wechat:group:<id> / wechat:private:<id>' };
+    }
+    let canonical = parsed.key;
+    if (!parsed.explicit) {
+      const validated = validateRouteSessionTarget(parsed.key, undefined, ctx);
+      if (validated.ok && validated.key) {
+        canonical = validated.key;
+      } else {
+        const ck = typeof ctx.canonicalV2Key === 'function' ? String(ctx.canonicalV2Key(parsed.key) || '').trim() : '';
+        if (/^(?:qq|wechat):(?:group|private):\d+$/i.test(ck)) {
+          canonical = ck;
+        } else if (typeof ctx.resolveSessionPlatform !== 'function') {
+          canonical = `qq:${parsed.bareKey}`;
+        } else {
+          const res = ctx.resolveSessionPlatform(parsed.key);
+          if (res?.status === 'ambiguous') {
+            return { ok: false, error: validated.error || '跨平台 ID 撞号，请指定 qq:/wechat: 前缀' };
+          }
+          canonical = `qq:${parsed.bareKey}`;
+        }
+      }
+    }
+    const finalParsed = parsePlatformKey(canonical) || parsed;
+    return { ok: true, key: canonical, bareKey: finalParsed.bareKey, parsed: finalParsed };
+  }
+
+  function findSessionModelOverride(overridesMap, key) {
+    if (!overridesMap || typeof overridesMap !== 'object') return null;
+    const norm = normalizeSessionOverrideKey(key);
+    const candidates = [];
+    const pushCand = (v) => {
+      const s = String(v || '').trim();
+      if (s && !candidates.includes(s)) candidates.push(s);
+    };
+    pushCand(key);
+    if (norm.ok) {
+      pushCand(norm.key);
+      if (norm.parsed?.platform === 'qq') pushCand(norm.bareKey);
+    }
+    for (const c of candidates) {
+      const entry = overridesMap[c];
+      if (entry && typeof entry === 'object' && typeof entry.model === 'string' && entry.model.trim()) {
+        return {
+          model: entry.model.trim(),
+          effort: typeof entry.effort === 'string' ? entry.effort.trim().toLowerCase() : '',
+        };
+      }
+    }
+    return null;
+  }
+
+  function findLiveSessionIdForKey(key) {
+    const sessions = ctx.state?.sessions;
+    if (!sessions || typeof sessions !== 'object') return '';
+    const norm = normalizeSessionOverrideKey(key);
+    const candidates = [String(key || '').trim()];
+    if (norm.ok) {
+      candidates.push(norm.key);
+      if (norm.parsed?.platform === 'qq') candidates.push(norm.bareKey);
+    }
+    for (const c of candidates) {
+      if (c && typeof sessions[c] === 'string' && sessions[c]) return sessions[c];
+    }
+    return '';
+  }
+
+  function collectOverriddenSessionIds() {
+    const out = new Set();
+    const overrides = ctx.cfg?.agy?.sessionModelOverrides;
+    const sessions = ctx.state?.sessions;
+    if (!overrides || typeof overrides !== 'object' || !sessions || typeof sessions !== 'object') return out;
+    for (const [sessKey, sid] of Object.entries(sessions)) {
+      if (typeof sid !== 'string' || !sid) continue;
+      if (findSessionModelOverride(overrides, sessKey)) out.add(sid);
+    }
+    return out;
+  }
+
+  async function collectConnectedChatTargets(globalModel, globalEffort) {
+    const cfgNow = ctx.cfg;
+    const stateNow = ctx.state;
+    const overrides = cfgNow.agy?.sessionModelOverrides || {};
+    let contacts = ctx.memContactsCache || { friendMap: new Map(), groupMap: new Map() };
+    try {
+      ctx.seedContactsCacheFromDisk?.();
+      contacts = await Promise.race([
+        ctx.getMemContactsCached(),
+        new Promise((resolve) => setTimeout(() => resolve(ctx.memContactsCache || contacts), 600)),
+      ]);
+    } catch {}
+
+    const targetsMap = new Map();
+    const pushTarget = (raw, defaultKind = '') => {
+      const norm = normalizeSessionOverrideKey(raw, defaultKind);
+      if (!norm.ok) return;
+      if (!targetsMap.has(norm.key)) {
+        targetsMap.set(norm.key, norm);
+      }
+    };
+
+    for (const g of (Array.isArray(cfgNow.allow?.groups) ? cfgNow.allow.groups : [])) {
+      pushTarget(g, 'group');
+    }
+    for (const p of (Array.isArray(cfgNow.allow?.private) ? cfgNow.allow.private : [])) {
+      pushTarget(p, 'private');
+    }
+    if (cfgNow.ownerQQ) {
+      pushTarget(String(cfgNow.ownerQQ), 'private');
+    }
+    for (const sk of Object.keys(stateNow.sessions || {})) {
+      pushTarget(sk);
+    }
+    if (ctx.socialV2?.conversations instanceof Map) {
+      for (const ck of ctx.socialV2.conversations.keys()) {
+        pushTarget(ck);
+      }
+    }
+    for (const ok of Object.keys(overrides)) {
+      pushTarget(ok);
+    }
+
+    try {
+      const missingGids = [];
+      for (const norm of targetsMap.values()) {
+        if (norm.parsed?.kind === 'group' && (!norm.parsed.explicit || norm.parsed.platform === 'qq')) {
+          missingGids.push(norm.parsed.id);
+        }
+      }
+      if (missingGids.length > 0 && typeof ctx.ensureMissingGroupNames === 'function') {
+        await Promise.race([
+          ctx.ensureMissingGroupNames(missingGids),
+          new Promise((resolve) => setTimeout(resolve, 600)),
+        ]);
+      }
+    } catch {}
+
+    const overviewCacheRef = { profiles: null };
+    const ownerStr = String(cfgNow.ownerQQ ?? '').trim();
+    const list = [];
+    for (const norm of targetsMap.values()) {
+      const { key, parsed } = norm;
+      const meta = typeof ctx.resolveSessionDisplayMeta === 'function'
+        ? (ctx.resolveSessionDisplayMeta(key, contacts, overviewCacheRef) || {})
+        : {};
+      const ov = findSessionModelOverride(overrides, key);
+      const isOwner = parsed.kind === 'private' && Boolean(ownerStr) && parsed.id === ownerStr;
+      list.push({
+        key,
+        kind: parsed.kind,
+        platform: parsed.platform || 'qq',
+        rawId: parsed.id,
+        displayName: String(meta.displayName || '').trim(),
+        owner: isOwner,
+        override: ov,
+        effectiveModel: ov?.model || globalModel,
+        effectiveEffort: ov?.effort || globalEffort,
+      });
+    }
+
+    list.sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === 'group' ? -1 : 1;
+      if (a.owner !== b.owner) return a.owner ? -1 : 1;
+      const aOv = a.override ? 0 : 1;
+      const bOv = b.override ? 0 : 1;
+      if (aOv !== bOv) return aOv - bOv;
+      const aName = a.displayName || a.rawId;
+      const bName = b.displayName || b.rawId;
+      return aName.localeCompare(bName, 'zh-CN');
+    });
+    return list;
+  }
+
   return async function handleSessionsAndLiveRoutes(req, res, url, { readBody, sendJson }) {
     const cfg = ctx.cfg;
     const state = ctx.state;
@@ -572,6 +756,7 @@ export function createSessionsAndLiveRoutes(ctx) {
           }
         }
         const options = [...new Set([...ctx.agyEffortOptions(), REASONING_EFFORT_NONE])];
+        const sessionTargets = await collectConnectedChatTargets(model, reasoningEffort);
         sendJson({
           backend: cfg.backend,
           provider,
@@ -590,6 +775,8 @@ export function createSessionsAndLiveRoutes(ctx) {
           providerDefault: AGY_DEFAULT_EFFORT,
           catalogSource,
           globalSideEffect: false,
+          sessionModelOverrides: cfg.agy?.sessionModelOverrides || {},
+          sessionTargets,
         });
         return true;
       }
@@ -631,11 +818,13 @@ export function createSessionsAndLiveRoutes(ctx) {
         }
       }
       options = [...new Set([...options, REASONING_EFFORT_NONE])];
+      const dshEffort = String(cfg.dsh?.reasoningEffort || REASONING_EFFORT_DEFAULT);
+      const sessionTargets = await collectConnectedChatTargets(model, dshEffort);
       sendJson({
         backend: cfg.backend,
         provider,
         model,
-        reasoningEffort: String(cfg.dsh?.reasoningEffort || REASONING_EFFORT_DEFAULT),
+        reasoningEffort: dshEffort,
         models,
         options,
         labels,
@@ -643,6 +832,8 @@ export function createSessionsAndLiveRoutes(ctx) {
         providerDefault,
         catalogSource,
         globalSideEffect: true,
+        sessionModelOverrides: cfg.agy?.sessionModelOverrides || {},
+        sessionTargets,
       });
       return true;
     }
@@ -687,16 +878,25 @@ export function createSessionsAndLiveRoutes(ctx) {
       atomicWriteJson(configFile, file);
       cfg.dsh = { ...(cfg.dsh ?? {}), provider: nextProvider, model: nextModel, reasoningEffort: nextEffort };
       let rotatedSessions = 0;
+      const skipSessionIds = collectOverriddenSessionIds();
       if (isAgyBackend) {
         cfg.agy = { ...(cfg.agy ?? {}), model: nextModel, effort: nextEffort };
         if (typeof api.setDefaultModel === 'function') {
-          const modelRes = api.setDefaultModel({ model: nextModel, effort: nextEffort });
+          const modelRes = api.setDefaultModel({ model: nextModel, effort: nextEffort, skipSessionIds });
           rotatedSessions = Number(modelRes?.rotatedCount) || 0;
         }
       }
       ctx.modelSelectionEpoch += 1;
       log(`控制台：模型配置已更新（backend=${cfg.backend}, model=${nextModel}, reasoningEffort=${nextEffort}${rotatedSessions > 0 ? `, 已自动解绑 ${rotatedSessions} 个旧模型会话将在下轮新建` : '，对已有会话于下一轮生效'}）`);
-      sendJson({ ok: true, backend: cfg.backend, provider: nextProvider, model: nextModel, reasoningEffort: nextEffort, rotatedSessions });
+      sendJson({
+        ok: true,
+        backend: cfg.backend,
+        provider: nextProvider,
+        model: nextModel,
+        reasoningEffort: nextEffort,
+        rotatedSessions,
+        sessionModelOverrides: cfg.agy?.sessionModelOverrides || {},
+      });
       return true;
     }
 
@@ -720,15 +920,135 @@ export function createSessionsAndLiveRoutes(ctx) {
       }
       atomicWriteJson(configFile, file);
       cfg.dsh = { ...(cfg.dsh ?? {}), reasoningEffort: effort };
+      const skipSessionIds = collectOverriddenSessionIds();
       if (isAgyBackend) {
         cfg.agy = { ...(cfg.agy ?? {}), effort };
         if (typeof api.setDefaultModel === 'function') {
-          api.setDefaultModel({ effort });
+          api.setDefaultModel({ effort, skipSessionIds });
         }
       }
       ctx.modelSelectionEpoch += 1;
       log(`控制台：${isAgyBackend ? 'AGY CLI' : 'DSH'} 思考强度已设为 ${effort}（对已有会话于下一条消息生效）`);
-      sendJson({ ok: true, reasoningEffort: effort });
+      sendJson({ ok: true, reasoningEffort: effort, sessionModelOverrides: cfg.agy?.sessionModelOverrides || {} });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/engine/session-model') {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      const body = await readBody();
+      const norm = normalizeSessionOverrideKey(body?.key);
+      if (!norm.ok) {
+        sendJson({ ok: false, error: norm.error || '会话 key 无效' }, 400);
+        return true;
+      }
+      const canonicalKey = norm.key;
+      const bareKey = norm.bareKey;
+      const inherit = body?.inherit === true || !String(body?.model ?? '').trim();
+      const globalModel = String((isAgyBackend ? cfg.agy?.model : cfg.dsh?.model) || cfg.dsh?.model || AGY_DEFAULT_MODEL);
+      const globalEffort = String((isAgyBackend ? cfg.agy?.effort : cfg.dsh?.reasoningEffort) || (isAgyBackend ? AGY_DEFAULT_EFFORT : REASONING_EFFORT_DEFAULT));
+      const provider = isAgyBackend ? 'antigravity' : String(cfg.dsh?.provider || 'deepseek-official');
+
+      const configFile = path.join(ROOT, 'config.json');
+      const file = readConfigObject(configFile);
+      if (!file.agy || typeof file.agy !== 'object' || Array.isArray(file.agy)) file.agy = {};
+      if (!file.agy.sessionModelOverrides || typeof file.agy.sessionModelOverrides !== 'object' || Array.isArray(file.agy.sessionModelOverrides)) {
+        file.agy.sessionModelOverrides = {};
+      }
+      if (!cfg.agy || typeof cfg.agy !== 'object') cfg.agy = {};
+      if (!cfg.agy.sessionModelOverrides || typeof cfg.agy.sessionModelOverrides !== 'object') {
+        cfg.agy.sessionModelOverrides = {};
+      }
+
+      if (inherit) {
+        delete file.agy.sessionModelOverrides[canonicalKey];
+        delete cfg.agy.sessionModelOverrides[canonicalKey];
+        if (bareKey && bareKey !== canonicalKey) {
+          delete file.agy.sessionModelOverrides[bareKey];
+          delete cfg.agy.sessionModelOverrides[bareKey];
+        }
+        atomicWriteJson(configFile, file);
+
+        const sessionId = findLiveSessionIdForKey(canonicalKey);
+        if (sessionId) {
+          ctx.modelAppliedSessions?.delete?.(sessionId);
+          if (typeof api?.sessions?.selectModel === 'function') {
+            try {
+              await api.sessions.selectModel({
+                sessionId,
+                provider,
+                model: globalModel,
+                ...(globalEffort && globalEffort !== REASONING_EFFORT_NONE ? { reasoningEffort: globalEffort } : { reasoningEffort: REASONING_EFFORT_NONE }),
+              });
+            } catch {}
+          }
+        }
+        log(`控制台：会话 ${canonicalKey} 已恢复跟随全局模型 (${globalModel}, effort=${globalEffort})`);
+        sendJson({
+          ok: true,
+          key: canonicalKey,
+          inherit: true,
+          model: globalModel,
+          reasoningEffort: globalEffort,
+          sessionModelOverrides: cfg.agy.sessionModelOverrides,
+        });
+        return true;
+      }
+
+      const nextModel = String(body.model ?? '').trim();
+      if (!nextModel || nextModel.length > 160 || /\p{Cc}/u.test(nextModel)) {
+        sendJson({ ok: false, error: 'model 不能为空、过长或包含控制字符' }, 400);
+        return true;
+      }
+      const rawEffort = body.reasoningEffort !== undefined ? body.reasoningEffort : body.effort;
+      const tailMatch = nextModel.match(/-(low|medium|high|xhigh|max)$/i);
+      let nextEffort = tailMatch ? tailMatch[1].toLowerCase() : globalEffort;
+      if (rawEffort !== undefined) {
+        try { nextEffort = ctx.normalizeReasoningEffort(rawEffort); }
+        catch (error) { sendJson({ ok: false, error: error?.message ?? '思考强度无效' }, 400); return true; }
+        if (isAgyBackend) {
+          const allowedEfforts = [...ctx.agyEffortOptions(), REASONING_EFFORT_NONE];
+          if (!allowedEfforts.includes(nextEffort)) {
+            sendJson({ ok: false, error: `AGY CLI 思考强度必须是 ${allowedEfforts.join(' / ')}` }, 400);
+            return true;
+          }
+        }
+      }
+
+      const nextEntry = { model: nextModel, effort: nextEffort };
+      if (bareKey && bareKey !== canonicalKey) {
+        delete file.agy.sessionModelOverrides[bareKey];
+        delete cfg.agy.sessionModelOverrides[bareKey];
+      }
+      file.agy.sessionModelOverrides[canonicalKey] = nextEntry;
+      cfg.agy.sessionModelOverrides[canonicalKey] = { ...nextEntry };
+      atomicWriteJson(configFile, file);
+
+      const sessionId = findLiveSessionIdForKey(canonicalKey);
+      if (sessionId) {
+        ctx.modelAppliedSessions?.delete?.(sessionId);
+        if (typeof api?.sessions?.selectModel === 'function') {
+          try {
+            await api.sessions.selectModel({
+              sessionId,
+              provider,
+              model: nextModel,
+              reasoningEffort: nextEffort,
+            });
+          } catch {}
+        }
+      }
+      log(`控制台：会话 ${canonicalKey} 已独立设置模型（model=${nextModel}, reasoningEffort=${nextEffort}）`);
+      sendJson({
+        ok: true,
+        key: canonicalKey,
+        inherit: false,
+        model: nextModel,
+        reasoningEffort: nextEffort,
+        sessionModelOverrides: cfg.agy.sessionModelOverrides,
+      });
       return true;
     }
 

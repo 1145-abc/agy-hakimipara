@@ -207,6 +207,7 @@ export const DEFAULT_WECHAT_CONFIG = Object.freeze({
   enabled: false,
   autoStart: false,
   selfName: '微信哈基米',
+  ownerWechatId: '',
   watch: '',
   reversePath: '/onebot/v11/wechat',
   launcher: DEFAULT_ONEBOT_LAUNCHER_CONFIG,
@@ -217,10 +218,13 @@ export function normalizeWechatConfig(raw = {}, existing = DEFAULT_WECHAT_CONFIG
   const prev = existing && typeof existing === 'object' ? existing : DEFAULT_WECHAT_CONFIG;
   const revRaw = String(src.reversePath !== undefined ? src.reversePath : (prev.reversePath || '/onebot/v11/wechat')).trim();
   const reversePath = (revRaw.startsWith('/') ? revRaw : `/${revRaw}`).replace(/\/+$/, '') || '/onebot/v11/wechat';
+  const rawOwnerWx = String(src.ownerWechatId !== undefined ? src.ownerWechatId : (prev.ownerWechatId || '')).trim();
+  const ownerWechatId = rawOwnerWx.replace(/^wechat:private:/i, '').trim().slice(0, 64);
   return {
     enabled: src.enabled !== undefined ? Boolean(src.enabled) : Boolean(prev.enabled),
     autoStart: src.autoStart !== undefined ? Boolean(src.autoStart) : Boolean(prev.autoStart),
     selfName: String(src.selfName !== undefined ? src.selfName : (prev.selfName || '微信哈基米')).trim().slice(0, 40) || '微信哈基米',
+    ownerWechatId,
     watch: String(src.watch !== undefined ? src.watch : (prev.watch || '')).trim().slice(0, 500),
     reversePath,
     launcher: normalizeOneBotLauncherConfig(

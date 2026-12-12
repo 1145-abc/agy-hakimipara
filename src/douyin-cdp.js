@@ -85,6 +85,93 @@ export function normalizeLiveRoomUrl(rawUrl = '') {
   return null;
 }
 
+export function extractDouyinSecUid(raw = '') {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const urlMatch = /\/user\/([A-Za-z0-9_-]{16,160})/i.exec(s);
+  if (urlMatch) return urlMatch[1];
+  if (/^MS4wLjABAAAA[A-Za-z0-9_-]{12,150}$/.test(s)) return s;
+  if (/^[A-Za-z0-9_-]{28,160}$/.test(s) && !/^(?:https?|douyin|video)/i.test(s)) return s;
+  return '';
+}
+
+export function classifyDouyinConversationId(convId = '') {
+  const s = String(convId || '').trim();
+  if (s.startsWith('0:1:')) return 'private';
+  if (s.startsWith('0:2:')) return 'group';
+  return '';
+}
+
+export function normalizeMentionInputs(mentions = []) {
+  if (!Array.isArray(mentions) || !mentions.length) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of mentions) {
+    const rawName = typeof item === 'string' ? item : (item?.name || item?.nickname || '');
+    const name = String(rawName || '').trim().replace(/^@+/, '').trim().slice(0, 60);
+    const secUid = typeof item === 'object' && item ? extractDouyinSecUid(item.secUid || '') : '';
+    if (!name) continue;
+    const dedupeKey = secUid ? `uid:${secUid}` : `name:${name}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    out.push({ name, secUid });
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
+export function parseMentionSegments(rawText = '', explicitMentions = []) {
+  const str = String(rawText ?? '');
+  const normExplicit = normalizeMentionInputs(explicitMentions);
+  const explicitByName = new Map(normExplicit.map((m) => [m.name, m]));
+  const tokenRe = /@\{([^@{}\r\n]{1,60})\}/g;
+
+  const inlineNameSet = new Set();
+  for (const m of str.matchAll(tokenRe)) {
+    const nm = String(m[1] || '').trim().replace(/^@+/, '').trim();
+    if (nm) inlineNameSet.add(nm);
+  }
+
+  let workStr = str;
+  const prefixSegs = [];
+  let mentionCount = 0;
+  for (const m of normExplicit) {
+    if (inlineNameSet.has(m.name) || mentionCount >= 3) continue;
+    const escaped = m.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const leadRe = new RegExp(`^\\s*@${escaped}(?:\\s+|$)`);
+    if (leadRe.test(workStr)) {
+      workStr = workStr.replace(leadRe, '');
+    }
+    prefixSegs.push({ type: 'mention', name: m.name, secUid: m.secUid || '' });
+    prefixSegs.push({ type: 'text', text: ' ' });
+    mentionCount += 1;
+  }
+
+  const inlineSegs = [];
+  let lastIdx = 0;
+  let match;
+  tokenRe.lastIndex = 0;
+  while ((match = tokenRe.exec(workStr)) !== null) {
+    if (match.index > lastIdx) {
+      inlineSegs.push({ type: 'text', text: workStr.slice(lastIdx, match.index) });
+    }
+    const mName = String(match[1] || '').trim().replace(/^@+/, '').trim();
+    if (mName && mentionCount < 3) {
+      const hit = explicitByName.get(mName);
+      inlineSegs.push({ type: 'mention', name: mName, secUid: hit?.secUid || '' });
+      mentionCount += 1;
+    } else if (mName) {
+      inlineSegs.push({ type: 'text', text: `@${mName} ` });
+    }
+    lastIdx = match.index + match[0].length;
+  }
+  const tailText = workStr.slice(lastIdx);
+  if (tailText) inlineSegs.push({ type: 'text', text: tailText });
+
+  const merged = [...prefixSegs, ...inlineSegs];
+  return merged.length ? merged : (str ? [{ type: 'text', text: str }] : []);
+}
+
 export function isAllowedBrowserBinaryPath(candidate = '') {
   const p = String(candidate || '').trim();
   if (!p) return false;
@@ -1310,6 +1397,219 @@ export function createDouyinCdpController({
     };
   }
 
+  const IM_FIBER_HELPERS_JS = `
+    const extractSecUidFromStr = (raw) => {
+      const s = String(raw || '').trim();
+      if (!s) return '';
+      const um = /\\/user\\/([A-Za-z0-9_-]{16,160})/i.exec(s);
+      if (um) return um[1];
+      if (/^MS4wLjABAAAA[A-Za-z0-9_-]{12,150}$/.test(s)) return s;
+      return '';
+    };
+    const extractFiberMeta = (rootEl, selfNick = '') => {
+      const meta = { conversationId: '', convType: '', secUid: '', senderName: '', mentionsSelf: false, sharedVideoId: '' };
+      if (!rootEl || typeof rootEl !== 'object') return meta;
+      try {
+        const userAnchor = rootEl.querySelector && rootEl.querySelector('a[href*="/user/"]');
+        if (userAnchor) meta.secUid = extractSecUidFromStr(userAnchor.getAttribute('href') || userAnchor.href || '');
+        const vidAnchor = rootEl.querySelector && rootEl.querySelector('a[href*="/video/"]');
+        if (vidAnchor) {
+          const vm = /\\/video\\/(\\d{15,24})/.exec(vidAnchor.getAttribute('href') || vidAnchor.href || '');
+          if (vm) meta.sharedVideoId = vm[1];
+        }
+      } catch {}
+
+      const seenObj = new WeakSet();
+      const queue = [];
+      let cur = rootEl;
+      for (let d = 0; cur && d < 4; d += 1, cur = cur.parentElement) {
+        let keys = [];
+        try { keys = Object.keys(cur); } catch {}
+        for (const k of keys) {
+          if (k.startsWith('__reactProps$')) {
+            if (cur[k] && typeof cur[k] === 'object') queue.push(cur[k]);
+          } else if (k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$')) {
+            let fib = cur[k];
+            for (let f = 0; fib && f < 9; f += 1, fib = fib.return) {
+              if (fib.memoizedProps && typeof fib.memoizedProps === 'object') queue.push(fib.memoizedProps);
+            }
+          }
+        }
+      }
+
+      let visited = 0;
+      while (queue.length && visited < 52) {
+        const obj = queue.shift();
+        if (!obj || typeof obj !== 'object' || obj.nodeType || obj.$$typeof || seenObj.has(obj)) continue;
+        seenObj.add(obj);
+        visited += 1;
+        let entries = [];
+        try { entries = Object.entries(obj); } catch { continue; }
+        for (const [k, v] of entries) {
+          if (v == null || typeof v === 'function') continue;
+          if (typeof v === 'string') {
+            if (!meta.conversationId && /^0:[12]:[0-9:_-]{3,80}$/.test(v)) meta.conversationId = v;
+            if (!meta.secUid && /(?:sec_?uid|uid|author|peer|sender)/i.test(k)) {
+              const su = extractSecUidFromStr(v);
+              if (su) meta.secUid = su;
+            }
+            if (!meta.senderName && /^(?:senderName|senderNickName|nickName|nickname)$/.test(k) && v.trim().length <= 40) {
+              meta.senderName = v.trim();
+            }
+            if (!meta.sharedVideoId && /^(?:awemeId|aweme_id|itemId|item_id|videoId|video_id)$/.test(k) && /^\\d{15,24}$/.test(v)) {
+              meta.sharedVideoId = v;
+            }
+            if (!meta.sharedVideoId && /^(?:content|rawContent|ext)$/.test(k) && v.startsWith('{') && v.length < 8000) {
+              const am = /"(?:aweme_id|awemeId|item_id|itemId)"\\s*:\\s*"?(\\d{15,24})"?/.exec(v);
+              if (am) meta.sharedVideoId = am[1];
+            }
+          } else if (typeof v === 'boolean') {
+            if ((k === 'isMentioned' || k === 'mentionedMe' || k === 'atMe') && v === true) meta.mentionsSelf = true;
+          } else if (Array.isArray(v)) {
+            if (/mention|at_?user|atList/i.test(k) && v.length > 0) {
+              if (!selfNick) {
+                meta.mentionsSelf = true;
+              } else {
+                for (const it of v.slice(0, 10)) {
+                  const sTxt = typeof it === 'string' ? it : JSON.stringify(it || '');
+                  if (sTxt.includes(selfNick)) meta.mentionsSelf = true;
+                }
+              }
+            } else {
+              for (const it of v.slice(0, 4)) if (it && typeof it === 'object') queue.push(it);
+            }
+          } else if (typeof v === 'object' && !v.nodeType && !v.$$typeof) {
+            queue.push(v);
+          }
+        }
+      }
+
+      if (meta.conversationId.startsWith('0:1:')) meta.convType = 'private';
+      else if (meta.conversationId.startsWith('0:2:')) meta.convType = 'group';
+
+      if (!meta.mentionsSelf) {
+        const rawTxt = String(rootEl.innerText || rootEl.textContent || '');
+        if (selfNick && rawTxt.includes('@' + selfNick)) meta.mentionsSelf = true;
+        else if (rootEl.querySelector && rootEl.querySelector('[class*="mention-self"], [data-e2e*="mention-me"]')) meta.mentionsSelf = true;
+      }
+      return meta;
+    };
+  `;
+
+  async function typeTextWithMentions(s, rawText, { mentions = [], allowPopup = true } = {}) {
+    const segments = parseMentionSegments(rawText, mentions);
+    const hasMention = segments.some((seg) => seg.type === 'mention');
+    if (!hasMention) {
+      await s.send('Input.insertText', { text: String(rawText ?? '') });
+      return { resolvedMentions: [], degradedMentions: [] };
+    }
+
+    const resolvedMentions = [];
+    const degradedMentions = [];
+    const sendEsc = async () => {
+      await s.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 }).catch(() => {});
+      await s.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 }).catch(() => {});
+    };
+
+    for (const seg of segments) {
+      if (seg.type === 'text') {
+        if (seg.text) await s.send('Input.insertText', { text: seg.text });
+        continue;
+      }
+      if (!allowPopup) {
+        await s.send('Input.insertText', { text: `@${seg.name} ` });
+        degradedMentions.push(seg.name);
+        continue;
+      }
+
+      const beforeLen = await s.evalJs(
+        '(() => { const el = document.activeElement; return el ? String(el.value ?? el.innerText ?? el.textContent ?? "").length : 0; })()',
+        { awaitPromise: false, timeoutMs: 2500 },
+      ).catch(() => 0);
+
+      await s.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Shift', code: 'ShiftLeft', modifiers: 8, windowsVirtualKeyCode: 16, nativeVirtualKeyCode: 16 }).catch(() => {});
+      await s.send('Input.dispatchKeyEvent', { type: 'keyDown', key: '@', code: 'Digit2', text: '@', unmodifiedText: '2', modifiers: 8, windowsVirtualKeyCode: 50, nativeVirtualKeyCode: 50 }).catch(() => {});
+      await s.send('Input.dispatchKeyEvent', { type: 'keyUp', key: '@', code: 'Digit2', modifiers: 8, windowsVirtualKeyCode: 50, nativeVirtualKeyCode: 50 }).catch(() => {});
+      await s.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Shift', code: 'ShiftLeft', modifiers: 0, windowsVirtualKeyCode: 16, nativeVirtualKeyCode: 16 }).catch(() => {});
+      await sleep(70);
+
+      const afterAtLen = await s.evalJs(
+        '(() => { const el = document.activeElement; return el ? String(el.value ?? el.innerText ?? el.textContent ?? "").length : 0; })()',
+        { awaitPromise: false, timeoutMs: 2500 },
+      ).catch(() => beforeLen);
+      if (afterAtLen <= beforeLen) {
+        await s.send('Input.insertText', { text: '@' });
+      }
+      await s.evalJs(`(() => {
+        const el = document.activeElement;
+        if (el) el.dispatchEvent(new InputEvent('input', { bubbles: true, data: '@', inputType: 'insertText' }));
+        return true;
+      })()`, { awaitPromise: false, timeoutMs: 2000 }).catch(() => {});
+      await sleep(140);
+
+      await s.send('Input.insertText', { text: seg.name });
+      await s.evalJs(`(() => {
+        const el = document.activeElement;
+        if (el) el.dispatchEvent(new InputEvent('input', { bubbles: true, data: ${JSON.stringify(seg.name)}, inputType: 'insertText' }));
+        return true;
+      })()`, { awaitPromise: false, timeoutMs: 2000 }).catch(() => {});
+
+      let picked = null;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        await sleep(220);
+        picked = await s.evalJs(`(() => {
+          ${IM_FIBER_HELPERS_JS}
+          const wantName = ${JSON.stringify(seg.name)};
+          const wantUid = ${JSON.stringify(seg.secUid || '')};
+          const sels = [
+            '[data-e2e*="mention"] li',
+            '[data-e2e*="mention"] [role="option"]',
+            '[class*="mention-list"] [class*="item"]',
+            '[class*="mention"] li',
+            '[class*="at-list"] [class*="item"]',
+            '[class*="at-panel"] [class*="item"]',
+            '[role="listbox"] [role="option"]'
+          ].join(', ');
+          const nodes = Array.from(document.querySelectorAll(sels)).filter((el) => {
+            const r = el.getBoundingClientRect();
+            return r.width > 16 && r.height > 12;
+          });
+          if (!nodes.length) return { popupOpen: false, matched: 0 };
+          const exactHits = [];
+          for (const node of nodes) {
+            const fm = extractFiberMeta(node);
+            const nameEl = node.querySelector('[class*="name"], [class*="nick"]') || node;
+            const label = String(nameEl.innerText || nameEl.textContent || '').split('\\n')[0].replace(/^@+/, '').trim();
+            if ((wantUid && fm.secUid && fm.secUid === wantUid) || label === wantName) {
+              exactHits.push(node);
+            }
+          }
+          if (exactHits.length === 1) {
+            exactHits[0].click();
+            return { popupOpen: true, matched: 1, clicked: true };
+          }
+          return { popupOpen: true, matched: exactHits.length, clicked: false };
+        })()`, { awaitPromise: false, userGesture: true, timeoutMs: 3500 }).catch(() => null);
+        if (picked?.clicked) break;
+        if (picked?.popupOpen && picked.matched > 1) break;
+      }
+
+      if (picked?.clicked) {
+        resolvedMentions.push(seg.name);
+        await sleep(150);
+      } else {
+        if (picked?.popupOpen) {
+          await sendEsc();
+          await sleep(90);
+        }
+        await s.send('Input.insertText', { text: ' ' });
+        degradedMentions.push(seg.name);
+      }
+    }
+
+    return { resolvedMentions, degradedMentions };
+  }
+
   async function listChatContacts() {
     const s = await ensureConnectedPage();
     const state = await getPageState();
@@ -1322,40 +1622,50 @@ export function createDouyinCdpController({
         error: state.captchaDetected ? '检测到安全验证弹窗，请先手动完成' : '请先在专用浏览器登录抖音后再读取联系人',
       };
     }
-    const contacts = await s.evalJs(`(async () => {
-      const pickNames = () => {
+    const rawProfiles = await s.evalJs(`(async () => {
+      ${IM_FIBER_HELPERS_JS}
+      const pickProfiles = () => {
         const out = [];
         const seen = new Set();
-        const nodes = document.querySelectorAll([
-          '[data-e2e="im-list"] [class*="name"]',
-          '[class*="conversation-list"] [class*="name"]',
-          '[class*="share-panel"] [class*="name"]',
-          '[class*="contact-list"] [class*="name"]',
-          '[data-e2e*="friend"] [class*="name"]'
+        const rows = document.querySelectorAll([
+          '[data-e2e="im-list"] li',
+          '[class*="conversation-list"] [class*="item"]',
+          '[class*="share-panel"] li',
+          '[class*="contact-list"] [class*="item"]',
+          '[data-e2e*="friend"]'
         ].join(', '));
-        for (const el of nodes) {
-          const r = el.getBoundingClientRect();
+        for (const row of rows) {
+          const r = row.getBoundingClientRect();
           if (r.width === 0 && r.height === 0) continue;
-          const txt = String(el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+          const nameEl = row.querySelector('[class*="name"]') || row;
+          const txt = String(nameEl.innerText || nameEl.textContent || '').split('\\n')[0].replace(/\\s+/g, ' ').trim();
           if (!txt || txt.length > 40 || seen.has(txt)) continue;
           seen.add(txt);
-          out.push(txt);
+          const fm = extractFiberMeta(row);
+          out.push({
+            name: txt,
+            secUid: fm.secUid || '',
+            conversationId: fm.conversationId || '',
+            convType: fm.convType || '',
+          });
           if (out.length >= 30) break;
         }
         return out;
       };
-      let list = pickNames();
+      let list = pickProfiles();
       if (!list.length) {
         const entry = document.querySelector('[data-e2e="im-entry"], [aria-label*="私信"], [class*="im-entry"]');
         if (entry && typeof entry.click === 'function') {
           entry.click();
           await new Promise((r) => setTimeout(r, 900));
-          list = pickNames();
+          list = pickProfiles();
         }
       }
       return list;
     })()`, { timeoutMs: 10000 });
-    return { ok: true, contacts: Array.isArray(contacts) ? contacts : [], state };
+    const contactProfiles = Array.isArray(rawProfiles) ? rawProfiles : [];
+    const contacts = contactProfiles.map((p) => p.name).filter(Boolean);
+    return { ok: true, contacts, contactProfiles, state };
   }
 
   async function forwardCurrentVideo(recipientName = '') {
@@ -1412,10 +1722,12 @@ export function createDouyinCdpController({
     return { ok: true, recipient: targetName, state: afterState };
   }
 
-  async function sendDirectMessage(recipientName = '', messageText = '') {
+  async function sendDirectMessage(recipientName = '', messageText = '', opts = {}) {
     const targetName = String(recipientName || '').trim();
+    const targetSecUid = extractDouyinSecUid(opts?.targetSecUid || '');
+    const targetConvId = String(opts?.conversationId || '').trim();
     const text = String(messageText || '').trim();
-    if (!targetName || !text) {
+    if ((!targetName && !targetSecUid && !targetConvId) || !text) {
       return { ok: false, uncertain: true, error: '私信收件人与发送内容均不能为空' };
     }
     const s = await ensureConnectedPage();
@@ -1424,53 +1736,65 @@ export function createDouyinCdpController({
       return { ok: false, blocked: true, uncertain: true, state, error: '当前页面触发登录或安全验证，已取消发送私信' };
     }
     const prep = await s.evalJs(`(async () => {
+      ${IM_FIBER_HELPERS_JS}
       const target = ${JSON.stringify(targetName)};
-      const findRows = () => Array.from(document.querySelectorAll([
+      const wantUid = ${JSON.stringify(targetSecUid)};
+      const wantConv = ${JSON.stringify(targetConvId)};
+      const scanRows = () => Array.from(document.querySelectorAll([
         '[data-e2e="im-list"] li',
         '[class*="conversation-list"] [class*="item"]',
         '[class*="contact-list"] [class*="item"]'
       ].join(', '))).filter((el) => {
         const r = el.getBoundingClientRect();
-        if (r.width === 0 || r.height === 0) return false;
+        return r.width > 0 && r.height > 0;
+      }).map((el) => {
         const nameNode = el.querySelector('[class*="name"]') || el;
-        const txt = String(nameNode.innerText || nameNode.textContent || '').replace(/\\s+/g, ' ').trim();
-        return txt === target;
+        const name = String(nameNode.innerText || nameNode.textContent || '').split('\\n')[0].replace(/\\s+/g, ' ').trim();
+        const fm = extractFiberMeta(el);
+        return { el, name, ...fm };
       });
-      let rows = findRows();
-      if (!rows.length) {
+      let allRows = scanRows();
+      if (!allRows.length) {
         const entry = document.querySelector('[data-e2e="im-entry"], [aria-label*="私信"], [class*="im-entry"]');
         if (entry && typeof entry.click === 'function') {
           entry.click();
           await new Promise((r) => setTimeout(r, 900));
-          rows = findRows();
+          allRows = scanRows();
         }
       }
+      let rows = wantConv ? allRows.filter((r) => r.conversationId === wantConv) : [];
+      if (!rows.length && wantUid) rows = allRows.filter((r) => r.secUid === wantUid);
+      if (!rows.length && target) rows = allRows.filter((r) => r.name === target);
       if (rows.length === 0) {
-        return { ok: false, uncertain: true, reason: 'contact_not_found', error: '未在私信列表精确找到好友：' + target };
+        return { ok: false, uncertain: true, reason: 'contact_not_found', error: '未在私信列表精确找到好友：' + (target || wantUid) };
       }
       if (rows.length > 1) {
-        return { ok: false, uncertain: true, reason: 'ambiguous_contact', error: '私信列表存在多个同名联系人，已取消发送：' + target };
+        return { ok: false, uncertain: true, reason: 'ambiguous_contact', error: '私信列表存在多个同名联系人，已取消发送：' + (target || wantUid) };
       }
-      rows[0].click();
+      const hit = rows[0];
+      hit.el.click();
       await new Promise((r) => setTimeout(r, 500));
+      const expectedTitle = hit.name || target;
       const headerSelectors = [
         '[data-e2e="im-header"] [class*="name"]',
         '[class*="chat-header"] [class*="name"]',
         '[class*="chat-header"] [class*="title"]',
         '[class*="conversation-header"] [class*="name"]',
       ];
+      let headerConvType = hit.convType || '';
       for (const hSel of headerSelectors) {
         const hEl = document.querySelector(hSel);
         if (!hEl) continue;
         const hr = hEl.getBoundingClientRect();
         if (hr.width <= 0 || hr.height <= 0) continue;
         const hTxt = String(hEl.innerText || hEl.textContent || '').replace(/\\s+/g, ' ').trim();
-        if (hTxt && hTxt.length <= 40 && hTxt !== target && !hTxt.includes(target)) {
+        if (!headerConvType && /\\(\\d+\\)\\s*$/.test(hTxt)) headerConvType = 'group';
+        if (hTxt && expectedTitle && hTxt.length <= 45 && hTxt !== expectedTitle && !hTxt.includes(expectedTitle)) {
           return {
             ok: false,
             uncertain: true,
             reason: 'header_mismatch',
-            error: '打开后会话标题核验不一致（当前：' + hTxt + '，预期：' + target + '），已熔断防发错人',
+            error: '打开后会话标题核验不一致（当前：' + hTxt + '，预期：' + expectedTitle + '），已熔断防发错人',
           };
         }
         break;
@@ -1480,13 +1804,25 @@ export function createDouyinCdpController({
         return { ok: false, uncertain: true, reason: 'input_not_found', error: '未定位到私信输入框' };
       }
       input.focus();
-      return { ok: true };
+      return {
+        ok: true,
+        actualName: hit.name || target,
+        secUid: hit.secUid || '',
+        conversationId: hit.conversationId || '',
+        convType: headerConvType,
+      };
     })()`, { timeoutMs: 12000 });
     if (!prep?.ok) {
       return { ok: false, uncertain: true, reason: prep?.reason || 'dm_prep_failed', error: prep?.error || '打开私信会话失败', state };
     }
+    const effectiveConvType = classifyDouyinConversationId(prep.conversationId || targetConvId)
+      || prep.convType
+      || String(opts?.convType || '');
     await sleep(350 + Math.floor(Math.random() * 401));
-    await s.send('Input.insertText', { text });
+    const mentionRes = await typeTextWithMentions(s, text, {
+      mentions: opts?.mentions,
+      allowPopup: effectiveConvType !== 'private',
+    });
     await sleep(250);
     const sent = await s.evalJs(`(async () => {
       const btn = Array.from(document.querySelectorAll('[class*="im"] button, [class*="chat"] button'))
@@ -1506,12 +1842,29 @@ export function createDouyinCdpController({
     if (afterState?.captchaDetected || afterState?.loginRequired) {
       return { ok: false, blocked: true, uncertain: true, state: afterState, error: '发送私信后出现登录或验证弹窗，结果不确定，已熔断停止' };
     }
-    return { ok: true, recipient: targetName, state: afterState };
+    return {
+      ok: true,
+      recipient: prep.actualName || targetName,
+      secUid: prep.secUid || '',
+      conversationId: prep.conversationId || targetConvId,
+      convType: effectiveConvType,
+      resolvedMentions: mentionRes.resolvedMentions,
+      degradedMentions: mentionRes.degradedMentions,
+      state: afterState,
+    };
   }
 
-  async function readUnreadDirectMessages({ allowedNames = [], maxOpen = 2 } = {}) {
+  async function readUnreadDirectMessages({
+    allowedNames = [],
+    allowedSecUids = [],
+    selfName = '',
+    maxOpen = 2,
+  } = {}) {
     const cleanAllowed = Array.isArray(allowedNames)
       ? [...new Set(allowedNames.map((x) => String(x || '').trim()).filter(Boolean))]
+      : [];
+    const cleanSecUids = Array.isArray(allowedSecUids)
+      ? [...new Set(allowedSecUids.map((x) => extractDouyinSecUid(x)).filter(Boolean))]
       : [];
     if (!session || session.closed) {
       const ver = await probeCdpVersion(800);
@@ -1519,7 +1872,7 @@ export function createDouyinCdpController({
         return { ok: true, connected: false, items: [] };
       }
     }
-    if (!cleanAllowed.length) {
+    if (!cleanAllowed.length && !cleanSecUids.length) {
       const state = await getPageState().catch(() => null);
       return { ok: true, connected: true, items: [], state };
     }
@@ -1537,8 +1890,12 @@ export function createDouyinCdpController({
     }
 
     const safeMaxOpen = Math.min(5, Math.max(1, Math.round(Number(maxOpen) || 2)));
+    const safeSelfName = String(selfName || '').trim().slice(0, 40);
     const rawItems = await s.evalJs(`(async () => {
+      ${IM_FIBER_HELPERS_JS}
       const allowedSet = new Set(${JSON.stringify(cleanAllowed)});
+      const allowedUidSet = new Set(${JSON.stringify(cleanSecUids)});
+      const selfNick = ${JSON.stringify(safeSelfName)};
       const findRows = () => Array.from(document.querySelectorAll([
         '[data-e2e="im-list"] li',
         '[class*="conversation-list"] [class*="item"]',
@@ -1561,8 +1918,10 @@ export function createDouyinCdpController({
       const targets = [];
       for (const row of rows) {
         const nameNode = row.querySelector('[class*="name"]') || row;
-        const name = String(nameNode.innerText || nameNode.textContent || '').replace(/\\s+/g, ' ').trim();
-        if (!name || !allowedSet.has(name)) continue;
+        const name = String(nameNode.innerText || nameNode.textContent || '').split('\\n')[0].replace(/\\s+/g, ' ').trim();
+        const fm = extractFiberMeta(row, selfNick);
+        const isAllowed = (name && allowedSet.has(name)) || (fm.secUid && allowedUidSet.has(fm.secUid));
+        if (!isAllowed) continue;
         const badgeNodes = row.querySelectorAll('[class*="unread"], [class*="badge"], [class*="dot"], [data-e2e*="unread"]');
         let hasUnread = false;
         let unreadCount = 0;
@@ -1580,9 +1939,20 @@ export function createDouyinCdpController({
           }
         }
         if (!hasUnread) continue;
+        const rowText = String(row.innerText || row.textContent || '');
+        const previewMentionsSelf = Boolean(fm.mentionsSelf || /\\[有人@你\\]|\\[@我\\]/.test(rowText));
         const timeNode = row.querySelector('[class*="time"]');
         const timeText = timeNode ? String(timeNode.innerText || '').trim().slice(0, 30) : '';
-        targets.push({ row, name, unreadCount, timeText });
+        targets.push({
+          row,
+          name: name || fm.secUid,
+          secUid: fm.secUid || '',
+          conversationId: fm.conversationId || '',
+          convType: fm.convType || '',
+          previewMentionsSelf,
+          unreadCount,
+          timeText,
+        });
         if (targets.length >= ${safeMaxOpen}) break;
       }
 
@@ -1590,6 +1960,12 @@ export function createDouyinCdpController({
       for (const t of targets) {
         t.row.click();
         await new Promise((r) => setTimeout(r, 600));
+        let convType = t.convType;
+        if (!convType) {
+          const hEl = document.querySelector('[data-e2e="im-header"] [class*="name"], [class*="chat-header"] [class*="name"], [class*="chat-header"] [class*="title"]');
+          const hTxt = hEl ? String(hEl.innerText || '').trim() : '';
+          if (/\\(\\d+\\)\\s*$/.test(hTxt)) convType = 'group';
+        }
         const box = document.querySelector('[class*="message-list"], [data-e2e*="im-message"], [class*="chat-content"]') || document.body;
         const boxRect = box.getBoundingClientRect();
         const boxCenterX = boxRect.left + (boxRect.width || 600) / 2;
@@ -1598,18 +1974,41 @@ export function createDouyinCdpController({
         for (const mn of msgNodes.slice(-14)) {
           const mr = mn.getBoundingClientRect();
           if (mr.height < 14 || mr.width < 12) continue;
-          const txt = String(mn.innerText || mn.textContent || '').replace(/\\s+/g, ' ').trim();
-          if (!txt || /^(?:\\d{1,2}:\\d{2}|昨天|星期[一二三四五六日天]|\\d{1,2}月\\d{1,2}日)/.test(txt) && txt.length <= 16) continue;
+          const mfm = extractFiberMeta(mn, selfNick);
+          let txt = String(mn.innerText || mn.textContent || '').replace(/\\s+/g, ' ').trim();
+          if (!txt && mfm.sharedVideoId) txt = '[分享抖音视频]';
+          if (!txt || (/^(?:\\d{1,2}:\\d{2}|昨天|星期[一二三四五六日天]|\\d{1,2}月\\d{1,2}日)/.test(txt) && txt.length <= 16)) continue;
           const cls = String(mn.className || '').toLowerCase();
           const fromMe = /\\b(?:self|mine|me|right)\\b|is-self|is-me/.test(cls)
             || (mr.left + mr.width / 2 > boxCenterX + 35);
-          msgs.push({ fromMe, text: txt.slice(0, 220) });
+          msgs.push({
+            fromMe,
+            text: txt.slice(0, 220),
+            senderName: mfm.senderName || '',
+            secUid: mfm.secUid || '',
+            mentionsSelf: Boolean(mfm.mentionsSelf),
+            sharedVideoId: mfm.sharedVideoId || '',
+          });
         }
         const recent = msgs.slice(-6);
         const lastMsg = recent[recent.length - 1];
         if (!lastMsg || lastMsg.fromMe) continue;
+        let incomingMentionsSelf = Boolean(t.previewMentionsSelf || lastMsg.mentionsSelf);
+        let latestSharedVideoId = lastMsg.sharedVideoId || '';
+        for (let i = recent.length - 1; i >= 0; i -= 1) {
+          if (recent[i].fromMe) break;
+          if (recent[i].mentionsSelf) incomingMentionsSelf = true;
+          if (!latestSharedVideoId && recent[i].sharedVideoId) latestSharedVideoId = recent[i].sharedVideoId;
+        }
         out.push({
           recipientName: t.name,
+          secUid: t.secUid,
+          conversationId: t.conversationId,
+          convType: convType || (t.conversationId.startsWith('0:2:') ? 'group' : (t.conversationId.startsWith('0:1:') ? 'private' : '')),
+          senderName: lastMsg.senderName || (convType === 'group' ? '' : t.name),
+          senderSecUid: lastMsg.secUid || (convType === 'group' ? '' : t.secUid),
+          mentionsSelf: incomingMentionsSelf,
+          sharedVideoId: latestSharedVideoId,
           unreadCount: t.unreadCount,
           timeText: t.timeText,
           latestMessage: lastMsg.text,
@@ -1620,9 +2019,10 @@ export function createDouyinCdpController({
     })()`, { timeoutMs: 12000 }).catch(() => []);
 
     const items = (Array.isArray(rawItems) ? rawItems : []).map((it) => {
+      const idAnchor = it.conversationId || it.secUid || it.recipientName;
       const fingerprint = crypto
         .createHash('sha1')
-        .update(`${it.recipientName}::${it.latestMessage}::${it.timeText || ''}`)
+        .update(`${idAnchor}::${it.latestMessage}::${it.sharedVideoId || ''}::${it.timeText || ''}`)
         .digest('hex')
         .slice(0, 16);
       return { ...it, fingerprint };
@@ -1630,7 +2030,7 @@ export function createDouyinCdpController({
     return { ok: true, connected: true, items, state };
   }
 
-  async function postVideoComment(commentText = '') {
+  async function postVideoComment(commentText = '', opts = {}) {
     const text = String(commentText || '').trim();
     if (!text) {
       return { ok: false, uncertain: true, error: '评论内容不能为空' };
@@ -1675,7 +2075,10 @@ export function createDouyinCdpController({
     if (!prep?.ok) {
       return { ok: false, uncertain: true, reason: prep?.reason || 'comment_prep_failed', error: prep?.error || '打开评论框失败', state };
     }
-    await s.send('Input.insertText', { text });
+    const mentionRes = await typeTextWithMentions(s, text, {
+      mentions: opts?.mentions,
+      allowPopup: true,
+    });
     await sleep(250);
     const clicked = await s.evalJs(`(() => {
       const btn = document.querySelector('[data-e2e="comment-submit"], .comment-submit-btn')
@@ -1696,7 +2099,12 @@ export function createDouyinCdpController({
     if (afterState?.captchaDetected || afterState?.loginRequired) {
       return { ok: false, blocked: true, uncertain: true, state: afterState, error: '发送评论后触发登录或验证弹窗，结果不确定，已熔断停止' };
     }
-    return { ok: true, state: afterState };
+    return {
+      ok: true,
+      resolvedMentions: mentionRes.resolvedMentions,
+      degradedMentions: mentionRes.degradedMentions,
+      state: afterState,
+    };
   }
 
   async function getRuntimeStatus() {

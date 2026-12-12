@@ -10,7 +10,12 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { isAllowedBrowserBinaryPath } from './douyin-cdp.js';
+import {
+  classifyDouyinConversationId,
+  extractDouyinSecUid,
+  isAllowedBrowserBinaryPath,
+  normalizeMentionInputs,
+} from './douyin-cdp.js';
 import { SENSITIVE_RE } from './sensitive.js';
 import { evaluateReplyGuard } from './v2-hybrid-speedup.js';
 
@@ -28,6 +33,9 @@ export const DEFAULT_DOUYIN_CONFIG = Object.freeze({
   syncToSharedMemory: true,
   autoShareToGroup: false,
   allowedFriends: [],
+  ownerSecUid: '',
+  groupAtOnly: true,
+  autoWatchSharedVideo: true,
   allowForwardVideo: false,
   dailyForwardLimit: 3,
   allowSparkGreeting: false,
@@ -81,6 +89,9 @@ export function normalizeDouyinConfig(raw = {}) {
     syncToSharedMemory: src.syncToSharedMemory !== false,
     autoShareToGroup: src.autoShareToGroup === true,
     allowedFriends: normalizeFriendList(src.allowedFriends),
+    ownerSecUid: extractDouyinSecUid(src.ownerSecUid),
+    groupAtOnly: src.groupAtOnly !== false,
+    autoWatchSharedVideo: src.autoWatchSharedVideo !== false,
     allowForwardVideo: src.allowForwardVideo === true,
     dailyForwardLimit: clampInt(src.dailyForwardLimit, DEFAULT_DOUYIN_CONFIG.dailyForwardLimit, 1, 20),
     allowSparkGreeting: src.allowSparkGreeting === true,
@@ -178,8 +189,26 @@ export function createDouyinWatchManager({
     lastReportDate: '',
     lastReportPath: '',
     repliedFingerprints: [],
+    friendBindings: {}, // { [whitelistKey]: { secUid, currentName, conversationId, convType, updatedAt } }
     ledger: createEmptyLedger(),
   };
+
+  function normalizeFriendBindings(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out = {};
+    for (const [k, v] of Object.entries(raw).slice(0, 40)) {
+      const key = cleanShortText(k, 60);
+      if (!key || !v || typeof v !== 'object') continue;
+      out[key] = {
+        secUid: extractDouyinSecUid(v.secUid),
+        currentName: cleanShortText(v.currentName, 40),
+        conversationId: cleanShortText(v.conversationId, 80),
+        convType: classifyDouyinConversationId(v.conversationId) || (v.convType === 'group' ? 'group' : (v.convType === 'private' ? 'private' : '')),
+        updatedAt: Number(v.updatedAt) || 0,
+      };
+    }
+    return out;
+  }
 
   function normalizeLedger(rawLedger) {
     const def = createEmptyLedger();
@@ -214,6 +243,7 @@ export function createDouyinWatchManager({
             repliedFingerprints: Array.isArray(parsed.repliedFingerprints)
               ? parsed.repliedFingerprints.map((x) => String(x || '').trim()).filter(Boolean).slice(-300)
               : [],
+            friendBindings: normalizeFriendBindings(parsed.friendBindings),
             ledger: normalizeLedger(parsed.ledger),
           };
         }
@@ -748,7 +778,116 @@ export function createDouyinWatchManager({
     };
   }
 
-  async function commentCurrentVideo({ text = '', videoId = '' } = {}, nowMs = Date.now()) {
+  function collectActiveAllowedSecUids(cfg) {
+    const set = new Set();
+    if (cfg.ownerSecUid) set.add(cfg.ownerSecUid);
+    const bindings = state.friendBindings || {};
+    for (const friendKey of cfg.allowedFriends) {
+      const directUid = extractDouyinSecUid(friendKey);
+      if (directUid) set.add(directUid);
+      const b = bindings[friendKey];
+      if (b?.secUid) set.add(b.secUid);
+    }
+    if (bindings.__owner__?.secUid && bindings.__owner__.secUid === cfg.ownerSecUid) {
+      set.add(bindings.__owner__.secUid);
+    }
+    return [...set];
+  }
+
+  function learnFriendBinding({ whitelistKey = '', currentName = '', secUid = '', conversationId = '', convType = '' } = {}, nowMs = Date.now()) {
+    const key = cleanShortText(whitelistKey, 60);
+    const cleanUid = extractDouyinSecUid(secUid);
+    const cleanConv = cleanShortText(conversationId, 80);
+    const cleanCur = cleanShortText(currentName, 40);
+    if (!key || (!cleanUid && !cleanConv && !cleanCur)) return;
+    if (!state.friendBindings || typeof state.friendBindings !== 'object') state.friendBindings = {};
+    const prev = state.friendBindings[key] || {};
+    state.friendBindings[key] = {
+      secUid: cleanUid || prev.secUid || '',
+      currentName: cleanCur || prev.currentName || key,
+      conversationId: cleanConv || prev.conversationId || '',
+      convType: classifyDouyinConversationId(cleanConv) || convType || prev.convType || '',
+      updatedAt: nowMs,
+    };
+  }
+
+  function learnFromContactProfiles(profiles = [], nowMs = Date.now()) {
+    if (!Array.isArray(profiles) || !profiles.length) return;
+    const cfg = normalizeDouyinConfig(getConfig());
+    let changed = false;
+    for (const p of profiles) {
+      if (!p || typeof p !== 'object') continue;
+      const pName = cleanShortText(p.name, 40);
+      const pUid = extractDouyinSecUid(p.secUid);
+      if (cfg.ownerSecUid && pUid && pUid === cfg.ownerSecUid) {
+        learnFriendBinding({ whitelistKey: '__owner__', currentName: pName, secUid: pUid, conversationId: p.conversationId, convType: p.convType }, nowMs);
+        changed = true;
+      }
+      if (pName && cfg.allowedFriends.includes(pName) && (pUid || p.conversationId)) {
+        learnFriendBinding({ whitelistKey: pName, currentName: pName, secUid: pUid, conversationId: p.conversationId, convType: p.convType }, nowMs);
+        changed = true;
+      }
+    }
+    if (changed) saveState();
+  }
+
+  function resolveWhitelistedTarget(cfg, { recipientName = '', secUid = '', conversationId = '' } = {}) {
+    const target = cleanShortText(recipientName, 40);
+    const cleanUid = extractDouyinSecUid(secUid) || extractDouyinSecUid(recipientName);
+    const cleanConv = cleanShortText(conversationId, 80);
+    const bindings = state.friendBindings || {};
+
+    if (target && cfg.allowedFriends.includes(target)) {
+      const b = bindings[target];
+      return {
+        allowed: true,
+        whitelistKey: target,
+        targetName: b?.currentName || target,
+        secUid: cleanUid || b?.secUid || '',
+        conversationId: cleanConv || b?.conversationId || '',
+        convType: classifyDouyinConversationId(cleanConv || b?.conversationId) || b?.convType || '',
+      };
+    }
+    if (cfg.ownerSecUid) {
+      const ob = bindings.__owner__;
+      const matchesOwner = (cleanUid && cleanUid === cfg.ownerSecUid)
+        || (target && ob?.currentName === target && ob?.secUid === cfg.ownerSecUid)
+        || (cleanConv && ob?.conversationId === cleanConv && ob?.secUid === cfg.ownerSecUid);
+      if (matchesOwner) {
+        return {
+          allowed: true,
+          whitelistKey: '__owner__',
+          targetName: target || ob?.currentName || '',
+          secUid: cfg.ownerSecUid,
+          conversationId: cleanConv || ob?.conversationId || '',
+          convType: classifyDouyinConversationId(cleanConv || ob?.conversationId) || ob?.convType || '',
+        };
+      }
+    }
+    for (const friendKey of cfg.allowedFriends) {
+      const keyUid = extractDouyinSecUid(friendKey);
+      if (keyUid && cleanUid && keyUid === cleanUid) {
+        return { allowed: true, whitelistKey: friendKey, targetName: target || '', secUid: keyUid, conversationId: cleanConv, convType: classifyDouyinConversationId(cleanConv) };
+      }
+      const b = bindings[friendKey];
+      if (!b) continue;
+      if ((cleanUid && b.secUid && cleanUid === b.secUid)
+        || (target && b.currentName && target === b.currentName)
+        || (cleanConv && b.conversationId && cleanConv === b.conversationId)) {
+        return {
+          allowed: true,
+          whitelistKey: friendKey,
+          targetName: target || b.currentName || friendKey,
+          secUid: cleanUid || b.secUid || '',
+          conversationId: cleanConv || b.conversationId || '',
+          convType: classifyDouyinConversationId(cleanConv || b.conversationId) || b.convType || '',
+        };
+      }
+    }
+    return { allowed: false, whitelistKey: '', targetName: target, secUid: cleanUid, conversationId: cleanConv, convType: '' };
+  }
+
+  async function commentCurrentVideo({ text = '', videoId = '', mentions = [] } = {}, nowMs = Date.now()) {
     const cfg = normalizeDouyinConfig(getConfig());
     const ledger = ensureLedgerToday(nowMs);
     if (!cfg.enabled) return { ok: false, reason: 'disabled', error: '刷抖音功能已在设置中关闭' };
@@ -758,6 +897,13 @@ export function createDouyinWatchManager({
     }
     const cleanComment = cleanShortText(text, 120);
     if (!cleanComment) return { ok: false, reason: 'empty_comment', error: '评论内容不能为空' };
+    const cleanMentions = normalizeMentionInputs(mentions);
+    for (const m of cleanMentions) {
+      const mg = evaluateReplyGuard(m.name, { shouldAudit: true, hasKnownTokenFragment });
+      if (!mg.allowed || SENSITIVE_RE.test(m.name)) {
+        return { ok: false, reason: 'sensitive_content', error: '提及昵称命中安全护栏，已拦截' };
+      }
+    }
     const commentGuard = evaluateReplyGuard(cleanComment, { shouldAudit: true, hasKnownTokenFragment });
     if (!commentGuard.allowed || SENSITIVE_RE.test(cleanComment)) {
       return { ok: false, reason: 'sensitive_content', error: `评论内容命中安全护栏（${commentGuard.reason || 'sensitive_pattern'}），已拦截` };
@@ -787,7 +933,9 @@ export function createDouyinWatchManager({
     if (ledger.commentedVideoIds.includes(vid)) {
       return { ok: false, reason: 'duplicate_video_comment', error: `视频 ${vid} 已评论过，按护栏每条视频永久仅可评论一次` };
     }
-    const res = await cdp.postVideoComment(cleanComment);
+    const res = cleanMentions.length
+      ? await cdp.postVideoComment(cleanComment, { mentions: cleanMentions })
+      : await cdp.postVideoComment(cleanComment);
     if (res?.state) runtime.lastState = res.state;
     if (!res?.ok) {
       if (res?.uncertain) {
@@ -816,6 +964,8 @@ export function createDouyinWatchManager({
       ok: true,
       videoId: vid,
       text: cleanComment,
+      ...(Array.isArray(res?.resolvedMentions) ? { resolvedMentions: res.resolvedMentions } : {}),
+      ...(Array.isArray(res?.degradedMentions) ? { degradedMentions: res.degradedMentions } : {}),
       ledger: getLedgerSummary(nowMs),
       state: res?.state || null,
     };
@@ -838,7 +988,14 @@ export function createDouyinWatchManager({
     return { running: false };
   }
 
-  async function replyDirectMessage({ recipientName = '', text = '' } = {}, nowMs = Date.now()) {
+  async function replyDirectMessage({
+    recipientName = '',
+    text = '',
+    mentions = [],
+    secUid = '',
+    conversationId = '',
+    convType = '',
+  } = {}, nowMs = Date.now()) {
     const cfg = normalizeDouyinConfig(getConfig());
     const ledger = ensureLedgerToday(nowMs);
     if (!cfg.enabled) return { ok: false, reason: 'disabled', error: '刷抖音功能已在设置中关闭' };
@@ -846,19 +1003,35 @@ export function createDouyinWatchManager({
     if (ledger.pausedReason) {
       return { ok: false, paused: true, reason: 'circuit_breaker', pausedReason: ledger.pausedReason, error: `站内外发已熔断暂停：${ledger.pausedReason}` };
     }
-    const target = cleanShortText(recipientName, 40);
-    if (!target || !cfg.allowedFriends.includes(target)) {
-      return { ok: false, reason: 'not_whitelisted', error: `好友「${target || '(空)'}」不在许可好友白名单内` };
+    const resolved = resolveWhitelistedTarget(cfg, { recipientName, secUid, conversationId });
+    if (!resolved.allowed) {
+      const rawLabel = cleanShortText(recipientName, 40) || '(空)';
+      return { ok: false, reason: 'not_whitelisted', error: `好友「${rawLabel}」不在许可好友白名单内` };
     }
     if (ledger.replies >= cfg.dailyReplyLimit) {
       return { ok: false, reason: 'daily_limit', error: `今日私信自动回复已达上限 (${ledger.replies}/${cfg.dailyReplyLimit})` };
     }
     const cleanText = cleanShortText(text, 180);
+    const cleanMentions = normalizeMentionInputs(mentions);
+    for (const m of cleanMentions) {
+      const mg = evaluateReplyGuard(m.name, { shouldAudit: true, hasKnownTokenFragment });
+      if (!mg.allowed || SENSITIVE_RE.test(m.name)) {
+        return { ok: false, reason: 'sensitive_content', error: '提及昵称命中安全护栏，已拦截' };
+      }
+    }
     const replyGuard = cleanText ? evaluateReplyGuard(cleanText, { shouldAudit: true, hasKnownTokenFragment }) : { allowed: false, reason: 'empty_reply' };
     if (!cleanText || !replyGuard.allowed || SENSITIVE_RE.test(cleanText)) {
       return { ok: false, reason: 'sensitive_content', error: `回复内容为空或命中安全护栏（${replyGuard.reason || 'sensitive_pattern'}），已拦截` };
     }
-    const res = await cdp.sendDirectMessage(target, cleanText);
+    const target = resolved.targetName || cleanShortText(recipientName, 40);
+    const extraOpts = {};
+    if (cleanMentions.length) extraOpts.mentions = cleanMentions;
+    if (resolved.secUid) extraOpts.targetSecUid = resolved.secUid;
+    if (resolved.conversationId) extraOpts.conversationId = resolved.conversationId;
+    if (convType || resolved.convType) extraOpts.convType = convType || resolved.convType;
+    const res = Object.keys(extraOpts).length
+      ? await cdp.sendDirectMessage(target, cleanText, extraOpts)
+      : await cdp.sendDirectMessage(target, cleanText);
     if (res?.state) runtime.lastState = res.state;
     if (!res?.ok) {
       if (res?.uncertain) {
@@ -877,15 +1050,27 @@ export function createDouyinWatchManager({
         ledger: getLedgerSummary(nowMs),
       };
     }
+    if (resolved.whitelistKey && (res?.secUid || res?.conversationId)) {
+      learnFriendBinding({
+        whitelistKey: resolved.whitelistKey,
+        currentName: res.recipient || target,
+        secUid: res.secUid || resolved.secUid,
+        conversationId: res.conversationId || resolved.conversationId,
+        convType: res.convType || resolved.convType,
+      }, nowMs);
+    }
+    const finalRecipient = res?.recipient || target;
     ledger.replies += 1;
     chatPoller.lastReplyAt = nowMs;
-    chatPoller.lastReplyTo = target;
-    pushLedgerRecord({ type: 'reply', recipient: target, text: cleanText });
+    chatPoller.lastReplyTo = finalRecipient;
+    pushLedgerRecord({ type: 'reply', recipient: finalRecipient, text: cleanText });
     saveState();
     return {
       ok: true,
-      recipient: target,
+      recipient: finalRecipient,
       text: cleanText,
+      ...(Array.isArray(res?.resolvedMentions) ? { resolvedMentions: res.resolvedMentions } : {}),
+      ...(Array.isArray(res?.degradedMentions) ? { degradedMentions: res.degradedMentions } : {}),
       ledger: getLedgerSummary(nowMs),
       state: res?.state || null,
     };
@@ -897,18 +1082,19 @@ export function createDouyinWatchManager({
     }
     const cfg = normalizeDouyinConfig(getConfig());
     const ledger = ensureLedgerToday(nowMs);
+    const hasWhitelist = cfg.allowedFriends.length > 0 || Boolean(cfg.ownerSecUid);
     if (!force) {
       if (!cfg.enabled || !cfg.allowAutoReply) {
         return { ok: true, skipped: true, reason: 'switch_off', handled: 0, items: [] };
       }
-      if (!cfg.allowedFriends.length) {
+      if (!hasWhitelist) {
         return { ok: true, skipped: true, reason: 'no_whitelisted_friends', handled: 0, items: [] };
       }
       if (ledger.pausedReason) {
         return { ok: false, paused: true, reason: 'circuit_breaker', pausedReason: ledger.pausedReason, handled: 0, items: [] };
       }
-    } else if (!cfg.allowedFriends.length) {
-      return { ok: false, reason: 'no_whitelisted_friends', error: '请先在许可好友白名单中填写需要监听的好友/群聊名称', handled: 0, items: [] };
+    } else if (!hasWhitelist) {
+      return { ok: false, reason: 'no_whitelisted_friends', error: '请先在许可好友白名单或主人永久 sec_uid 中填写需要监听的好友/群聊', handled: 0, items: [] };
     }
 
     if (!cdp || typeof cdp.readUnreadDirectMessages !== 'function') {
@@ -918,7 +1104,13 @@ export function createDouyinWatchManager({
     chatPoller.busy = true;
     chatPoller.lastPollAt = nowMs;
     try {
-      const res = await cdp.readUnreadDirectMessages({ allowedNames: cfg.allowedFriends, maxOpen: 2 });
+      const allowedSecUids = collectActiveAllowedSecUids(cfg);
+      const res = await cdp.readUnreadDirectMessages({
+        allowedNames: cfg.allowedFriends,
+        ...(allowedSecUids.length ? { allowedSecUids } : {}),
+        selfName: getRoleName(),
+        maxOpen: 2,
+      });
       if (res?.state) runtime.lastState = res.state;
       if (res?.blocked) {
         ledger.pausedReason = cleanShortText(res.error || '私信巡检遇到登录或验证弹窗，已自动熔断停止', 200);
@@ -951,9 +1143,61 @@ export function createDouyinWatchManager({
         if (state.repliedFingerprints.length > 300) {
           state.repliedFingerprints = state.repliedFingerprints.slice(-300);
         }
+        const matchedTarget = resolveWhitelistedTarget(cfg, {
+          recipientName: item.recipientName,
+          secUid: item.secUid,
+          conversationId: item.conversationId,
+        });
+        if (matchedTarget.allowed && matchedTarget.whitelistKey && (item.secUid || item.conversationId)) {
+          learnFriendBinding({
+            whitelistKey: matchedTarget.whitelistKey,
+            currentName: item.recipientName,
+            secUid: item.secUid,
+            conversationId: item.conversationId,
+            convType: item.convType,
+          }, nowMs);
+        }
         saveState();
+        if (!matchedTarget.allowed) continue;
+
+        const itemConvType = classifyDouyinConversationId(item.conversationId) || item.convType || '';
+        if (itemConvType === 'group' && cfg.groupAtOnly !== false && !item.mentionsSelf) {
+          chatPoller.skippedGroupNoAt = (Number(chatPoller.skippedGroupNoAt) || 0) + 1;
+          continue;
+        }
+
+        if (item.sharedVideoId && /^\d{15,24}$/.test(String(item.sharedVideoId)) && cfg.autoWatchSharedVideo !== false) {
+          if (typeof cdp.openVideo === 'function' && typeof cdp.observeVideo === 'function') {
+            try {
+              const shareUrl = `https://www.douyin.com/video/${item.sharedVideoId}`;
+              await cdp.openVideo({ url: shareUrl });
+              const obs = await cdp.observeVideo({ seconds: 2, frames: 4 });
+              if (obs?.state && !obs.state.captchaDetected && !obs.state.loginRequired) {
+                runtime.lastState = obs.state;
+                item.watchedSharedVideo = {
+                  videoId: String(item.sharedVideoId),
+                  url: shareUrl,
+                  title: cleanShortText(obs.state.title || obs.state.pageTitle || '', 140),
+                  author: cleanShortText(obs.state.author || '', 50),
+                  danmaku: Array.isArray(obs.state.danmaku) ? obs.state.danmaku.slice(0, 6) : [],
+                };
+                recordObservation({
+                  url: shareUrl,
+                  title: item.watchedSharedVideo.title,
+                  author: item.watchedSharedVideo.author,
+                  danmaku: item.watchedSharedVideo.danmaku,
+                  topic: '好友分享',
+                  signal: 'like',
+                });
+              }
+            } catch (watchErr) {
+              log(`[douyin-chat] 自动观看好友分享视频 (${item.sharedVideoId}) 跳过: ${watchErr?.message ?? watchErr}`);
+            }
+          }
+        }
+
         if (typeof onIncomingChat === 'function') {
-          await onIncomingChat(item, { cfg, roleName: getRoleName() });
+          await onIncomingChat({ ...item, convType: itemConvType }, { cfg, roleName: getRoleName() });
         }
         chatPoller.handledCount += 1;
         handled += 1;
@@ -984,7 +1228,8 @@ export function createDouyinWatchManager({
     }
     const cfg = normalizeDouyinConfig(getConfig());
     const ledger = ensureLedgerToday();
-    if (!cfg.enabled || !cfg.allowAutoReply || !cfg.allowedFriends.length || ledger.pausedReason) {
+    const hasWhitelist = cfg.allowedFriends.length > 0 || Boolean(cfg.ownerSecUid);
+    if (!cfg.enabled || !cfg.allowAutoReply || !hasWhitelist || ledger.pausedReason) {
       chatPoller.running = false;
       return { running: false };
     }
@@ -1000,7 +1245,8 @@ export function createDouyinWatchManager({
         if (myEpoch !== chatPollEpoch) return;
         const curCfg = normalizeDouyinConfig(getConfig());
         const curLedger = ensureLedgerToday();
-        if (chatPoller.running && curCfg.enabled && curCfg.allowAutoReply && curCfg.allowedFriends.length && !curLedger.pausedReason) {
+        const curHasWhitelist = curCfg.allowedFriends.length > 0 || Boolean(curCfg.ownerSecUid);
+        if (chatPoller.running && curCfg.enabled && curCfg.allowAutoReply && curHasWhitelist && !curLedger.pausedReason) {
           scheduleNext();
         } else {
           chatPoller.running = false;
@@ -1032,6 +1278,7 @@ export function createDouyinWatchManager({
       beijingTime: getBeijingDateParts(nowMs),
       interests: state.interests.slice(0, 20),
       history: state.history.slice(0, 30),
+      friendBindings: { ...(state.friendBindings || {}) },
       ledger: getLedgerSummary(nowMs),
       chatPoller: { ...chatPoller },
       lastReportDate: state.lastReportDate,
@@ -1050,6 +1297,7 @@ export function createDouyinWatchManager({
     sendSparkGreeting,
     commentCurrentVideo,
     replyDirectMessage,
+    learnFromContactProfiles,
     pollChatOnce,
     syncChatPoller,
     stopChatPoller,

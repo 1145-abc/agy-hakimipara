@@ -35,6 +35,7 @@ export const PERMISSION_ACTIONS = Object.freeze([
   'setGroupCard',
   'approveGroupJoin',
   'approveFriendAdd',
+  'postQzone',
 ]);
 
 export const HIGH_RISK_PERMISSION_ACTIONS = Object.freeze([
@@ -44,6 +45,7 @@ export const HIGH_RISK_PERMISSION_ACTIONS = Object.freeze([
   'setGroupCard',
   'approveGroupJoin',
   'approveFriendAdd',
+  'postQzone',
 ]);
 
 export const PERMISSION_ACTION_LABELS = Object.freeze({
@@ -69,6 +71,7 @@ export const PERMISSION_ACTION_LABELS = Object.freeze({
   setGroupCard: '修改群名片 / 头衔（高危管理）',
   approveGroupJoin: '自动审批入群请求（高危管理）',
   approveFriendAdd: '自动审批好友申请（高危管理）',
+  postQzone: '发布 / 互动 QQ 空间说说（高危外发）',
 });
 
 function deepFreeze(obj) {
@@ -86,6 +89,7 @@ const DEFAULT_HIGH_RISK_FALSE = Object.freeze({
   setGroupCard: false,
   approveGroupJoin: false,
   approveFriendAdd: false,
+  postQzone: false,
 });
 
 export const DEFAULT_BOT_PERMISSIONS = deepFreeze({
@@ -112,9 +116,10 @@ export const DEFAULT_BOT_PERMISSIONS = deepFreeze({
     setGroupCard: false,
     approveGroupJoin: false,
     approveFriendAdd: false,
+    postQzone: false,
   },
   roles: {
-    owner: { ...DEFAULT_HIGH_RISK_FALSE },
+    owner: { ...DEFAULT_HIGH_RISK_FALSE, postQzone: true },
     member: { ...DEFAULT_HIGH_RISK_FALSE },
     autonomous: { ...DEFAULT_HIGH_RISK_FALSE },
   },

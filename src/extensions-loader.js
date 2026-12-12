@@ -61,7 +61,6 @@ function withTimeout(promise, ms, label) {
     Promise.resolve(promise),
     new Promise((_, reject) => {
       timer = setTimeout(() => reject(new Error(`${label} timeout (${ms}ms)`)), ms);
-      timer.unref?.();
     }),
   ]).finally(() => {
     if (timer) clearTimeout(timer);
@@ -1079,15 +1078,18 @@ export function createExtensionManager({
     return { handled: false };
   }
 
+  function hasActiveHook(hookName) {
+    return [...registry.values()].some(
+      (rec) => !rec.loadFailed && !disabledIds.has(rec.id) && Boolean(rec.hooks?.[hookName]),
+    );
+  }
+
   async function runHook(hookName, ctx = {}) {
     await reloadChain;
     let blocked = false;
     let skip = false;
     const replies = [];
-    const hasActiveHook = [...registry.values()].some(
-      (rec) => !rec.loadFailed && !disabledIds.has(rec.id) && Boolean(rec.hooks?.[hookName]),
-    );
-    if (!hasActiveHook) return { blocked, skip, replies };
+    if (!hasActiveHook(hookName)) return { blocked, skip, replies };
 
     if (useSandbox) {
       try {
@@ -1180,6 +1182,10 @@ export function createExtensionManager({
     testCommand,
     runCommand,
     runHook,
+    async hasHook(name) {
+      await reloadChain;
+      return hasActiveHook(name);
+    },
     getStats,
   };
 }

@@ -1659,3 +1659,326 @@ button:active:not(:disabled) {
     gap: 8px;
     margin-top: 14px;
   }
+
+  /* ── v3.4.2 猫的记忆白盒召回诊断 + 同键取代徽章 + 2D 记忆星图 ── */
+  .mem-supersede-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 8px;
+    margin-right: 6px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: rgba(245, 158, 11, 0.16);
+    color: #f59e0b;
+    border: 1px solid rgba(245, 158, 11, 0.34);
+  }
+  .mem-explain-details {
+    margin-top: 12px;
+    border-radius: 12px;
+    border: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.2));
+    background: var(--surface-sunken, rgba(15, 23, 42, 0.18));
+    padding: 10px 12px;
+  }
+  .mem-explain-details summary {
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 12.5px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    user-select: none;
+  }
+  .mem-explain-table-wrap {
+    margin-top: 8px;
+    max-height: 290px;
+    overflow: auto;
+    border-radius: 8px;
+  }
+  .mem-explain-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+  .mem-explain-table th,
+  .mem-explain-table td {
+    padding: 6px 8px;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+    text-align: left;
+    vertical-align: top;
+  }
+  .mem-explain-table th {
+    font-size: 11px;
+    color: var(--muted, #94a3b8);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .mem-explain-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .mem-explain-pill.is-hit {
+    background: rgba(16, 185, 129, 0.16);
+    color: #10b981;
+  }
+  .mem-explain-pill.is-pin {
+    background: rgba(59, 130, 246, 0.16);
+    color: #60a5fa;
+  }
+  .mem-explain-pill.is-iso {
+    background: rgba(239, 68, 68, 0.15);
+    color: #f87171;
+  }
+  .mem-explain-pill.is-sup {
+    background: rgba(245, 158, 11, 0.16);
+    color: #fbbf24;
+  }
+  .mem-explain-pill.is-skip {
+    background: rgba(148, 163, 184, 0.16);
+    color: var(--muted, #94a3b8);
+  }
+  .mem-clarity-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.45;
+    white-space: nowrap;
+    vertical-align: middle;
+  }
+  .mem-clarity-pill.is-vivid {
+    background: rgba(16, 185, 129, 0.16);
+    color: #059669;
+  }
+  [data-theme="dark"] .mem-clarity-pill.is-vivid {
+    color: #34d399;
+  }
+  .mem-clarity-pill.is-clear {
+    background: rgba(14, 165, 233, 0.16);
+    color: #0284c7;
+  }
+  [data-theme="dark"] .mem-clarity-pill.is-clear {
+    color: #38bdf8;
+  }
+  .mem-clarity-pill.is-fuzzy {
+    background: rgba(245, 158, 11, 0.17);
+    color: #d97706;
+  }
+  [data-theme="dark"] .mem-clarity-pill.is-fuzzy {
+    color: #fbbf24;
+  }
+  .mem-clarity-pill.is-trace {
+    background: rgba(148, 163, 184, 0.18);
+    color: #64748b;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+  }
+  [data-theme="dark"] .mem-clarity-pill.is-trace {
+    color: #cbd5e1;
+  }
+  .mem-clarity-pill.is-first-era {
+    background: rgba(236, 72, 153, 0.15);
+    color: #db2777;
+  }
+  [data-theme="dark"] .mem-clarity-pill.is-first-era {
+    color: #f472b6;
+  }
+  .mem-retention-meter {
+    height: 5px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.18);
+    overflow: hidden;
+    margin-top: 4px;
+  }
+  .mem-retention-meter > i {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #a78bfa, #34d399);
+    transition: width 200ms ease;
+  }
+  .v2-op-lifecycle-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    margin: 0 0 12px;
+  }
+  @media (max-width: 760px) {
+    .v2-op-lifecycle-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+  .v2-op-lifecycle-card {
+    padding: 11px 13px;
+    border-radius: 13px;
+    border: 1px solid var(--border-subtle, var(--card-border));
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+  }
+  .v2-op-lifecycle-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .v2-op-circ-meter {
+    height: 5px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.18);
+    overflow: hidden;
+  }
+  .v2-op-circ-meter > i {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #818cf8, #38bdf8);
+    transition: width 220ms ease;
+  }
+  .mem-starmap-legend {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px 12px;
+    margin-top: 10px;
+    padding: 7px 11px;
+    border-radius: 12px;
+    background: var(--surface-sunken, rgba(148, 163, 184, 0.1));
+    font-size: 12px;
+  }
+  .mem-starmap-legend > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .mem-starmap-layer-group {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-left: 4px;
+  }
+  .mem-starmap-layer-group .mem-filter-pill {
+    font-size: 11px;
+    padding: 2px 8px;
+  }
+  .mem-star-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    display: inline-block;
+  }
+  .mem-star-dot.is-group {
+    background: #f59e0b;
+    box-shadow: 0 0 6px rgba(245, 158, 11, 0.75);
+  }
+  .mem-star-dot.is-owner {
+    background: #f472b6;
+    box-shadow: 0 0 6px rgba(244, 114, 182, 0.75);
+  }
+  .mem-star-dot.is-member {
+    background: #34d399;
+    box-shadow: 0 0 6px rgba(52, 211, 153, 0.7);
+  }
+  .mem-star-dot.is-fact {
+    background: #a78bfa;
+    box-shadow: 0 0 5px rgba(167, 139, 250, 0.7);
+  }
+  .mem-star-dot.is-wiki {
+    background: #e879f9;
+    box-shadow: 0 0 5px rgba(232, 121, 249, 0.7);
+  }
+  .mem-star-line {
+    width: 18px;
+    height: 2px;
+    display: inline-block;
+    border-radius: 2px;
+  }
+  .mem-star-line.is-rel {
+    background: linear-gradient(90deg, #f472b6, #34d399);
+  }
+  .mem-star-line.is-res {
+    border-top: 1.5px solid rgba(167, 139, 250, 0.72);
+    height: 0;
+  }
+  .mem-starmap-stage {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 310px;
+    gap: 12px;
+    margin-top: 10px;
+    min-height: 500px;
+  }
+  @media (max-width: 960px) {
+    .mem-starmap-stage {
+      grid-template-columns: 1fr;
+    }
+  }
+  .mem-starmap-canvas-wrap {
+    position: relative;
+    min-height: 500px;
+    border-radius: 16px;
+    overflow: hidden;
+    border: 1px solid rgba(139, 92, 246, 0.2);
+    background: radial-gradient(circle at 50% 35%, rgba(255, 255, 255, 0.96) 0%, rgba(245, 243, 255, 0.94) 64%, rgba(237, 233, 254, 0.92) 100%);
+    box-shadow: inset 0 1px 24px rgba(139, 92, 246, 0.08);
+  }
+  [data-theme="dark"] .mem-starmap-canvas-wrap {
+    border-color: rgba(167, 139, 250, 0.22);
+    background: radial-gradient(circle at 50% 38%, #221b3a 0%, #120f24 68%, #090814 100%);
+    box-shadow: inset 0 0 36px rgba(2, 6, 23, 0.68);
+  }
+  #memStarmapCanvas {
+    display: block;
+    width: 100%;
+    height: 500px;
+    cursor: grab;
+    touch-action: none;
+  }
+  #memStarmapCanvas.is-dragging {
+    cursor: grabbing;
+  }
+  .mem-starmap-tooltip {
+    position: absolute;
+    pointer-events: none;
+    z-index: 5;
+    max-width: 265px;
+    padding: 7px 11px;
+    border-radius: 11px;
+    background: rgba(255, 255, 255, 0.94);
+    color: #1e293b;
+    border: 1px solid rgba(139, 92, 246, 0.25);
+    font-size: 12px;
+    line-height: 1.45;
+    box-shadow: 0 8px 22px rgba(15, 23, 42, 0.14);
+    backdrop-filter: blur(10px);
+  }
+  [data-theme="dark"] .mem-starmap-tooltip {
+    background: rgba(19, 16, 36, 0.93);
+    color: #f8fafc;
+    border-color: rgba(167, 139, 250, 0.32);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.48);
+  }
+  .mem-starmap-inspector {
+    border-radius: 16px;
+    border: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.2));
+    background: var(--surface-subtle, rgba(148, 163, 184, 0.05));
+    padding: 12px 14px;
+    max-height: 500px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+

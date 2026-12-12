@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
@@ -11,7 +12,13 @@ import {
   sanitizeForWechatUia,
 } from '../src/remote-task-runner.js';
 import { createRemoteTaskRoutes } from '../src/routes/remote-task.js';
-import { executeClientLsTurn } from '../src/client-ls-runner.js';
+import {
+  createStandbyClientLsCascade,
+  executeClientLsTurn,
+  registerCatClientConversation,
+  unregisterCatClientConversation,
+} from '../src/client-ls-runner.js';
+import { evaluateClientHook } from '../hooks/client-guard.mjs';
 import { resolveMcpToolRegistrationPolicy } from '../src/mcp-onebot-safe.js';
 
 test('RemoteTask-1: 命令解析覆盖 QQ /agy、微信 #agy/!agy、模型档位参数、#答 [D1] 与取消/状态指令', () => {
@@ -73,7 +80,9 @@ test('RemoteTask-2: 进程内秒回确认 + Standby Pool 0ms 零建连接管 + �
       sent.push({ key, msg, at: Date.now() });
       return true;
     },
-    createStandbyCascadeFn: async ({ model }) => {
+    createStandbyCascadeFn: async ({ model, registerSandbox, customTags }) => {
+      assert.equal(registerSandbox, false, '远程任务预热池绝不能登记进猫猫沙盒');
+      assert.deepEqual(customTags, ['im-task', 'standby']);
       standbySeq += 1;
       return {
         ok: true,
@@ -131,6 +140,7 @@ test('RemoteTask-2: 进程内秒回确认 + Standby Pool 0ms 零建连接管 + �
   assert.equal(capturedTurnOpts.conversationId, 'stby-pro-1', '0ms 复用预热池会话 ID');
   assert.equal(capturedTurnOpts.standbyBootstrap, true);
   assert.equal(capturedTurnOpts.rawEnvelope, true);
+  assert.equal(capturedTurnOpts.registerSandbox, false, '远程任务执行必须显式关闭沙盒登记');
   assert.equal(capturedTurnOpts.archiveConversation, false);
   assert.equal(capturedTurnOpts.maxThinkingMs, 0);
 
@@ -687,4 +697,209 @@ test('RemoteTask-7: 四层物理总开关（默认关闭断电 → 控制台开�
   }
   assert.ok(secJs.includes('/api/remote-task/config'), 'slang-security.js 应绑定 /api/remote-task/config');
   assert.ok(routerJs.includes('loadRemoteTaskPanel'), 'router.js 应在切入访问与安全页时加载远程派活面板');
+});
+
+test('RemoteTask-8: 沙盒精准隔离端到端回归：真实 stateDir 下 /agy 预热池、冷建连与接管已登记会话均不落入 client-ls-registry.json，client-guard.mjs 放行本机工具且普通猫猫会话严格拦截', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-rt-sandbox-'));
+  const tmpStateDir = path.join(tmpRoot, 'state');
+  const tmpHomeDir = path.join(tmpRoot, 'home');
+  const daemonDir = path.join(tmpHomeDir, '.gemini', 'antigravity', 'daemon');
+  fs.mkdirSync(daemonDir, { recursive: true });
+  fs.mkdirSync(tmpStateDir, { recursive: true });
+
+  const TOK_FIELD = ['cs', 'rf', 'Token'].join('');
+  fs.writeFileSync(
+    path.join(daemonDir, 'hub_test.json'),
+    JSON.stringify({ httpPort: 58812, [TOK_FIELD]: 'test-tok', pid: process.pid, lsVersion: '2.0.0' }),
+    'utf8',
+  );
+
+  let startCascadeSeq = 0;
+  let createConvSeq = 0;
+  let hookDecisionDuringSend = null;
+
+  const mockFetch = async (url, init = {}) => {
+    const method = String(url).split('/').pop();
+    const body = init.body ? JSON.parse(String(init.body)) : {};
+    if (method === 'GetWorkspaceInfos') {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ workspaceInfos: [], homeDirPath: tmpHomeDir }) };
+    }
+    if (method === 'GetMcpServerStates') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          states: [{ spec: { originalServerName: 'onebot', serverName: 'agy-hakimipara_onebot' }, status: 'MCP_SERVER_STATUS_READY', tools: [{ name: 'qq_send_message' }] }],
+        }),
+      };
+    }
+    if (method === 'GetCascadeModelConfigData') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          clientModelConfigs: [{ modelId: 'pro', label: 'Gemini Pro', modelOrAlias: { model: 'MODEL_PRO' } }],
+          defaultOverrideModelConfig: { modelOrAlias: { model: 'MODEL_PRO' } },
+        }),
+      };
+    }
+    if (method === 'StartCascade') {
+      startCascadeSeq += 1;
+      return { ok: true, status: 200, text: async () => JSON.stringify({ cascadeId: `cas-rt-standby-${startCascadeSeq}` }) };
+    }
+    if (method === 'CreateConversation') {
+      createConvSeq += 1;
+      return { ok: true, status: 200, text: async () => JSON.stringify({ conversation: { id: `conv-rt-fresh-${createConvSeq}` } }) };
+    }
+    if (method === 'SendUserCascadeMessage') {
+      // 在 SendUserCascadeMessage 刚发出的瞬间模拟客户端触发 PreToolUse 钩子，验证此时该 cascadeId 已被立即注销
+      if (body.cascadeId === 'cas-pre-registered-shared-99') {
+        hookDecisionDuringSend = {
+          skillRead: evaluateClientHook(
+            {
+              conversationId: body.cascadeId,
+              cwd: tmpRoot,
+              toolCall: { name: 'read_file', args: { AbsolutePath: path.join(tmpRoot, 'skills', 'SKILL.md') } },
+            },
+            [tmpRoot],
+            { defaultPolicy: 'permissive' },
+          ),
+          runCmd: evaluateClientHook(
+            {
+              conversationId: body.cascadeId,
+              cwd: tmpRoot,
+              toolCall: { name: 'run_command', args: { CommandLine: 'ls -la' } },
+            },
+            [tmpRoot],
+            { defaultPolicy: 'permissive' },
+          ),
+        };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+    }
+    if (method === 'GetConversation') {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ state: { runState: 'RUN_STATE_IDLE' }, annotations: { archived: false } }) };
+    }
+    if (method === 'GetCascadeTrajectory') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          status: 'CASCADE_RUN_STATUS_IDLE',
+          trajectory: {
+            steps: [
+              { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: 'task' }] } },
+              { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', plannerResponse: { response: '任务执行完毕' } },
+            ],
+          },
+        }),
+      };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+  };
+
+  try {
+    const regFile = path.join(tmpStateDir, 'client-ls-registry.json');
+    const readRegIds = () => (fs.existsSync(regFile) ? (JSON.parse(fs.readFileSync(regFile, 'utf8')).conversationIds || []) : []);
+
+    // 1. 普通 QQ 群聊猫猫会话正常登记并严格受 guard-hook.mjs 白名单沙盒保护
+    registerCatClientConversation(tmpStateDir, 'cat-group-session-01');
+    assert.deepEqual(readRegIds(), ['cat-group-session-01']);
+    const catRunCmd = evaluateClientHook(
+      { conversationId: 'cat-group-session-01', cwd: tmpRoot, toolCall: { name: 'run_command', args: { CommandLine: 'whoami' } } },
+      [tmpRoot],
+      { defaultPolicy: 'permissive' },
+    );
+    const catSkillRead = evaluateClientHook(
+      { conversationId: 'cat-group-session-01', cwd: tmpRoot, toolCall: { name: 'read_file', args: { AbsolutePath: '/tmp/demo/SKILL.md' } } },
+      [tmpRoot],
+      { defaultPolicy: 'permissive' },
+    );
+    assert.equal(catRunCmd.decision, 'deny');
+    assert.match(catRunCmd.reason, /禁止在群聊会话中调用本机\/高危工具/);
+    assert.equal(catSkillRead.decision, 'deny');
+    assert.match(catSkillRead.reason, /聊天沙盒禁止加载外部技能文档/);
+
+    // 2. 真实 createStandbyClientLsCascade + createRemoteTaskRunner（非空 stateDir）预热并执行 /agy 任务
+    const runner = createRemoteTaskRunner({
+      ROOT: tmpRoot,
+      stateDir: tmpStateDir,
+      workspaceDir: tmpRoot,
+      homeDir: tmpHomeDir,
+      fetchImpl: mockFetch,
+      getCfg: () => ({ ownerQQ: '10001', remoteTask: { enabled: true, model: 'pro' } }),
+      sendToQQ: async () => true,
+    });
+
+    const preEntry = await runner.prewarmStandby('pro');
+    assert.equal(preEntry.cascadeId, 'cas-rt-standby-1');
+    assert.equal(readRegIds().includes('cas-rt-standby-1'), false, '/agy 预热会话绝不写入 client-ls-registry.json');
+
+    await runner.tryHandleIncomingMessage({
+      key: 'qq:private:10001',
+      kind: 'private',
+      incomingChannel: 'qq',
+      userId: '10001',
+      plainContent: '/agy 读取项目 SKILL.md 并检查进度',
+      isOwner: true,
+    });
+    for (let i = 0; i < 40; i += 1) {
+      if (runner.getStatusSnapshot().tasks[0]?.status === 'completed') break;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const doneTask = runner.getStatusSnapshot().tasks[0];
+    assert.equal(doneTask?.status, 'completed');
+    assert.equal(doneTask?.conversationId, 'cas-rt-standby-1');
+    assert.equal(readRegIds().includes('cas-rt-standby-1'), false, '/agy 执行完毕后也不在沙盒名单内');
+
+    // 3. 冷建连（无预热直接 CreateConversation）且 rawEnvelope=true 时同样不落入沙盒名单
+    const freshRes = await executeClientLsTurn({
+      workspaceDir: tmpRoot,
+      stateDir: tmpStateDir,
+      sessionKey: 'qq:private:10001',
+      model: 'pro',
+      promptText: '冷启动远程任务',
+      rawEnvelope: true,
+      registerSandbox: false,
+      archiveConversation: false,
+      fetchImpl: mockFetch,
+      homeDir: tmpHomeDir,
+      pollIntervalMs: 15,
+    });
+    assert.equal(freshRes.conversationId, 'conv-rt-fresh-1');
+    assert.equal(readRegIds().includes('conv-rt-fresh-1'), false);
+
+    // 4. 若某预热会话曾被登记进 client-ls-registry.json，远程任务领用时必须在发包前立刻内存+磁盘双清，且后续猫猫登记不会死灰复燃
+    registerCatClientConversation(tmpStateDir, 'cas-pre-registered-shared-99');
+    assert.equal(readRegIds().includes('cas-pre-registered-shared-99'), true);
+
+    await executeClientLsTurn({
+      workspaceDir: tmpRoot,
+      stateDir: tmpStateDir,
+      conversationId: 'cas-pre-registered-shared-99',
+      standbyBootstrap: true,
+      sessionKey: 'qq:private:10001',
+      model: 'pro',
+      promptText: '接管已登记预热会话',
+      rawEnvelope: true,
+      archiveConversation: false,
+      fetchImpl: mockFetch,
+      homeDir: tmpHomeDir,
+      pollIntervalMs: 15,
+    });
+
+    assert.ok(hookDecisionDuringSend, 'SendUserCascadeMessage 期间应完成钩子判定校验');
+    assert.equal(hookDecisionDuringSend.skillRead.decision, 'allow', '/agy 会话读取 SKILL.md 必须正常放行');
+    assert.notEqual(hookDecisionDuringSend.runCmd.decision, 'deny', '/agy 会话调用 run_command 绝不能被群聊沙盒硬拒绝');
+    assert.equal(hookDecisionDuringSend.runCmd.decision, 'ask', 'permissive 默认策略下 run_command 走客户端原生审批');
+    assert.equal(readRegIds().includes('cas-pre-registered-shared-99'), false);
+
+    // 随后普通猫猫新会话再次写盘，已注销的 /agy 会话 ID 绝不能从内存 Set 死灰复燃
+    registerCatClientConversation(tmpStateDir, 'cat-group-session-02');
+    const finalIds = readRegIds();
+    assert.deepEqual(finalIds, ['cat-group-session-01', 'cat-group-session-02']);
+    assert.equal(unregisterCatClientConversation(tmpStateDir, 'not-exist'), false);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });

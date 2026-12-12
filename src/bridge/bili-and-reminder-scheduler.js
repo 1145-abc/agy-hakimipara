@@ -235,33 +235,45 @@ export function createBiliAndReminderRuntime(deps) {
       ].filter(Boolean);
 
       for (const rawTarget of validQqTargets) {
-        let coverSent = false;
-        if (bCfg.roamShareCover !== false && v.coverUrl) {
-          try {
-            await sendWebImageV2(rawTarget, { imageUrl: v.coverUrl });
-            coverSent = true;
-            coverSentTargets.push(rawTarget);
-          } catch (covErr) {
-            log(`[bili-roam-cover] 向 ${rawTarget} 附带 B 站封面图失败（已降级纯文字投递）：${covErr?.message ?? covErr}`);
-          }
+        const shouldStageCover = Boolean(bCfg.roamShareCover !== false && v.coverUrl);
+        if (shouldStageCover) {
+          coverSentTargets.push(rawTarget);
         }
+        const shareHint = shouldStageCover
+          ? `说明：你刚刚自己闲逛 B 站刷到了上面这条视频（封面图已就绪，**仅当你决定开口分享时宿主才会自动随首条消息附上封面**）。若确实有趣值得分享，请用你自己的角色语气自然地发 1~2 句分享感受并带上链接 ${v.url}（严禁客服式摘要或自动点赞）；若平平无奇或刚聊过类似内容，${isV2 ? '直接结束回合保持潜水即可（不会发封面图）' : '直接输出 [SILENT]（不会发封面图）'}。`
+          : `说明：你刚刚自己闲逛 B 站刷到了上面这条视频。如果觉得确实有趣、有槽点值得分享，请用你自己的角色语气自然地发到当前会话（带上视频标题或链接 ${v.url}，严禁做客服式摘要，严禁尝试自动点赞）；如果觉得平平无奇不值得水群，${isV2 ? '直接结束回合保持潜水即可' : '直接输出 [SILENT]'}。`;
         let tokenLine = `【目标会话】${rawTarget}\n\n`;
         if (isV2) {
           const stV2 = getSocialV2State(rawTarget);
           tokenLine = buildV2TargetTokenHeader(rawTarget, stV2.agentToken);
         }
-        const shareHint = coverSent
-          ? `说明：你刚刚自己闲逛 B 站刷到了上面这条视频，**封面图已经先行发送到当前会话**。如果觉得确实有趣、有槽点值得分享，请用你自己的角色语气自然地补 1~2 句分享感受并带上链接 ${v.url}（严禁做客服式摘要，严禁尝试自动点赞）；如果觉得平平无奇不值得水群，${isV2 ? '直接结束回合保持潜水即可' : '直接输出 [SILENT]'}。`
-          : `说明：你刚刚自己闲逛 B 站刷到了上面这条视频。如果觉得确实有趣、有槽点值得分享，请用你自己的角色语气自然地发到当前会话（带上视频标题或链接 ${v.url}，严禁做客服式摘要，严禁尝试自动点赞）；如果觉得平平无奇不值得水群，${isV2 ? '直接结束回合保持潜水即可' : '直接输出 [SILENT]'}。`;
         const promptText = [
           `${tokenLine}【自主逛 B 站发现的新鲜视频（本地 0-Token 静默选题）】`,
           ...videoFacts,
           shareHint,
         ].join('\n\n');
-        await deliverPrompt(rawTarget, promptText, { silent: isV2 });
+        let armedOnDispatch = false;
+        const armPendingCover = () => {
+          armedOnDispatch = true;
+          if (shouldStageCover && biliRuntime?.pendingRoamCovers instanceof Map) {
+            biliRuntime.pendingRoamCovers.set(rawTarget, {
+              imageUrl: v.coverUrl,
+              bvid: v.bvid,
+              expiresAt: Date.now() + 5 * 60_000,
+            });
+          }
+          return true;
+        };
+        await deliverPrompt(rawTarget, promptText, {
+          silent: isV2,
+          ...(shouldStageCover ? { beforeDispatch: armPendingCover } : {}),
+        });
+        if (shouldStageCover && !armedOnDispatch) {
+          armPendingCover();
+        }
         deliveredTargets.push(rawTarget);
-        log(`[bili-roam] 已刷到视频 ${v.bvid} (${v.title.slice(0, 30)}) 并投递至 QQ 会话 ${rawTarget}${coverSent ? '（含封面图）' : ''}`);
-        appendActivity(`B站逛片 刷到 ${v.bvid} → 投递 ${rawTarget}${coverSent ? '（含封面）' : ''}`);
+        log(`[bili-roam] 已刷到视频 ${v.bvid} (${v.title.slice(0, 30)}) 并投递至 QQ 会话 ${rawTarget}${shouldStageCover ? '（开口分享时自动附封面）' : ''}`);
+        appendActivity(`B站逛片 刷到 ${v.bvid} → 投递 ${rawTarget}${shouldStageCover ? '（待发言附封面）' : ''}`);
       }
 
       for (const targetMid of validBiliDms) {

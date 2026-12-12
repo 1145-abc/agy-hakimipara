@@ -57,6 +57,8 @@ export const GOOGLECLOUD_TTS_VOICES = Object.freeze([
 
 export const TTS_ENGINES = Object.freeze(['edge', 'doubao', 'system', 'gemini', 'googlecloud', 'breeze', 'openai', 'gptsovits']);
 
+export const GPTSOVITS_SPLIT_METHODS = Object.freeze(['cut0', 'cut1', 'cut2', 'cut3', 'cut4', 'cut5']);
+
 export const DEFAULT_TTS_CONFIG = Object.freeze({
   enabled: false,
   engine: 'edge',
@@ -99,6 +101,9 @@ export const DEFAULT_TTS_CONFIG = Object.freeze({
   gptsovitsPromptText: '',
   gptsovitsPromptLang: 'zh',
   gptsovitsTextLang: 'zh',
+  gptsovitsSplitMethod: 'cut0',
+  strictRoleVoice: false,
+  roleVoices: Object.freeze({}),
 });
 
 // ── Edge-TTS Sec-MS-GEC v2 DRM 实现（对齐 rany2/edge-tts drm.py） ──────────
@@ -385,6 +390,51 @@ function normalizePitch(raw) {
   return `${n >= 0 ? '+' : ''}${n}Hz`;
 }
 
+function normalizeRoleVoiceEntry(rawEntry) {
+  if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) return null;
+  const out = {};
+  const eng = cleanStr(rawEntry.engine, 24);
+  if (eng && TTS_ENGINES.includes(eng)) out.engine = eng;
+  const rawVoice = cleanStr(rawEntry.voice, 80);
+  if (/^[A-Za-z0-9_-]{3,80}$/.test(rawVoice)) out.voice = rawVoice;
+  if (cleanStr(rawEntry.rate, 16)) out.rate = normalizeRate(rawEntry.rate);
+  if (cleanStr(rawEntry.pitch, 16)) out.pitch = normalizePitch(rawEntry.pitch);
+  const strFields = [
+    ['doubaoVoice', 100],
+    ['geminiVoice', 80],
+    ['googlecloudVoice', 100],
+    ['googlecloudLanguageCode', 24],
+    ['breezeVoiceId', 120],
+    ['breezeInstructions', 300],
+    ['openaiVoice', 80],
+    ['gptsovitsUrl', 240],
+    ['gptsovitsRefAudio', 260],
+    ['gptsovitsPromptText', 240],
+    ['gptsovitsPromptLang', 16],
+    ['gptsovitsTextLang', 16],
+  ];
+  for (const [field, maxLen] of strFields) {
+    const v = cleanStr(rawEntry[field], maxLen);
+    if (v) out[field] = v;
+  }
+  const split = cleanStr(rawEntry.gptsovitsSplitMethod, 16);
+  if (GPTSOVITS_SPLIT_METHODS.includes(split)) out.gptsovitsSplitMethod = split;
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function normalizeRoleVoicesMap(rawMap) {
+  if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return {};
+  const out = {};
+  for (const [rawName, rawEntry] of Object.entries(rawMap)) {
+    if (Object.keys(out).length >= 40) break;
+    const roleName = cleanStr(rawName, 64);
+    if (!roleName || roleName === '__proto__' || roleName === 'constructor' || roleName === 'prototype') continue;
+    const entry = normalizeRoleVoiceEntry(rawEntry);
+    if (entry) out[roleName] = entry;
+  }
+  return out;
+}
+
 export function normalizeTtsConfig(raw = {}, prev = null) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const old = prev && typeof prev === 'object' && !Array.isArray(prev) ? prev : {};
@@ -418,6 +468,10 @@ export function normalizeTtsConfig(raw = {}, prev = null) {
   const rawGcLang = cleanStr(merged.googlecloudLanguageCode, 24);
   const inferredGcLang = /^([a-z]{2,3}-[A-Z]{2})(?:-|$)/.exec(googlecloudVoice)?.[1] || DEFAULT_TTS_CONFIG.googlecloudLanguageCode;
   const googlecloudLanguageCode = rawGcLang || inferredGcLang;
+  const rawSplit = cleanStr(merged.gptsovitsSplitMethod, 16);
+  const gptsovitsSplitMethod = GPTSOVITS_SPLIT_METHODS.includes(rawSplit)
+    ? rawSplit
+    : DEFAULT_TTS_CONFIG.gptsovitsSplitMethod;
 
   return {
     enabled: merged.enabled === true,
@@ -461,6 +515,59 @@ export function normalizeTtsConfig(raw = {}, prev = null) {
     gptsovitsPromptText: cleanStr(merged.gptsovitsPromptText, 240),
     gptsovitsPromptLang: cleanStr(merged.gptsovitsPromptLang, 16) || 'zh',
     gptsovitsTextLang: cleanStr(merged.gptsovitsTextLang, 16) || 'zh',
+    gptsovitsSplitMethod,
+    strictRoleVoice: merged.strictRoleVoice === true,
+    roleVoices: normalizeRoleVoicesMap(merged.roleVoices),
+  };
+}
+
+/**
+ * 按当前会话激活角色名解析专属 TTS 配置，并执行严格角色音色保护（防机械音 / 跨角色串音）。
+ */
+export function resolveRoleTtsConfig(baseConfig = {}, roleName = '') {
+  const cfg = normalizeTtsConfig(baseConfig);
+  const cleanRole = cleanStr(roleName, 64);
+  const roleMap = cfg.roleVoices && typeof cfg.roleVoices === 'object' ? cfg.roleVoices : {};
+  const roleKeys = Object.keys(roleMap);
+  let matchedKey = '';
+  if (cleanRole) {
+    if (Object.prototype.hasOwnProperty.call(roleMap, cleanRole)) {
+      matchedKey = cleanRole;
+    } else {
+      const lower = cleanRole.toLowerCase();
+      matchedKey = roleKeys.find((k) => k.toLowerCase() === lower) || '';
+    }
+  }
+  const entry = matchedKey ? roleMap[matchedKey] : null;
+  const hasRoleBinding = Boolean(entry);
+  const effective = { ...cfg };
+  if (entry) {
+    for (const [k, v] of Object.entries(entry)) {
+      if (v !== undefined && v !== null && v !== '') {
+        effective[k] = v;
+      }
+    }
+    if (entry.googlecloudVoice && !entry.googlecloudLanguageCode) {
+      const inferred = /^([a-z]{2,3}-[A-Z]{2})(?:-|$)/.exec(entry.googlecloudVoice)?.[1];
+      if (inferred) effective.googlecloudLanguageCode = inferred;
+    }
+  }
+  let blockedByStrictRole = false;
+  let strictBlockReason = '';
+  if (cfg.strictRoleVoice === true) {
+    effective.fallbackToSystem = false;
+    if (cleanRole && roleKeys.length > 0 && !hasRoleBinding) {
+      blockedByStrictRole = true;
+      strictBlockReason = `角色「${cleanRole}」尚未绑定专属声线，已启用严格角色音色保护（禁止串音回退默认音色）`;
+    }
+  }
+  return {
+    config: effective,
+    roleName: matchedKey || cleanRole,
+    hasRoleBinding,
+    strictRoleVoice: cfg.strictRoleVoice === true,
+    blockedByStrictRole,
+    strictBlockReason,
   };
 }
 
@@ -1234,10 +1341,13 @@ export async function synthesizeGptSovitsTts(text, cfg, fetchImpl = proxyAwareFe
   if (!/^https?:\/\//i.test(endpoint)) {
     throw new Error('GPT-SoVITS / 本地 HTTP TTS 地址无效');
   }
+  const splitMethodRaw = String(cfg?.gptsovitsSplitMethod || '').trim();
+  const textSplitMethod = GPTSOVITS_SPLIT_METHODS.includes(splitMethodRaw) ? splitMethodRaw : 'cut0';
   const body = {
     text,
     text_lang: String(cfg?.gptsovitsTextLang || 'zh').trim(),
     prompt_lang: String(cfg?.gptsovitsPromptLang || 'zh').trim(),
+    text_split_method: textSplitMethod,
     media_type: 'wav',
   };
   if (cfg?.gptsovitsRefAudio) body.ref_audio_path = String(cfg.gptsovitsRefAudio).trim();
@@ -1282,16 +1392,21 @@ function pruneVoiceCache(cacheDir, maxAgeMs = 86_400_000, maxFiles = 60) {
 }
 
 /**
- * 统一语音合成入口：清洗口语文本 → 调用指定 TTS 引擎（必要时回退系统语音）→ 落盘缓存文件。
+ * 统一语音合成入口：清洗口语文本 → 解析角色专属声线与严格防串音策略 → 调用指定 TTS 引擎 → 落盘缓存文件。
  */
 export async function synthesizeSpeech({
   text = '',
   config = {},
+  roleName = '',
   cacheDir = path.join(os.tmpdir(), 'hakimi-voice-cache'),
   fetchImpl = proxyAwareFetch,
   log = () => {},
 } = {}) {
-  const cfg = normalizeTtsConfig(config);
+  const resolvedRole = resolveRoleTtsConfig(config, roleName);
+  if (resolvedRole.blockedByStrictRole) {
+    throw new Error(resolvedRole.strictBlockReason);
+  }
+  const cfg = resolvedRole.config;
   const cleanText = cleanTextForTts(text, cfg.maxTextChars);
   if (!cleanText) {
     throw new Error('语音文本清洗后为空，请传入有效的中文或口语短句');
@@ -1338,6 +1453,9 @@ export async function synthesizeSpeech({
     mimeType: result.mimeType,
     bytes: result.buffer.length,
     engineUsed,
+    roleName: resolvedRole.roleName || '',
+    hasRoleBinding: Boolean(resolvedRole.hasRoleBinding),
+    strictRoleVoice: Boolean(resolvedRole.strictRoleVoice),
     cleanText,
   };
 }

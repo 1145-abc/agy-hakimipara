@@ -950,6 +950,136 @@
 
 
   /* ── 解耦版：基座模型卡片矩阵 + 独立思考程度分段拨杆 (Model & Effort Studio) ── */
+  .ms-studio-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 280px;
+    gap: 16px;
+    align-items: start;
+  }
+  .ms-studio-main {
+    min-width: 0;
+  }
+  .ms-scope-sidebar {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 13px 14px;
+    border-radius: 18px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border-subtle);
+    box-shadow: var(--jelly-well);
+    min-width: 0;
+  }
+  .ms-scope-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--text-strong);
+  }
+  .ms-scope-tip {
+    font-size: 11.5px;
+    line-height: 1.45;
+    margin: 0;
+  }
+  .ms-scope-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 410px;
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+  button.ms-scope-item {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 5px;
+    width: 100%;
+    text-align: left;
+    padding: 10px 12px;
+    border-radius: 14px;
+    background: var(--surface-chip);
+    border: 1px solid var(--card-border);
+    box-shadow: var(--jelly-pill-rim);
+    color: var(--text);
+    transition: background 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
+  }
+  button.ms-scope-item:hover:not(:disabled) {
+    background: var(--surface-hover);
+    border-color: rgba(99, 102, 241, 0.42);
+  }
+  button.ms-scope-item.is-active {
+    background: linear-gradient(165deg, rgba(59, 102, 245, 0.16) 0%, rgba(124, 58, 237, 0.10) 100%) !important;
+    border: 1.5px solid rgba(59, 102, 245, 0.62) !important;
+    color: var(--text-strong) !important;
+    box-shadow:
+      inset 0 1px 1px rgba(255, 255, 255, 0.72),
+      0 8px 18px -6px rgba(59, 102, 245, 0.22) !important;
+  }
+  [data-theme="dark"] button.ms-scope-item.is-active {
+    background: linear-gradient(165deg, rgba(84, 150, 255, 0.25) 0%, rgba(139, 92, 246, 0.16) 100%) !important;
+    border-color: rgba(120, 178, 255, 0.6) !important;
+    box-shadow:
+      inset 0 1px 0.8px rgba(255, 255, 255, 0.28),
+      0 10px 20px -6px rgba(0, 0, 0, 0.45) !important;
+  }
+  .ms-scope-item-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+  }
+  .ms-scope-name {
+    font-size: 12.5px;
+    font-weight: 650;
+    color: var(--text-strong);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ms-scope-badge {
+    flex: 0 0 auto;
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--surface-sunken);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+  }
+  .ms-scope-badge.is-custom {
+    background: var(--accent-soft-bg);
+    color: var(--accent);
+    border-color: rgba(59, 102, 245, 0.35);
+  }
+  .ms-scope-sub {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+  .ms-scope-model {
+    font-weight: 600;
+    color: var(--text);
+  }
+  .ms-scope-empty {
+    font-size: 11.5px;
+    padding: 8px 4px;
+  }
+  @media (max-width: 980px) {
+    .ms-studio-layout {
+      grid-template-columns: 1fr;
+    }
+    .ms-scope-list {
+      max-height: 260px;
+    }
+  }
   .ms-active-bar {
     display: flex;
     align-items: center;
@@ -3853,10 +3983,62 @@
     white-space: nowrap;
   }
   .v2-preset-cap { color: var(--muted); font-weight: 500; white-space: nowrap; }
+  #section-social-v2 .quota-preset-bar .eco-seg button.v2-preset-card[hidden] {
+    display: none !important;
+  }
   .v2-preset-action { color: var(--muted); font-weight: 600; white-space: nowrap; }
   .v2-preset-card.primary .v2-preset-action,
-  .v2-preset-card.is-active .v2-preset-action {
+  .v2-preset-card.is-active .v2-preset-action,
+  .v2-preset-card.is-active .v2-preset-status-badge {
     color: var(--text-strong);
+  }
+  .v2-preset-mini-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: auto;
+  }
+  .v2-preset-mini-act {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1px 5px;
+    border-radius: 6px;
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-sunken);
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1.35;
+    cursor: pointer;
+    user-select: none;
+    transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+  }
+  .v2-preset-mini-act:hover {
+    border-color: var(--accent);
+    color: var(--text-strong);
+    background: var(--surface-chip-strong);
+  }
+  .v2-preset-mini-act.is-del:hover,
+  .v2-preset-mini-act.is-confirming {
+    border-color: rgba(239, 68, 68, 0.65);
+    color: #ef4444;
+    background: rgba(239, 68, 68, 0.1);
+  }
+  .v2-preset-editor-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    flex-basis: 100%;
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 10px;
+    border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent);
+    background: var(--surface-sunken);
+  }
+  .v2-preset-editor-bar[hidden] {
+    display: none !important;
   }
   .v2-preset-active-note {
     flex-basis: 100%;
@@ -9491,4 +9673,258 @@
     height: 15px;
     margin-right: 5px;
     vertical-align: -2.5px;
+  }
+
+  /* ═══════════════════════════════════════════════════════════════════════════
+     v3.5.0-beta.43 — 全站子页面单色 SF 矢量图标 + 光学导光状态珠 + macOS System Settings 内嵌分组表单行
+     ═══════════════════════════════════════════════════════════════════════════ */
+
+  /* 1) 子页面按钮、胶囊徽标、卡片小标题与折叠摘要内的单色 SF 矢量图标排版对齐 */
+  :is(button, .pill, .badge, .tag, .mem-filter-pill, .v2-speed-pill) > .lg-sf-ico {
+    width: 14px;
+    height: 14px;
+    margin-right: 5px;
+    vertical-align: -2.2px;
+    flex-shrink: 0;
+    opacity: 0.9;
+  }
+  :is(h2, h3, h4) > .lg-sf-ico {
+    width: 16px;
+    height: 16px;
+    margin-right: 6px;
+    vertical-align: -2.6px;
+    opacity: 0.88;
+  }
+  :is(summary, strong, b, label, .setting-row-title, .role-filter-head > span) > .lg-sf-ico {
+    width: 14.5px;
+    height: 14.5px;
+    margin-right: 5px;
+    vertical-align: -2.3px;
+    opacity: 0.86;
+  }
+  :is(#biliAvatarFallback, #ncmVinylFallback) > .lg-sf-ico {
+    width: 22px;
+    height: 22px;
+    margin: 0;
+    opacity: 0.82;
+  }
+  .mem-search-ico > .lg-sf-ico {
+    width: 14px;
+    height: 14px;
+    margin: 0;
+    opacity: 0.68;
+  }
+  .mem-empty-orb > .lg-sf-ico {
+    width: 26px;
+    height: 26px;
+    margin: 0;
+    opacity: 0.78;
+  }
+
+  /* 2) Apple macOS 光学导光状态珠 (.lg-status-dot)：左上白芯镜面高光 + 柔和语义漫射晕，替代粗糙彩色 Emoji 圆球 */
+  .lg-status-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    margin-right: 6px;
+    vertical-align: 0.5px;
+    flex-shrink: 0;
+    position: relative;
+    background: radial-gradient(circle at 32% 30%, rgba(255, 255, 255, 0.92) 0%, currentColor 58%, color-mix(in srgb, currentColor 72%, #000) 100%);
+    box-shadow: 0 0 7px color-mix(in srgb, currentColor 42%, transparent), inset 0 0.5px 0.8px rgba(255, 255, 255, 0.75);
+  }
+  .lg-status-dot.is-ok {
+    color: var(--ok, #10b981);
+  }
+  .lg-status-dot.is-warn {
+    color: #f59e0b;
+  }
+  .lg-status-dot.is-err {
+    color: #ef4444;
+  }
+  .lg-status-dot.is-idle {
+    color: #94a3b8;
+    box-shadow: inset 0 0.5px 0.8px rgba(255, 255, 255, 0.55);
+  }
+
+  /* 3) macOS System Settings 内嵌分组行（Inset Grouped Form Rows）：左标题说明 + 右对齐控件 + 0.5px 极细内部分隔线 */
+  html:not([data-theme-variant^="google-"]) :is(.bili-switch-grid, .setting-list, .lg-inset-group, .v2-tool-list) {
+    display: flex;
+    flex-direction: column;
+    gap: 0 !important;
+    border-radius: 16px;
+    overflow: hidden;
+    background: var(--lg-subcard-bg, rgba(255, 255, 255, 0.22));
+    border: 0 !important;
+    box-shadow:
+      inset 0 0.75px 0.5px rgba(255, 255, 255, 0.42),
+      inset 0 0 0 0.5px rgba(15, 23, 42, 0.07);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(.bili-switch-grid, .setting-list, .lg-inset-group, .v2-tool-list) {
+    background: rgba(8, 12, 24, 0.34);
+    box-shadow:
+      inset 0 0.75px 0.5px rgba(255, 255, 255, 0.10),
+      inset 0 0 0 0.5px rgba(255, 255, 255, 0.07);
+  }
+
+  html:not([data-theme-variant^="google-"]) label.bili-switch-item,
+  html:not([data-theme-variant^="google-"]) label.v2-tool-item {
+    display: flex;
+    flex-direction: row-reverse;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+    padding: 11px 16px !important;
+    margin: 0 !important;
+    background: transparent !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+  }
+  html:not([data-theme-variant^="google-"]) div.bili-switch-item {
+    padding: 11px 16px !important;
+    margin: 0 !important;
+    background: transparent !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+  }
+  html:not([data-theme-variant^="google-"]) div.bili-switch-item > label:first-child {
+    flex-direction: row-reverse !important;
+    justify-content: space-between;
+    width: 100%;
+    gap: 16px !important;
+  }
+  html:not([data-theme-variant^="google-"]) :is(label.bili-switch-item, div.bili-switch-item > label:first-child) > div,
+  html:not([data-theme-variant^="google-"]) label.v2-tool-item > span:not(.lg-toggle) {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  html:not([data-theme-variant^="google-"]) :is(.setting-row, .lg-inset-row) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 11px 16px !important;
+    margin: 0 !important;
+    background: transparent !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    flex-wrap: wrap;
+  }
+
+  html:not([data-theme-variant^="google-"]) :is(
+    .bili-switch-grid > .bili-switch-item + .bili-switch-item,
+    .setting-list > .setting-row + .setting-row,
+    .lg-inset-group > .lg-inset-row + .lg-inset-row,
+    .v2-tool-list > .v2-tool-item + .v2-tool-item
+  ) {
+    border-top: 0.5px solid rgba(15, 23, 42, 0.08) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(
+    .bili-switch-grid > .bili-switch-item + .bili-switch-item,
+    .setting-list > .setting-row + .setting-row,
+    .lg-inset-group > .lg-inset-row + .lg-inset-row,
+    .v2-tool-list > .v2-tool-item + .v2-tool-item
+  ) {
+    border-top: 0.5px solid rgba(255, 255, 255, 0.075) !important;
+  }
+
+  /* 折叠参数面板 (.settings-group > .settings-content) 行内紧凑分组与辅助提示降噪 */
+  html:not([data-theme-variant^="google-"]) details.settings-group > .settings-content > .row + .row {
+    margin-top: 0 !important;
+    padding-top: 9px;
+    border-top: 0.5px solid rgba(15, 23, 42, 0.065);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) details.settings-group > .settings-content > .row + .row {
+    border-top-color: rgba(255, 255, 255, 0.065);
+  }
+  html:not([data-theme-variant^="google-"]) details.settings-group > .settings-content > .row {
+    padding-bottom: 9px;
+    align-items: center;
+  }
+  html:not([data-theme-variant^="google-"]) :is(.bili-switch-item .meta, .setting-row-desc, .v2-tool-item .meta) {
+    font-size: 11.5px;
+    line-height: 1.42;
+    opacity: 0.72;
+    margin-top: 2px;
+    transition: opacity 160ms ease;
+  }
+  html:not([data-theme-variant^="google-"]) :is(.bili-switch-item:hover .meta, .setting-row:hover .setting-row-desc, .v2-tool-item:hover .meta) {
+    opacity: 0.92;
+  }
+
+  /* 4) 哈基米桌面悬浮桌宠控制中心 (#section-desktop-pet) 零白边液态玻璃内嵌膜适配 */
+  html:not([data-theme-variant^="google-"]) .lg-pet-hero-card {
+    margin-top: 12px;
+    padding: 14px 18px;
+    border-radius: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    background: var(--lg-subcard-bg, rgba(255, 255, 255, 0.24));
+    box-shadow:
+      inset 0 0.75px 0.5px rgba(255, 255, 255, 0.45),
+      inset 0 0 0 0.5px rgba(15, 23, 42, 0.07);
+  }
+  html:not([data-theme-variant^="google-"]) .lg-pet-stage-card {
+    flex: 1;
+    min-width: 310px;
+    min-height: 460px;
+    border-radius: 18px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    background: var(--lg-subcard-bg, rgba(255, 255, 255, 0.2));
+    box-shadow:
+      inset 0 0.75px 0.5px rgba(255, 255, 255, 0.42),
+      inset 0 0 0 0.5px rgba(15, 23, 42, 0.07);
+  }
+  html:not([data-theme-variant^="google-"]) .lg-pet-bubble {
+    width: 100%;
+    padding: 11px 14px;
+    border-radius: 14px;
+    line-height: 1.55;
+    font-size: 13px;
+    background: rgba(255, 255, 255, 0.28);
+    box-shadow: inset 0 0.75px 0.5px rgba(255, 255, 255, 0.48), inset 0 0 0 0.5px rgba(15, 23, 42, 0.06);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(.lg-pet-hero-card, .lg-pet-stage-card, .lg-pet-bubble) {
+    background: rgba(8, 12, 24, 0.36);
+    box-shadow:
+      inset 0 0.75px 0.5px rgba(255, 255, 255, 0.11),
+      inset 0 0 0 0.5px rgba(255, 255, 255, 0.07);
+  }
+  html[data-theme-variant^="google-"] .lg-pet-hero-card {
+    margin-top: 12px;
+    padding: 12px 14px;
+    border-radius: 14px;
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-sunken);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  html[data-theme-variant^="google-"] .lg-pet-stage-card {
+    flex: 1;
+    min-width: 310px;
+    min-height: 460px;
+    border-radius: 16px;
+    overflow: hidden;
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-sunken);
+    display: flex;
+    flex-direction: column;
+  }
+  html[data-theme-variant^="google-"] .lg-pet-bubble {
+    width: 100%;
+    padding: 11px 14px;
+    border-radius: 14px;
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-sunken);
+    line-height: 1.55;
+    font-size: 13px;
   }

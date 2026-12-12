@@ -1,6 +1,7 @@
 // ── 发言模式（reserved2）配置 ─────────────────────────────────────────
 let v2MeasuredInitTokens = null;
 let v2CustomPresetCache = null;
+let v2CustomPresetsCache = [];
 let v2ConfigLoadedOnce = false;
 
 function formatCustomPresetSavedAt(ts) {
@@ -11,37 +12,107 @@ function formatCustomPresetSavedAt(ts) {
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-function renderV2CustomPresetCard(customPreset) {
-  v2CustomPresetCache = (customPreset && typeof customPreset === 'object' && customPreset.socialV2)
-    ? customPreset
-    : null;
-  const cardEl = document.getElementById('v2CustomPresetCard');
-  const badgeEl = document.getElementById('v2CustomPresetBadge');
-  const descEl = document.getElementById('v2CustomPresetDesc');
-  const capEl = document.getElementById('v2CustomPresetCap');
-  if (!v2CustomPresetCache) {
-    const emptyDetail = '保存你手动微调的唤醒频率、功能开关、黑话与主动冒泡设置；切去体验其他预设后可一键还原。';
-    if (badgeEl) badgeEl.textContent = '未存';
-    if (descEl) descEl.textContent = '存微调快照 · 一键还原';
-    if (capEl) capEl.textContent = '点此保存';
-    if (cardEl) { cardEl.dataset.fullDesc = emptyDetail; cardEl.title = emptyDetail; }
-    return;
-  }
-  const cpV2 = v2CustomPresetCache.socialV2 || {};
+function summarizeV2CustomPreset(preset) {
+  const cpV2 = preset?.socialV2 || {};
   const cpW = cpV2.wake || {};
   const cpPa = cpV2.proactive || {};
-  const cpSlang = v2CustomPresetCache.slang || {};
+  const cpSlang = preset?.slang || {};
   const probPct = Math.round(Number(cpW.recommendedProbability ?? 0.05) * 100);
   const hourCap = Number(cpW.maxWakePerHour ?? 12);
   const paText = cpPa.enabled === true ? `冒泡${Math.round(Number(cpPa.probability ?? 0.2) * 100)}%` : '冒泡关';
   const waitText = cpW.preSleepWaitEnabled === true ? '蹲守开' : '蹲守关';
   const slangText = cpSlang.autoExtract === true || cpSlang.autoResearch === true ? '黑话开' : '黑话关';
-  const savedTime = formatCustomPresetSavedAt(v2CustomPresetCache.savedAt);
-  const fullDetail = `${probPct}% 随机接话、${paText}、${waitText}、${slangText}（每小时最多 ${hourCap} 次${savedTime ? `，保存于 ${savedTime}` : ''}）。`;
-  if (badgeEl) badgeEl.textContent = '已存';
-  if (descEl) descEl.textContent = `${probPct}% 接话 · ${paText} · ${slangText}`;
-  if (capEl) capEl.textContent = `≤ ${hourCap} 次/时`;
-  if (cardEl) { cardEl.dataset.fullDesc = fullDetail; cardEl.title = fullDetail; }
+  const savedTime = formatCustomPresetSavedAt(preset?.savedAt);
+  return {
+    hourCap,
+    shortDesc: `${probPct}% 接话 · ${paText} · ${slangText}`,
+    fullDetail: `${probPct}% 随机接话、${paText}、${waitText}、${slangText}（每小时最多 ${hourCap} 次${savedTime ? `，保存于 ${savedTime}` : ''}）。`,
+  };
+}
+
+function renderV2CustomPresetsList(customPresets, fallbackSinglePreset = null) {
+  const list = [];
+  if (Array.isArray(customPresets)) {
+    for (let i = 0; i < customPresets.length; i += 1) {
+      const item = customPresets[i];
+      if (!item || typeof item !== 'object' || !item.socialV2) continue;
+      list.push({
+        ...item,
+        id: String(item.id || `preset_${i + 1}`),
+        name: String(item.name || (item.id === 'default' ? '自定义' : `预设 ${list.length + 1}`)),
+      });
+    }
+  }
+  if (list.length === 0 && fallbackSinglePreset && typeof fallbackSinglePreset === 'object' && fallbackSinglePreset.socialV2) {
+    list.push({
+      ...fallbackSinglePreset,
+      id: String(fallbackSinglePreset.id || 'default'),
+      name: String(fallbackSinglePreset.name || '自定义'),
+    });
+  }
+  v2CustomPresetsCache = list;
+  v2CustomPresetCache = list[0] || null;
+
+  const listContainer = document.getElementById('v2CustomPresetsList');
+  const cardEl = document.getElementById('v2CustomPresetCard');
+  const badgeEl = document.getElementById('v2CustomPresetBadge');
+  const descEl = document.getElementById('v2CustomPresetDesc');
+  const capEl = document.getElementById('v2CustomPresetCap');
+
+  if (listContainer) listContainer.replaceChildren();
+
+  if (list.length === 0) {
+    const emptyDetail = '保存多套你微调好的唤醒频率、功能开关、黑话与主动冒泡设置（存于数据目录，插件更新不丢失，日常改设置也不会自动覆盖）。';
+    if (cardEl) {
+      cardEl.hidden = false;
+      cardEl.dataset.fullDesc = emptyDetail;
+      cardEl.title = emptyDetail;
+    }
+    if (badgeEl) badgeEl.textContent = '未存';
+    if (descEl) descEl.textContent = '支持保存多套 · 不会被覆盖';
+    if (capEl) capEl.textContent = '点此新建';
+    return;
+  }
+
+  if (cardEl) cardEl.hidden = true;
+  if (!listContainer) return;
+
+  for (const preset of list) {
+    const info = summarizeV2CustomPreset(preset);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'v2-preset-card';
+    btn.dataset.v2CustomId = preset.id;
+    btn.dataset.presetName = preset.name;
+    btn.dataset.fullDesc = info.fullDetail;
+    btn.title = `${preset.name}：${info.fullDetail}（点击卡片一键切换；点下方「更新」用当前设置覆盖此预设）`;
+    btn.innerHTML = `<div class="v2-preset-top"><strong>${esc(preset.name)}</strong><span class="v2-preset-badge v2-preset-status-badge">自定义</span></div>`
+      + `<small class="v2-preset-desc">${esc(info.shortDesc)}</small>`
+      + `<div class="v2-preset-foot"><span class="v2-preset-cap">≤ ${esc(String(info.hourCap))} 次/时</span>`
+      + `<span class="v2-preset-mini-actions">`
+      + `<span role="button" tabindex="0" class="v2-preset-mini-act" data-v2-custom-act="overwrite" data-id="${esc(preset.id)}" title="将当前页面的设置覆盖保存到「${esc(preset.name)}」">更新</span>`
+      + `<span role="button" tabindex="0" class="v2-preset-mini-act" data-v2-custom-act="rename" data-id="${esc(preset.id)}" title="重命名「${esc(preset.name)}」">改名</span>`
+      + `<span role="button" tabindex="0" class="v2-preset-mini-act is-del" data-v2-custom-act="delete" data-id="${esc(preset.id)}" title="删除「${esc(preset.name)}」">×</span>`
+      + `</span></div>`;
+    listContainer.appendChild(btn);
+  }
+}
+
+function renderV2CustomPresetCard(customPreset, customPresets = undefined) {
+  if (Array.isArray(customPresets)) {
+    renderV2CustomPresetsList(customPresets, customPreset);
+    return;
+  }
+  if (!customPreset) {
+    renderV2CustomPresetsList([], null);
+    return;
+  }
+  const targetId = String(customPreset.id || 'default');
+  const nextList = Array.isArray(v2CustomPresetsCache) ? [...v2CustomPresetsCache] : [];
+  const idx = nextList.findIndex((p) => p.id === targetId);
+  if (idx >= 0) nextList[idx] = { ...nextList[idx], ...customPreset, id: targetId };
+  else nextList.unshift({ ...customPreset, id: targetId, name: String(customPreset.name || '自定义') });
+  renderV2CustomPresetsList(nextList, customPreset);
 }
 
 function matchesV2CustomPreset(c, customPreset) {
@@ -67,26 +138,51 @@ function matchesV2CustomPreset(c, customPreset) {
 function syncV2PresetCards(activeId) {
   let activeTitle = '';
   let activeDetail = '';
+  const normActive = String(activeId || '').trim();
+  let activeCustomId = '';
+  if (normActive.startsWith('custom:')) {
+    activeCustomId = normActive.slice(7);
+  } else if (normActive === 'custom' && v2CustomPresetsCache.length > 0) {
+    activeCustomId = (v2CustomPresetsCache.find((p) => p.id === 'default') || v2CustomPresetsCache[0]).id;
+  }
+
   document.querySelectorAll('[data-v2-eco-preset]').forEach((btn) => {
-    const isCustomEmpty = btn.dataset.v2EcoPreset === 'custom' && !v2CustomPresetCache;
-    const on = !isCustomEmpty && btn.dataset.v2EcoPreset === activeId;
+    if (btn.hidden) {
+      btn.classList.remove('primary', 'is-active');
+      return;
+    }
+    const isCustomEmpty = btn.dataset.v2EcoPreset === 'custom' && v2CustomPresetsCache.length === 0;
+    const on = !isCustomEmpty && btn.dataset.v2EcoPreset === normActive;
     btn.classList.toggle('primary', on);
     btn.classList.toggle('is-active', on);
     const act = btn.querySelector('.v2-preset-action');
-    if (act) act.textContent = isCustomEmpty ? '保存' : (on ? '✓ 生效中' : '切换');
+    if (act) act.textContent = isCustomEmpty ? '新建' : (on ? '✓ 生效中' : '切换');
     if (on) {
       activeTitle = btn.querySelector('.v2-preset-top strong')?.textContent || '';
       activeDetail = btn.dataset.fullDesc || btn.title || '';
     }
   });
+
+  document.querySelectorAll('[data-v2-custom-id]').forEach((btn) => {
+    const on = Boolean(activeCustomId) && btn.dataset.v2CustomId === activeCustomId;
+    btn.classList.toggle('primary', on);
+    btn.classList.toggle('is-active', on);
+    const badge = btn.querySelector('.v2-preset-status-badge');
+    if (badge) badge.textContent = on ? '✓ 生效中' : '自定义';
+    if (on) {
+      activeTitle = btn.dataset.presetName || btn.querySelector('.v2-preset-top strong')?.textContent || '';
+      activeDetail = btn.dataset.fullDesc || '';
+    }
+  });
+
   const noteEl = document.getElementById('v2ActivePresetNote');
   if (noteEl) {
     noteEl.textContent = activeDetail
       ? `当前档位（${activeTitle}）：${activeDetail}`
-      : '当前为手动微调状态（可点右上角「保存当前为自定义」存为快照）。';
+      : '当前为手动微调状态（不会覆盖任何已存预设；如需存档可点「+ 另存当前为预设」或预设卡上的「更新」）。';
   }
   if (typeof syncOverviewPresetFromV2 === 'function') {
-    syncOverviewPresetFromV2(activeId);
+    syncOverviewPresetFromV2(activeCustomId ? `custom:${activeCustomId}` : normActive);
   }
 }
 
@@ -279,20 +375,30 @@ async function loadV2Config() {
     document.getElementById('v2ProactiveIntervalMax').value = Math.round((pa.checkIntervalMaxMs ?? 5400000) / 60000);
     document.getElementById('v2ProactiveIdleThreshold').value = Math.round((pa.idleThresholdMs ?? 900000) / 60000);
     document.getElementById('v2ProactiveProbability').value = pa.probability ?? 0.3;
-    renderV2CustomPresetCard(c.customPreset || null);
+    renderV2CustomPresetsList(c.customPresets, c.customPreset || null);
     const curProb = Number(w.recommendedProbability ?? 0.05);
     const savedPreset = String(c.activePreset || '').trim();
+    const customIdFromSaved = savedPreset.startsWith('custom:') ? savedPreset.slice(7) : '';
     const hasExplicitPreset = ['eco', 'balanced', 'lively', 'full'].includes(savedPreset)
-      || (savedPreset === 'custom' && Boolean(c.customPreset));
-    const activeEcoPreset = hasExplicitPreset
-      ? savedPreset
-      : (matchesV2CustomPreset(c, c.customPreset)
-        ? 'custom'
-        : (curProb <= 0.001
+      || (savedPreset === 'custom' && v2CustomPresetsCache.length > 0)
+      || (Boolean(customIdFromSaved) && v2CustomPresetsCache.some((p) => p.id === customIdFromSaved));
+    let activeEcoPreset = '';
+    if (hasExplicitPreset) {
+      activeEcoPreset = savedPreset;
+    } else {
+      const matchedNamed = v2CustomPresetsCache.find((p) => matchesV2CustomPreset(c, p));
+      if (matchedNamed) {
+        activeEcoPreset = `custom:${matchedNamed.id}`;
+      } else if (c.activePreset === '' && v2CustomPresetsCache.length > 0) {
+        activeEcoPreset = '';
+      } else {
+        activeEcoPreset = curProb <= 0.001
           ? 'eco'
           : ((w.preSleepWaitEnabled === true || (pa.enabled === true && curProb >= 0.075))
             ? 'full'
-            : (pa.enabled === true || curProb >= 0.045 ? 'lively' : 'balanced'))));
+            : (pa.enabled === true || curProb >= 0.045 ? 'lively' : 'balanced'));
+      }
+    }
     syncV2PresetCards(activeEcoPreset);
     const stk = c.sticker || {};
     document.getElementById('v2StickerEnabled').checked = stk.enabled !== false;
@@ -333,6 +439,9 @@ async function loadV2Config() {
   if (typeof fillFactCheckConfigForm === 'function' && c.factCheck) {
     fillFactCheckConfigForm(c.factCheck);
   }
+  if (typeof loadQzoneStatus === 'function') {
+    void loadQzoneStatus({ fillForm: true });
+  }
   const kmEl = document.getElementById('kaomojiEnabled');
   const kmCfg = c.kaomoji || {};
   if (kmEl) kmEl.checked = kmCfg.enabled === true;
@@ -367,7 +476,7 @@ async function loadV2Config() {
 }
 
 async function saveV2Config(options = {}) {
-  const shouldSyncCustom = options?.syncCustomPreset !== false;
+  const preserveActivePreset = options?.preserveActivePreset === true;
   const tools = {};
   document.querySelectorAll('[data-v2-tool]').forEach(el => { tools[el.dataset.v2Tool] = el.checked; });
   const remEl = document.getElementById('v2RemindersEnabled');
@@ -496,33 +605,19 @@ async function saveV2Config(options = {}) {
       mode: document.getElementById('v2GroupWelcomeMode')?.value === 'ai' ? 'ai' : 'template',
       template: (document.getElementById('v2GroupWelcomeTemplate')?.value || '').trim() || '欢迎 {name} 进群玩呀~'
     },
+    ...(preserveActivePreset ? {} : { activePreset: '' }),
     ...(typeof collectSmartChimeFormPayload === 'function' ? { smartChime: collectSmartChimeFormPayload() } : {})
   };
   const r = await api('/api/socialV2/config', 'POST', body);
   const msg = document.getElementById('v2ConfigMsg');
-  let syncedToCustom = false;
-  if (r.ok && shouldSyncCustom) {
-    try {
-      const cp = await api('/api/socialV2/custom-preset', 'POST', { action: 'save' });
-      if (cp?.ok) {
-        syncedToCustom = true;
-        renderV2CustomPresetCard(cp.customPreset || null);
-      }
-    } catch {}
-  }
   msg.textContent = r.ok
-    ? (syncedToCustom ? '✅ 已保存并切换至「自定义配置」' : '✅ 已保存')
+    ? '✅ 已保存当前设置（未覆盖已存预设）'
     : ('❌ ' + (r.error || '失败'));
   msg.className = r.ok ? 'meta ok' : 'meta err';
   if (r.ok) {
     await loadV2Config();
-    if (syncedToCustom) {
-      syncV2PresetCards('custom');
-      const presetMsg = document.getElementById('v2EcoPresetMsg');
-      if (presetMsg) {
-        presetMsg.textContent = '✅ 已保存当前改动并自动切换至 🛠️ 自定义配置';
-        presetMsg.className = 'meta ok';
-      }
+    if (!preserveActivePreset) {
+      syncV2PresetCards('');
     }
   }
 }
@@ -1429,9 +1524,12 @@ async function v2HubToggleGroup(catId, btn) {
       const r = await api('/api/slang/config', 'POST', slangPatch);
       if (!r || !r.ok) throw new Error(r?.error || '黑话配置保存失败');
     }
+    v2Patch.activePreset = '';
     if (hasV2) {
       const r = await api('/api/socialV2/config', 'POST', v2Patch);
       if (!r || !r.ok) throw new Error(r?.error || '功能开关批量保存失败');
+    } else if (hasSlang) {
+      try { await api('/api/socialV2/config', 'POST', { activePreset: '' }); } catch {}
     }
     for (const f of targets) {
       if (f.slang) {
@@ -1444,14 +1542,8 @@ async function v2HubToggleGroup(catId, btn) {
       }
     }
     updateV2PromptOverheadCard();
-    renderV2FeatureHub();
-    try {
-      const cp = await api('/api/socialV2/custom-preset', 'POST', { action: 'save' });
-      if (cp?.ok) {
-        renderV2CustomPresetCard(cp.customPreset || null);
-        syncV2PresetCards('custom');
-      }
-    } catch {}
+    renderV2FeatureHub({ force: true });
+    syncV2PresetCards('');
     showConsoleToast(`${nextOn ? '✅ 已整组开启' : '⏸ 已整组关闭'}「${cat?.name || catId}」(${targets.length} 项)${catId === 'tools' ? '（重启 AGY 后生效）' : ''}`);
   } catch (err) {
     showConsoleToast('❌ 整组切换失败：' + (err?.message ?? err));
@@ -1485,8 +1577,9 @@ async function v2HubToggle(f, input) {
     let r;
     if (f.slang) {
       r = await api('/api/slang/config', 'POST', { [f.slang]: on });
+      try { await api('/api/socialV2/config', 'POST', { activePreset: '' }); } catch {}
     } else {
-      r = await api('/api/socialV2/config', 'POST', f.body(on));
+      r = await api('/api/socialV2/config', 'POST', { ...f.body(on), activePreset: '' });
     }
     if (!r || !r.ok) throw new Error(r?.error || '保存失败');
     if (f.slang) {
@@ -1499,13 +1592,7 @@ async function v2HubToggle(f, input) {
     }
     updateV2PromptOverheadCard();
     renderV2FeatureHub();
-    try {
-      const cp = await api('/api/socialV2/custom-preset', 'POST', { action: 'save' });
-      if (cp?.ok) {
-        renderV2CustomPresetCard(cp.customPreset || null);
-        syncV2PresetCards('custom');
-      }
-    } catch {}
+    syncV2PresetCards('');
     showConsoleToast(`${on ? '✅ 已开启' : '⏸ 已关闭'}「${f.name}」${f.tool ? '（重启 AGY 后从工具清单生效）' : ''}`);
   } catch (err) {
     input.checked = !on;
@@ -1749,6 +1836,74 @@ function renderOwnerProactiveLiveCards(st) {
     }
   }
 
+  const circBadge = document.getElementById('v2OpCircadianBadge');
+  const circBar = document.getElementById('v2OpCircadianBar');
+  const circHint = document.getElementById('v2OpCircadianHint');
+  if (circBadge && circBar && circHint) {
+    const circ = st.circadian || {};
+    const phase = String(circ.phase || 'awake');
+    const wakePct = Math.round((Number(circ.wakeProgress ?? 1) || 0) * 100);
+    const drowsyPct = Math.round((Number(circ.drowsiness ?? 0) || 0) * 100);
+    if (phase === 'waking') {
+      circBadge.className = 'mem-clarity-pill is-fuzzy';
+      circBadge.textContent = `🌅 ${circ.label || '刚醒迷糊'} · 清醒 ${wakePct}%`;
+      circBar.style.width = `${Math.max(8, Math.min(100, wakePct))}%`;
+      circHint.textContent = circ.promptHint || '刚起床正慢慢醒神，字句软糯慢半拍';
+    } else if (phase === 'drowsy') {
+      circBadge.className = 'mem-clarity-pill is-fuzzy';
+      circBadge.textContent = `🌙 ${circ.label || '睡前犯困'} · 困意 ${drowsyPct}%`;
+      circBar.style.width = `${Math.max(8, Math.min(100, 100 - drowsyPct))}%`;
+      circHint.textContent = circ.promptHint || '夜深泛起困意，精力回落说话轻软简短';
+    } else if (phase === 'sleeping') {
+      circBadge.className = 'mem-clarity-pill is-trace';
+      circBadge.textContent = `💤 ${circ.label || '半梦半醒'}`;
+      circBar.style.width = '10%';
+      circHint.textContent = circ.promptHint || '正处于休息熟睡状态，被叫醒时迷糊软糯';
+    } else {
+      circBadge.className = 'mem-clarity-pill is-clear';
+      circBadge.textContent = `☀️ ${circ.label || '清醒在线'}`;
+      circBar.style.width = '100%';
+      circHint.textContent = '白昼清醒常态（唤醒度 100%），不附加多余作息提示词';
+    }
+  }
+
+  const nextEvBadge = document.getElementById('v2OpNextEventBadge');
+  const nextEvSum = document.getElementById('v2OpNextEventSummary');
+  const recentEvTrail = document.getElementById('v2OpRecentEventTrail');
+  if (nextEvBadge && nextEvSum && recentEvTrail) {
+    const ev = st.nextCandidateEvent || null;
+    const evIcons = {
+      busy_guard: '🛡️',
+      follow_up: '💬',
+      circadian_care: '🍵',
+      life_share: '📱',
+      memory_echo: '🧶',
+      long_absence_miss: '💗',
+    };
+    if (ev && ev.category) {
+      const icon = evIcons[ev.category] || '✨';
+      nextEvBadge.className = ev.recommendSilence
+        ? 'mem-clarity-pill is-fuzzy'
+        : 'mem-clarity-pill is-vivid';
+      nextEvBadge.textContent = `${icon} ${ev.label || ev.category}${ev.recommendSilence ? '（建议静默）' : ''}`;
+      nextEvSum.textContent = ev.summary || '结合上下文与时间差自动评估主动切口';
+    } else {
+      nextEvBadge.className = 'mem-clarity-pill is-trace';
+      nextEvBadge.textContent = '💬 待配置管理员';
+      nextEvSum.textContent = '配置管理员 QQ 后将实时展示下一轮主动关怀事件分类';
+    }
+    const recentEvs = Array.isArray(st.recentProactiveEvents) ? st.recentProactiveEvents : [];
+    if (recentEvs.length > 0) {
+      const trailStr = recentEvs
+        .slice(-3)
+        .map((e) => `${evIcons[e.category] || '·'}${e.label || e.category}`)
+        .join(' → ');
+      recentEvTrail.textContent = `近期已用切口：${trailStr}（自动降权轮换防套路）`;
+    } else {
+      recentEvTrail.textContent = '近期已用切口：暂无已发送主动记录（自动防复读轮换）';
+    }
+  }
+
   const covWarn = document.getElementById('v2OpCoverageWarn');
   if (covWarn) {
     const cov = st.coverage;
@@ -1845,8 +2000,8 @@ function hydrateOwnerProactiveForm(sched) {
   setVal('v2OpAlarmMaxNag', sched.alarms?.maxNagCount ?? 3);
   setVal('v2OpCooldownMin', Math.round((Number(sched.cooldownMs) || 0) / 60000));
   setVal('v2OpSleepAlarmHours', sched.sleepAlarmHours ?? 6);
-  setVal('v2OpDaytimeUnlockHours', sched.daytimeUnlockHours ?? 3);
-  setVal('v2OpDaytimeUnlockTier', sched.daytimeUnlockTier || 'mid');
+  setVal('v2OpDaytimeUnlockHours', sched.daytimeUnlockHours ?? 2);
+  setVal('v2OpDaytimeUnlockTier', sched.daytimeUnlockTier || 'low');
   setVal('v2OpMaxUnanswered', sched.maxUnanswered ?? 2);
 }
 
@@ -1855,7 +2010,8 @@ function collectOwnerProactiveScheduleFromForm() {
   const tiers = { ...(prev.tiers || {}), sleep: { label: '休眠', minMs: 0, maxMs: 0 } };
   document.querySelectorAll('#v2OpTierList [data-op-tier]').forEach((row) => {
     const k = row.dataset.opTier;
-    const minM = Math.max(1, Number(row.querySelector('[data-tier-field="minMin"]')?.value) || 20);
+    const defMin = k === 'high' ? 75 : (k === 'low' ? 180 : 120);
+    const minM = Math.max(1, Number(row.querySelector('[data-tier-field="minMin"]')?.value) || defMin);
     const maxM = Math.max(minM, Number(row.querySelector('[data-tier-field="maxMin"]')?.value) || minM);
     tiers[k] = {
       label: prev.tiers?.[k]?.label || (k === 'high' ? '高档' : (k === 'low' ? '低档' : '中档')),
@@ -1876,8 +2032,8 @@ function collectOwnerProactiveScheduleFromForm() {
     allowBotAdjustSlots: document.getElementById('v2OpAllowBotAdjust')?.checked !== false,
     cooldownMs: Math.max(0, Math.round((Number(document.getElementById('v2OpCooldownMin')?.value) || 0) * 60000)),
     sleepAlarmHours: Math.max(0.5, Number(document.getElementById('v2OpSleepAlarmHours')?.value) || 6),
-    daytimeUnlockHours: Math.max(0.5, Number(document.getElementById('v2OpDaytimeUnlockHours')?.value) || 3),
-    daytimeUnlockTier: document.getElementById('v2OpDaytimeUnlockTier')?.value || 'mid',
+    daytimeUnlockHours: Math.max(0.5, Number(document.getElementById('v2OpDaytimeUnlockHours')?.value) || 2),
+    daytimeUnlockTier: document.getElementById('v2OpDaytimeUnlockTier')?.value || 'low',
     maxUnanswered: Math.max(1, Math.round(Number(document.getElementById('v2OpMaxUnanswered')?.value) || 2)),
     goodnightKeywords: prev.goodnightKeywords,
     alarms: {
@@ -2412,12 +2568,14 @@ function setV2MainTab(targetTab, { animate = true } = {}) {
   const v2Sec = document.getElementById('section-social-v2');
   const factSec = document.getElementById('section-v2-factcheck');
   const trpgSec = document.getElementById('section-v2-trpg');
+  const qzoneSec = document.getElementById('section-v2-qzone');
   const prevPanels = [];
   document.querySelectorAll('#section-social-v2 [data-v2-panel]').forEach((p) => {
     if (!p.hidden) prevPanels.push(p);
   });
   if (factSec && !factSec.hidden) prevPanels.push(factSec);
   if (trpgSec && !trpgSec.hidden) prevPanels.push(trpgSec);
+  if (qzoneSec && !qzoneSec.hidden) prevPanels.push(qzoneSec);
 
   let shownPanel = null;
   const showAddons = onV2Page && nextTab === 'addons';
@@ -2433,6 +2591,7 @@ function setV2MainTab(targetTab, { animate = true } = {}) {
     });
     if (factSec) factSec.hidden = !showAddons;
     if (trpgSec) trpgSec.hidden = !showAddons;
+    if (qzoneSec) qzoneSec.hidden = !showAddons;
     if (nextTab === 'features') renderV2FeatureHub({ animate: false });
   };
 
@@ -2440,7 +2599,7 @@ function setV2MainTab(targetTab, { animate = true } = {}) {
   if (shouldAnim) {
     window.transitionSubTabPanels({
       prevEls: prevPanels,
-      nextEls: () => (showAddons ? [factSec, trpgSec].filter(Boolean) : [shownPanel].filter(Boolean)),
+      nextEls: () => (showAddons ? [factSec, trpgSec, qzoneSec].filter(Boolean) : [shownPanel].filter(Boolean)),
       dir: motion.dir,
       span: motion.span,
       hostCard: null,
@@ -3116,7 +3275,7 @@ window.revealSectionInSubTabs = function (page, sectionOrTargetId) {
     return;
   }
   if (page === 'social-v2') {
-    if (sectionOrTargetId === 'section-v2-factcheck' || sectionOrTargetId === 'section-v2-trpg') {
+    if (sectionOrTargetId === 'section-v2-factcheck' || sectionOrTargetId === 'section-v2-trpg' || sectionOrTargetId === 'section-v2-qzone') {
       setV2MainTab('addons', { animate: false });
     }
     return;
@@ -3280,6 +3439,26 @@ function syncTtsSliderLabels() {
   }
 }
 
+let v2TtsRoleVoicesState = {};
+
+function renderTtsRoleBindingsList() {
+  const box = document.getElementById('v2TtsRoleBindList');
+  if (!box) return;
+  const entries = Object.entries(v2TtsRoleVoicesState || {});
+  if (entries.length === 0) {
+    box.textContent = '当前尚未配置角色专属声线绑定。';
+    return;
+  }
+  box.innerHTML = entries.map(([roleName, item]) => {
+    const summary = [
+      item.engine ? `引擎:${item.engine}` : '跟随全局引擎',
+      item.voice || item.doubaoVoice || item.geminiVoice || item.googlecloudVoice || item.breezeVoiceId || item.openaiVoice || '',
+      item.gptsovitsRefAudio ? `参考音频:${item.gptsovitsRefAudio}` : '',
+    ].filter(Boolean).join(' · ');
+    return `<span class="pill" style="margin:2px 6px 2px 0;display:inline-flex;align-items:center;gap:6px">🎭 <b>${esc(roleName)}</b>（${esc(summary || '默认参数')}）<button type="button" class="small" data-tts-unbind-role="${esc(roleName)}" style="padding:0 6px;min-height:20px">移除</button></span>`;
+  }).join('');
+}
+
 function collectTtsConfigFromForm() {
   const readTrim = (id) => document.getElementById(id)?.value?.trim() || '';
   return {
@@ -3290,6 +3469,8 @@ function collectTtsConfigFromForm() {
     pitch: formatTtsPitch(document.getElementById('v2TtsPitch')?.value),
     fallbackToSystem: document.getElementById('v2TtsFallbackSystem')?.checked !== false,
     fallbackToText: document.getElementById('v2TtsFallbackText')?.checked !== false,
+    strictRoleVoice: document.getElementById('v2TtsStrictRoleVoice')?.checked === true,
+    roleVoices: { ...v2TtsRoleVoicesState },
     doubaoApiKey: readTrim('v2TtsDoubaoKey'),
     doubaoVoice: readTrim('v2TtsDoubaoVoice') || 'zh_female_vv_uranus_bigtts',
     doubaoResourceId: readTrim('v2TtsDoubaoResourceId'),
@@ -3321,6 +3502,7 @@ function collectTtsConfigFromForm() {
     gptsovitsUrl: readTrim('v2TtsGptUrl') || 'http://127.0.0.1:9880/tts',
     gptsovitsRefAudio: readTrim('v2TtsGptRefAudio'),
     gptsovitsPromptText: readTrim('v2TtsGptPromptText'),
+    gptsovitsSplitMethod: document.getElementById('v2TtsGptSplitMethod')?.value || 'cut0',
   };
 }
 
@@ -3399,6 +3581,12 @@ function fillTtsConfigForm(cfg) {
   setVal('v2TtsGptUrl', cfg.gptsovitsUrl || 'http://127.0.0.1:9880/tts');
   setVal('v2TtsGptRefAudio', cfg.gptsovitsRefAudio || '');
   setVal('v2TtsGptPromptText', cfg.gptsovitsPromptText || '');
+  setVal('v2TtsGptSplitMethod', cfg.gptsovitsSplitMethod || 'cut0');
+  setChk('v2TtsStrictRoleVoice', cfg.strictRoleVoice === true);
+  v2TtsRoleVoicesState = (cfg.roleVoices && typeof cfg.roleVoices === 'object' && !Array.isArray(cfg.roleVoices))
+    ? JSON.parse(JSON.stringify(cfg.roleVoices))
+    : {};
+  renderTtsRoleBindingsList();
   syncTtsEnginePanels();
 }
 
@@ -3432,6 +3620,49 @@ document.getElementById('v2TtsGcVoicePreset')?.addEventListener('change', functi
   if (langEl && lang) langEl.value = lang;
 });
 
+document.getElementById('v2TtsRoleBindAddBtn')?.addEventListener('click', () => {
+  const roleName = document.getElementById('v2TtsRoleBindName')?.value?.trim() || '';
+  const msgEl = document.getElementById('v2TtsMsg');
+  if (!roleName) {
+    if (msgEl) { msgEl.textContent = '⚠️ 请先输入要绑定的角色卡名称'; msgEl.className = 'meta err'; }
+    return;
+  }
+  const eng = document.getElementById('v2TtsRoleBindEngine')?.value?.trim() || '';
+  const voiceId = document.getElementById('v2TtsRoleBindVoice')?.value?.trim() || '';
+  const gptRef = document.getElementById('v2TtsRoleBindGptRef')?.value?.trim() || '';
+  const gptPrompt = document.getElementById('v2TtsRoleBindGptPrompt')?.value?.trim() || '';
+  const entry = {};
+  if (eng) entry.engine = eng;
+  if (voiceId) {
+    const targetEng = eng || (document.getElementById('v2TtsEngine')?.value || 'edge');
+    if (targetEng === 'doubao') entry.doubaoVoice = voiceId;
+    else if (targetEng === 'gemini') entry.geminiVoice = voiceId;
+    else if (targetEng === 'googlecloud') entry.googlecloudVoice = voiceId;
+    else if (targetEng === 'breeze') entry.breezeVoiceId = voiceId;
+    else if (targetEng === 'openai') entry.openaiVoice = voiceId;
+    else entry.voice = voiceId;
+  }
+  if (gptRef) entry.gptsovitsRefAudio = gptRef;
+  if (gptPrompt) entry.gptsovitsPromptText = gptPrompt;
+  if (Object.keys(entry).length === 0) {
+    if (msgEl) { msgEl.textContent = '⚠️ 请至少选择专属引擎、音色 ID 或参考音频中的一项'; msgEl.className = 'meta err'; }
+    return;
+  }
+  v2TtsRoleVoicesState[roleName] = entry;
+  renderTtsRoleBindingsList();
+  if (msgEl) { msgEl.textContent = `🎭 已暂存角色「${roleName}」专属声线，点击「保存语音设置」后正式生效`; msgEl.className = 'meta ok'; }
+});
+
+document.getElementById('v2TtsRoleBindList')?.addEventListener('click', (ev) => {
+  const btn = ev.target.closest('[data-tts-unbind-role]');
+  if (!btn) return;
+  const roleName = btn.getAttribute('data-tts-unbind-role');
+  if (roleName && Object.prototype.hasOwnProperty.call(v2TtsRoleVoicesState, roleName)) {
+    delete v2TtsRoleVoicesState[roleName];
+    renderTtsRoleBindingsList();
+  }
+});
+
 document.getElementById('v2TtsPreviewBtn')?.addEventListener('click', async function () {
   this.disabled = true;
   const orig = this.textContent;
@@ -3441,8 +3672,10 @@ document.getElementById('v2TtsPreviewBtn')?.addEventListener('click', async func
   if (msgEl) { msgEl.textContent = '⏳ 正在合成试听音频…'; msgEl.className = 'meta'; }
   try {
     const text = document.getElementById('v2TtsPreviewText')?.value?.trim() || '主人好呀，这是一条测试语音，听起来自然吗？';
+    const previewRoleName = document.getElementById('v2TtsRoleBindName')?.value?.trim() || '';
     const r = await api('/api/voice/tts/preview', 'POST', {
       text,
+      roleName: previewRoleName,
       config: collectTtsConfigFromForm(),
     });
     if (r?.ok && r.audioBase64) {
@@ -3452,7 +3685,8 @@ document.getElementById('v2TtsPreviewBtn')?.addEventListener('click', async func
         audioEl.play?.().catch(() => {});
       }
       const kb = Math.max(1, Math.round((r.bytes || 0) / 1024));
-      if (msgEl) { msgEl.textContent = `✅ 试听就绪（引擎：${r.engineUsed} · ${kb} KB）`; msgEl.className = 'meta ok'; }
+      const roleTag = r.hasRoleBinding ? ` · 角色声线:${r.roleName}` : '';
+      if (msgEl) { msgEl.textContent = `✅ 试听就绪（引擎：${r.engineUsed}${roleTag} · ${kb} KB）`; msgEl.className = 'meta ok'; }
     } else {
       if (msgEl) { msgEl.textContent = '❌ ' + (r?.error || '试听失败'); msgEl.className = 'meta err'; }
     }
@@ -3821,5 +4055,150 @@ document.getElementById('v2ReplySpeedBar')?.addEventListener('click', async (ev)
     showConsoleToast('❌ 切换速度档位失败：' + (err?.message ?? err));
   } finally {
     btn.disabled = false;
+  }
+});
+
+// ── QQ 空间物理级分组热插拔面板控制 ──────────────────────────────────────────
+function renderQzoneSnapshot(data = {}, { fillForm = false } = {}) {
+  const cfg = data.config || {};
+  const cred = data.credential || {};
+  const ledger = data.ledger || {};
+  const mcpBadge = document.getElementById('qzMcpBadge');
+  if (mcpBadge) {
+    const active = Boolean(data.mcpToolActive ?? cfg.enabled);
+    mcpBadge.textContent = active ? '🟢 MCP：已挂载 qq_qzone' : '⏸ MCP：物理卸载 (0 Schema)';
+    mcpBadge.className = active ? 'pill g' : 'pill';
+  }
+  const authBadge = document.getElementById('qzAuthBadge');
+  if (authBadge) {
+    authBadge.textContent = cred.ready ? `🔑 凭据就绪 (${cred.uin || cred.mode || 'ok'})` : `凭据通道：${cfg.cookieMode || 'onebot'}`;
+    authBadge.className = cred.ready ? 'pill g' : 'pill';
+  }
+  const clearBtn = document.getElementById('qzClearPauseBtn');
+  if (clearBtn) clearBtn.hidden = !ledger.pausedReason;
+  const sumEl = document.getElementById('qzLedgerSummary');
+  if (sumEl) {
+    const pausePart = ledger.pausedReason ? ` · ⚠️ 熔断：${ledger.pausedReason}` : '';
+    sumEl.textContent = `今日账本 (${ledger.dateStr || '-'})：说说 ${ledger.posts ?? 0}/${cfg.dailyPostLimit ?? 3} · 互动 ${ledger.interactions ?? 0}/${cfg.dailyInteractLimit ?? 20} · 日程定时已发：${ledger.autoPostedToday ? '是' : '否'}${pausePart}`;
+  }
+  if (fillForm) {
+    const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+    const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = String(v); };
+    setChk('qzEnabled', cfg.enabled === true);
+    setChk('qzAllowAutoSchedulePost', cfg.allowAutoSchedulePost === true);
+    setChk('qzLinkStudioSelfie', cfg.linkStudioSelfie !== false);
+    setVal('qzCookieMode', cfg.cookieMode || 'onebot');
+    setVal('qzDailyPostLimit', cfg.dailyPostLimit ?? 3);
+    setVal('qzMinPostIntervalMin', cfg.minPostIntervalMin ?? 30);
+    setVal('qzDailyInteractLimit', cfg.dailyInteractLimit ?? 20);
+    setVal('qzAutoPostHour', cfg.autoPostHour ?? 20);
+    setVal('qzManualCookie', cfg.manualCookie || '');
+    setVal('qzWebhookUrl', cfg.webhookUrl || '');
+  }
+}
+
+async function loadQzoneStatus({ fillForm = false, verify = false } = {}) {
+  try {
+    const r = await api('/api/qzone/status' + (verify ? '?verify=1' : ''));
+    if (r?.ok) renderQzoneSnapshot(r, { fillForm });
+  } catch {}
+}
+
+document.getElementById('qzSaveConfigBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  const msgEl = document.getElementById('qzStatusMsg');
+  try {
+    const payload = {
+      enabled: Boolean(document.getElementById('qzEnabled')?.checked),
+      allowAutoSchedulePost: Boolean(document.getElementById('qzAllowAutoSchedulePost')?.checked),
+      linkStudioSelfie: Boolean(document.getElementById('qzLinkStudioSelfie')?.checked),
+      cookieMode: document.getElementById('qzCookieMode')?.value || 'onebot',
+      dailyPostLimit: Number(document.getElementById('qzDailyPostLimit')?.value ?? 3),
+      minPostIntervalMin: Number(document.getElementById('qzMinPostIntervalMin')?.value ?? 30),
+      dailyInteractLimit: Number(document.getElementById('qzDailyInteractLimit')?.value ?? 20),
+      autoPostHour: Number(document.getElementById('qzAutoPostHour')?.value ?? 20),
+      manualCookie: document.getElementById('qzManualCookie')?.value ?? '',
+      webhookUrl: document.getElementById('qzWebhookUrl')?.value?.trim() || '',
+    };
+    const r = await api('/api/qzone/config', 'POST', { config: payload });
+    if (!r?.ok) throw new Error(r?.error || '保存失败');
+    renderQzoneSnapshot(r, { fillForm: true });
+    const refreshNote = r.mcpRefreshed ? '（MCP 热插拔已刷新）' : '';
+    if (msgEl) { msgEl.textContent = `✅ 已保存${refreshNote}`; msgEl.className = 'meta ok'; }
+    showConsoleToast(`✅ QQ 空间配置已保存${refreshNote}`);
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('qzTestCookieBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  const msgEl = document.getElementById('qzStatusMsg');
+  try {
+    const r = await api('/api/qzone/test-cookie', 'POST', {});
+    if (!r?.ok) throw new Error(r?.error || '获取 Cookie 失败');
+    if (msgEl) { msgEl.textContent = `✅ Cookie 有效 (QQ=${r.uin}, 来源=${r.source || r.mode})`; msgEl.className = 'meta ok'; }
+    await loadQzoneStatus({ fillForm: false });
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('qzListFeedsBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  const msgEl = document.getElementById('qzStatusMsg');
+  try {
+    const r = await api('/api/qzone/action', 'POST', { action: 'list_feeds', count: 3 });
+    if (!r?.ok) throw new Error(r?.error || '读取说说失败');
+    const first = Array.isArray(r.feeds) && r.feeds[0] ? `最新：${r.feeds[0].content.slice(0, 32)}` : '暂无说说';
+    if (msgEl) { msgEl.textContent = `✅ 读取到 ${r.feeds?.length ?? 0} 条说说（${first}）`; msgEl.className = 'meta ok'; }
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('qzClearPauseBtn')?.addEventListener('click', async function () {
+  await api('/api/qzone/clear-pause', 'POST', {});
+  await loadQzoneStatus({ fillForm: false });
+  showConsoleToast('🔓 已解除空间风控熔断');
+});
+
+document.getElementById('qzQuickPostBtn')?.addEventListener('click', async function () {
+  const input = document.getElementById('qzQuickPostInput');
+  const content = String(input?.value || '').trim();
+  if (!content) { showConsoleToast('请先输入说说内容'); return; }
+  this.disabled = true;
+  const msgEl = document.getElementById('qzStatusMsg');
+  try {
+    const r = await api('/api/qzone/action', 'POST', { action: 'publish', content });
+    if (!r?.ok) throw new Error(r?.error || '发布失败');
+    if (input) input.value = '';
+    if (msgEl) { msgEl.textContent = `✅ 已发布说说 (tid=${r.tid || 'ok'})`; msgEl.className = 'meta ok'; }
+    await loadQzoneStatus({ fillForm: false });
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('qzAutoPostNowBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  const msgEl = document.getElementById('qzStatusMsg');
+  try {
+    const r = await api('/api/qzone/action', 'POST', { action: 'auto_post_now' });
+    if (!r?.ok) throw new Error(r?.error || '试发日程说说失败');
+    if (msgEl) { msgEl.textContent = `✅ 已发日程说说：${String(r.content || '').slice(0, 36)}`; msgEl.className = 'meta ok'; }
+    await loadQzoneStatus({ fillForm: false });
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
+  } finally {
+    this.disabled = false;
   }
 });

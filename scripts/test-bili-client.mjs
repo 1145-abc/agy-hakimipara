@@ -545,4 +545,442 @@ try {
   }
 }
 
+// ── Issue #40 回归：bili2233.cn 短链解析、意图嗅探、唤醒指引、MCP 热重载与凭据文件识别 ──
+{
+  const sl = String.fromCharCode(47);
+  const { sniffWakePromptIntents } = await import('../src/v2-hybrid-speedup.js');
+  const { createBilibiliRoutes } = await import('../src/routes/bilibili.js');
+  const { createBiliClient, normalizeBiliConfig } = await import('../src/bili-client.js');
+
+  // 1) BILI_INTENT_RE 嗅探裸 bili2233.cn 短链
+  const shortLink = ['https:', '', 'bili2233.cn', 'AbCdEf9'].join(sl);
+  const targetVideoUrl = ['https:', '', 'www.bilibili.com', 'video', 'BV1xx411c7mD'].join(sl);
+  const sniffRes = sniffWakePromptIntents({
+    unreadMessages: [{ text: shortLink }],
+    recentMessages: [],
+    wakeReason: 'message',
+    lazyEnabled: true,
+  });
+  assert.equal(sniffRes.needsBili, true, '裸 bili2233.cn 短链必须触发 needsBili');
+
+  // 2) biliClient.readVideo 解析 bili2233.cn 302 跳转至 BV 号并成功拉取视频元信息
+  const tmpBiliDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-bili2233-'));
+  try {
+    const client = createBiliClient({
+      stateDir: tmpBiliDir,
+      minIntervalMs: 0,
+      fetchImpl: async (reqUrl) => {
+        const u = String(reqUrl);
+        if (u === shortLink) {
+          return {
+            status: 302,
+            ok: false,
+            headers: { get: (k) => (String(k).toLowerCase() === 'location' ? targetVideoUrl : '') },
+          };
+        }
+        const makeJsonResp = (obj) => ({
+          status: 200,
+          ok: true,
+          headers: { get: () => '' },
+          text: async () => JSON.stringify(obj),
+          json: async () => obj,
+        });
+        if (u.includes('nav')) {
+          return makeJsonResp({
+            code: 0,
+            data: {
+              isLogin: false,
+              wbi_img: {
+                img_url: ['https:', '', 'i0.hdslb.com', 'bfs', 'wbi', '7cd084941338484aae1ad9425b84077c.png'].join(sl),
+                sub_url: ['https:', '', 'i0.hdslb.com', 'bfs', 'wbi', '4932caff0ff746eab6f01bf08b70ac45.png'].join(sl),
+              },
+            },
+          });
+        }
+        if (u.includes('view')) {
+          return makeJsonResp({
+            code: 0,
+            data: {
+              bvid: 'BV1xx411c7mD',
+              aid: 170001,
+              cid: 279786,
+              title: '测试短链视频标题',
+              desc: '短链简介',
+              duration: 95,
+              owner: { mid: 888, name: '测试UP主' },
+              stat: { view: 1234, danmaku: 56, reply: 12, like: 345, coin: 67, favorite: 89 },
+              pages: [{ page: 1, cid: 279786, part: 'P1' }],
+            },
+          });
+        }
+        return makeJsonResp({ code: 0, data: { replies: [], subtitle: { list: [] } } });
+      },
+    });
+
+    const videoInfo = await client.readVideo(shortLink, { includeSubtitles: false, includeComments: false, visual: 'none' });
+    assert.equal(videoInfo.bvid, 'BV1xx411c7mD');
+    assert.equal(videoInfo.title, '测试短链视频标题');
+
+    // 3) routes/bilibili.js 保存配置开关、扫码成功、Cookie 登录与退出时触发 refreshClientLsOnebotMcp
+    let refreshCount = 0;
+    const liveCfg = { bilibili: normalizeBiliConfig({ enabled: false }) };
+    const cfgPath = path.join(tmpBiliDir, 'config.json');
+    fs.writeFileSync(cfgPath, JSON.stringify(liveCfg), 'utf8');
+    const handleBiliRoute = createBilibiliRoutes({
+      getCfg: () => liveCfg,
+      ROOT: tmpBiliDir,
+      readConfigObject: () => JSON.parse(fs.readFileSync(cfgPath, 'utf8')),
+      atomicWriteJson: (p, obj) => fs.writeFileSync(p, JSON.stringify(obj), 'utf8'),
+      biliClient: {
+        getStatus: async () => ({ loggedIn: false }),
+        qrPoll: async () => ({ status: 'success', account: { uname: '猫猫号', mid: '12345' } }),
+        loginWithCookie: async () => ({ uname: '猫猫号', mid: '12345' }),
+        logout: () => {},
+      },
+      BiliAuthError: Error,
+      normalizeBiliConfig,
+      biliRuntime: { running: false, lastPollAt: '', lastError: '' },
+      scheduleBiliWatch: () => {},
+      refreshClientLsOnebotMcp: async () => { refreshCount += 1; return { ok: true }; },
+      appendActivity: () => {},
+      log: () => {},
+    });
+
+    const makeUrl = (parts) => new URL(['http:', '', 'localhost', ...parts].join(sl));
+    let respPayload = null;
+    await handleBiliRoute(
+      { method: 'POST', headers: {} },
+      {},
+      makeUrl(['api', 'bili', 'admin', 'config']),
+      { readBody: async () => ({ enabled: true }), sendJson: (d) => { respPayload = d; } },
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(respPayload?.ok, true);
+    assert.equal(refreshCount, 1, '开启 B 站开关保存配置必须触发 MCP 热重载');
+
+    await handleBiliRoute(
+      { method: 'POST', headers: {} },
+      {},
+      makeUrl(['api', 'bili', 'admin', 'qr', 'poll']),
+      { readBody: async () => ({ id: 'qr1' }), sendJson: () => {} },
+    );
+    await handleBiliRoute(
+      { method: 'POST', headers: {} },
+      {},
+      makeUrl(['api', 'bili', 'admin', 'logout']),
+      { readBody: async () => ({}), sendJson: () => {} },
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(refreshCount, 3, '扫码登录成功与退出登录也必须触发 MCP 热重载');
+  } finally {
+    try { fs.rmSync(tmpBiliDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+
+  // 4) 源码接线校验：wake-prompt-and-scheduler 注入 biliLine，mcp-onebot-safe 检测 bili-credentials.json
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const wakeSrc = fs.readFileSync(path.join(repoRoot, 'src', 'bridge', 'wake-prompt-and-scheduler.js'), 'utf8');
+  assert.ok(wakeSrc.includes('const biliLine =') && wakeSrc.includes('bili_read_video') && wakeSrc.includes('+ musicLine + biliLine +'), '唤醒提示词必须按需注入 biliLine');
+  const mcpSrc = fs.readFileSync(path.join(repoRoot, 'src', 'mcp-onebot-safe.js'), 'utf8');
+  assert.ok(mcpSrc.includes("'bili-credentials.json'") && mcpSrc.includes('bili2233.cn'), 'mcp-onebot-safe 必须检测 bili-credentials.json 并声明 bili2233.cn');
+}
+
+// ── 5) 自主逛 B 站封面按需延迟发送回归：潜水不发孤儿封面，开口分享时严格先发封面再发首条文字 ──
+{
+  const { createBiliAndReminderRuntime } = await import('../src/bridge/bili-and-reminder-scheduler.js');
+  const { createBurstAndV2Sender } = await import('../src/bridge/burst-and-v2-sender.js');
+  const { createMuxAndNoticeRuntime } = await import('../src/bridge/mux-and-notice-runtime.js');
+
+  const fsl = String.fromCharCode(47);
+  const fakeCoverUrl = ['https:', '', 'i0.hdslb.com', 'bfs', 'cover_demo.jpg'].join(fsl);
+  const fakeVideoUrl = ['https:', '', 'www.bilibili.com', 'video', 'BV1eZCfzSEyt'].join(fsl);
+  const targetKey = 'qq:private:10086';
+  const sessionId = 'sid-bili-roam-cover';
+  const outboundTimeline = [];
+  const chains = new Map();
+  const sendChainFor = (k) => chains.get(k) ?? Promise.resolve();
+  const rememberSendChain = (k, p) => {
+    const safe = p.catch(() => {});
+    chains.set(k, safe);
+    return p;
+  };
+
+  const biliRuntime = {
+    roamBusy: false,
+    sessionTokens: new Map(),
+    activeTurns: new Map(),
+    commentTargets: new Map(),
+    pendingRoamCovers: new Map(),
+  };
+
+  const sendWebImageV2 = async (k, opts = {}) => {
+    await new Promise((r) => setTimeout(r, 15));
+    outboundTimeline.push(`cover:${k}:${opts.imageUrl}`);
+    return { messageId: 'img-1' };
+  };
+
+  const queuePendingRoamCoverIfAny = (key) => {
+    const entry = biliRuntime.pendingRoamCovers.get(key);
+    if (!entry) return;
+    biliRuntime.pendingRoamCovers.delete(key);
+    const step = sendChainFor(key).then(() => sendWebImageV2(key, {
+      imageUrl: entry.imageUrl,
+      inlineOnCurrentChain: true,
+      customDelayMs: 0,
+      fromPendingRoamCover: true,
+    }));
+    rememberSendChain(key, step);
+  };
+
+  const { computeGapsV2, sendMessagesV2 } = createBurstAndV2Sender({
+    SEND_TIMEOUT_MS: 5000,
+    getCfg: () => ({ socialV2: { kaomoji: { enabled: false }, send: { mobileAutoParagraph: false } } }),
+    getSocialV2: () => ({ conversations: new Map() }),
+    getBotForKey: () => ({
+      call: async (_act, params) => {
+        const txt = params?.message?.find((s) => s.type === 'text')?.data?.text || '';
+        outboundTimeline.push(`text:${txt}`);
+        return { message_id: 901 };
+      },
+    }),
+    sendChainFor,
+    sendChainKey: (k) => k,
+    rememberSendChain,
+    runInActiveSendChain: (_k, fn) => fn(),
+    captureSendGuard: () => () => {},
+    redactKnownTokensOnly: (s) => String(s ?? ''),
+    hasKnownTokenFragment: () => false,
+    escapeCqText: (s) => s,
+    withTimeout: (p) => p,
+    lastSendFailed: new Map(),
+    trySendGroupForward: async () => false,
+    rememberSelfSentMessageId: () => {},
+    cancelProactiveCheckV2: () => {},
+    markGroupMuted: () => {},
+    beforeAiTextSend: queuePendingRoamCoverIfAny,
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    randInt: () => 0,
+    log: () => {},
+  });
+
+  const convState = {
+    agentToken: 'tok-roam',
+    unread: [],
+    recentMessages: [],
+    sendTimes: [],
+    wakeConfig: { infinite: true, triggers: { atMention: true } },
+    lastAiReplyAt: 0,
+    lastActionAt: 0,
+  };
+
+  const mux = createMuxAndNoticeRuntime({
+    APPROVE_WORDS: new Set(),
+    REJECT_WORDS: new Set(),
+    DSH_CONTROL_TIMEOUT_MS: 2000,
+    SILENT_TURN_TIMEOUT_MS: 5000,
+    SILENT_MARKER: '[SILENT]',
+    getCfg: () => ({
+      security: { interceptNotify: false, interceptNotifyOwner: false },
+      social: { enabled: false },
+      socialV2: {
+        fastPath: { enabled: true, streamFirstBubble: false },
+        send: { burstEnabled: true, burstMaxMessages: 8, maxMessageChars: 500, fastReturnAfterFirst: false },
+        sticker: { enabled: false },
+        kaomoji: { enabled: false },
+        wake: { preSleepWaitEnabled: false, noActionLimit: 3 },
+      },
+    }),
+    getState: () => ({ sessions: { [targetKey]: sessionId } }),
+    getApi: () => ({ emitLive() {} }),
+    getIsAgyBackend: () => false,
+    getCurrentMode: () => 'reserved2',
+    getSocial: () => ({ silentTurns: new Map(), exitingSessions: new Set(), states: new Map() }),
+    getSocialV2: () => ({ paused: false, conversations: new Map([[targetKey, convState]]) }),
+    getSlangEntries: () => [],
+    reverse: new Map([[sessionId, targetKey]]),
+    pending: new Map(),
+    collectors: new Map(),
+    v2TurnStartAt: new Map(),
+    turnLeaseNoted: new Map(),
+    sendToolSucceededSessions: new Set(),
+    pendingSendToolCalls: new Map(),
+    toolCallNames: new Map(),
+    learnerSessions: new Set(),
+    learnerCollectors: new Map(),
+    learnerWaiters: new Map(),
+    biliRuntime,
+    replyInfoCache: new Map(),
+    messageMediaStore: new Map(),
+    seenForwardIds: new Map(),
+    markReadCalledKeys: new Set(),
+    wakeConfigUpdatedKeys: new Set(),
+    wakeConfigMissCount: new Map(),
+    pendingWakeKeys: new Set(),
+    activeTurnReadOnlyLeases: new Map(),
+    hostLookupUsedKeys: new Set(),
+    activeWaits: new Map(),
+    sqliteMemory: null,
+    elasticRollover: null,
+    botPermissions: { evaluate: () => ({ allowed: true }), resetTurnCounters: () => {} },
+    runtimeMetrics: { recordTurnOutcome: () => {} },
+    withTimeout: (p) => p,
+    convKey: (k, id, ch = 'qq') => `${ch}:${k}:${id}`,
+    canonicalV2Key: (k) => k,
+    saveSocialV2State: () => {},
+    getSocialV2State: () => convState,
+    sendToQQ: async () => {},
+    sendBurstToQQ: async () => {},
+    planSocialTimeline: (p) => ({ main: [p] }),
+    lastSendSucceeded: () => true,
+    markTurnStarted: () => {},
+    markTurnDelivered: () => {},
+    refreshMode: async () => {},
+    refreshPresetList: async () => {},
+    reconcileSessionPolicies: () => {},
+    handleSessionSnapshot: async () => {},
+    recordSessionUsage: () => {},
+    isCurrentSession: () => true,
+    isSendToolName: () => false,
+    sanitizeToolArgs: (x) => x,
+    appendToolLog: () => {},
+    v2SessionAllowed: () => true,
+    v2ToolEnabled: () => true,
+    shouldBlockSilentReply: () => false,
+    shouldAuditKey: () => true,
+    hasKnownTokenFragment: () => false,
+    isSleepingConfigV2: () => false,
+    preSleepWaitBlockedV2: () => false,
+    readThroughSeqV2: () => 1,
+    requestedReadThroughSeqV2: (_st, a) => a.throughSeq ?? 1,
+    acknowledgeMessagesV2: () => 0,
+    ensureWakeableV2: () => {},
+    cancelReplyCheckV2: () => {},
+    scheduleReplyCheckV2: () => {},
+    resolveReplyTargetV2: async () => null,
+    sendStickerV2: async () => ({}),
+    computeGapsV2,
+    sendMessagesV2,
+    recordSentMessagesV2: () => {},
+    armPendingWakeLease: () => {},
+    disarmPendingWakeLease: () => {},
+    clearAllPendingWakeLeases: () => {},
+    deliverPrompt: async () => ({ ok: true }),
+    buildWakeReminderPromptV2: () => '',
+    defaultWakeConfigV2: () => ({ triggers: { atMention: true } }),
+    replayPendingWakeReasonsV2: () => {},
+    onOwnerProactiveTurnEndedV2: () => {},
+    onOwnerRawSleepTagV2: () => {},
+    isSilentMarker: (t) => t === '[SILENT]',
+    isSocialEnabled: () => false,
+    socialState: () => ({ phase: 'idle', activeDeadlineAt: 0, activeExitAt: 0 }),
+    isTimerWakeReason: () => false,
+    reportTurnFailure: async () => {},
+    cleanupOrphanLearnerSession: () => {},
+    resetThinkingGuardWakeConfig: () => {},
+    onStreamFinally: () => {},
+    sleep: async () => {},
+    appendActivity: () => {},
+    log: () => {},
+  });
+
+  let capturedPrompts = [];
+  const biliScheduler = createBiliAndReminderRuntime({
+    cfg: {},
+    api: {},
+    isAgyBackend: true,
+    socialV2: { paused: false, conversations: new Map([[targetKey, convState]]) },
+    sqliteMemory: null,
+    biliRuntime,
+    biliClient: {
+      runSilentRoamPick: async () => ({
+        triggered: true,
+        keyword: 'AI',
+        video: {
+          bvid: 'BV1eZCfzSEyt',
+          title: '深度实测',
+          url: fakeVideoUrl,
+          coverUrl: fakeCoverUrl,
+          durationText: '19:16',
+          owner: { name: '老狗' },
+          subtitle: { lanDoc: '中文', lines: ['[00:13] 测试字幕'] },
+          comments: [],
+        },
+      }),
+    },
+    companionState: { recordRealActivity() {}, nudgeMood() {} },
+    sharedMemory: null,
+    reminderStore: null,
+    onebotHealth: {},
+    qqEntityIds: { groups: new Set(), friends: new Set(['10086']) },
+    wechatEntityIds: { groups: new Set(), friends: new Set() },
+    pendingCarryoverReasons: new Map(),
+    getBot: () => null,
+    getDshReady: () => true,
+    getCurrentMode: () => 'reserved2',
+    getSelfUserId: () => '99999',
+    getSelfDisplayName: () => '哈基米',
+    rememberAgentToken: () => {},
+    recordBiliCommentTarget: () => {},
+    runBiliPollTickImpl: async () => {},
+    scheduleBiliWatchImpl: () => {},
+    isSessionAllowedInCurrentMode: () => true,
+    sendWebImageV2,
+    getSocialV2State: () => convState,
+    buildV2TargetTokenHeader: (k) => `【目标会话】${k}\n\n`,
+    deliverPrompt: async (k, p, opts) => {
+      opts?.beforeDispatch?.();
+      capturedPrompts.push({ k, p });
+      return { ok: true };
+    },
+    resolvePresetName: (x) => x,
+    currentRoleHintV2: () => '',
+    isOwnerBiliSessionKey: () => false,
+    ensureChatModel: async () => {},
+    v2ToolEnabled: () => true,
+    resolveSessionRole: () => '',
+    roleForWake: () => '',
+    currentRoleHint: () => '',
+    selfIdentityTextV2: () => '',
+    noteReceiveHealth: () => {},
+    appendActivity: () => {},
+    log: () => {},
+  });
+
+  // 场景 A：刷到视频但猫猫决定闭嘴潜水 (<cat-silent/>) -> 绝不抢先发出孤儿封面图，且回合结束后暂存封面被彻底清空
+  const r1 = await biliScheduler.triggerBiliRoamShare({
+    roamShareTargets: [targetKey],
+    roamShareCover: true,
+  }, { force: true });
+  assert.equal(r1.ok, true);
+  assert.equal(outboundTimeline.length, 0, '唤醒模型前严禁提前把封面图发出去');
+  assert.equal(biliRuntime.pendingRoamCovers.has(targetKey), true);
+  assert.doesNotMatch(capturedPrompts[0].p, /封面图已经先行发送到当前会话/);
+
+  const now1 = Date.now();
+  await mux.processMuxEnvelope({ payload: { type: 'session/event', sessionId, event: { seq: 1, time: now1, type: 'turn/start', data: { turn: 1 } } } });
+  await mux.processMuxEnvelope({ payload: { type: 'session/event', sessionId, event: { seq: 2, time: now1 + 5, type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: '<cat-silent seq="1"/>' }] } } } } });
+  await mux.processMuxEnvelope({ payload: { type: 'session/event', sessionId, event: { seq: 3, time: now1 + 10, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } } } });
+
+  assert.equal(outboundTimeline.length, 0, '猫猫决定潜水不说话时，不得向聊天窗发出任何封面图');
+  assert.equal(biliRuntime.pendingRoamCovers.size, 0, '潜水回合结束后必须立即清理暂存封面，防止污染后续日常聊天');
+
+  // 场景 B：刷到视频且猫猫开口分享 (<cat-reply>) -> 严格保证先发 1 张封面图，再按序发出气泡文字
+  await biliScheduler.triggerBiliRoamShare({
+    roamShareTargets: [targetKey],
+    roamShareCover: true,
+  }, { force: true });
+  assert.equal(outboundTimeline.length, 0);
+
+  const now2 = Date.now();
+  await mux.processMuxEnvelope({ payload: { type: 'session/event', sessionId, event: { seq: 4, time: now2, type: 'turn/start', data: { turn: 2 } } } });
+  await mux.processMuxEnvelope({ payload: { type: 'session/event', sessionId, event: { seq: 5, time: now2 + 5, type: 'assistant/message', data: { turn: 2, message: { content: [{ type: 'text', text: `<cat-reply seq="1">刷到个超有意思的实测||给你看 ${fakeVideoUrl}</cat-reply>` }] } } } } });
+  await mux.processMuxEnvelope({ payload: { type: 'session/event', sessionId, event: { seq: 6, time: now2 + 10, type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } } } });
+
+  assert.deepEqual(outboundTimeline, [
+    `cover:${targetKey}:${fakeCoverUrl}`,
+    'text:刷到个超有意思的实测',
+    `text:给你看 ${fakeVideoUrl}`,
+  ]);
+  assert.equal(biliRuntime.pendingRoamCovers.size, 0);
+}
+
 console.log('✅ test-bili-client: 全部测试通过');

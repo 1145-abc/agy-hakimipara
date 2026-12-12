@@ -927,15 +927,18 @@ export function buildOutfitExtractionPrompt({
  */
 export function buildRefImagePromptHint(matchedItems, { provider = 'agy-native' } = {}) {
   if (!Array.isArray(matchedItems) || matchedItems.length === 0) return '';
+  const validItems = matchedItems.filter(Boolean);
+  if (validItems.length === 0) return '';
   const isAgyNative = provider === 'agy-native';
+  const refPaths = validItems.map((item) => String(item.filePath || '').trim()).filter(Boolean);
+  const hasSelfRef = validItems.some((item) => item.isSelf === true);
   const lines = [
     isAgyNative
-      ? '【AGY 生图工作室·本地参考图（标签已自动命中）】当前对话关键词命中了以下参考图；调用 AGY 原生 `image-generator` 子代理或 `generate_image` 时，请把对应本地路径与参考说明一并传给它，成图后必须立即调用 `qq_send_generated_image` 把图片发出去（绝对不能只口头回复画好了）：'
-      : '【AGY 生图工作室·本地参考图（标签已自动命中）】当前对话关键词命中了以下参考图（调 `qq_codex_generate_image` 时会自动附带；若用 `image-generator` 子代理，请参考对应本地路径与说明并在成图后立即调用 `qq_send_generated_image` 发出）：',
+      ? '【AGY 生图工作室·本地参考图（标签已自动命中）】当前对话关键词命中了以下参考图；调用 `generate_image` 时**必须**在参数 `ImagePaths` 数组中原样传入下方本地路径（若调用 AGY 原生 `image-generator` 子代理，也必须把对应本地路径与参考说明明确传给它并要求其传 `ImagePaths`，必要时可先用 `view_file`/`read_file` 查看参考图确认细节），成图后必须立即调用 `qq_send_generated_image` 把图片发出去（绝对不能只口头回复画好了）：'
+      : '【AGY 生图工作室·本地参考图（标签已自动命中）】当前对话关键词命中了以下参考图；请**优先直接调用 `qq_codex_generate_image`**（宿主会自动附带下方生图工作室参考图并按所选生图引擎一步生成发出；若改用 `generate_image` 或 AGY 原生 `image-generator` 子代理，必须显式传入 `ImagePaths` 本地路径并在成图后立即调用 `qq_send_generated_image` 发出）：',
   ];
-  for (let i = 0; i < matchedItems.length; i += 1) {
-    const item = matchedItems[i];
-    if (!item) continue;
+  for (let i = 0; i < validItems.length; i += 1) {
+    const item = validItems[i];
     const catLabel = REF_CATEGORY_LABELS[item.category] || '人物';
     const selfTag = item.isSelf ? '·⭐本人' : '';
     const tagPart = Array.isArray(item.matchedTags) && item.matchedTags.length > 0
@@ -944,6 +947,12 @@ export function buildRefImagePromptHint(matchedItems, { provider = 'agy-native' 
     const notePart = item.note ? ` — 参考说明：${item.note}` : '';
     const pathPart = item.filePath ? `（本地路径: ${item.filePath}）` : '';
     lines.push(`${i + 1}. [${catLabel}${selfTag}] ${item.name}${tagPart}${pathPart}${notePart}`);
+  }
+  if (isAgyNative && refPaths.length > 0) {
+    lines.push(`→ 必填参考图参数：ImagePaths: ${JSON.stringify(refPaths)}`);
+  }
+  if (hasSelfRef) {
+    lines.push('⚠️【本人外貌最高优先级】上方含「⭐本人」主设参考图：画你自己/自拍/日常形象时，人物外貌特征（发色、发型、耳朵、瞳色、五官与体型特征）**必须严格以「⭐本人」参考图画面为准**；若顶部【角色卡】文字中的外貌描写与参考图不一致，一律以参考图为准，严禁在生图 Prompt 中照抄与参考图冲突的旧外貌设定文字！');
   }
   return lines.join('\n');
 }
