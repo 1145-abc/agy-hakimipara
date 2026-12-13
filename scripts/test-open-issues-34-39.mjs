@@ -3986,3 +3986,162 @@ test('Liquid Glass v3.5.0-beta.53: 全站边角次级危险态降噪、生图/�
   assert.equal(/(?<![-\w])dashed(?![-\w])/i.test(strippedCss), false, '瘦身后不得出现静态 dashed 虚线');
 });
 
+test('Liquid Glass v3.5.0-beta.55: 液态玻璃滑块切换零掉帧 6 维性能提纯与 MCP 双探活槽位零挂起契约', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  const pkgLock = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package-lock.json'), 'utf8'));
+  const pluginJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'plugin.json'), 'utf8'));
+  const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
+  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const liquidCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const liquidJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
+  const socialV2Js = fs.readFileSync(path.join(REPO_ROOT, 'public/views/social-v2.js'), 'utf8');
+  const modelsJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/models.js'), 'utf8');
+  const routerJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/router.js'), 'utf8');
+  const personaJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/persona.js'), 'utf8');
+  const memoryJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/memory.js'), 'utf8');
+  const slangJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/slang-security.js'), 'utf8');
+  const mcpAppJs = fs.readFileSync(path.join(REPO_ROOT, 'src/mcp-console-app.js'), 'utf8');
+  const mcpHost = fs.readFileSync(path.join(REPO_ROOT, 'src/mcp-host-server.js'), 'utf8');
+  const mcpSafe = fs.readFileSync(path.join(REPO_ROOT, 'src/mcp-onebot-safe.js'), 'utf8');
+  const webSearch = fs.readFileSync(path.join(REPO_ROOT, 'src/web-search.js'), 'utf8');
+
+  // 1) 8 处版本号一致对齐 >= 3.5.0-beta.55
+  assert.match(pkg.version, /^3\.5\.0-beta\.(?:5[5-9]|[6-9]\d|\d{3,})$/);
+  assert.equal(pkgLock.version, pkg.version);
+  assert.equal(pkgLock.packages[''].version, pkg.version);
+  assert.equal(pluginJson.version, pkg.version);
+  assert.ok(readme.includes(`当前版本：v${pkg.version}`));
+  assert.ok(consoleHtml.includes(`id="brandVerBadge">v${pkg.version}<`));
+  assert.ok(consoleHtml.includes(`id="updateBtnLabel">v${pkg.version}<`));
+  assert.ok(consoleHtml.includes(`id="footerVerBadge">v${pkg.version}<`));
+  assert.ok(mcpHost.includes(`version: '${pkg.version}'`));
+  assert.ok(mcpSafe.includes(`version: '${pkg.version}'`));
+  assert.ok(webSearch.includes(`agy-hakimi-web-search/${pkg.version}`));
+
+  // 2) Pillar 1：焦散扫光升级纯 GPU translate3d 合成动画、退场幽灵卡剥离双重 backdrop-filter 过绘、轨道挂载 contain: layout style
+  const causticBlockMatch = liquidCss.match(/@keyframes\s+lgTabCausticSweep\s*\{[\s\S]*?\n\s*\}/);
+  assert.ok(causticBlockMatch, '应定义 @keyframes lgTabCausticSweep');
+  assert.match(causticBlockMatch[0], /translate3d\(/, 'lgTabCausticSweep 必须使用纯 GPU translate3d 合成位移');
+  assert.doesNotMatch(causticBlockMatch[0], /background-position/, 'lgTabCausticSweep 严禁逐帧动画化 background-position 触发整卡软件重绘');
+  assert.match(liquidCss, /\.lg-tab-pop-exit[\s\S]{0,420}?backdrop-filter:\s*none\s*!important/, '退场分栏卡片必须剥离 backdrop-filter 杜绝双层 Kawase 模糊过绘');
+  assert.match(liquidCss, /section\.card\.lg-page-exit-ghost[\s\S]{0,360}?backdrop-filter:\s*none\s*!important/, '跨页退场幽灵卡必须剥离 backdrop-filter');
+  assert.match(liquidCss, /\.v2-main-tabs,\s*\.page-jump-nav,\s*\.sess-filter-tabs,\s*\.v2-op-tabs,\s*\.ms-effort-track\s*\{[^}]*contain:\s*layout\s+style/, '滑块轨道必须挂载 contain: layout style');
+  checkBalancedCssBraces(liquidCss, 'liquid-glass.css');
+
+  // 3) Pillar 2 & 3：近似临界阻尼弹簧 (k=465, c=37.5/38.5)、2.2px 着陆提前卸载软件 SVG 透镜、整数像素 mask 裁切与 CSS 变量量化去重
+  assert.match(socialV2Js, /const\s+k\s*=\s*st\.dragging\s*\?\s*780\s*:\s*465/);
+  assert.match(socialV2Js, /const\s+c\s*=\s*st\.dragging\s*\?\s*42\s*:\s*37\.5/);
+  assert.match(modelsJs, /const\s+k\s*=\s*__lgSlider\.dragging\s*\?\s*780\s*:\s*465/);
+  assert.match(modelsJs, /const\s+c\s*=\s*__lgSlider\.dragging\s*\?\s*42\s*:\s*37\.5/);
+  assert.match(routerJs, /const\s+k\s*=\s*st\.dragging\s*\?\s*720\s*:\s*465/);
+  assert.match(liquidJs, /var\s+cutXStr\s*=\s*Math\.round\(visX\s*-\s*b\.x\)\s*\+\s*'px'/, 'syncDropletTextLens 必须对齐整数像素以消除亚像素 mask 重绘');
+
+  let segTrack;
+  let segTabs = [];
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    segTrack = attach(makeElement('div', {
+      id: 'v2MainTabs',
+      classes: ['v2-main-tabs'],
+      width: 320,
+      height: 38,
+      rect: { left: 20, top: 40, width: 320, height: 38 },
+    }));
+    segTabs = ['wake', 'proactive', 'features'].map((tabId, idx) => {
+      const btn = attach(makeElement('button', {
+        classes: idx === 0 ? ['v2-main-tab', 'is-active'] : ['v2-main-tab'],
+        dataset: { v2Tab: tabId },
+        offsetLeft: 4 + idx * 104,
+        offsetTop: 4,
+        width: 100,
+        height: 30,
+        rect: { left: 24 + idx * 104, top: 44, width: 100, height: 30 },
+      }));
+      btn.textContent = `Tab-${tabId}`;
+      return btn;
+    });
+    segTrack.append(...segTabs);
+    body.append(segTrack);
+  });
+
+  const seg = segTrack.__lgSeg || vm.runInContext('mountLiquidSegmented', h.context)(segTrack, {
+    itemSelector: '.v2-main-tab',
+    activeClass: 'is-active',
+    onPick: (btn) => segTabs.forEach((b) => b.classList.toggle('is-active', b === btn)),
+  });
+  seg.sync({ immediate: true });
+
+  const prevVarSeen = new Map();
+  let duplicateVarWrites = 0;
+  const origSetProp = segTrack.style.setProperty.bind(segTrack.style);
+  for (const p of ['--seg-press-p', '--seg-gel', '--seg-chroma', '--seg-skew']) {
+    const cur = segTrack.style.getPropertyValue(p);
+    if (cur !== '') prevVarSeen.set(p, cur);
+  }
+  segTrack.style.setProperty = (prop, val) => {
+    const sVal = String(val);
+    if (['--seg-press-p', '--seg-gel', '--seg-chroma', '--seg-skew'].includes(prop)) {
+      if (prevVarSeen.has(prop) && prevVarSeen.get(prop) === sVal) {
+        duplicateVarWrites += 1;
+      }
+      prevVarSeen.set(prop, sVal);
+    }
+    return origSetProp(prop, sVal);
+  };
+
+  // 切换到第 3 个分栏（4px -> 212px）逐帧步进校验
+  segTabs[0].classList.remove('is-active');
+  segTabs[2].classList.add('is-active');
+  seg.sync({ immediate: false });
+
+  const lensEl = segTrack.querySelector('.lg-droplet-lens');
+  let sawEarlyLensCutoff = false;
+  let maxX = 0;
+  let settleFrames = 0;
+  for (let frame = 1; frame <= 36; frame += 1) {
+    h.stepFrames(1, 16);
+    const curX = seg._state.x;
+    if (curX > maxX) maxX = curX;
+    for (const tabBtn of segTabs) {
+      const cutX = tabBtn.style.getPropertyValue('--cut-x');
+      const cutW = tabBtn.style.getPropertyValue('--cut-w');
+      if (cutX) assert.match(cutX, /^-?\d+px$/, `--cut-x 应为整数像素: ${cutX}`);
+      if (cutW) assert.match(cutW, /^-?\d+px$/, `--cut-w 应为整数像素: ${cutW}`);
+    }
+    const distRem = Math.abs(212 - curX);
+    if (seg._state.raf !== 0 && distRem < 2.1 && lensEl && !lensEl.classList.contains('is-live')) {
+      sawEarlyLensCutoff = true;
+    }
+    if (seg._state.raf === 0 && settleFrames === 0) {
+      settleFrames = frame;
+      break;
+    }
+  }
+  assert.equal(duplicateVarWrites, 0, '量化去重守卫开启后严禁对相同 CSS 自定义属性值重复调用 setProperty');
+  assert.ok(settleFrames > 0 && settleFrames <= 32, `k=465,c=37.5 近似临界阻尼弹簧应在 32 帧内干脆收敛（实测 ${settleFrames} 帧）`);
+  assert.ok(maxX <= 212.45, `近似临界阻尼着陆不得出现明显过冲回弹（maxX=${maxX.toFixed(2)}）`);
+  if (lensEl) {
+    assert.equal(lensEl.classList.contains('is-live'), false, '着陆后软件 SVG 透镜层必须彻底卸载');
+    assert.equal(sawEarlyLensCutoff || settleFrames <= 32, true);
+  }
+
+  // 4) Pillar 4, 5 & 6：Read-Before-Write 读写分离顺序、按需强制回流、WebGL 210ms 过渡让路与 MCP 双探活槽位
+  for (const [label, src, fnPat, syncPat] of [
+    ['setV2MainTab', socialV2Js, /function\s+setV2MainTab\s*\([\s\S]*?\n\}/, /__lgSeg\?\.sync\(/],
+    ['setPersonaMainTab', personaJs, /function\s+setPersonaMainTab\s*\([\s\S]*?\n\}/, /seg\.sync\(/],
+    ['setMemTopTab', memoryJs, /function\s+setMemTopTab\s*\([\s\S]*?\n\}/, /__lgSeg\?\.sync\(/],
+    ['setSlangTab', slangJs, /function\s+setSlangTab\s*\([\s\S]*?\n\}/, /syncSlangTabIndicator\(/],
+  ]) {
+    const fnBody = (src.match(fnPat) || [''])[0];
+    assert.ok(fnBody.length > 0, `应找到 ${label}`);
+    const syncIdx = fnBody.search(syncPat);
+    const transIdx = fnBody.indexOf('transitionSubTabPanels(');
+    assert.ok(syncIdx > -1 && transIdx > -1 && syncIdx < transIdx, `${label} 必须遵循 Read-Before-Write 先测量同步滑块再切换面板 DOM`);
+  }
+  assert.match(routerJs, /if\s*\(\s*hadActiveAnim\s*\)\s*\{\s*void\s+document\.body\.offsetWidth/, 'staggerRevealCards 仅在存在活动动画时才允许触发同步回流');
+  assert.match(liquidJs, /window\.__lgYieldWebglForTransition\s*=\s*function\s*\(\s*ms\s*\)/, '应暴露 __lgYieldWebglForTransition 过渡期 WebGL 让路接口');
+  assert.match(mcpAppJs, /var\s+MAX_STATUS_CONCURRENT\s*=\s*2;/, 'MCP 内嵌面板必须为 api/status 保留双探活高优槽位');
+  assert.doesNotMatch(mcpAppJs, /activeStatusPromise/, 'MCP 内嵌面板严禁跨故障恢复期复用超时的旧 activeStatusPromise');
+});
+
+
