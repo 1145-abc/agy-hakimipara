@@ -261,10 +261,10 @@ function triggerPageCardCascade(page, { dirY = 1, span = 1 } = {}) {
 
   const topCards = [];
   const jumpNav = document.querySelector(`.page-jump-nav[data-page="${page}"]:not([hidden])`);
-  if (jumpNav) topCards.push(jumpNav);
+  if (jumpNav && !jumpNav.classList?.contains('lg-bottom-dock')) topCards.push(jumpNav);
   if (page === 'persona') {
     const pWrap = document.getElementById('personaSubNavWrap');
-    if (pWrap && !pWrap.hidden) topCards.push(pWrap);
+    if (pWrap && !pWrap.hidden && !pWrap.classList?.contains('is-dock-emptied')) topCards.push(pWrap);
   }
   if (page === 'overview') {
     const banner = document.getElementById('onboardingQuickBanner');
@@ -875,6 +875,112 @@ window.ensurePageBootLoaded = ensurePageBootLoaded;
 var __pageSwitchHydrateTimer = 0;
 var __pageSliderSyncRaf = 0;
 
+var LG_BOTTOM_DOCK_SPECS = [
+  { id: 'personaMainTabs', page: 'persona' },
+  {
+    id: 'memMainTabs',
+    page: 'memory',
+    isVisible: () => {
+      const sec = document.getElementById('section-sqlite-memory');
+      return Boolean(!sec || !sec.hidden);
+    },
+  },
+  { id: 'v2MainTabs', page: 'social-v2' },
+  { id: 'slangMainTabs', page: 'slang' },
+  { id: 'obJumpNav', page: 'onboarding' },
+  { id: 'sessionsJumpNav', page: 'sessions' },
+  { id: 'biliJumpNav', page: 'bilibili' },
+  { id: 'douyinJumpNav', page: 'douyin' },
+  { id: 'ncmJumpNav', page: 'ncm' },
+  { id: 'accessJumpNav', page: 'access' },
+  { id: 'opsJumpNav', page: 'operations' },
+];
+
+function syncLiquidBottomDock(page) {
+  const host = document.getElementById('lgBottomDockHost');
+  if (!host) return null;
+  const activePage = normalizeConsolePage(page || (typeof currentConsolePage === 'string' ? currentConsolePage : 'overview'));
+  const useBottomDock = !isStreamlinedMotionTheme();
+
+  if (!host.__lgWheelBound && typeof host.addEventListener === 'function') {
+    host.__lgWheelBound = true;
+    host.addEventListener('wheel', (ev) => {
+      const bar = ev.target?.closest?.('.lg-bottom-dock');
+      if (!bar || (Number(bar.scrollWidth) || 0) <= (Number(bar.clientWidth) || 0) + 4) return;
+      if (Math.abs(ev.deltaY) > Math.abs(ev.deltaX) && ev.deltaY !== 0) {
+        bar.scrollLeft += ev.deltaY;
+        window.__lgHorizontalScrollMask?.syncElement?.(bar);
+        ev.preventDefault?.();
+      }
+    }, { passive: false });
+  }
+  if (!window.__lgBottomDockThemeObsBound && typeof MutationObserver === 'function' && document.documentElement) {
+    window.__lgBottomDockThemeObsBound = true;
+    new MutationObserver(() => {
+      const cur = typeof currentConsolePage === 'string' ? currentConsolePage : 'overview';
+      const bar = syncLiquidBottomDock(cur);
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          if (bar) bar.__lgSeg?.sync?.({ immediate: true });
+          document.querySelectorAll('.v2-main-tabs.has-lg-thumb').forEach((el) => el?.__lgSeg?.sync?.({ immediate: true }));
+        });
+      }
+    }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme-variant'] });
+  }
+
+  const pWrap = document.getElementById('personaSubNavWrap');
+  if (pWrap) pWrap.classList?.toggle('is-dock-emptied', useBottomDock);
+
+  let activeDockBar = null;
+  if (useBottomDock) {
+    for (const spec of LG_BOTTOM_DOCK_SPECS) {
+      const bar = document.getElementById(spec.id);
+      if (!bar) continue;
+      if (!bar.__lgDockHomeAnchor && bar.parentNode && bar.parentNode !== host && typeof document.createComment === 'function') {
+        const anchor = document.createComment('lg-dock-home:' + spec.id);
+        bar.parentNode.insertBefore(anchor, bar);
+        bar.__lgDockHomeAnchor = anchor;
+      }
+      if (bar.parentNode !== host) {
+        host.appendChild(bar);
+      }
+      bar.classList?.add('lg-bottom-dock');
+      const show = spec.page === activePage && (typeof spec.isVisible === 'function' ? spec.isVisible() : true);
+      bar.hidden = !show;
+      bar.classList?.toggle('is-dock-active', show);
+      if (show) activeDockBar = bar;
+    }
+    host.hidden = !activeDockBar;
+    if (document.documentElement?.dataset) {
+      document.documentElement.dataset.lgHasBottomDock = activeDockBar ? '1' : '0';
+    }
+    if (activeDockBar) {
+      window.__lgHorizontalScrollMask?.syncElement?.(activeDockBar);
+    }
+  } else {
+    for (const spec of LG_BOTTOM_DOCK_SPECS) {
+      const bar = document.getElementById(spec.id);
+      if (!bar) continue;
+      bar.classList?.remove('lg-bottom-dock', 'is-dock-active');
+      if (bar.__lgDockHomeAnchor && bar.__lgDockHomeAnchor.parentNode && bar.parentNode === host) {
+        bar.__lgDockHomeAnchor.parentNode.insertBefore(bar, bar.__lgDockHomeAnchor.nextSibling);
+      }
+      if (bar.dataset?.page) {
+        bar.hidden = bar.dataset.page !== activePage;
+      } else {
+        bar.hidden = false;
+      }
+      window.__lgHorizontalScrollMask?.syncElement?.(bar);
+    }
+    host.hidden = true;
+    if (document.documentElement?.dataset) {
+      document.documentElement.dataset.lgHasBottomDock = '0';
+    }
+  }
+  return activeDockBar;
+}
+window.syncLiquidBottomDock = syncLiquidBottomDock;
+
 function setConsolePage(page, { updateHash = true, focus = false, target = '' } = {}) {
   flushActiveSubTabExits();
   if (__pageSwitchHydrateTimer) {
@@ -944,6 +1050,7 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
       });
     }
   }
+  syncLiquidBottomDock(page);
   let activePrimaryNavBtn = null;
   document.querySelectorAll('#mainNav [data-view]').forEach(button => {
     const selected = button.dataset.view === page;
@@ -995,7 +1102,7 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     __pageSliderSyncRaf = 0;
     if (currentConsolePage !== page) return;
     document.querySelector(`.page-jump-nav[data-page="${page}"]`)?.__lgSeg?.sync?.({ immediate: true });
-    document.querySelectorAll(`[data-page="${page}"].has-lg-thumb, [data-page="${page}"] .has-lg-thumb, [data-page="${page}"] .v2-main-tabs, [data-page="${page}"] .sess-filter-tabs`).forEach((bar) => {
+    document.querySelectorAll(`[data-page="${page}"].has-lg-thumb, [data-page="${page}"] .has-lg-thumb, [data-page="${page}"] .v2-main-tabs, [data-page="${page}"] .sess-filter-tabs, #lgBottomDockHost .lg-bottom-dock:not([hidden])`).forEach((bar) => {
       bar?.__lgSeg?.sync?.({ immediate: true });
     });
     if (page === 'overview' && typeof syncLiquidEffortThumb === 'function') syncLiquidEffortThumb({ immediate: true });

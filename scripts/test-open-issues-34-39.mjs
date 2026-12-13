@@ -4393,4 +4393,82 @@ test('Liquid Glass v3.5.0-beta.58: 在线更新与全站模态弹窗零跨屏 51
   assert.equal(modalSpotlightWrites, 0, '鼠标在 .modal 内移动时必须保持 0 次径向聚光灯重绘写入');
 });
 
+test('Liquid Glass v3.5.0-beta.60: 全站页面级二级菜单升级 Apple 底部居中悬浮胶囊 Dock、窄屏/超宽横向边缘羽化与保存栏联动避让契约 (#45)', () => {
+  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const liquidCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const routerJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/router.js'), 'utf8');
+  const socialV2Js = fs.readFileSync(path.join(REPO_ROOT, 'public/views/social-v2.js'), 'utf8');
+
+  // 1) 主工作区必须挂载独立于 .card 包含块之外的 #lgBottomDockHost 容器，静态 HTML 仍保持原有卡片顺序兼容简洁模式
+  assert.match(
+    consoleHtml,
+    /<\/main>\s*<div id="lgBottomDockHost" class="lg-bottom-dock-host"[^>]*hidden><\/div>\s*<\/div>/,
+    'console.html 必须在 </main> 后、.workspace 内挂载独立 #lgBottomDockHost 容器'
+  );
+
+  // 2) CSS 几何与避让契约：fit-content 内容自适应 999px 全圆胶囊、flex: 0 0 auto 紧凑全文字项、96px 底部安全留白与 74px 保存栏上浮避让
+  checkBalancedCssBraces(liquidCss, 'liquid-glass.css');
+  assert.ok(liquidCss.split('\n').length <= 9000, 'liquid-glass.css 必须严守 9,000 行上限预算');
+  assert.match(
+    liquidCss,
+    /\.lg-bottom-dock\.v2-main-tabs\s*\{[^}]*width:\s*fit-content;[^}]*border-radius:\s*999px\s*!important;[^}]*flex-wrap:\s*nowrap\s*!important;/s,
+    '底部胶囊 Dock 必须采用 fit-content 自适应宽度、999px 全圆胶囊与单行不折行'
+  );
+  assert.match(
+    liquidCss,
+    /\.lg-bottom-dock\s+:is\(\.v2-main-tab,\s*\.mem-top-tab,\s*\.slang-tab\)\s*\{[^}]*flex:\s*0\s+0\s+auto\s*!important;[^}]*white-space:\s*nowrap\s*!important;[^}]*border-radius:\s*999px\s*!important;/s,
+    '底部胶囊 Dock 子项必须为 flex: 0 0 auto 紧凑全文字胶囊，严禁 flex: 1 横向撑满留白'
+  );
+  assert.match(
+    liquidCss,
+    /html\[data-lg-has-bottom-dock="1"\]:not\(\[data-theme-variant\^="google-"\]\)\s+main\s*\{\s*padding-bottom:\s*96px;\s*\}/,
+    '存在激活底部 Dock 的页面必须为 main 预留 96px 底部安全留白'
+  );
+  assert.match(
+    liquidCss,
+    /html\[data-lg-has-bottom-dock="1"\]:not\(\[data-theme-variant\^="google-"\]\)\s+\.save-bar\s*\{[^}]*bottom:\s*74px;/s,
+    '未保存更改提示栏 (.save-bar) 在底部 Dock 激活页必须自动上浮至 74px 避让'
+  );
+
+  // 3) 路由传送门覆盖全站页面级二级菜单，同时卡片内局部切换器 (#obModeTabs / #liveViewModeGroup / #msEffortTrack / #v2OpTabs) 绝不混入底部 Dock
+  for (const dockId of [
+    'personaMainTabs', 'memMainTabs', 'v2MainTabs', 'slangMainTabs',
+    'obJumpNav', 'sessionsJumpNav', 'biliJumpNav', 'douyinJumpNav', 'ncmJumpNav', 'accessJumpNav', 'opsJumpNav',
+  ]) {
+    assert.match(routerJs, new RegExp(`id:\\s*'${dockId}'`), `LG_BOTTOM_DOCK_SPECS 必须接管页面级二级菜单 #${dockId}`);
+  }
+  const dockSpecBlock = routerJs.slice(routerJs.indexOf('var LG_BOTTOM_DOCK_SPECS'), routerJs.indexOf('function syncLiquidBottomDock'));
+  for (const inCardId of ['obModeTabs', 'liveViewModeGroup', 'msEffortTrack', 'sessFilterTabs', 'v2OpTabs']) {
+    assert.doesNotMatch(dockSpecBlock, new RegExp(`'${inCardId}'`), `卡片内局部切换器 #${inCardId} 必须留在原卡片内，不得移入底部 Dock`);
+  }
+  assert.match(socialV2Js, /const\s+snapScrollLeft\s*=\s*Number\(track\.scrollLeft\)\s*\|\|\s*0;/, 'mountLiquidSegmented 拖拽必须补偿横向滚动偏移 snapScrollLeft');
+
+  // 4) 运行时验证：超宽 7~9 页签 .lg-bottom-dock 在桌面宽度 (1024px) 下同样自动挂载 18px 边缘渐隐遮罩，未溢出时保持无遮罩零裁切
+  let compactDockEl;
+  let overflowDockEl;
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    compactDockEl = attach(makeElement('div', { id: 'v2MainTabs', classes: ['v2-main-tabs', 'lg-bottom-dock'], width: 420, height: 40 }));
+    compactDockEl.scrollWidth = 420;
+    compactDockEl.clientWidth = 420;
+    compactDockEl.scrollLeft = 0;
+
+    overflowDockEl = attach(makeElement('div', { id: 'memMainTabs', classes: ['mem-top-tabs', 'v2-main-tabs', 'lg-bottom-dock'], width: 720, height: 40 }));
+    overflowDockEl.scrollWidth = 960;
+    overflowDockEl.clientWidth = 720;
+    overflowDockEl.scrollLeft = 0;
+
+    body.append(compactDockEl, overflowDockEl);
+  });
+
+  h.window.innerWidth = 1024;
+  h.window.dispatch('resize', {});
+  assert.equal(compactDockEl.getAttribute('data-lg-hscroll-mask'), null, '未超宽的底部胶囊 Dock 不得附加水平渐隐遮罩以保护水滴透镜外轮廓');
+  assert.equal(overflowDockEl.getAttribute('data-lg-hscroll-mask'), 'right', '桌面视口下超宽的 9 页签底部胶囊 Dock 必须自动开启右缘渐隐遮罩');
+
+  overflowDockEl.scrollLeft = 110;
+  h.document.dispatch('scroll', { target: overflowDockEl });
+  assert.equal(overflowDockEl.getAttribute('data-lg-hscroll-mask'), 'both', '横向滑至中段时底部胶囊 Dock 左右双端均应开启渐隐遮罩');
+});
+
 
