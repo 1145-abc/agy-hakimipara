@@ -8,8 +8,11 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import {
+  buildLatestMcpConsoleHtml,
   buildMcpConsoleHtml,
+  createConsoleDriftWatchdog,
   createConsoleMcpServer,
+  readConsoleDiskFingerprint,
   STABLE_HAKIMI_APP_URI,
 } from '../src/mcp-console-app.js';
 import {
@@ -842,4 +845,60 @@ test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二�
   assert.equal(panel.win.__lgPopover.isOpen(bgPopEl), false, '打开光学实验室时 🎨 主题设置浮层必须自动互斥收起');
   await tunerCloseEl.click();
   assert.equal(panel.win.__lgPopover.isOpen(tunerPopEl), false, '点击右上角 ✕ 必须立即收起光学实验室');
+});
+
+test('mcp-console-app 版本漂移自愈：面板活跃期延迟退出防 mcpc 断连，面板空闲/断联 >=12s 自动回收旧进程', async () => {
+  const fp = readConsoleDiskFingerprint(REPO_ROOT);
+  assert.ok(fp.version && fp.selfSha && fp.selfSha.length === 12);
+  const latestHtml = await buildLatestMcpConsoleHtml();
+  assert.match(latestHtml, /__CAT_MCP_APP__/);
+
+  let diskState = { version: '3.5.0-beta.50', selfSha: 'aaaaaaaaaaaa' };
+  let activeCount = 0;
+  let lastAct = 1000;
+  let now = 1000;
+  const recycledEvents = [];
+
+  const wd = createConsoleDriftWatchdog({
+    bootFingerprint: { version: '3.5.0-beta.50', selfSha: 'aaaaaaaaaaaa' },
+    readFingerprint: () => diskState,
+    getActiveCount: () => activeCount,
+    getLastActivityAt: () => lastAct,
+    nowFn: () => now,
+    idleGraceMs: 12_000,
+    minSettleTicks: 2,
+    onRecycle: async (ev) => { recycledEvents.push(ev); },
+  });
+
+  // 1) 版本未变 -> none
+  assert.equal((await wd.check()).action, 'none');
+
+  // 2) 在线更新半途磁盘文件尚未写完 -> incomplete_disk
+  diskState = { version: '', selfSha: 'bbbbbbbbbbbb' };
+  assert.equal((await wd.check()).action, 'incomplete_disk');
+
+  // 3) 磁盘更新完成，第 1 拍先确认稳定 -> settling
+  diskState = { version: '3.5.0-beta.59', selfSha: 'bbbbbbbbbbbb' };
+  assert.equal((await wd.check()).action, 'settling');
+
+  // 4) 第 2 拍版本已稳定，但内嵌面板正打开轮询 (idleMs = 3000 < 12000) -> 严禁抢杀正在打开的面板
+  now = 4000;
+  lastAct = 1000;
+  const def1 = await wd.check();
+  assert.equal(def1.action, 'deferred_active');
+  assert.equal(recycledEvents.length, 0);
+
+  // 5) 有在途 RPC 时哪怕超时也不强退
+  now = 25_000;
+  activeCount = 1;
+  assert.equal((await wd.check()).action, 'deferred_active');
+  assert.equal(recycledEvents.length, 0);
+
+  // 6) 面板关闭/切走或旧管道静默 >= 12s 且 0 在途 RPC -> 立即回收旧 PID 让宿主拉起新版进程
+  activeCount = 0;
+  const rec = await wd.check();
+  assert.equal(rec.action, 'recycled');
+  assert.equal(recycledEvents.length, 1);
+  assert.equal(recycledEvents[0].current.version, '3.5.0-beta.59');
+  assert.equal((await wd.check()).action, 'already_recycled');
 });

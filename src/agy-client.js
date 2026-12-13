@@ -101,7 +101,7 @@ export const DEFAULT_CONTEXT_GUARD = Object.freeze({
   enabled: true,
   maxContextTokens: 65000,
   maxTurnsPerConv: 15,
-  idleResetMinutes: 55,
+  idleResetMinutes: 30,
   idleMinTokens: 25000,
   carryoverMessages: 14,
   privateOverride: Object.freeze({
@@ -1895,8 +1895,9 @@ export class AgyApiClient {
 
   setBackendMode(mode) {
     const m = String(mode || '').trim();
-    if (AGY_BACKEND_MODES.includes(m)) {
+    if (AGY_BACKEND_MODES.includes(m) && m !== this.backendMode) {
       this.backendMode = m;
+      this._reviewBackendSlots();
     }
     return this.backendMode;
   }
@@ -1919,19 +1920,31 @@ export class AgyApiClient {
   }
 
   async refreshClientLsStatus({ force = false } = {}) {
+    let ep;
     try {
-      const ep = await discoverClientLanguageServer({
+      ep = await discoverClientLanguageServer({
         force,
         fetchImpl: this._fetch,
         homeDir: this._homeDir,
       });
-      this._clientLsStatus = ep
-        ? { connected: true, address: ep.address, lsVersion: ep.lsVersion || '', checkedAt: Date.now() }
-        : { connected: false, address: '', lsVersion: '', checkedAt: Date.now() };
     } catch {
-      this._clientLsStatus = { connected: false, address: '', lsVersion: '', checkedAt: Date.now() };
+      ep = null;
+    }
+    // 在异步探测结束后比较，多个调用共享一次发现时只处理一次状态切换。
+    const wasConnected = Boolean(this._clientLsStatus?.connected);
+    this._clientLsStatus = ep
+      ? { connected: true, address: ep.address, lsVersion: ep.lsVersion || '', checkedAt: Date.now() }
+      : { connected: false, address: '', lsVersion: '', checkedAt: Date.now() };
+    if (this.backendMode === 'auto' && wasConnected !== this._clientLsStatus.connected) {
+      this._reviewBackendSlots();
     }
     return this._clientLsStatus;
+  }
+
+  _reviewBackendSlots() {
+    // 后端切换会改变前台上限和后台保留名额。仅复查已排队任务，不抢占运行中的回合。
+    if (!this._globalSlotWaiters?.length || this._circuitUntil > Date.now()) return;
+    this._drainEligibleSlotWaiters();
   }
 
   async _selectTurnBackend() {

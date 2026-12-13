@@ -2944,6 +2944,17 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
     const active = items(true).find((el) => el.classList.contains(activeClass));
     if (!active || track.offsetParent === null || active.offsetWidth === 0) return;
     st.tx = active.offsetLeft; st.ty = active.offsetTop; st.tw = active.offsetWidth; st.th = active.offsetHeight;
+    if (track.classList?.contains('lg-bottom-dock') && (Number(track.scrollWidth) || 0) > (Number(track.clientWidth) || 0) + 6) {
+      const targetLeft = Math.max(0, Math.round(st.tx + st.tw * 0.5 - (Number(track.clientWidth) || 0) * 0.5));
+      if (Math.abs((Number(track.scrollLeft) || 0) - targetLeft) > 4) {
+        if (!immediate && !isBypassed() && typeof track.scrollTo === 'function') {
+          track.scrollTo({ left: targetLeft, behavior: 'smooth' });
+        } else {
+          track.scrollLeft = targetLeft;
+        }
+      }
+      window.__lgHorizontalScrollMask?.syncElement?.(track);
+    }
     if (immediate || !st.ready || isBypassed()) {
       st.ready = true;
       track.classList.add('has-lg-thumb');
@@ -2984,6 +2995,7 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
     const snapRect = track.getBoundingClientRect();
     const snapScaleX = track.offsetWidth > 0 ? (snapRect.width / track.offsetWidth) : 1;
     const snapScaleY = track.offsetHeight > 0 ? (snapRect.height / track.offsetHeight) : 1;
+    const snapScrollLeft = Number(track.scrollLeft) || 0;
     const itemBoxes = list.map((it) => ({
       el: it,
       left: it.offsetLeft,
@@ -3004,7 +3016,7 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
     }
 
     const follow = (clientX, clientY) => {
-      const relX = (clientX - snapRect.left) / (snapScaleX || 1);
+      const relX = (clientX - snapRect.left) / (snapScaleX || 1) + snapScrollLeft;
       const relY = (clientY - snapRect.top) / (snapScaleY || 1);
       let rowTop = itemBoxes[0].top;
       let bestDy = Infinity;
@@ -3334,6 +3346,9 @@ function applyPageSubTab(page, targetId, { animate = false } = {}) {
     });
   } else {
     applyDom();
+  }
+  if (typeof window.syncLiquidBottomDock === 'function') {
+    window.syncLiquidBottomDock(typeof currentConsolePage === 'string' ? currentConsolePage : page);
   }
   if (page === 'memory') {
     if (activeTab === 'section-semantic-aux' && typeof loadSemanticAuxPanel === 'function') {

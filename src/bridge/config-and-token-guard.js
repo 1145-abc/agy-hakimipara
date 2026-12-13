@@ -77,6 +77,66 @@ export const BOUND_SESSION_ID_RE = /^qqb-[gp]-\d+(?:-[a-f0-9]{32})?$/;
 export const APPROVE_WORDS = new Set(['通过', '同意', '允许', '批准', 'yes', 'y', 'approve', 'ok']);
 export const REJECT_WORDS = new Set(['拒绝', '不同意', '不允许', '驳回', 'no', 'n', 'reject', 'deny']);
 
+const TOKEN_FRAGMENT_WIDTH = 12;
+const MAX_INDEXED_FRAGMENTS = 32768;
+
+function containsProtectedFragment(value, tokens) {
+  for (const token of tokens) {
+    if (!token) continue;
+    for (let i = 0; i + TOKEN_FRAGMENT_WIDTH <= token.length; i++) {
+      if (value.includes(token.slice(i, i + TOKEN_FRAGMENT_WIDTH))) return true;
+    }
+  }
+  return false;
+}
+
+// 两个集合可由控制台直接清空，索引与集合一起维护。共享片段按出现次数计数。
+class ProtectedTokenSet extends Set {
+  #counts = new Map();
+  #overflow = new Set();
+
+  #update(token, delta) {
+    for (let i = 0; i + TOKEN_FRAGMENT_WIDTH <= token.length; i++) {
+      const fragment = token.slice(i, i + TOKEN_FRAGMENT_WIDTH);
+      const count = (this.#counts.get(fragment) || 0) + delta;
+      if (count) this.#counts.set(fragment, count);
+      else this.#counts.delete(fragment);
+    }
+  }
+
+  add(token) {
+    if (this.has(token)) return this;
+    if (typeof token !== 'string' || this.#counts.size + token.length > MAX_INDEXED_FRAGMENTS) {
+      this.#overflow.add(token);
+    } else {
+      this.#update(token, 1);
+    }
+    return super.add(token);
+  }
+
+  delete(token) {
+    if (!super.delete(token)) return false;
+    if (!this.#overflow.delete(token)) this.#update(token, -1);
+    return true;
+  }
+
+  clear() {
+    super.clear();
+    this.#counts.clear();
+    this.#overflow.clear();
+  }
+
+  matches(value) {
+    if (!this.size) return false;
+    // 少量令牌配长文本时，原生字符串查找比逐字切片更省。
+    if (value.length > this.#counts.size * 2) return containsProtectedFragment(value, this);
+    for (let i = 0; i + TOKEN_FRAGMENT_WIDTH <= value.length; i++) {
+      if (this.#counts.has(value.slice(i, i + TOKEN_FRAGMENT_WIDTH))) return true;
+    }
+    return this.#overflow.size > 0 && containsProtectedFragment(value, this.#overflow);
+  }
+}
+
 export function createConfigAndTokenGuard({
   ROOT,
   safeResolveAgyBinary,
@@ -84,11 +144,10 @@ export function createConfigAndTokenGuard({
   resolveOwnerWechatUid = null,
   log,
 }) {
-  const KNOWN_AGENT_TOKENS = new Set();
+  const KNOWN_AGENT_TOKENS = new ProtectedTokenSet();
   const CONVERSATION_TOKENS = new Map();
   const MAX_KNOWN_AGENT_TOKENS = 512;
-  const TOKEN_FRAGMENT_WIDTH = 12;
-  const EXTRA_PROTECTED_TOKENS = new Set();
+  const EXTRA_PROTECTED_TOKENS = new ProtectedTokenSet();
 
   function rememberAgentToken(key, token) {
     const tk = String(token ?? '');
@@ -122,16 +181,8 @@ export function createConfigAndTokenGuard({
 
   function hasKnownTokenFragment(text) {
     const value = String(text ?? '');
-    if (!value) return false;
-    for (const setRef of [KNOWN_AGENT_TOKENS, EXTRA_PROTECTED_TOKENS]) {
-      for (const token of setRef) {
-        if (!token || token.length < TOKEN_FRAGMENT_WIDTH) continue;
-        for (let i = 0; i + TOKEN_FRAGMENT_WIDTH <= token.length; i += 1) {
-          if (value.includes(token.slice(i, i + TOKEN_FRAGMENT_WIDTH))) return true;
-        }
-      }
-    }
-    return false;
+    if (value.length < TOKEN_FRAGMENT_WIDTH) return false;
+    return KNOWN_AGENT_TOKENS.matches(value) || EXTRA_PROTECTED_TOKENS.matches(value);
   }
 
   function redactSensitiveText(text) {

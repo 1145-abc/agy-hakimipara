@@ -26,12 +26,151 @@ import { z } from 'zod';
 import { CODE_ROOT, ensureRuntimeInitialized, resolveDataDir, resolveNodeRuntimeExecutable } from './runtime-paths.js';
 
 const require = createRequire(import.meta.url);
+const SELF_MODULE_PATH = fileURLToPath(import.meta.url);
+const IS_HOT_IMPORT = import.meta.url.includes('?');
 export const CONSOLE_APP_URI = 'ui://qq-cat/console.html';
 export const STABLE_HAKIMI_APP_URI = 'ui://hakimipara/console.html';
-ensureRuntimeInitialized(resolveDataDir());
+if (!IS_HOT_IMPORT) {
+  ensureRuntimeInitialized(resolveDataDir());
+}
 
 let cachedExtAppsIife = null;
 let spawnInFlight = null;
+let activeRpcCount = 0;
+let lastRpcActivityAt = Date.now();
+
+function withTrackedRpc(fn) {
+  return async (...args) => {
+    activeRpcCount += 1;
+    lastRpcActivityAt = Date.now();
+    try {
+      return await fn(...args);
+    } finally {
+      activeRpcCount = Math.max(0, activeRpcCount - 1);
+      lastRpcActivityAt = Date.now();
+    }
+  };
+}
+
+let fpCacheKey = '';
+let fpCacheVal = { version: '', selfSha: '' };
+
+export function readConsoleDiskFingerprint(codeRoot = CODE_ROOT) {
+  const pkgPath = path.join(codeRoot, 'package.json');
+  const selfPath = path.join(codeRoot, 'src', 'mcp-console-app.js');
+  if (codeRoot === CODE_ROOT) {
+    try {
+      const ps = fs.statSync(pkgPath);
+      const ss = fs.statSync(selfPath);
+      const statKey = `${ps.mtimeMs}:${ps.size}|${ss.mtimeMs}:${ss.size}`;
+      if (statKey === fpCacheKey && fpCacheVal.version && fpCacheVal.selfSha) {
+        return fpCacheVal;
+      }
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      const version = String(pkg?.version || '').trim();
+      const selfSha = crypto.createHash('sha256').update(fs.readFileSync(selfPath)).digest('hex').slice(0, 12);
+      if (version && selfSha) {
+        fpCacheKey = statKey;
+        fpCacheVal = { version, selfSha };
+      }
+      return { version, selfSha };
+    } catch {}
+  }
+  let version = '';
+  let selfSha = '';
+  try {
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    version = String(pkg?.version || '').trim();
+  } catch {}
+  try {
+    selfSha = crypto.createHash('sha256').update(fs.readFileSync(selfPath)).digest('hex').slice(0, 12);
+  } catch {}
+  return { version, selfSha };
+}
+
+const BOOT_DISK_FINGERPRINT = readConsoleDiskFingerprint(CODE_ROOT);
+let hotDelegatedSha = '';
+let hotDelegatedPromise = null;
+
+async function loadHotDiskSelfModule() {
+  if (IS_HOT_IMPORT) return null;
+  const cur = readConsoleDiskFingerprint(CODE_ROOT);
+  if (!cur.version || !cur.selfSha || cur.selfSha === BOOT_DISK_FINGERPRINT.selfSha) {
+    return null;
+  }
+  if (hotDelegatedPromise && hotDelegatedSha === cur.selfSha) {
+    return hotDelegatedPromise;
+  }
+  hotDelegatedSha = cur.selfSha;
+  const hotUrl = `${pathToFileURL(SELF_MODULE_PATH).href}?hot=${cur.selfSha}`;
+  hotDelegatedPromise = import(hotUrl).catch((err) => {
+    if (hotDelegatedSha === cur.selfSha) {
+      hotDelegatedSha = '';
+      hotDelegatedPromise = null;
+    }
+    throw err;
+  });
+  return hotDelegatedPromise;
+}
+
+export async function buildLatestMcpConsoleHtml() {
+  try {
+    const hotMod = await loadHotDiskSelfModule();
+    if (hotMod && typeof hotMod.buildMcpConsoleHtml === 'function') {
+      return hotMod.buildMcpConsoleHtml();
+    }
+  } catch {}
+  return buildMcpConsoleHtml();
+}
+
+export function createConsoleDriftWatchdog({
+  bootFingerprint = BOOT_DISK_FINGERPRINT,
+  readFingerprint = () => readConsoleDiskFingerprint(CODE_ROOT),
+  getActiveCount = () => activeRpcCount,
+  getLastActivityAt = () => lastRpcActivityAt,
+  nowFn = () => Date.now(),
+  idleGraceMs = 12_000,
+  minSettleTicks = 2,
+  onRecycle = async () => {},
+} = {}) {
+  let stableKey = '';
+  let stableTicks = 0;
+  let recycled = false;
+  return {
+    async check() {
+      if (recycled) return { action: 'already_recycled', driftKey: stableKey };
+      const cur = readFingerprint() || {};
+      if (!cur.version || !cur.selfSha) {
+        return { action: 'incomplete_disk' };
+      }
+      const verChanged = Boolean(bootFingerprint?.version) && cur.version !== bootFingerprint.version;
+      const shaChanged = Boolean(bootFingerprint?.selfSha) && cur.selfSha !== bootFingerprint.selfSha;
+      if (!verChanged && !shaChanged) {
+        stableKey = '';
+        stableTicks = 0;
+        return { action: 'none' };
+      }
+      const key = `${cur.version}:${cur.selfSha}`;
+      if (key === stableKey) {
+        stableTicks += 1;
+      } else {
+        stableKey = key;
+        stableTicks = 1;
+      }
+      if (stableTicks < minSettleTicks) {
+        return { action: 'settling', driftKey: key, ticks: stableTicks };
+      }
+      const busy = Number(getActiveCount()) > 0;
+      const idleMs = Math.max(0, Number(nowFn()) - Number(getLastActivityAt()));
+      if (busy || idleMs < idleGraceMs) {
+        return { action: 'deferred_active', driftKey: key, busy, idleMs };
+      }
+      recycled = true;
+      await onRecycle({ boot: bootFingerprint, current: cur, idleMs });
+      return { action: 'recycled', driftKey: key, idleMs };
+    },
+  };
+}
 
 function getPluginVersion() {
   try {
@@ -765,7 +904,17 @@ export function normalizeBridgeProxyPath(reqPath) {
   return { ok: true, cleanPath: parsed.pathname.replace(/^\/+/, '') + parsed.search };
 }
 
-async function forwardToLocalBridge({ reqPath, method = 'GET', rawBody }) {
+export async function forwardToLocalBridgeLatest(opts) {
+  try {
+    const hotMod = await loadHotDiskSelfModule();
+    if (hotMod && typeof hotMod.forwardToLocalBridge === 'function') {
+      return await hotMod.forwardToLocalBridge(opts);
+    }
+  } catch {}
+  return forwardToLocalBridge(opts);
+}
+
+export async function forwardToLocalBridge({ reqPath, method = 'GET', rawBody }) {
   const port = await ensureBridgeRunning();
   const token = readConsoleToken();
   const norm = normalizeBridgeProxyPath(reqPath);
@@ -1020,16 +1169,16 @@ export function createConsoleMcpServer() {
         mimeType: 'text/html;profile=mcp-app',
         _meta: uiResourceMeta,
       },
-      async () => ({
+      withTrackedRpc(async () => ({
         contents: [
           {
             uri: resUri,
             mimeType: 'text/html;profile=mcp-app',
-            text: buildMcpConsoleHtml(),
+            text: await buildLatestMcpConsoleHtml(),
             _meta: uiResourceMeta,
           },
         ],
-      }),
+      })),
     );
   }
 
@@ -1043,16 +1192,16 @@ export function createConsoleMcpServer() {
       mimeType: 'text/html;profile=mcp-app',
       _meta: uiResourceMeta,
     },
-    async (uri) => ({
+    withTrackedRpc(async (uri) => ({
       contents: [
         {
           uri: uri.href,
           mimeType: 'text/html;profile=mcp-app',
-          text: buildMcpConsoleHtml(),
+          text: await buildLatestMcpConsoleHtml(),
           _meta: uiResourceMeta,
         },
       ],
-    }),
+    })),
   );
 
   const PAGE_ALIASES = {
@@ -1088,10 +1237,10 @@ export function createConsoleMcpServer() {
         },
       },
     },
-    async ({ page } = {}) => {
+    withTrackedRpc(async ({ page } = {}) => {
       const rawPage = String(page || '').trim().toLowerCase();
       const resolvedPage = PAGE_ALIASES[rawPage] || rawPage || 'overview';
-      const statusRes = await forwardToLocalBridge({ reqPath: 'api/status', method: 'GET' });
+      const statusRes = await forwardToLocalBridgeLatest({ reqPath: 'api/status', method: 'GET' });
       const st = statusRes.json || {};
       const summary = {
         opened: true,
@@ -1111,7 +1260,7 @@ export function createConsoleMcpServer() {
         ],
         structuredContent: summary,
       };
-    },
+    }),
   );
 
   server.registerTool(
@@ -1130,8 +1279,8 @@ export function createConsoleMcpServer() {
         },
       },
     },
-    async ({ path: reqPath, method, body }) => {
-      const res = await forwardToLocalBridge({ reqPath, method, rawBody: body });
+    withTrackedRpc(async ({ path: reqPath, method, body }) => {
+      const res = await forwardToLocalBridgeLatest({ reqPath, method, rawBody: body });
       const serialized = JSON.stringify(res);
       return {
         content: [{
@@ -1142,7 +1291,7 @@ export function createConsoleMcpServer() {
         }],
         structuredContent: res,
       };
-    },
+    }),
   );
 
   server.registerTool(
@@ -1157,8 +1306,8 @@ export function createConsoleMcpServer() {
         },
       },
     },
-    async () => {
-      const html = buildMcpConsoleHtml();
+    withTrackedRpc(async () => {
+      const html = await buildLatestMcpConsoleHtml();
       const res = {
         ok: true,
         uiHash: getConsoleUiHash(),
@@ -1169,7 +1318,7 @@ export function createConsoleMcpServer() {
         content: [{ type: 'text', text: JSON.stringify(res) }],
         structuredContent: res,
       };
-    },
+    }),
   );
 
   server.registerTool(
@@ -1186,13 +1335,13 @@ export function createConsoleMcpServer() {
         },
       },
     },
-    async ({ clientHandlesOpen = false } = {}) => {
+    withTrackedRpc(async ({ clientHandlesOpen = false } = {}) => {
       const res = await openExternalBrowserConsole({ clientHandlesOpen });
       return {
         content: [{ type: 'text', text: JSON.stringify(res) }],
         structuredContent: res,
       };
-    },
+    }),
   );
 
   server.registerTool(
@@ -1209,7 +1358,7 @@ export function createConsoleMcpServer() {
         },
       },
     },
-    async ({ url }) => {
+    withTrackedRpc(async ({ url }) => {
       const check = validateExternalHttpUrl(url);
       if (!check.ok) {
         const errRes = { ok: false, error: check.error };
@@ -1226,7 +1375,7 @@ export function createConsoleMcpServer() {
         content: [{ type: 'text', text: JSON.stringify(res) }],
         structuredContent: res,
       };
-    },
+    }),
   );
 
   if (avatarIcons) {
@@ -1250,12 +1399,39 @@ export function createConsoleMcpServer() {
   return server;
 }
 
-const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+const isMain = process.argv[1] && !IS_HOT_IMPORT && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 if (isMain) {
   const server = createConsoleMcpServer();
   await server.connect(new StdioServerTransport());
+  const exitOnStdioClose = () => process.exit(0);
+  process.stdin?.on?.('end', exitOnStdioClose);
+  process.stdin?.on?.('close', exitOnStdioClose);
+
   // 客户端启动时延迟 2 秒做一次后台桥接自检保活（若 Sidecar 已拉起则直接复用，否则自动兜底启动）
   setTimeout(() => {
     void ensureBridgeRunning().catch(() => {});
   }, 2000).unref?.();
+
+  // 版本漂移空闲自愈：在线热更新后，活跃面板先通过 buildLatestMcpConsoleHtml 热加载磁盘最新桥接代码，
+  // 待面板关闭/切走或宿主旧管道静默 >= 12s 后主动触发宿主刷新并干净退出，杜绝老 PID 跨版本长期滞留。
+  const driftWatchdog = createConsoleDriftWatchdog({
+    onRecycle: async () => {
+      try {
+        const { discoverClientLanguageServer, callClientLsRpc } = await import('./client-ls-runner.js');
+        const ep = await discoverClientLanguageServer({ force: true });
+        if (ep) {
+          await callClientLsRpc(
+            ep,
+            'exa.language_server_pb.LanguageServerService/RefreshMcpServers',
+            { serverName: 'agy-hakimipara_console' },
+            1500,
+          );
+        }
+      } catch {}
+      setTimeout(() => process.exit(0), 200).unref?.();
+    },
+  });
+  setInterval(() => {
+    void driftWatchdog.check().catch(() => {});
+  }, 4000).unref?.();
 }

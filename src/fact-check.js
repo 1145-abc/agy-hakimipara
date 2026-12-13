@@ -108,6 +108,8 @@ export function detectFactCheckTrigger({
   hasMedia = false,
   sessionKey = '',
   config = DEFAULT_FACT_CHECK_CONFIG,
+  atOnly = false,
+  explicitAtBot = false,
   now = Date.now(),
   lastAutoAt = 0,
   ignoreGate = false,
@@ -119,10 +121,26 @@ export function detectFactCheckTrigger({
 
   const plain = String(plainContent || '').trim();
   const fullText = String(textContent || plain).trim();
-  const matchedKw = cfg.triggerKeywords.find((kw) => kw && plain.includes(kw));
 
   // 使用完整可见内容（包含引用原文 / 分享卡片摘要）计算指纹，提升命中率
   const fingerprint = computeClaimFingerprint(fullText.length > plain.length ? fullText : plain);
+
+  // 仅 @ 唤醒 (at_only) 群聊防穿透：未显式 @ 机器人时，屏蔽「真的假的」等日常口头禅与自动嗅探，仅放行显式「基米求真」前缀指令
+  if (atOnly && !ignoreGate && !explicitAtBot) {
+    if (/^基米求真/u.test(plain)) {
+      return {
+        triggered: true,
+        mode: 'manual',
+        keyword: '基米求真',
+        score: 10,
+        matchedSignals: ['前缀:基米求真'],
+        fingerprint,
+      };
+    }
+    return { triggered: false, reason: 'at_only_requires_at' };
+  }
+
+  const matchedKw = cfg.triggerKeywords.find((kw) => kw && plain.includes(kw));
 
   if (matchedKw) {
     return {
@@ -135,7 +153,7 @@ export function detectFactCheckTrigger({
     };
   }
 
-  if (!cfg.autoSniff && !ignoreGate) {
+  if ((atOnly || !cfg.autoSniff) && !ignoreGate) {
     return { triggered: false, reason: 'auto_sniff_off' };
   }
 

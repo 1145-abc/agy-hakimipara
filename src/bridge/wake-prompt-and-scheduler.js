@@ -1157,11 +1157,17 @@ export function createWakePromptAndScheduler(deps) {
     const maxPerMinute = Number(cfg.socialV2?.wake?.maxWakePerMinute) || 0;
     const groupMaxHour = Number(st.wakeConfig?.maxWakePerHour) || 0;
     const maxPerHour = groupMaxHour > 0 ? groupMaxHour : (Number(cfg.socialV2?.wake?.maxWakePerHour) || 0);
-    const isDirectWake = isPrivateSessionKey(key)
+    const isPrivateWake = isPrivateSessionKey(key);
+    const isOwnerDirectWake = isPrivateWake && Boolean(
+      (typeof isOwnerPrivateSessionKey === 'function' && isOwnerPrivateSessionKey(key))
+      || (typeof checkOwnerChat === 'function' && checkOwnerChat(key)),
+    );
+    const isDirectWake = isPrivateWake
       || isDirectedWakeReason(reason)
       || /^(?:quote|bootstrap)\b/i.test(String(reason || ''));
+    const directMinuteFloor = isOwnerDirectWake ? 6 : 5;
     const effMaxPerMinute = isDirectWake
-      ? (maxPerMinute > 0 ? Math.max(maxPerMinute, 2) : 0)
+      ? (maxPerMinute > 0 ? Math.max(maxPerMinute, directMinuteFloor) : 0)
       : maxPerMinute;
     const effMaxPerHour = isDirectWake
       ? (maxPerHour > 0 ? Math.max(maxPerHour * 3, 60) : 0)

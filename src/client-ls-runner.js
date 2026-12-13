@@ -765,7 +765,7 @@ async function discoverStandaloneLs(seenAddresses) {
           maxBuffer: 2 * 1024 * 1024,
         });
         for (const line of String(nsOut || '').split(/\r?\n/)) {
-          const m = line.trim().match(/^TCP\s+(?:127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):(\d+)\s+\S+\s+LISTENING\s+(\d+)$/i);
+          const m = line.trim().match(/^TCP\s+(?:127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):(\d+)\s+(?:0\.0\.0\.0|\*|\[::1?\]):0\s+\S+\s+(\d+)$/i);
           if (!m) continue;
           const tok = byPid.get(Number(m[2]));
           if (tok) pushCand(m[1], tok, Number(m[2]));
@@ -2671,7 +2671,8 @@ async function runClientTurn({
       const effectivePollMs = (basePollMs >= 100 && pollElapsed < 3500)
         ? Math.min(basePollMs, inFirstBubbleSprint ? 45 : 55)
         : basePollMs;
-      const fastProbeMs = (inFirstBubbleSprint && configuredProbeMs >= 350)
+      const defaultSprint = inFirstBubbleSprint && configuredProbeMs >= 350;
+      const fastProbeMs = defaultSprint
         ? 65
         : ((((!usingDiskTranscript && pollElapsed < 4000) || wantLiveStreamPre) && configuredProbeMs >= 350)
           ? 180
@@ -2681,7 +2682,7 @@ async function runClientTurn({
         : approvalCheckIntervalMs;
       const supportsConvSvc = !UNSUPPORTED_CONV_SERVICE_ADDRS.has(endpoint.address);
       const shouldParallelProbeTraj = !supportsConvSvc || !usingDiskTranscript || (nowTs - lastApprovalProbeAt >= preTrajInterval);
-      if (inFirstBubbleSprint && shouldParallelProbeTraj && configuredProbeMs >= 350) sprintProbes += 1;
+      if (defaultSprint && shouldParallelProbeTraj) sprintProbes += 1;
 
       let runState = '';
       let latestTrajSteps = null;
@@ -2751,7 +2752,9 @@ async function runClientTurn({
             || out?.callbackError
             || (out?.ok && detectCascadeWaitingApproval(out.res)),
           );
-          if (statusReady || stopSampling || !needsFirstBubble()) transcriptWatcher.wakeForRpc();
+          // 慢轨迹跨过下一采样点时，立即唤醒仍在等状态的循环，避免再睡一整拍。
+          const probeDue = defaultSprint && out?.ok && Date.now() >= lastApprovalProbeAt + fastProbeMs;
+          if (statusReady || stopSampling || probeDue || !needsFirstBubble()) transcriptWatcher.wakeForRpc();
           return out;
         };
         convPromise.then(() => {
@@ -2918,11 +2921,21 @@ async function runClientTurn({
         }
       }
 
-      // 避免 45ms 轮询跨过 65ms 轨迹采样点，完整首句出现后恢复常规间隔。
-      const nextProbeMs = lastApprovalProbeAt + fastProbeMs - Date.now();
-      const sleepMs = inFirstBubbleSprint && usingDiskTranscript && needsFirstBubble() && nextProbeMs > 0
-        ? Math.min(effectivePollMs, nextProbeMs) : effectivePollMs;
-      const wakeKind = await transcriptWatcher.wait(sleepMs);
+      // 默认冲刺节奏下，将 45ms 的独立状态查询合并到下一次 65ms 轨迹读取。
+      // 仅在两路都成功且仍运行时对齐。文件事件照常提前唤醒，慢 RPC 已跨过采样点则短等。
+      const awaitingBubble = inFirstBubbleSprint && usingDiskTranscript && needsFirstBubble();
+      const alignProbes = awaitingBubble && defaultSprint && basePollMs >= 100
+        && preTrajInterval === fastProbeMs && convOut?.ok && trajOut?.ok
+        && runState === 'RUN_STATE_RUNNING' && !waitingApproval;
+      const nextProbeAt = lastApprovalProbeAt + fastProbeMs;
+      const nextProbeMs = nextProbeAt - Date.now();
+      const sleepMs = alignProbes ? Math.max(5, Math.min(fastProbeMs, nextProbeMs))
+        : awaitingBubble && nextProbeMs > 0 ? Math.min(effectivePollMs, nextProbeMs) : effectivePollMs;
+      let wakeKind = await transcriptWatcher.wait(sleepMs);
+      // 定时器可能略早返回，避免在目标时间前 1ms 多发一次状态 RPC。
+      if (alignProbes && wakeKind === 'timeout' && !turnState?.aborted && Date.now() < nextProbeAt) {
+        wakeKind = await transcriptWatcher.wait(5);
+      }
       if (wakeKind === 'fs_event') fsWatchWakes += 1;
     }
 

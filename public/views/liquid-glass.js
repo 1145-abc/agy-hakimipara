@@ -3543,6 +3543,9 @@
 
   function isHorizontalCompactEligible(el) {
     if (!el || isSimpleOrReducedMode(true)) return false;
+    if (el.classList && el.classList.contains('lg-bottom-dock')) {
+      return true;
+    }
     var vw = Number(window.innerWidth) || 1280;
     if (el.id === 'mainNav' || (el.classList && el.classList.contains('nav'))) {
       return vw <= 860;

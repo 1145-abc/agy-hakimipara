@@ -631,3 +631,71 @@ test('轨迹复用仅限同轮完全相同的有效大响应，原位变化、�
     for (const p of [probe, other, disabled]) p.close();
   }
 });
+
+test('Perf26 自动发现 Client-LS 后立即按原优先级放行一个前台任务', async t => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const os = await import('node:os');
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'perf26-auto-'));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const dir = path.join(homeDir, ['.', 'ge', 'mini'].join(''), 'antigravity', 'daemon');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'ls_perf.json'), JSON.stringify({
+    pid: process.pid, httpPort: 57791, [['csrf', 'Token'].join('')]: 'mock',
+  }));
+  const slots = Object.assign(createSlots(2), {
+    backendMode: 'auto', _homeDir: homeDir, _clientLsStatus: { connected: false },
+    _fetch: async () => new Response(JSON.stringify({ workspaceInfos: [] })),
+  });
+  await slots._acquireGlobalSlot();
+  await slots._acquireGlobalSlot();
+  const granted = [];
+  const queue = (priority, isBackground = false) => slots._acquireGlobalSlot(null, { priority, isBackground })
+    .then(ok => { if (ok) granted.push(priority); });
+  const all = [queue('background', true), queue('interactive'), queue('owner')];
+  let reviews = 0;
+  const drain = slots._drainEligibleSlotWaiters.bind(slots);
+  slots._drainEligibleSlotWaiters = () => { reviews++; drain(); };
+  await Promise.all(Array.from({ length: 5 }, () => slots.refreshClientLsStatus()));
+  assert.equal(reviews, 1);
+  assert.equal(slots._globalRunningSlots, 3);
+  assert.deepEqual(granted, ['owner']);
+  slots.setBackendMode('agy-cli');
+  slots._releaseGlobalSlot();
+  assert.equal(slots._globalRunningSlots, 2);
+  assert.equal(slots._globalSlotWaiters.length, 2);
+  slots.setBackendMode('client-ls');
+  assert.equal(slots._globalRunningSlots, 3);
+  slots._releaseGlobalSlot();
+  assert.equal(slots._backgroundRunningSlots, 0);
+  slots._releaseGlobalSlot();
+  await Promise.all(all);
+  assert.deepEqual(granted, ['owner', 'interactive', 'background']);
+  slots._releaseGlobalSlot({ isBackground: true });
+  slots._releaseGlobalSlot();
+  assert.equal(slots._globalRunningSlots, 0);
+  assert.equal(slots._globalSlotWaiters.length, 0);
+});
+
+test('Perf26 后端切换保留单并发、熔断冷却、额外名额暂停及取消约束', async t => {
+  void t;
+  for (const reason of ['single', 'circuit', 'paused', 'custom', 'cancel']) {
+    const slots = Object.assign(createSlots(reason === 'single' ? 1 : 2), {
+      backendMode: 'agy-cli', perf: performanceOptions({ adaptiveConcurrency: true }),
+      _hasCustomSpawn: reason === 'custom',
+      _circuitUntil: reason === 'circuit' ? Date.now() + 60000 : 0,
+      _burstPausedUntil: reason === 'paused' ? Date.now() + 60000 : 0,
+    });
+    const cap = slots.maxConcurrentTurns;
+    for (let i = 0; i < cap; i++) await slots._acquireGlobalSlot();
+    let cancel;
+    const waiting = slots._acquireGlobalSlot(fn => { cancel = fn; });
+    if (reason === 'cancel') cancel();
+    slots.setBackendMode('client-ls');
+    assert.equal(slots._globalRunningSlots, cap, reason);
+    cancel();
+    assert.equal(await waiting, false);
+    for (let i = 0; i < cap; i++) slots._releaseGlobalSlot();
+    assert.equal(slots._globalRunningSlots, 0);
+  }
+});

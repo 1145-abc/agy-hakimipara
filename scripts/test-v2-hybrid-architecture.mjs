@@ -1891,3 +1891,350 @@ test('安全拦截私聊通知管理员 (interceptNotifyOwner)：真实通知 ow
   assert.equal(ownerSelfSent.length, 1);
   assert.equal(ownerSelfSent[0].targetKey, 'qq:private:1008611');
 });
+
+test('Perf27 片段索引覆盖轮换、共享片段、去重、清空和超预算凭据', async () => {
+  const { createConfigAndTokenGuard } = await import('../src/bridge/config-and-token-guard.js');
+  const guard = createConfigAndTokenGuard({});
+  const { hasKnownTokenFragment: matches, rememberAgentToken: remember, forgetAgentToken: forget } = guard;
+  const shared = 'test-shared-';
+  const first = 'first-prefix-' + shared + 'a';
+  const other = 'other-prefix-' + shared + 'b';
+  remember('a', first);
+  remember('b', other);
+  remember('b', other);
+  assert.equal(matches(shared.slice(1)), false);
+  assert.equal(matches(shared), true);
+  remember('a', 'second-value-for-a');
+  assert.equal(matches(first.slice(0, 12)), true);
+  remember('a', 'third-value-for-a');
+  assert.equal(matches(first.slice(0, 12)), false);
+  assert.equal(matches(shared), true);
+  forget('b');
+  assert.equal(matches(shared), false);
+  guard.rememberProtectedCredential(other);
+  guard.rememberProtectedCredential(other);
+  guard.KNOWN_AGENT_TOKENS.clear();
+  assert.equal(matches('third-value-for-a'), false);
+  assert.equal(matches(shared), true);
+  guard.EXTRA_PROTECTED_TOKENS.clear();
+  assert.equal(matches(shared), false);
+
+  const regular = 'fixture-standard-credential';
+  const large = 'x'.repeat(32769) + 'overflow-end';
+  guard.rememberProtectedCredential(regular);
+  guard.rememberProtectedCredential(large);
+  assert.equal(matches('overflow-end'), true);
+  assert.equal(matches('a'.repeat(1000) + 'overflow-end'), true);
+  assert.equal(matches('a'.repeat(1000) + regular), true);
+  assert.equal(guard.EXTRA_PROTECTED_TOKENS.delete(large), true);
+  assert.equal(matches('overflow-end'), false);
+  guard.EXTRA_PROTECTED_TOKENS.add('z'.repeat(32));
+  assert.equal(matches('z'.repeat(12)), true);
+  guard.EXTRA_PROTECTED_TOKENS.delete('z'.repeat(32));
+  assert.equal(matches('z'.repeat(12)), false);
+});
+
+test('Perf27 QQ 发送保留整批跨气泡检查和排队后的凭据复查，失败不阻塞后续消息', async () => {
+  const { createConfigAndTokenGuard } = await import('../src/bridge/config-and-token-guard.js');
+  const { createBurstAndV2Sender } = await import('../src/bridge/burst-and-v2-sender.js');
+  const guard = createConfigAndTokenGuard({});
+  const sent = [];
+  const gate = Promise.withResolvers();
+  let chain = gate.promise;
+  const sender = createBurstAndV2Sender({
+    getCfg: () => ({ socialV2: { send: {} } }),
+    getSocialV2: () => ({ conversations: new Map() }),
+    getBotForKey: () => ({ call: async (_, params) => {
+      sent.push(params.message.at(-1).data.text);
+      return { message_id: sent.length };
+    } }),
+    sendChainFor: () => chain,
+    rememberSendChain: (_, p) => (chain = p),
+    captureSendGuard: () => () => {},
+    hasKnownTokenFragment: guard.hasKnownTokenFragment,
+    escapeCqText: s => s,
+    rememberSelfSentMessageId() {},
+    log() {},
+  });
+  const send = (...messages) => sender.sendMessagesV2('qq:group:12', messages, []);
+  guard.rememberAgentToken('a', 'fixture-cross-bubble');
+  await assert.rejects(send('fixture', '-cross'), /令牌/);
+  const first = send('one');
+  const blocked = assert.rejects(send('queued-sensitive-text'), /令牌/);
+  const last = send('two');
+  guard.rememberProtectedCredential('queued-sensitive-text');
+  gate.resolve();
+  await Promise.all([first, blocked, last]);
+  assert.deepEqual(sent, ['one', 'two']);
+});
+
+test('Wake rate-limit floor (ambient=1, direct=5, owner DM=6), idleResetMinutes=30 default & at_only fact-check gate', async () => {
+  const { DEFAULT_CONTEXT_GUARD } = await import('../src/agy-client.js');
+  const { createWakePromptAndScheduler } = await import('../src/bridge/wake-prompt-and-scheduler.js');
+  const { createIncomingCommandAndChatHandler } = await import('../src/bridge/incoming-command-and-chat-handler.js');
+
+  // 1. 默认空闲换新阈值从 55 分钟调优至 30 分钟
+  assert.equal(DEFAULT_CONTEXT_GUARD.idleResetMinutes, 30);
+  const exampleCfg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'config.example.json'), 'utf8'));
+  assert.equal(exampleCfg.agy.contextGuard.idleResetMinutes, 30);
+
+  // 2. 唤醒限频保底：常规水群保持 1 次/分，直接点名/普通私聊 5 次/分，主人私聊 6 次/分
+  const convs = new Map();
+  const getState = (key) => {
+    if (!convs.has(key)) {
+      convs.set(key, {
+        unread: [{ seq: 1, text: 'hi', receivedAt: Date.now() }],
+        wakeTimes: [],
+        wakeConfig: { maxWakePerHour: 120, triggers: { atMention: true, anyMessage: true } },
+      });
+    }
+    return convs.get(key);
+  };
+  let delivered = [];
+  const pendingWakeKeys = new Set();
+  const sched = createWakePromptAndScheduler({
+    TURN_BUSY_LEASE_MS: 60000,
+    MAX_SEEN_MESSAGE_IDS: 100,
+    cfg: { ownerQQ: '10001', socialV2: { enabled: true, wake: { maxWakePerMinute: 1, maxWakePerHour: 120 } } },
+    socialV2: { paused: false, conversations: convs },
+    promptQueues: new Map(),
+    v2TurnStartAt: new Map(),
+    collectors: new Map(),
+    turnLeaseNoted: new Set(),
+    replyCheckTimers: new Map(),
+    pendingWakeKeys,
+    pendingFactCheckByKey: new Map(),
+    pendingFactCheckPrevCooldown: new Map(),
+    factCheckAutoCooldown: new Map(),
+    clearPendingFactCheckCooldown: () => {},
+    rollbackFactCheckAutoCooldown: () => {},
+    getState: () => ({ sessions: {} }),
+    getCurrentMode: () => 'reserved2',
+    getSelfUserId: () => '9999',
+    canonicalV2Key: (k) => k,
+    isSessionAllowedInCurrentMode: () => true,
+    isGroupMutedNow: () => false,
+    isOwnerQqSessionKey: (k) => k === 'qq:private:10001',
+    isOwnerChatSessionKey: (k) => k === 'qq:private:10001',
+    isOwnerPrivateSessionKey: (k) => k === 'qq:private:10001',
+    getSocialV2State: getState,
+    saveSocialV2State: () => {},
+    armPendingWakeLease: () => {},
+    disarmPendingWakeLease: () => {},
+    deliverPrompt: async (key, _p, meta) => {
+      delivered.push({ key, reason: meta.wakeReason });
+      pendingWakeKeys.delete(key);
+      return { ok: true };
+    },
+    log: () => {},
+  });
+
+  // 2a) 常规群水群唤醒：1 分钟内仅放行 1 次
+  delivered = [];
+  await sched.sendWakePromptV2('qq:group:2001', 'anyMessage');
+  await sched.sendWakePromptV2('qq:group:2001', 'anyMessage');
+  assert.equal(delivered.length, 1);
+  if (getState('qq:group:2001').rateLimitRetryTimer) clearTimeout(getState('qq:group:2001').rateLimitRetryTimer);
+
+  // 2b) 群内直接 @ / 引用唤醒：1 分钟内放行 5 次，第 6 次触发防轰炸限频
+  delivered = [];
+  for (let i = 0; i < 6; i += 1) {
+    await sched.sendWakePromptV2('qq:group:2002', 'atMention');
+  }
+  assert.equal(delivered.length, 5);
+  if (getState('qq:group:2002').rateLimitRetryTimer) clearTimeout(getState('qq:group:2002').rateLimitRetryTimer);
+
+  // 2c) 普通好友私聊：1 分钟内放行 5 次，第 6 次限频
+  delivered = [];
+  for (let i = 0; i < 6; i += 1) {
+    await sched.sendWakePromptV2('qq:private:3003', 'private');
+  }
+  assert.equal(delivered.length, 5);
+  if (getState('qq:private:3003').rateLimitRetryTimer) clearTimeout(getState('qq:private:3003').rateLimitRetryTimer);
+
+  // 2d) 主人私聊：1 分钟内放行 6 次，第 7 次限频
+  delivered = [];
+  for (let i = 0; i < 7; i += 1) {
+    await sched.sendWakePromptV2('qq:private:10001', 'private');
+  }
+  assert.equal(delivered.length, 6);
+  if (getState('qq:private:10001').rateLimitRetryTimer) clearTimeout(getState('qq:private:10001').rateLimitRetryTimer);
+
+  // 3. 入站处理器端到端验证：at_only 群聊不因群友未 @ 的「真的假的」误触发基米求真，显式 @ 或「基米求真」前缀正常触发
+  const scheduledWakes = [];
+  const pendingFc = new Map();
+  const groupSt = {
+    unread: [],
+    recentMessages: [],
+    bootstrapSent: true,
+    wakeConfig: { triggers: { atMention: true } },
+  };
+  const handler = createIncomingCommandAndChatHandler({
+    ROOT: path.join(__dirname, '..'),
+    MAX_MEDIA_COUNT: 4,
+    MAX_MEDIA_STORE_PER_KEY: 20,
+    DSH_CONTROL_TIMEOUT_MS: 5000,
+    SILENT_MARKER: '[SILENT]',
+    DIRECTION_HINT: '',
+    SPACE_SPLIT_HINT: '',
+    getCfg: () => ({
+      ownerQQ: '10001',
+      socialV2: {
+        enabled: true,
+        factCheck: { enabled: true, autoSniff: true },
+      },
+    }),
+    getState: () => ({ sessions: {} }),
+    getApi: () => null,
+    getBot: () => null,
+    getWechatBot: () => null,
+    getDshReady: () => true,
+    getCurrentMode: () => 'reserved2',
+    getSelfUserId: () => '9999',
+    getSelfDisplayName: () => '哈基米',
+    wechatHealth: {},
+    sessionTransportMap: new Map(),
+    qqEntityIds: { groups: new Set(), friends: new Set() },
+    wechatEntityIds: { groups: new Set(), friends: new Set() },
+    messageMediaStore: new Map(),
+    seenForwardIds: new Set(),
+    modelAppliedSessions: new Set(),
+    reverse: new Map(),
+    collectors: new Map(),
+    sendToolSucceededSessions: new Set(),
+    pendingSendToolCalls: new Map(),
+    v2TurnStartAt: new Map(),
+    turnLeaseNoted: new Set(),
+    toolCallNames: new Map(),
+    pending: new Map(),
+    queued: new Map(),
+    queuedHintAt: new Map(),
+    sessionPromises: new Map(),
+    selfRefShownSessions: new Set(),
+    pendingWakeKeys: new Set(),
+    wakeConfigUpdatedKeys: new Set(),
+    markReadCalledKeys: new Set(),
+    wakeConfigMissCount: new Map(),
+    slangWindows: new Map(),
+    slangExtractionCooldowns: new Map(),
+    slangSubmitTimes: new Map(),
+    getSocial: () => ({}),
+    getSocialV2: () => ({ paused: false, conversations: new Map([['qq:group:5001', groupSt]]) }),
+    bumpSessionEpoch: () => {},
+    agyDailySchedule: null,
+    ncmTogether: null,
+    extensionManager: null,
+    trpgStore: null,
+    convKey: (kind, id, ch = 'qq') => `${ch}:${kind}:${id}`,
+    matchesPlatformScopedList: () => false,
+    modeAllowed: () => true,
+    allowed: () => true,
+    ignoredSender: () => false,
+    isSessionAllowedInCurrentMode: () => true,
+    resolveGroupMemberName: async (_g, uid) => String(uid),
+    resolveReplyInfo: async () => null,
+    extractMediaFromSegments: () => [],
+    isQuoteTargetSelf: async () => false,
+    transcribeIncomingVoiceSegments: async () => ({ transcribed: false, transcripts: [] }),
+    fetchOneBotAvBuffer: async () => null,
+    detectAudioFormat: () => 'wav',
+    readRoleState: () => ({}),
+    writeRoleState: () => {},
+    resolveSessionRole: () => '猫娘哈基米',
+    sanitizeRoleName: (n) => n,
+    currentRoleHint: () => '',
+    handlePendingAnswer: async () => false,
+    cancelPendingEntry: () => {},
+    forgetDeliveryCursor: () => {},
+    drainPromptQueue: () => {},
+    cancelSocialTimers: () => {},
+    clearSocialV2Timers: () => {},
+    disarmPendingWakeLease: () => {},
+    forgetAgentToken: () => {},
+    saveState: () => {},
+    withTimeout: (p) => p,
+    sendToQQ: async () => true,
+    lastSendSucceeded: () => true,
+    recordSentMessagesV2: () => {},
+    pendingFactCheckByKey: pendingFc,
+    pendingFactCheckPrevCooldown: new Map(),
+    factCheckAutoCooldown: new Map(),
+    factCheckStore: { lookupCache: () => null },
+    repeatChain: { observe: () => ({ shouldRepeat: false }) },
+    silenceJudge: { evaluateAsync: async () => ({ blocked: false, score: 0, reason: 'direct' }) },
+    appendSocialV2Message: () => {},
+    resolveSessionWakeOverrideV2: () => ({ preset: 'at_only' }),
+    readThroughSeqV2: () => 1,
+    acknowledgeMessagesV2: () => {},
+    evaluateWakeTriggerV2: (_key, _st, ev) => {
+      const hasAt = Array.isArray(ev?.message) && ev.message.some((s) => s?.type === 'at' && String(s.data?.qq) === '9999');
+      return hasAt ? 'atMention' : null;
+    },
+    isDirectedWakeReason: (r) => r === 'atMention' || r === 'fact_check',
+    extendPendingMessageMergeV2: () => {},
+    feedSlangWindow: () => {},
+    sanitizeDisplayName: (s) => String(s || ''),
+    sanitizeUntrustedText: (s) => String(s || ''),
+    isGroupMutedNow: () => false,
+    hasAtAllWithoutExplicitSelf: () => false,
+    getSocialV2State: () => groupSt,
+    scheduleWakeV2: (key, reason) => { scheduledWakes.push({ key, reason }); },
+    saveSocialV2State: () => {},
+    appendActivity: () => {},
+    log: () => {},
+  });
+
+  const fcTestCfg = {
+    ownerQQ: '10001',
+    socialV2: {
+      enabled: true,
+      factCheck: { enabled: true, autoSniff: true },
+    },
+  };
+
+  // 3a) 群友在 at_only 群随口说“真的假的”（未 @ 机器人） -> 0 次唤醒
+  await handler.handleIncoming('group', '5001', {
+    post_type: 'message',
+    message_type: 'group',
+    group_id: 5001,
+    user_id: 20002,
+    self_id: 9999,
+    message_id: 'm1',
+    sender: { nickname: '路人甲' },
+    message: [{ type: 'text', data: { text: '听说下周全城停水，真的假的' } }],
+  }, fcTestCfg);
+  assert.equal(scheduledWakes.length, 0);
+  assert.equal(pendingFc.has('qq:group:5001'), false);
+
+  // 3b) 群友显式 @ 机器人问“真的假的” -> 正常触发 fact_check 唤醒
+  await handler.handleIncoming('group', '5001', {
+    post_type: 'message',
+    message_type: 'group',
+    group_id: 5001,
+    user_id: 20002,
+    self_id: 9999,
+    message_id: 'm2',
+    sender: { nickname: '路人甲' },
+    message: [
+      { type: 'at', data: { qq: '9999' } },
+      { type: 'text', data: { text: ' 听说下周全城停水，真的假的' } },
+    ],
+  }, fcTestCfg);
+  assert.equal(scheduledWakes.length, 1);
+  assert.equal(scheduledWakes[0].reason, 'fact_check');
+
+  // 3c) 群友未 @ 但使用显式前缀“基米求真 ...” -> 正常触发 fact_check 唤醒
+  pendingFc.clear();
+  await handler.handleIncoming('group', '5001', {
+    post_type: 'message',
+    message_type: 'group',
+    group_id: 5001,
+    user_id: 20002,
+    self_id: 9999,
+    message_id: 'm3',
+    sender: { nickname: '路人甲' },
+    message: [{ type: 'text', data: { text: '基米求真 听说下周全城停水' } }],
+  }, fcTestCfg);
+  assert.equal(scheduledWakes.length, 2);
+  assert.equal(scheduledWakes[1].reason, 'fact_check');
+});

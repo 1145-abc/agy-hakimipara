@@ -917,7 +917,12 @@ export function createIncomingCommandAndChatHandler({
       const st = getSocialV2State(key);
 
       const fcCfg = cfg.socialV2?.factCheck ?? {};
-      const isAtOnlyForFc = kind === 'group' && resolveSessionWakeOverrideV2(key)?.preset === 'at_only';
+      const isAtOnlyGroup = kind === 'group' && resolveSessionWakeOverrideV2(key)?.preset === 'at_only';
+      const isAtOnlyForFc = isAtOnlyGroup;
+      const effectiveSelfIdForRepeat = String(event?.self_id ?? selfUserId ?? '').trim();
+      const explicitAtSelfForRepeat = Boolean(effectiveSelfIdForRepeat)
+        && Array.isArray(event?.message)
+        && event.message.some((seg) => seg?.type === 'at' && String(seg.data?.qq) === effectiveSelfIdForRepeat);
       const fcTrigger = detectFactCheckTrigger({
         plainContent,
         textContent,
@@ -925,6 +930,8 @@ export function createIncomingCommandAndChatHandler({
         hasMedia: mediaList.length > 0,
         sessionKey: key,
         config: isAtOnlyForFc ? { ...fcCfg, autoSniff: false } : fcCfg,
+        atOnly: isAtOnlyForFc,
+        explicitAtBot: explicitAtSelfForRepeat,
         now: Date.now(),
         lastAutoAt: factCheckAutoCooldown.get(key) || 0,
       });
@@ -989,10 +996,7 @@ export function createIncomingCommandAndChatHandler({
         }
       }
 
-      const isAtOnlyGroup = kind === 'group' && resolveSessionWakeOverrideV2(key)?.preset === 'at_only';
-      const effectiveSelfIdForRepeat = String(event?.self_id ?? selfUserId ?? '').trim();
-      const explicitAtSelfForRepeat = Array.isArray(event?.message)
-        && event.message.some((seg) => seg?.type === 'at' && String(seg.data?.qq) === effectiveSelfIdForRepeat);
+
       if (
         kind === 'group'
         && !isAtOnlyGroup
