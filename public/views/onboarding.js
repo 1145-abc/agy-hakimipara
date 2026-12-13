@@ -1942,7 +1942,7 @@ async function triggerDoctorFix(fixAction, btnEl = null) {
   const orig = btnEl ? btnEl.textContent : '';
   if (btnEl) {
     btnEl.disabled = true;
-    btnEl.textContent = '🔧 修复中…';
+    btnEl.textContent = '修复中…';
   }
   try {
     const res = await api('/api/doctor/fix', 'POST', { action: fixAction });
@@ -1968,13 +1968,13 @@ async function runConsoleDoctor({ manual = false } = {}) {
   const btn = document.getElementById('runDoctorBtn');
   const timeEl = document.getElementById('doctorCheckedAt');
   if (!box) return;
-  const origLabel = btn ? btn.textContent : '🩺 立即全面体检';
+  const origLabel = btn ? btn.textContent : '立即全面体检';
   if (btn) {
     btn.disabled = true;
-    btn.textContent = '🩺 正在体检…';
+    btn.textContent = '正在体检…';
   }
   if (manual) {
-    box.innerHTML = '<div class="meta">🩺 正在逐项检测本机链路、端口冲突、沙箱隔离与客户端 MCP 状态…</div>';
+    box.innerHTML = '<div class="meta">正在逐项检测本机链路、端口冲突、沙箱隔离与客户端 MCP 状态…</div>';
   }
   try {
     const minSpin = manual ? new Promise((resolve) => setTimeout(resolve, 220)) : Promise.resolve();
@@ -2070,7 +2070,7 @@ async function runConsoleDoctor({ manual = false } = {}) {
   } finally {
     if (btn) {
       btn.disabled = false;
-      btn.textContent = origLabel || '🩺 立即全面体检';
+      btn.textContent = origLabel || '立即全面体检';
     }
   }
 }

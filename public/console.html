@@ -646,7 +646,7 @@
             <div class="row" style="gap:8px;flex-wrap:wrap">
               <button type="button" class="primary" id="biliQrStartBtn">生成扫码二维码</button>
               <button type="button" class="small" id="biliVerifyBtn">在线校验状态</button>
-              <button type="button" class="small danger" id="biliLogoutBtn" hidden>退出账号</button>
+              <button type="button" class="small is-subtle-danger" id="biliLogoutBtn" hidden>退出账号</button>
             </div>
           </div>
 
@@ -760,14 +760,16 @@
 
         <section id="section-bili-roam" data-page="bilibili" class="card span-all">
           <h2 data-note="0-Token 本地静默选题护栏 · 支持分享到 QQ 群/私聊与 B 站私信"><span class="ob-step-pill">3</span><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polygon points="16.2 7.8 14.1 14.1 7.8 16.2 9.9 9.9 16.2 7.8"/></svg>B 站自主漫游</h2>
-          <div class="meta" style="margin-bottom:10px">本地脚本仅在设定的作息时间窗内静默筛选未看过的新鲜视频（不命中窗口或已达日上限时 <b>0 Token 消耗</b>），预先打包好字幕、热评与 FFmpeg 九宫格画面后再单次唤醒哈基米品鉴分享；全程严禁自动点赞以防触发 <code>-403</code> 风控。修改后点击下方「💾 保存逛片分享配置」立即生效。</div>
-          <label class="bili-switch-item" style="margin-bottom:10px">
-            <input type="checkbox" id="biliRoamEnabled">
-            <div>
-              <strong>启用每日定时静默逛 B 站分享</strong>
-              <div class="meta">仅在作息窗口内触发，自动记录最近 300 条已看 BV 号去重，绝不重复刷同一支视频。</div>
-            </div>
-          </label>
+          <div class="meta" style="margin-bottom:10px">本地脚本仅在设定的作息时间窗内静默筛选未看过的新鲜视频（不命中窗口或已达日上限时 <b>0 Token 消耗</b>），预先打包好字幕、热评与 FFmpeg 九宫格画面后再单次唤醒哈基米品鉴分享；全程严禁自动点赞以防触发 <code>-403</code> 风控。开关拨动自动保存生效。</div>
+          <div class="bili-switch-grid" style="margin-bottom:10px">
+            <label class="bili-switch-item">
+              <input type="checkbox" id="biliRoamEnabled">
+              <div>
+                <strong>启用每日定时静默逛 B 站分享</strong>
+                <div class="meta">仅在作息窗口内触发，自动记录最近 300 条已看 BV 号去重，绝不重复刷同一支视频。</div>
+              </div>
+            </label>
+          </div>
           <div class="row" style="flex-wrap:wrap;gap:12px">
             <div class="u-flex-1-min160">
               <label for="biliRoamWindow">每日作息时间窗</label>
@@ -789,20 +791,22 @@
               <div id="biliRoamTargetChips" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px"></div>
             </div>
           </div>
-          <label class="bili-switch-item u-mt-8">
-            <input type="checkbox" id="biliRoamShareCover" checked>
-            <div>
-              <strong><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="17" height="17" rx="2.6"/><circle cx="8.8" cy="8.8" r="1.5"/><path d="m20.5 15.2-4.6-4.6L6 20.5"/></svg>分享到 QQ 时自动附带视频封面图</strong>
-              <div class="meta">投递给 QQ 群或私聊时先发高清视频封面图，再由猫猫自然补上分享感受与链接。</div>
-            </div>
-          </label>
-          <label class="bili-switch-item u-mt-8">
-            <input type="checkbox" id="biliRoamCommentEnabled">
-            <div>
-              <strong><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 14.5a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>逛 B 站刷到好片时顺手去评论区留评</strong>
-              <div class="meta">需同时开启上方「允许发表公开 B 站评论/回复」；受每日评论上限与同视频永久去重保护，猫猫只会在真有梗时自然留 1 句短评（分享目标留空时可仅逛评论区不打扰 QQ 群）。</div>
-            </div>
-          </label>
+          <div class="bili-switch-grid u-mt-8">
+            <label class="bili-switch-item">
+              <input type="checkbox" id="biliRoamShareCover" checked>
+              <div>
+                <strong><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="17" height="17" rx="2.6"/><circle cx="8.8" cy="8.8" r="1.5"/><path d="m20.5 15.2-4.6-4.6L6 20.5"/></svg>分享到 QQ 时自动附带视频封面图</strong>
+                <div class="meta">投递给 QQ 群或私聊时先发高清视频封面图，再由猫猫自然补上分享感受与链接。</div>
+              </div>
+            </label>
+            <label class="bili-switch-item">
+              <input type="checkbox" id="biliRoamCommentEnabled">
+              <div>
+                <strong><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 14.5a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>逛 B 站刷到好片时顺手去评论区留评</strong>
+                <div class="meta">需同时开启上方「允许发表公开 B 站评论/回复」；受每日评论上限与同视频永久去重保护，猫猫只会在真有梗时自然留 1 句短评（分享目标留空时可仅逛评论区不打扰 QQ 群）。</div>
+              </div>
+            </label>
+          </div>
           <div class="row" style="flex-wrap:wrap;gap:12px;margin-top:8px">
             <div class="u-flex-1-min220">
               <label for="biliRoamKeywords">爱看的选题关键词（逗号分隔）</label>
@@ -877,28 +881,34 @@
             <span class="pill" id="dyConnBadge">未启动</span>
           </div>
           <p class="meta">在独立资料目录的专用 Edge/Chrome 中浏览网页版抖音，不干扰你的日常浏览器；登录或验证码请在弹出的专用浏览器中手动完成。</p>
-          <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px">
+          <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center">
             <button type="button" class="primary" id="dyOpenBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"/></svg>打开专用抖音浏览器（扫码/验证）</button>
-            <button type="button" id="dyRefreshBtn">刷新状态</button>
-            <button type="button" class="danger" id="dyCloseBtn">⏹ 关闭专用浏览器</button>
+            <button type="button" class="small" id="dyRefreshBtn">刷新状态</button>
+            <button type="button" class="small is-subtle-danger" id="dyCloseBtn">关闭专用浏览器</button>
           </div>
           <div class="meta u-mt-8" id="dyBrowserMeta">检测专用浏览器中…</div>
-          <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:12px">
-            <button type="button" class="small" id="dyPrevBtn">⏮ 上一条</button>
-            <button type="button" class="small" id="dyPlayBtn">▶ 播放</button>
-            <button type="button" class="small" id="dyPauseBtn">⏸ 暂停</button>
-            <button type="button" class="small" id="dyNextBtn">⏭ 下一条</button>
-            <button type="button" class="small" id="dyMuteToggleBtn">静音切换</button>
-            <button type="button" class="small" id="dyObserveBtn">抓 6 格故事板</button>
-            <button type="button" class="small" id="dyListenBtn">听 8 秒对白</button>
-            <button type="button" class="small" id="dyMinimizeBtn">静默最小化</button>
-            <button type="button" class="small" id="dyRestoreBtn">还原窗口</button>
+          <div class="row dy-transport-toolbar" style="gap:10px;flex-wrap:wrap;margin-top:12px;align-items:center">
+            <div class="lg-media-capsule" role="group" aria-label="播放遥控">
+              <button type="button" class="small" id="dyPrevBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5"/></svg>上一条</button>
+              <button type="button" class="small" id="dyPlayBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>播放</button>
+              <button type="button" class="small" id="dyPauseBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>暂停</button>
+              <button type="button" class="small" id="dyNextBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>下一条</button>
+              <button type="button" class="small" id="dyMuteToggleBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>静音切换</button>
+            </div>
+            <div class="lg-media-capsule is-secondary" role="group" aria-label="采样与窗口">
+              <button type="button" class="small" id="dyObserveBtn">抓 6 格故事板</button>
+              <button type="button" class="small" id="dyListenBtn">听 8 秒对白</button>
+              <button type="button" class="small" id="dyMinimizeBtn">静默最小化</button>
+              <button type="button" class="small" id="dyRestoreBtn">还原窗口</button>
+            </div>
+          </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center">
             <input type="text" id="dySearchInput" placeholder="搜索抖音关键词（如：哈基米 / 美食）" style="flex:1;min-width:190px">
-            <button type="button" class="small primary" id="dySearchBtn">搜索视频</button>
+            <button type="button" class="small" id="dySearchBtn">搜索视频</button>
           </div>
           <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center">
             <input type="text" id="dyLiveUrlInput" placeholder="粘贴抖音或 B 站直播间链接（live.douyin.com / live.bilibili.com）" style="flex:1;min-width:260px">
-            <button type="button" class="small primary" id="dyOpenLiveBtn">只读进直播间</button>
+            <button type="button" class="small" id="dyOpenLiveBtn">只读进直播间</button>
             <span class="meta"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.8 19.5 6v5.7c0 4.9-3.2 8.7-7.5 10.1-4.3-1.4-7.5-5.2-7.5-10.1V6L12 2.8Z"/></svg>只读模式：可实时看画面、抓故事板、听原声与读公屏弹幕，不自动发弹幕/送礼</span>
           </div>
           <div id="dyActionFeedback" class="meta lg-callout-banner" style="margin-top:10px">💡 点击上方遥控按钮即可控制专用浏览器，操作反馈与实时画面将在此同步显示。</div>
@@ -931,8 +941,8 @@
 
           <div id="dyProgressWrap" style="display:flex;align-items:center;gap:8px;margin-top:8px" hidden>
             <span id="dyTimeCurrent" class="meta" style="font-variant-numeric:tabular-nums;min-width:42px">00:00</span>
-            <div style="flex:1;height:6px;border-radius:999px;background:rgba(148,163,184,0.22);overflow:hidden">
-              <div id="dyProgressFill" style="height:100%;width:0%;border-radius:999px;background:linear-gradient(90deg,#10b981,#3b82f6);transition:width .35s ease"></div>
+            <div class="sess-meter dy-progress-track" style="flex:1;width:auto">
+              <div id="dyProgressFill" class="sess-meter-fill" style="width:0%"></div>
             </div>
             <span id="dyTimeDuration" class="meta" style="font-variant-numeric:tabular-nums;min-width:42px;text-align:right">00:00</span>
           </div>
@@ -947,7 +957,7 @@
 
         <section id="section-douyin-config" data-page="douyin" class="card">
           <div class="bili-section-head">
-            <h2>⏱️ 有限自主观看与安全时段设置</h2>
+            <h2><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 1.5M9.5 2.5h5"/></svg>有限自主观看与安全时段设置</h2>
             <span class="pill g" id="dyWindowBadge">时段检测中</span>
           </div>
           <div class="setting-list">
@@ -987,27 +997,37 @@
               <div class="setting-row-ctrl"><input type="checkbox" id="dySyncSharedMem" checked></div>
             </label>
           </div>
-          <div class="row u-row-wrap-mt">
-            <label class="u-flex-1">每日允许时段（北京时间）</label>
-            <input type="number" id="dyAllowedStartHour" min="0" max="23" style="width:72px"> ~
-            <input type="number" id="dyAllowedEndHour" min="0" max="23" style="width:72px"> 时
+          <div class="lg-inset-group u-mt-10">
+            <div class="lg-inset-row">
+              <label class="u-flex-1" for="dyAllowedStartHour">每日允许时段（北京时间）</label>
+              <div class="row" style="gap:6px;align-items:center">
+                <input type="number" id="dyAllowedStartHour" min="0" max="23" style="width:72px"> <span>~</span>
+                <input type="number" id="dyAllowedEndHour" min="0" max="23" style="width:72px"> <span>时</span>
+              </div>
+            </div>
+            <div class="lg-inset-row" style="flex-wrap:wrap;gap:10px">
+              <div class="row" style="gap:6px;align-items:center;flex:1;min-width:160px">
+                <label class="u-flex-1" for="dySessionMinutes">单轮时长上限（分）</label>
+                <input class="u-w-80" type="number" id="dySessionMinutes" min="1" max="60">
+              </div>
+              <div class="row" style="gap:6px;align-items:center;flex:1;min-width:150px">
+                <label class="u-flex-1" for="dyStepIntervalSec">每步间隔（秒）</label>
+                <input class="u-w-80" type="number" id="dyStepIntervalSec" min="8" max="120">
+              </div>
+              <div class="row" style="gap:6px;align-items:center;flex:1;min-width:140px">
+                <label class="u-flex-1" for="dyDebugPort">CDP 端口</label>
+                <input type="number" id="dyDebugPort" min="1024" max="65535" style="width:88px">
+              </div>
+            </div>
+            <div class="lg-inset-row">
+              <label class="u-minw-110" for="dyBrowserPath">浏览器路径（可选）</label>
+              <input class="u-flex-1" type="text" id="dyBrowserPath" placeholder="留空自动探测本机 Edge / Chrome">
+            </div>
           </div>
-          <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">
-            <label class="u-flex-1">单轮时长上限（分）</label>
-            <input class="u-w-80" type="number" id="dySessionMinutes" min="1" max="60">
-            <label class="u-flex-1">每步间隔（秒）</label>
-            <input class="u-w-80" type="number" id="dyStepIntervalSec" min="8" max="120">
-            <label class="u-flex-1">CDP 端口</label>
-            <input type="number" id="dyDebugPort" min="1024" max="65535" style="width:88px">
-          </div>
-          <div class="row" style="gap:8px;margin-top:8px">
-            <label class="u-minw-110">浏览器路径(可选)</label>
-            <input class="u-flex-1" type="text" id="dyBrowserPath" placeholder="留空自动探测本机 Edge / Chrome">
-          </div>
-          <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
+          <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap;align-items:center">
             <button type="button" class="primary" id="dySaveCfgBtn">保存设置</button>
-            <button type="button" id="dyStartWatchBtn">▶ 开始有限自主刷抖音</button>
-            <button type="button" class="danger" id="dyStopWatchBtn">⏹ 停止自主观看</button>
+            <button type="button" class="small" id="dyStartWatchBtn">开始有限自主刷抖音</button>
+            <button type="button" class="small is-subtle-danger" id="dyStopWatchBtn">停止自主观看</button>
             <span class="meta" id="dyConfigMsg" role="status"></span>
           </div>
         </section>
@@ -1169,13 +1189,15 @@
             <h2><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.5" width="12" height="19" rx="2.6"/><path d="M10.5 18.2h3"/></svg>独立小号扫码绑定</h2>
             <div style="display:flex;gap:8px">
               <button type="button" class="small primary" id="ncmQrStartBtn">扫码登录小号</button>
-              <button type="button" class="small danger" id="ncmLogoutBtn" hidden>退出登录</button>
+              <button type="button" class="small is-subtle-danger" id="ncmLogoutBtn" hidden>退出登录</button>
             </div>
           </div>
           <div class="meta u-mt-6" id="ncmAccountStatus">尚未登录网易云小号（请使用独立小号扫码，避免主号风控）。</div>
-          <div id="ncmQrStage" style="margin-top:12px;text-align:center" hidden>
-            <img id="ncmQrImg" alt="网易云扫码登录二维码" style="width:180px;height:180px;border-radius:12px;background:#fff;padding:6px">
-            <div style="font-weight:600;margin-top:8px" id="ncmQrTitle">请使用网易云小号手机 App 扫码</div>
+          <div id="ncmQrStage" class="bili-qr-box" hidden>
+            <div class="bili-qr-img-frame">
+              <img id="ncmQrImg" alt="网易云扫码登录二维码">
+            </div>
+            <strong id="ncmQrTitle">请使用网易云小号手机 App 扫码</strong>
             <div class="meta" id="ncmQrHint">扫码后在手机点击确认，页面会自动完成绑定。</div>
           </div>
         </section>
@@ -1183,7 +1205,7 @@
         <section id="section-ncm-room" data-page="ncm" class="card" hidden>
           <div class="bili-section-head">
             <h2><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="13" width="4" height="6" rx="1.5"/><rect x="17" y="13" width="4" height="6" rx="1.5"/></svg>一起听房间与歌单控制</h2>
-            <button type="button" class="small danger" id="ncmRoomLeaveBtn" hidden>退出房间</button>
+            <button type="button" class="small is-subtle-danger" id="ncmRoomLeaveBtn" hidden>退出房间</button>
           </div>
           <div class="meta u-mt-6" id="ncmRoomInviteRow" hidden></div>
           <div class="row" style="margin-top:10px;gap:8px">
@@ -1193,7 +1215,7 @@
           <div class="row" style="margin-top:8px;gap:8px">
             <input type="text" id="ncmQueueInput" placeholder="输入歌名或歌手推歌进一起听歌单…" style="flex:1">
             <button type="button" class="small" id="ncmQueueAddBtn">搜歌推入</button>
-            <button type="button" class="small" id="ncmQueueNextBtn">⏭ 切下一首</button>
+            <button type="button" class="small" id="ncmQueueNextBtn">切下一首</button>
           </div>
           <div class="row" style="margin-top:8px;gap:8px">
             <input type="text" id="ncmLinkTestInput" placeholder="粘贴网易云单曲链接测试高潮 30s 试听与缓存…" style="flex:1">
@@ -1207,20 +1229,58 @@
             <h2><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>客户端联动与防打扰设置</h2>
             <button type="button" class="small primary" id="ncmSaveCfgBtn">保存设置</button>
           </div>
-          <div class="row" style="margin-top:8px;gap:16px;flex-wrap:wrap">
-            <label style="display:flex;align-items:center;gap:6px"><input class="u-w-auto" type="checkbox" id="ncmCfgEnabled" checked> 启用网易云一起听与链接解析</label>
-            <label style="display:flex;align-items:center;gap:6px"><input class="u-w-auto" type="checkbox" id="ncmCfgAutoLink" checked> 主人私聊发一起听链接时自动进房</label>
-            <label style="display:flex;align-items:center;gap:6px"><input class="u-w-auto" type="checkbox" id="ncmCfgHook" checked> 启用本机网易云启动事件钩子（0 闲时轮询）</label>
-            <label style="display:flex;align-items:center;gap:6px"><input class="u-w-auto" type="checkbox" id="ncmCfgSoloOpen" checked> 打开网易云未开一起听时客观唤醒</label>
-            <label style="display:flex;align-items:center;gap:6px"><input class="u-w-auto" type="checkbox" id="ncmCfgAutoStop" checked> 本机客户端退出或房间仅剩自己时自动停听</label>
+          <div class="setting-list u-mt-8">
+            <label class="setting-row u-pointer">
+              <div class="setting-row-info">
+                <span class="setting-row-title">启用网易云一起听与链接解析</span>
+                <div class="setting-row-desc">允许猫猫解析网易云音乐链接并接入独立小号一起听房间。</div>
+              </div>
+              <div class="setting-row-ctrl"><input type="checkbox" id="ncmCfgEnabled" checked></div>
+            </label>
+            <label class="setting-row u-pointer">
+              <div class="setting-row-info">
+                <span class="setting-row-title">主人私聊发一起听链接时自动进房</span>
+                <div class="setting-row-desc">收到主人发送的 163cn.tv 一起听邀请链接时自动进房同步听歌。</div>
+              </div>
+              <div class="setting-row-ctrl"><input type="checkbox" id="ncmCfgAutoLink" checked></div>
+            </label>
+            <label class="setting-row u-pointer">
+              <div class="setting-row-info">
+                <span class="setting-row-title">启用本机网易云启动事件钩子</span>
+                <div class="setting-row-desc">仅在本机启动网易云客户端时触发事件通知，日常保持 0 闲时轮询。</div>
+              </div>
+              <div class="setting-row-ctrl"><input type="checkbox" id="ncmCfgHook" checked></div>
+            </label>
+            <label class="setting-row u-pointer">
+              <div class="setting-row-info">
+                <span class="setting-row-title">打开网易云未开一起听时客观唤醒</span>
+                <div class="setting-row-desc">检测到本机打开网易云但尚未发起一起听时轻度唤醒猫猫。</div>
+              </div>
+              <div class="setting-row-ctrl"><input type="checkbox" id="ncmCfgSoloOpen" checked></div>
+            </label>
+            <label class="setting-row u-pointer">
+              <div class="setting-row-info">
+                <span class="setting-row-title">本机客户端退出或房间仅剩自己时自动停听</span>
+                <div class="setting-row-desc">防止主人离开后小号独自滞留房间消耗资源。</div>
+              </div>
+              <div class="setting-row-ctrl"><input type="checkbox" id="ncmCfgAutoStop" checked></div>
+            </label>
           </div>
-          <div class="row" style="margin-top:10px;gap:10px;flex-wrap:wrap">
-            <label class="u-flex-1">本机网易云路径（可选，如 D:\CloudMusic）</label>
-            <input type="text" id="ncmCfgClientPath" placeholder="留空自动匹配 cloudmusic 进程" style="flex:2;min-width:200px">
-            <label>启动提醒冷却（分）</label>
-            <input class="u-w-80" type="number" id="ncmCfgSoloCdMin" min="1" max="1440" value="30">
-            <label>切歌同步防抖（秒）</label>
-            <input class="u-w-80" type="number" id="ncmCfgDebounceSec" min="3" max="300" value="15">
+          <div class="lg-inset-group u-mt-10">
+            <div class="lg-inset-row">
+              <label class="u-minw-110" for="ncmCfgClientPath">本机网易云路径（可选）</label>
+              <input class="u-flex-1" type="text" id="ncmCfgClientPath" placeholder="留空自动匹配 cloudmusic 进程（如 D:\CloudMusic）">
+            </div>
+            <div class="lg-inset-row" style="flex-wrap:wrap;gap:12px">
+              <div class="row" style="gap:6px;align-items:center;flex:1;min-width:170px">
+                <label class="u-flex-1" for="ncmCfgSoloCdMin">启动提醒冷却（分）</label>
+                <input class="u-w-80" type="number" id="ncmCfgSoloCdMin" min="1" max="1440" value="30">
+              </div>
+              <div class="row" style="gap:6px;align-items:center;flex:1;min-width:170px">
+                <label class="u-flex-1" for="ncmCfgDebounceSec">切歌同步防抖（秒）</label>
+                <input class="u-w-80" type="number" id="ncmCfgDebounceSec" min="3" max="300" value="15">
+              </div>
+            </div>
           </div>
           <div class="meta u-mt-6" id="ncmSaveCfgMsg" role="status"></div>
         </section>
@@ -1264,7 +1324,7 @@
         <label class="live-autoscroll"><input type="checkbox" id="liveExpandThinking" checked> 展开思考</label>
 <label class="live-autoscroll" title="自动将英文思考过程翻译为中文显示，取消勾选可瞬时切回英文原文"><input type="checkbox" id="liveTranslateThinking" checked> 思考中译</label>
         <label class="live-autoscroll"><input type="checkbox" id="liveAutoScroll" checked> 锁定底部</label>
-        <button id="liveAbortBtn" type="button" class="small danger">中止</button>
+        <button id="liveAbortBtn" type="button" class="small is-subtle-danger is-live-idle">中止</button>
         <button id="liveClearBtn" type="button" class="small">清屏</button>
       </div>
       <div id="liveSessionChips" class="live-sessions-bar" aria-label="活跃 QQ 会话状态">
@@ -1284,19 +1344,17 @@
           <p>默认已开启「简洁围观」：只突出显示触发内容、思考摘要和猫猫最终说了什么（决定不说话也会明确写出来）；排查参数时可切到「调试详情」。</p>
         </div>
       </div>
-      <div class="live-inject-bar">
-        <div class="live-inject-targets">
-          <label class="u-no-shrink" for="liveInjectSelect">管理员插话</label>
+      <div class="live-inject-bar lg-imessage-composer">
+        <div class="live-inject-capsule">
           <select id="liveInjectSelect" aria-label="选择插话目标会话">
-            <option value="">选择已有或白名单会话…</option>
+            <option value="">选择目标会话…</option>
+            <option value="__custom__">手动输入会话 key…</option>
           </select>
-          <input type="text" id="liveInjectKey" placeholder="目标会话 key（如 qq:group:123456）" aria-label="插话目标会话 key">
-          <span class="meta" id="liveInjectMsg" role="status"></span>
-        </div>
-        <div class="live-inject-compose">
-          <textarea id="liveInjectText" rows="1" placeholder="给这个群/好友发一句管理员插话指令（Enter 发送，Shift+Enter 换行）…" aria-label="管理员插话指令内容"></textarea>
+          <input type="text" id="liveInjectKey" placeholder="目标会话 key（如 qq:group:123456）" aria-label="插话目标会话 key" hidden>
+          <textarea id="liveInjectText" rows="1" placeholder="给这个群或好友发一句管理员插话指令（Enter 发送，Shift+Enter 换行）…" aria-label="管理员插话指令内容"></textarea>
           <button id="liveInjectSend" type="button" class="small primary">发送插话</button>
         </div>
+        <span class="meta live-inject-feedback" id="liveInjectMsg" role="status"></span>
       </div>
     </section>
     <div class="page-jump-nav v2-main-tabs span-all" id="sessionsJumpNav" data-page="sessions" role="tablist" aria-label="群聊与白名单功能分组">
@@ -2232,7 +2290,7 @@
           <div class="row u-row-wrap" style="gap:8px">
             <button type="button" class="small primary" id="petArtInstallBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 15v3.5A2.5 2.5 0 0 0 6.5 21h11a2.5 2.5 0 0 0 2.5-2.5V15"/></svg>下载 CrossPet 立绘包 (~6.4MB)</button>
             <button type="button" class="small" id="petArtMirrorBtn" title="优先通过 jsDelivr CDN 加速拉取立绘归档"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/></svg>CDN 加速下载</button>
-            <button type="button" class="small danger" id="petArtUninstallBtn" hidden><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>卸载立绘释放空间</button>
+            <button type="button" class="small is-subtle-danger" id="petArtUninstallBtn" hidden><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>卸载立绘释放空间</button>
           </div>
         </div>
         <div class="row u-row-wrap" style="justify-content:space-between;align-items:center;gap:10px">
@@ -2251,10 +2309,10 @@
         </div>
         <div class="row u-row-wrap" style="gap:8px;align-items:center">
           <span class="meta"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15 15 4l5 5L9 20Z"/><path d="m11.5 7.5 2 2M8.5 10.5l2 2"/></svg>桌面悬浮大小一键切换：</span>
-          <div class="row" id="petFloatSizeGroup" style="gap:4px">
+          <div class="row lg-seg-pills" id="petFloatSizeGroup" role="group" aria-label="桌面悬浮尺寸">
             <button type="button" class="small" data-pet-size="xs">XS</button>
             <button type="button" class="small" data-pet-size="s">S</button>
-            <button type="button" class="small primary" data-pet-size="m">M</button>
+            <button type="button" class="small primary is-active" data-pet-size="m">M</button>
             <button type="button" class="small" data-pet-size="l">L</button>
             <button type="button" class="small" data-pet-size="xl">XL</button>
           </div>
@@ -4392,16 +4450,8 @@
 
       <!-- 候选词面板 -->
       <div class="slang-panel active" id="slangPanelCandidate">
-        <div class="row u-mt-8">
-          <label style="display:flex;align-items:center;gap:6px;margin:0"><input type="checkbox" id="slangCandidateSelectAll"> 全选</label>
-          <button id="slangBatchResearch" class="small">批量 AI 联网考证</button>
-          <button id="slangBatchConfirm" class="small">批量确认（有含义）</button>
-          <button id="slangBatchReject" class="small">批量拒绝</button>
-          <button id="slangBatchDeleteCand" class="small danger">批量删除候选</button>
-          <button id="slangExtract" class="small">立即提取候选</button>
-          <button id="slangResearch" class="small">研究全部候选</button>
-        </div>
-        <div class="row u-mt-8">
+        <div class="row slang-toolbar u-mt-8">
+          <label class="slang-selectall-label"><input type="checkbox" id="slangCandidateSelectAll"> 全选</label>
           <input class="u-flex-1" type="text" id="slangSearchCand" placeholder="搜索词条 / 草稿含义 / 语境证据">
           <select class="u-w-110" id="slangLimitCand">
             <option value="50">每页 50</option>
@@ -4409,17 +4459,24 @@
             <option value="200">每页 200</option>
             <option value="500">每页 500</option>
           </select>
+          <button id="slangExtract" class="small">立即提取候选</button>
+          <button id="slangResearch" class="small">研究全部候选</button>
+          <span class="meta slang-count-meta" id="slangCandCountMeta"></span>
         </div>
-        <div class="slang-scroll" id="slangCandidateList"><div class="skeleton-list" aria-hidden="true"><div class="skeleton-line is-tall is-full"></div><div class="skeleton-line is-mid"></div><div class="skeleton-line is-short"></div></div></div>
+        <div class="row slang-batch-bar" id="slangCandBatchBar" hidden>
+          <span class="slang-batch-count" id="slangCandSelCount">已选 0 项</span>
+          <button id="slangBatchResearch" class="small">批量 AI 联网考证</button>
+          <button id="slangBatchConfirm" class="small">批量确认（有含义）</button>
+          <button id="slangBatchReject" class="small">批量拒绝</button>
+          <button id="slangBatchDeleteCand" class="small is-subtle-danger">批量删除候选</button>
+        </div>
+        <div class="slang-scroll u-mt-8" id="slangCandidateList"><div class="skeleton-list" aria-hidden="true"><div class="skeleton-line is-tall is-full"></div><div class="skeleton-line is-mid"></div><div class="skeleton-line is-short"></div></div></div>
       </div>
 
       <!-- 已确认面板 -->
       <div class="slang-panel" id="slangPanelConfirmed">
-        <div class="row u-mt-8">
-          <label style="display:flex;align-items:center;gap:6px;margin:0"><input type="checkbox" id="slangConfirmedSelectAll"> 全选</label>
-          <button id="slangBatchDeleteConfirmed" class="small danger">批量删除已确认</button>
-        </div>
-        <div class="row u-mt-8">
+        <div class="row slang-toolbar u-mt-8">
+          <label class="slang-selectall-label"><input type="checkbox" id="slangConfirmedSelectAll"> 全选</label>
           <input class="u-flex-1" type="text" id="slangSearchConfirmed" placeholder="搜索词条 / 含义 / 用法 / 示例 / 来源">
           <select class="u-w-110" id="slangLimitConfirmed">
             <option value="50">每页 50</option>
@@ -4427,18 +4484,19 @@
             <option value="200">每页 200</option>
             <option value="500">每页 500</option>
           </select>
+          <span class="meta slang-count-meta" id="slangConfirmedCountMeta"></span>
         </div>
-        <div class="slang-scroll" id="slangConfirmedList"><div class="skeleton-list" aria-hidden="true"><div class="skeleton-line is-tall is-full"></div><div class="skeleton-line is-mid"></div><div class="skeleton-line is-short"></div></div></div>
+        <div class="row slang-batch-bar" id="slangConfirmedBatchBar" hidden>
+          <span class="slang-batch-count" id="slangConfirmedSelCount">已选 0 项</span>
+          <button id="slangBatchDeleteConfirmed" class="small is-subtle-danger">批量删除已确认</button>
+        </div>
+        <div class="slang-scroll u-mt-8" id="slangConfirmedList"><div class="skeleton-list" aria-hidden="true"><div class="skeleton-line is-tall is-full"></div><div class="skeleton-line is-mid"></div><div class="skeleton-line is-short"></div></div></div>
       </div>
 
       <!-- 已拒绝面板 -->
       <div class="slang-panel" id="slangPanelRejected">
-        <div class="row u-mt-8">
-          <label style="display:flex;align-items:center;gap:6px;margin:0"><input type="checkbox" id="slangRejectedSelectAll"> 全选</label>
-          <button id="slangBatchRestore" class="small">恢复为候选</button>
-          <button id="slangBatchDeleteRejected" class="small danger">批量删除已拒绝</button>
-        </div>
-        <div class="row u-mt-8">
+        <div class="row slang-toolbar u-mt-8">
+          <label class="slang-selectall-label"><input type="checkbox" id="slangRejectedSelectAll"> 全选</label>
           <input class="u-flex-1" type="text" id="slangSearchRejected" placeholder="搜索词条 / 拒绝原因">
           <select class="u-w-110" id="slangLimitRejected">
             <option value="50">每页 50</option>
@@ -4446,26 +4504,33 @@
             <option value="200">每页 200</option>
             <option value="500">每页 500</option>
           </select>
+          <span class="meta slang-count-meta" id="slangRejectedCountMeta"></span>
         </div>
-        <div class="slang-scroll" id="slangRejectedList"><div class="skeleton-list" aria-hidden="true"><div class="skeleton-line is-tall is-full"></div><div class="skeleton-line is-mid"></div><div class="skeleton-line is-short"></div></div></div>
+        <div class="row slang-batch-bar" id="slangRejectedBatchBar" hidden>
+          <span class="slang-batch-count" id="slangRejectedSelCount">已选 0 项</span>
+          <button id="slangBatchRestore" class="small">恢复为候选</button>
+          <button id="slangBatchDeleteRejected" class="small is-subtle-danger">批量删除已拒绝</button>
+        </div>
+        <div class="slang-scroll u-mt-8" id="slangRejectedList"><div class="skeleton-list" aria-hidden="true"><div class="skeleton-line is-tall is-full"></div><div class="skeleton-line is-mid"></div><div class="skeleton-line is-short"></div></div></div>
       </div>
 
-      <div class="divider"></div>
-      <div class="meta u-mb-6">手动添加黑话</div>
-      <div class="row">
-        <input class="u-flex-1" type="text" id="slangContent" placeholder="词条，如：绝绝子">
-        <input class="u-flex-1" type="text" id="slangMeaning" placeholder="含义，如：很好、很棒">
-      </div>
-      <div class="row u-mt-6">
-        <input class="u-flex-1" type="text" id="slangUsage" placeholder="用法（可选）">
-        <input class="u-flex-1" type="text" id="slangExample" placeholder="示例（可选）">
-      </div>
-      <div class="row u-mt-8">
-        <button id="slangAdd" class="small">添加入库（确认）</button>
+      <div class="lg-inset-group u-mt-12">
+        <div class="lg-inset-row" style="justify-content:space-between;align-items:center">
+          <strong style="font-size:13px">手动添加黑话</strong>
+          <button id="slangAdd" class="small">添加入库（确认）</button>
+        </div>
+        <div class="lg-inset-row" style="gap:10px;flex-wrap:wrap">
+          <input class="u-flex-1" type="text" id="slangContent" placeholder="词条，如：绝绝子">
+          <input class="u-flex-1" type="text" id="slangMeaning" placeholder="含义，如：很好、很棒">
+        </div>
+        <div class="lg-inset-row" style="gap:10px;flex-wrap:wrap">
+          <input class="u-flex-1" type="text" id="slangUsage" placeholder="用法（可选）">
+          <input class="u-flex-1" type="text" id="slangExample" placeholder="示例（可选）">
+        </div>
       </div>
       <details class="settings-group" style="margin-top:14px">
         <summary>黑话系统参数（可调）</summary>
-        <div class="settings-content">
+        <div class="settings-content lg-settings-rows">
         <div class="row">
           <label class="u-flex-1">启用黑话词库与注入</label><input class="u-w-auto" type="checkbox" id="slangEnabled">
         </div>
@@ -4582,13 +4647,15 @@
             <button type="button" class="small" id="rtPrewarmBtn" title="提前在后台建立一个干净备用会话，使下一发 /agy 享受 0ms 建连直发"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3c2.5 3 4.8 5.2 4.8 9a4.8 4.8 0 0 1-9.6 0c0-2 .8-3.8 2.1-5.2 0 1.6.9 2.5 1.8 2.5.7 0 1.2-.8.9-6.3Z"/></svg>预热备用槽</button>
           </div>
         </div>
-        <div class="row u-row-wrap-mt" style="gap:16px">
-          <label style="display:inline-flex;align-items:center;gap:5px;width:auto;cursor:pointer"><input class="u-w-auto" type="checkbox" id="rtAllowWechat">同时允许微信 <code>#agy</code> 触发</label>
-          <label style="display:inline-flex;align-items:center;gap:5px;width:auto;cursor:pointer"><input class="u-w-auto" type="checkbox" id="rtStreamFirstBubble" checked>启用 <code>||</code> 首泡流式抢跑</label>
-          <label style="display:inline-flex;align-items:center;gap:5px;width:auto;cursor:pointer"><input class="u-w-auto" type="checkbox" id="rtBootPrewarm" checked>自动维护 Standby 预热会话池</label>
-          <span class="meta" id="rtSaveMsg" role="status"></span>
+        <div class="lg-inset-group u-mt-10">
+          <div class="lg-inset-row" style="flex-wrap:wrap;gap:16px">
+            <label style="display:inline-flex;align-items:center;gap:6px;width:auto;cursor:pointer"><input class="u-w-auto" type="checkbox" id="rtAllowWechat">同时允许微信 <code>#agy</code> 触发</label>
+            <label style="display:inline-flex;align-items:center;gap:6px;width:auto;cursor:pointer"><input class="u-w-auto" type="checkbox" id="rtStreamFirstBubble" checked>启用 <code>||</code> 首泡流式抢跑</label>
+            <label style="display:inline-flex;align-items:center;gap:6px;width:auto;cursor:pointer"><input class="u-w-auto" type="checkbox" id="rtBootPrewarm" checked>自动维护 Standby 预热会话池</label>
+            <span class="meta" id="rtSaveMsg" role="status"></span>
+          </div>
         </div>
-        <div id="rtTaskList" class="meta" style="margin-top:10px;padding:8px 10px;border-radius:8px;background:rgba(127,127,127,.07)">当前处于物理关闭状态。</div>
+        <div id="rtTaskList" class="meta lg-inset-box u-mt-10">当前处于物理关闭状态。</div>
       </div>
     </section>
     <section id="section-join-requests" data-page="access" class="card span-all">
@@ -4600,7 +4667,7 @@
         <div class="card-head-actions" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <span class="pill b" id="jrStatusBadge">物理已关闭</span>
           <button type="button" class="small" id="jrSyncBtn" title="向 OneBot 单次拉取 get_group_system_msg 补齐断线期间的未处理加群与邀群请求"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>同步离线申请</button>
-          <button type="button" class="small" id="jrRefreshBtn">↻ 刷新队列</button>
+          <button type="button" class="small" id="jrRefreshBtn">刷新队列</button>
           <button type="button" class="small primary" id="jrSaveBtn">保存审批策略</button>
         </div>
       </div>
@@ -4666,10 +4733,12 @@
             <input type="text" id="jrFriendRemarkTemplate" placeholder="例如：QQ好友-{nickname}">
           </div>
         </div>
-        <div class="row u-row-wrap-mt" style="gap:16px">
-          <label style="display:inline-flex;align-items:center;gap:5px;width:auto;cursor:pointer"><input class="u-w-auto" type="checkbox" id="jrNotifyOwner" checked>待审请求 0-Token 私聊推送主人通知卡片</label>
-          <label style="display:inline-flex;align-items:center;gap:5px;width:auto;cursor:pointer"><input class="u-w-auto" type="checkbox" id="jrSyncOnConnect" checked>OneBot 连入/重连时单次自动对账离线系统消息</label>
-          <span class="meta" id="jrSaveMsg" role="status"></span>
+        <div class="lg-inset-group u-mt-10">
+          <div class="lg-inset-row" style="flex-wrap:wrap;gap:16px">
+            <label style="display:inline-flex;align-items:center;gap:6px;width:auto;cursor:pointer"><input class="u-w-auto" type="checkbox" id="jrNotifyOwner" checked>待审请求 0-Token 私聊推送主人通知卡片</label>
+            <label style="display:inline-flex;align-items:center;gap:6px;width:auto;cursor:pointer"><input class="u-w-auto" type="checkbox" id="jrSyncOnConnect" checked>OneBot 连入/重连时单次自动对账离线系统消息</label>
+            <span class="meta" id="jrSaveMsg" role="status"></span>
+          </div>
         </div>
         <div class="row" style="margin-top:12px;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between">
           <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
@@ -4690,11 +4759,11 @@
           </div>
           <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
             <button type="button" class="small" id="jrBatchApproveBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.3 2.4 2.4 4.8-5"/></svg>批量同意待审</button>
-            <button type="button" class="small danger" id="jrBatchRejectBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m15 9-6 6M9 9l6 6"/></svg>批量拒绝待审</button>
+            <button type="button" class="small is-subtle-danger" id="jrBatchRejectBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m15 9-6 6M9 9l6 6"/></svg>批量拒绝待审</button>
             <button type="button" class="small" id="jrClearHandledBtn" title="清理已同意/已拒绝/已失效的历史记录"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>清理已处理</button>
           </div>
         </div>
-        <div id="jrListContainer" class="meta" style="margin-top:10px;padding:8px 10px;border-radius:8px;background:rgba(127,127,127,.07);overflow-x:auto">当前处于物理关闭状态。</div>
+        <div id="jrListContainer" class="tool-log-table u-mt-10">当前处于物理关闭状态。</div>
       </div>
     </section>
 <section id="section-bot-permissions" data-page="access" class="card span-all">
@@ -4707,29 +4776,33 @@
           <button type="button" class="small primary" id="permSaveBtn">保存权限矩阵</button>
         </div>
       </div>
-      <div class="row" style="margin-top:6px;gap:14px;flex-wrap:wrap;align-items:center">
-        <div style="flex:1;min-width:140px">
-          <label for="permLimitImages">单轮发图上限（张）</label>
-          <input type="number" id="permLimitImages" min="0" max="20" value="2">
-        </div>
-        <div style="flex:1;min-width:140px">
-          <label for="permLimitAts">单条 @ 上限（人）</label>
-          <input type="number" id="permLimitAts" min="0" max="20" value="3">
-        </div>
-        <div style="flex:1;min-width:140px">
-          <label for="permLimitPokeSec">拍一拍冷却（秒）</label>
-          <input type="number" id="permLimitPokeSec" min="0" max="3600" value="60">
+      <div class="lg-inset-group u-mt-8">
+        <div class="lg-inset-row" style="gap:14px;flex-wrap:wrap">
+          <div style="flex:1;min-width:140px">
+            <label for="permLimitImages">单轮发图上限（张）</label>
+            <input type="number" id="permLimitImages" min="0" max="20" value="2">
+          </div>
+          <div style="flex:1;min-width:140px">
+            <label for="permLimitAts">单条 @ 上限（人）</label>
+            <input type="number" id="permLimitAts" min="0" max="20" value="3">
+          </div>
+          <div style="flex:1;min-width:140px">
+            <label for="permLimitPokeSec">拍一拍冷却（秒）</label>
+            <input type="number" id="permLimitPokeSec" min="0" max="3600" value="60">
+          </div>
         </div>
       </div>
-      <div id="permMatrixTable" style="margin-top:10px;overflow-x:auto"><div class="skeleton-list" aria-hidden="true"><div class="skeleton-line is-tall is-full"></div><div class="skeleton-line is-mid"></div></div></div>
-      <div class="row u-row-wrap-mt">
-        <input type="text" id="permGroupOverrideId" placeholder="可选：输入群号做单群独立覆写（如 100001）" style="max-width:250px">
-        <label style="display:inline-flex;align-items:center;gap:4px;width:auto"><input class="u-w-auto" type="checkbox" id="permGroupSendImage" checked>允许发图</label>
-        <label style="display:inline-flex;align-items:center;gap:4px;width:auto"><input class="u-w-auto" type="checkbox" id="permGroupSendPoke" checked>允许拍一拍</label>
-        <label style="display:inline-flex;align-items:center;gap:4px;width:auto"><input class="u-w-auto" type="checkbox" id="permGroupAtAll">允许 @全体</label>
-        <label style="display:inline-flex;align-items:center;gap:4px;width:auto"><input class="u-w-auto" type="checkbox" id="permGroupMuteMember">允许禁言</label>
-        <label style="display:inline-flex;align-items:center;gap:4px;width:auto"><input class="u-w-auto" type="checkbox" id="permGroupKickMember">允许踢人</label>
-        <span class="meta" id="permSaveMsg" role="status"></span>
+      <div id="permMatrixTable" class="tool-log-table u-mt-10"><div class="skeleton-list" aria-hidden="true"><div class="skeleton-line is-tall is-full"></div><div class="skeleton-line is-mid"></div></div></div>
+      <div class="lg-inset-group u-mt-10">
+        <div class="lg-inset-row" style="flex-wrap:wrap;gap:12px">
+          <input type="text" id="permGroupOverrideId" placeholder="可选：输入群号做单群独立覆写（如 100001）" style="max-width:250px">
+          <label style="display:inline-flex;align-items:center;gap:5px;width:auto;cursor:pointer"><input class="u-w-auto" type="checkbox" id="permGroupSendImage" checked>允许发图</label>
+          <label style="display:inline-flex;align-items:center;gap:5px;width:auto;cursor:pointer"><input class="u-w-auto" type="checkbox" id="permGroupSendPoke" checked>允许拍一拍</label>
+          <label style="display:inline-flex;align-items:center;gap:5px;width:auto;cursor:pointer"><input class="u-w-auto" type="checkbox" id="permGroupAtAll">允许 @全体</label>
+          <label style="display:inline-flex;align-items:center;gap:5px;width:auto;cursor:pointer"><input class="u-w-auto" type="checkbox" id="permGroupMuteMember">允许禁言</label>
+          <label style="display:inline-flex;align-items:center;gap:5px;width:auto;cursor:pointer"><input class="u-w-auto" type="checkbox" id="permGroupKickMember">允许踢人</label>
+          <span class="meta" id="permSaveMsg" role="status"></span>
+        </div>
       </div>
       <div id="permGroupOverridesList" class="meta" style="margin-top:8px"></div>
     </section>
@@ -4930,17 +5003,14 @@
           <div class="meta">仅用于独立浏览器打开控制台或调用本机管理 API（客户端侧边栏内置打开无需修改），与下方通用桥接的独立 Bearer Token 互不通用。</div>
         </div>
       </div>
-      <details class="settings-group">
-        <summary>展开管理本机访问令牌</summary>
-        <div class="settings-content">
-      <input type="password" id="consoleTokenInput" placeholder="输入新令牌（至少 16 位），留空则生成随机" autocomplete="new-password">
-      <div class="row u-mt-8">
-        <button id="consoleTokenSave" class="small">保存令牌</button>
-        <button id="consoleTokenRandom" class="small">生成随机令牌</button>
-        <span class="meta" id="consoleTokenMsg"></span>
-      </div>
+      <div class="lg-inset-group u-mt-8">
+        <div class="lg-inset-row" style="flex-wrap:wrap;gap:8px">
+          <input type="password" class="u-flex-1-min220" id="consoleTokenInput" placeholder="输入新令牌（至少 16 位），留空则生成随机" autocomplete="new-password">
+          <button id="consoleTokenSave" class="small">保存令牌</button>
+          <button id="consoleTokenRandom" class="small">生成随机令牌</button>
         </div>
-      </details>
+      </div>
+      <div class="meta u-mt-6" id="consoleTokenMsg"></div>
     </section>
 <section id="section-generic-channel" data-page="access" class="card span-all">
       <div class="card-head-unified">
@@ -4952,126 +5022,148 @@
           <span class="pill b" id="gcStatusBadge">未启用 · 在线 0</span>
         </div>
       </div>
-      <details class="settings-group">
-        <summary>展开配置 Webhook / WebSocket 通用桥接与协议示例</summary>
-        <div class="settings-content">
-          <div class="meta">面向自建前端、官方开放平台适配器或任意自定义脚本的标准中立接口：按通用 JSON 字段（<code>channelId</code>、<code>threadId</code>、<code>senderName</code>、<code>text</code>、<code>replyTo</code>）推送消息，直接复用当前角色卡、跨端共享记忆（仅脱敏公开层）、BM25 召回、安全沙箱与并发熔断器，返回纯文本与分段数组由调用方自行发送。</div>
+      <div class="meta u-mt-6">面向自建前端、官方开放平台适配器或任意自定义脚本的标准中立接口：按通用 JSON 字段（<code>channelId</code>、<code>threadId</code>、<code>senderName</code>、<code>text</code>、<code>replyTo</code>）推送消息，直接复用当前角色卡、跨端共享记忆（仅脱敏公开层）、BM25 召回、安全沙箱与并发熔断器，返回纯文本与分段数组由调用方自行发送。</div>
 
-          <div class="setting-list u-mt-12">
-            <label class="setting-row u-pointer">
-              <div class="setting-row-info">
-                <span class="setting-row-title">启用通用标准桥接接口</span>
-                <div class="setting-row-desc">默认关闭；开启后将开放本机 HTTP Webhook 与双向 WebSocket 通道（首次开启自动生成独立安全令牌）。</div>
-              </div>
-              <div class="setting-row-ctrl"><input type="checkbox" id="gcEnabled"></div>
-            </label>
-            <label class="setting-row u-pointer">
-              <div class="setting-row-info">
-                <span class="setting-row-title">注入脱敏公开共享记忆（BM25 召回）</span>
-                <div class="setting-row-desc">仅允许读取 <code>🌐公开日常</code> 层，物理隔离 <code>🔒主人私密</code> 记忆，绝不泄露桌面工作隐私。</div>
-              </div>
-              <div class="setting-row-ctrl"><input type="checkbox" id="gcInjectPublicMem" checked></div>
-            </label>
+      <div class="setting-list u-mt-10">
+        <label class="setting-row u-pointer">
+          <div class="setting-row-info">
+            <span class="setting-row-title">启用通用标准桥接接口</span>
+            <div class="setting-row-desc">默认关闭；开启后将开放本机 HTTP Webhook 与双向 WebSocket 通道（首次开启自动生成独立安全令牌）。</div>
           </div>
-
-          <div class="row" style="margin-top:12px;gap:12px;flex-wrap:wrap;align-items:flex-end">
-            <div style="flex:2;min-width:240px">
-              <label for="gcTokenInput">独立接入令牌（Bearer Token，与控制台令牌隔离）</label>
-              <input type="text" id="gcTokenInput" placeholder="留空开启时自动生成，或填写 16~128 位自定义令牌" autocomplete="off">
-            </div>
-            <div style="min-width:130px">
-              <label for="gcRateLimit">单频道限频（次/分）</label>
-              <input type="number" id="gcRateLimit" min="1" max="120" value="20">
-            </div>
-            <div style="flex:1.5;min-width:200px">
-              <label for="gcAllowChannels">允许的频道白名单（留空表示放行已鉴权频道）</label>
-              <input type="text" id="gcAllowChannels" placeholder="如：room-1, web-chat">
-            </div>
+          <div class="setting-row-ctrl"><input type="checkbox" id="gcEnabled"></div>
+        </label>
+        <label class="setting-row u-pointer">
+          <div class="setting-row-info">
+            <span class="setting-row-title">注入脱敏公开共享记忆（BM25 召回）</span>
+            <div class="setting-row-desc">仅允许读取 <code>🌐公开日常</code> 层，物理隔离 <code>🔒主人私密</code> 记忆，绝不泄露桌面工作隐私。</div>
           </div>
+          <div class="setting-row-ctrl"><input type="checkbox" id="gcInjectPublicMem" checked></div>
+        </label>
+      </div>
 
-          <div class="row u-row-wrap-mt">
-            <button type="button" class="primary" id="gcSaveBtn">保存设置</button>
-            <button type="button" class="small" id="gcRegenTokenBtn">重新生成令牌</button>
-            <span class="meta" id="gcSaveMsg" role="status"></span>
+      <div class="lg-inset-group u-mt-10">
+        <div class="lg-inset-row" style="flex-wrap:wrap;gap:12px">
+          <div style="flex:2;min-width:240px">
+            <label for="gcTokenInput">独立接入令牌（Bearer Token，与控制台令牌隔离）</label>
+            <input type="text" id="gcTokenInput" placeholder="留空开启时自动生成，或填写 16~128 位自定义令牌" autocomplete="off">
           </div>
-
-          <div class="row" style="margin-top:12px;gap:12px;flex-wrap:wrap">
-            <div style="flex:1;min-width:260px">
-              <label>HTTP Webhook 地址（POST · JSON）</label>
-              <div class="row" style="gap:6px">
-                <code id="gcHttpEndpoint" style="flex:1;padding:6px 10px;border-radius:10px;background:var(--surface-sunken);border:1px solid var(--border-subtle);font-size:12px;word-break:break-all">http://127.0.0.1:3120/api/generic/v1/message</code>
-                <button type="button" class="small" id="gcCopyHttpBtn">复制</button>
-              </div>
-            </div>
-            <div style="flex:1;min-width:260px">
-              <label>双向 WebSocket 地址（标准 RFC 6455）</label>
-              <div class="row" style="gap:6px">
-                <code id="gcWsEndpoint" style="flex:1;padding:6px 10px;border-radius:10px;background:var(--surface-sunken);border:1px solid var(--border-subtle);font-size:12px;word-break:break-all">ws://127.0.0.1:3120/generic/v1/ws</code>
-                <button type="button" class="small" id="gcCopyWsBtn">复制</button>
-              </div>
-            </div>
+          <div style="min-width:130px">
+            <label for="gcRateLimit">单频道限频（次/分）</label>
+            <input type="number" id="gcRateLimit" min="1" max="120" value="20">
           </div>
+          <div style="flex:1.5;min-width:200px">
+            <label for="gcAllowChannels">允许的频道白名单（留空表示放行已鉴权频道）</label>
+            <input type="text" id="gcAllowChannels" placeholder="如：room-1, web-chat">
+          </div>
+        </div>
+      </div>
 
-          <div class="u-mt-12">
-            <label>接入协议与 curl 示例</label>
-            <pre id="gcCurlExample" style="margin:6px 0 0;padding:10px 12px;border-radius:12px;background:var(--surface-sunken);border:1px solid var(--border-subtle);font-size:11.5px;overflow:auto;line-height:1.55">curl -X POST http://127.0.0.1:3120/api/generic/v1/message \
+      <div class="row u-row-wrap-mt">
+        <button type="button" class="primary" id="gcSaveBtn">保存设置</button>
+        <button type="button" class="small" id="gcRegenTokenBtn">重新生成令牌</button>
+        <span class="meta" id="gcSaveMsg" role="status"></span>
+      </div>
+
+      <div class="row" style="margin-top:12px;gap:12px;flex-wrap:wrap">
+        <div style="flex:1;min-width:260px">
+          <label>HTTP Webhook 地址（POST · JSON）</label>
+          <div class="ob-copy-box u-mt-4">
+            <code id="gcHttpEndpoint" style="font-size:12px;word-break:break-all">http://127.0.0.1:3120/api/generic/v1/message</code>
+            <button type="button" class="small" id="gcCopyHttpBtn">复制</button>
+          </div>
+        </div>
+        <div style="flex:1;min-width:260px">
+          <label>双向 WebSocket 地址（标准 RFC 6455）</label>
+          <div class="ob-copy-box u-mt-4">
+            <code id="gcWsEndpoint" style="font-size:12px;word-break:break-all">ws://127.0.0.1:3120/generic/v1/ws</code>
+            <button type="button" class="small" id="gcCopyWsBtn">复制</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="u-mt-12">
+        <label>接入协议与 curl 示例</label>
+        <pre id="gcCurlExample" class="bili-preview-box" style="margin:6px 0 0;font-size:11.5px;overflow:auto;line-height:1.55">curl -X POST http://127.0.0.1:3120/api/generic/v1/message \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer &lt;你的独立接入令牌&gt;" \
   -d '{"channelId":"demo-room","threadId":"t1","senderName":"小明","text":"晚上吃啥？","isGroup":true}'</pre>
-          </div>
-        </div>
-      </details>
-    </section>
-<section id="section-test-send" data-page="operations" class="card">
-      <h2>测试发送</h2>
-      <details class="settings-group">
-        <summary>展开手动发送测试消息</summary>
-        <div class="settings-content">
-      <div class="row">
-        <select id="tsKind" style="width:100px">
-          <option value="group">群</option>
-          <option value="private">私聊</option>
-        </select>
-        <input type="text" id="tsId" placeholder="群号 / QQ 号" style="width:140px">
       </div>
-      <label>消息内容</label>
-      <textarea id="tsMsg" placeholder="这是一条测试消息"></textarea>
-      <div class="row u-mt-8">
+    </section>
+<section id="section-test-send" data-page="operations" class="card span-all">
+      <div class="card-head-unified">
+        <div>
+          <h2>测试发送</h2>
+          <div class="meta">手动向白名单内的群聊或私聊好友发送一条联通测试消息（非白名单目标会被安全网关拦截拒绝）。</div>
+        </div>
+      </div>
+      <div class="lg-inset-group u-mt-8">
+        <div class="lg-inset-row" style="gap:10px;flex-wrap:wrap">
+          <label class="u-minw-110" for="tsKind">发送目标</label>
+          <select id="tsKind" style="width:110px">
+            <option value="group">群</option>
+            <option value="private">私聊</option>
+          </select>
+          <input type="text" id="tsId" placeholder="群号 / QQ 号" style="width:180px">
+        </div>
+        <div class="lg-inset-row" style="flex-direction:column;align-items:stretch;gap:6px">
+          <label for="tsMsg">消息内容</label>
+          <textarea id="tsMsg" rows="2" placeholder="这是一条测试消息"></textarea>
+        </div>
+      </div>
+      <div class="row u-mt-10" style="align-items:center;gap:8px">
         <button id="tsSend">发送测试</button>
         <span class="meta" id="tsMsg2"></span>
       </div>
-      <div class="meta">目标必须在白名单内，否则拒绝。</div>
-        </div>
-      </details>
     </section>
-<section id="section-maintenance" data-page="operations" class="card">
-      <h2>桥接与升级控制</h2>
-      <div class="row" style="gap:8px;flex-wrap:wrap">
-        <button type="button" class="primary" data-trigger-click="openUpdaterBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09Z"/><path d="m12 15-3-3a22 22 0 0 1 3.8-9.4A12.9 12.9 0 0 1 21 3a12.9 12.9 0 0 1-.4 8.2A22 22 0 0 1 12 15Z"/></svg>插件版本与升级控制</button>
-        <button id="restartBtn" class="danger">重启桥接</button>
-        <span class="meta" id="restartMsg"></span>
+<section id="section-maintenance" data-page="operations" class="card span-all">
+      <div class="card-head-unified">
+        <div>
+          <h2>桥接与升级控制</h2>
+          <div class="meta">管理插件在线版本升级、守护进程桥接热重启与 QQ 聊天工作区会话归档。</div>
+        </div>
       </div>
-      <div class="row u-mt-10">
-        <button id="clearWsBtn" class="danger">清空 QQ 聊天工作区</button>
-        <span class="meta" id="clearWsMsg"></span>
+      <div class="setting-list u-mt-8">
+        <div class="setting-row">
+          <div class="setting-row-info">
+            <span class="setting-row-title">插件版本与在线升级</span>
+            <div class="setting-row-desc">支持一键热更新至最新正式版，或单独开启 Beta 尝鲜通道在线切换。</div>
+          </div>
+          <div class="setting-row-ctrl">
+            <button type="button" class="small primary" data-trigger-click="openUpdaterBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09Z"/><path d="m12 15-3-3a22 22 0 0 1 3.8-9.4A12.9 12.9 0 0 1 21 3a12.9 12.9 0 0 1-.4 8.2A22 22 0 0 1 12 15Z"/></svg>插件版本与升级控制</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-row-info">
+            <span class="setting-row-title">重启桥接后台进程</span>
+            <div class="setting-row-desc">由本地守护器自动拉起恢复，白名单、角色卡与猫的记忆均完整保留。<span class="meta" id="restartMsg"></span></div>
+          </div>
+          <div class="setting-row-ctrl">
+            <button id="restartBtn" class="small is-subtle-danger">重启桥接</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-row-info">
+            <span class="setting-row-title">清空 QQ 聊天工作区</span>
+            <div class="setting-row-desc">归档全部当前活跃 QQ 会话上下文并清空近期活动日志（长期记忆不受影响）。<span class="meta" id="clearWsMsg"></span></div>
+          </div>
+          <div class="setting-row-ctrl">
+            <button id="clearWsBtn" class="small danger">清空 QQ 聊天工作区</button>
+          </div>
+        </div>
       </div>
-      <div class="meta">在线升级控制支持一键热更新与单独开启 Beta 尝鲜版开关；重启后由守护器自动恢复，清空工作区会归档全部 QQ 会话并清空活动日志。</div>
     </section>
     <section id="section-extensions" data-page="operations" class="card span-all">
-      <div class="row" style="justify-content:space-between;align-items:center">
-        <h2 class="u-m-0">扩展插件</h2>
-        <div class="row" style="flex:0 0 auto;gap:8px">
-          <button type="button" class="small" id="extReloadBtn">热重载目录</button>
+      <div class="card-head-unified">
+        <div>
+          <h2>扩展插件</h2>
+          <div class="meta">将 <code>.mjs</code> / <code>.js</code> 放入数据目录 <code>extensions/</code> 即可自动热加载（自定义斜杠命令 / <code>onMessage</code> / <code>onBeforeWake</code> / <code>onAfterReply</code>），单扩展报错自动隔离。</div>
+        </div>
+        <div class="card-head-actions" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <span class="meta" id="extDirHint">—</span>
+          <button type="button" class="small" id="extReloadBtn">热重载目录</button>
         </div>
       </div>
-      <details class="settings-group u-mt-8">
-        <summary>展开查看与管理本地扩展目录</summary>
-        <div class="settings-content">
-      <div class="meta" style="margin:6px 0">将 <code>.mjs</code> / <code>.js</code> 放入数据目录 <code>extensions/</code> 即可自动热加载（自定义斜杠命令 / <code>onMessage</code> / <code>onBeforeWake</code> / <code>onAfterReply</code>），单扩展报错自动隔离，不影响主链路。</div>
-      <div id="extList" class="tool-log-table"><div class="skeleton-list" aria-hidden="true"><div class="skeleton-line is-tall is-full"></div><div class="skeleton-line is-mid"></div></div></div>
-        </div>
-      </details>
+      <div id="extList" class="tool-log-table u-mt-10"><div class="skeleton-list" aria-hidden="true"><div class="skeleton-line is-tall is-full"></div><div class="skeleton-line is-mid"></div></div></div>
     </section>
 <section id="section-usage" data-page="usage" class="card span-all">
       <h2 data-note="每 3 秒自动同步">令牌与花费</h2>
@@ -5351,14 +5443,14 @@
         <h3 id="sdTitle" style="margin:0 0 2px;font-size:16px">会话详情</h3>
         <div class="meta" id="sdSub" style="word-break:break-all">—</div>
       </div>
-      <button type="button" class="small" id="sdCloseBtn" aria-label="关闭详情抽屉"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>关闭</button>
+      <button type="button" class="icon-button sess-drawer-close" id="sdCloseBtn" aria-label="关闭详情抽屉" title="关闭详情抽屉"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
     </div>
     <div class="sess-drawer-body">
       <div class="row" style="gap:8px;flex-wrap:wrap;margin:0">
         <button type="button" class="small primary" id="sdCompactBtn">压缩上下文</button>
         <button type="button" class="small" id="sdWakeBtn">立即唤醒</button>
         <button type="button" class="small" id="sdToggleWlBtn">移出白名单</button>
-        <button type="button" class="small danger" id="sdResetBtn">重置会话</button>
+        <button type="button" class="small is-subtle-danger" id="sdResetBtn">重置会话</button>
         <span class="meta" id="sdActionMsg" role="status"></span>
       </div>
 
@@ -5375,36 +5467,26 @@
       </div>
 
       <div class="sess-drawer-card">
-        <h4><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9.5" cy="10.5" r="5.5"/><circle cx="15.5" cy="13.5" r="4.8"/><path d="M7.5 11.8c.6.7 1.4.7 2 0"/></svg>本会话专属角色卡</h4>
-        <div class="meta u-mb-8">可为当前群聊/好友单独指定人设；选「跟随全局默认」则与人设页保持一致（切换后下一条消息自动生效）。</div>
-        <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
-          <select class="u-flex-1-min180" id="sdRoleSelect">
-            <option value="">跟随全局默认</option>
-          </select>
-          <span class="meta" id="sdRoleMsg" role="status"></span>
-        </div>
-      </div>
-
-      <div class="sess-drawer-card" id="sdWakePresetWrap">
-        <h4><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.2"/><circle cx="15" cy="17" r="2.2"/></svg>本群活跃度 / 唤醒模式</h4>
-        <div class="meta u-mb-8">可单独覆盖全局发言档位（切换后立即保存生效，不被全局预设或模型改写冲掉）。</div>
-        <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
-          <select class="u-flex-1-min180" id="sdWakePresetSelect" aria-label="本群活跃度设置">
-            <option value="inherit">跟随全局默认</option>
-            <option value="at_only">仅 @ 唤醒（不随机插话、不主动冒泡）</option>
-            <option value="eco">极简省流（2% 随机 + @/名字）</option>
-            <option value="balanced">⚖️ 日常均衡（5% 随机 + @/名字/关键词/拍一拍）</option>
-            <option value="lively">活跃群聊（30% 随机 + 全触发）</option>
-          </select>
-          <span class="meta" id="sdWakePresetMsg" role="status"></span>
-        </div>
-      </div>
-
-      <div class="sess-drawer-card">
-        <h4><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 14.5a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>本会话发言劝退提示</h4>
-        <div class="meta u-mb-8">可为当前群聊/好友单独覆盖全局开关（切换后立即保存，下一轮唤醒生效）。</div>
-        <div class="setting-list" style="gap:8px">
-          <div class="row" style="gap:8px;align-items:center;justify-content:space-between">
+        <h4><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.2"/><circle cx="15" cy="17" r="2.2"/></svg>本会话策略覆写</h4>
+        <div class="meta u-mb-8">可为当前群聊或好友单独覆盖全局人设、活跃度与发言频控引导（切换后立即保存生效）。</div>
+        <div class="lg-inset-group">
+          <div class="lg-inset-row">
+            <label class="u-minw-110" for="sdRoleSelect">专属角色卡</label>
+            <select class="u-flex-1-min180" id="sdRoleSelect">
+              <option value="">跟随全局默认</option>
+            </select>
+          </div>
+          <div class="lg-inset-row" id="sdWakePresetWrap">
+            <label class="u-minw-110" for="sdWakePresetSelect">群活跃度档位</label>
+            <select class="u-flex-1-min180" id="sdWakePresetSelect" aria-label="本群活跃度设置">
+              <option value="inherit">跟随全局默认</option>
+              <option value="at_only">仅 @ 唤醒（不随机插话、不主动冒泡）</option>
+              <option value="eco">极简省流（2% 随机 + @/名字）</option>
+              <option value="balanced">日常均衡（5% 随机 + @/名字/关键词/拍一拍）</option>
+              <option value="lively">活跃群聊（30% 随机 + 全触发）</option>
+            </select>
+          </div>
+          <div class="lg-inset-row">
             <label class="u-minw-110" for="sdParticipationHintSelect">参与度劝退</label>
             <select class="u-flex-1-min180" id="sdParticipationHintSelect">
               <option value="inherit">跟随全局</option>
@@ -5412,7 +5494,7 @@
               <option value="off">关闭（不再提示发言偏多/先听一会）</option>
             </select>
           </div>
-          <div class="row" style="gap:8px;align-items:center;justify-content:space-between">
+          <div class="lg-inset-row">
             <label class="u-minw-110" for="sdProactiveHintSelect">积极性潜水引导</label>
             <select class="u-flex-1-min180" id="sdProactiveHintSelect">
               <option value="inherit">跟随全局</option>
@@ -5421,7 +5503,11 @@
             </select>
           </div>
         </div>
-        <div class="meta u-mt-6" id="sdHintMsg" role="status"></div>
+        <div class="row u-mt-6" style="gap:8px;flex-wrap:wrap">
+          <span class="meta" id="sdRoleMsg" role="status"></span>
+          <span class="meta" id="sdWakePresetMsg" role="status"></span>
+          <span class="meta" id="sdHintMsg" role="status"></span>
+        </div>
       </div>
 
       <div class="sess-drawer-card">
@@ -5429,7 +5515,7 @@
         <textarea id="sdInitPromptText" rows="3" placeholder="留空表示不单独设置；例如：这是技术摸鱼群，语气轻松，少用长段落…"></textarea>
         <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap;align-items:center">
           <button type="button" class="small primary" id="sdInitPromptSave">保存初始提示词</button>
-          <button type="button" class="small danger" id="sdInitPromptClear">清空</button>
+          <button type="button" class="small is-subtle-danger" id="sdInitPromptClear">清空</button>
           <span class="meta" id="sdInitPromptMsg" role="status"></span>
         </div>
       </div>

@@ -1047,11 +1047,15 @@
   var pressAfterglowTimers = new WeakMap();
   var capsuleGlowTimers = new WeakMap();
 
-  var CONCENTRIC_INLINE_BTN_SEL = '.mem-sub-tab, .v2-hub-tabs > button, .mem-tag-chip > button, .bg-tone-tab, .bg-fit-tab, .text-button, .bg-slider-inline-reset';
+  var CONCENTRIC_INLINE_BTN_SEL = '.mem-sub-tab, .v2-hub-tabs > button, .mem-tag-chip > button, .bg-tone-tab, .bg-fit-tab, .text-button, .bg-slider-inline-reset, .lg-media-capsule > button, .lg-seg-pills > button, .lg-tag-seg > button, .sess-detail-chevron, .sess-drawer-close';
 
   function resolveParentCapsuleGroup(el) {
     var p = el && el.parentElement;
-    return (p && p.classList && p.classList.contains('lg-capsule-group')) ? p : null;
+    if (!p || !p.classList || typeof p.classList.contains !== 'function') return null;
+    if (p.classList.contains('lg-capsule-group') || p.classList.contains('lg-media-capsule') || p.classList.contains('lg-seg-pills') || p.classList.contains('lg-tag-seg')) {
+      return p;
+    }
+    return null;
   }
 
   function isConcentricInlineControl(el) {
@@ -3698,7 +3702,7 @@
   // 普通偏好分区「拨动即自动防抖落盘（Instant Auto-Apply v2 · 18 分区全覆盖与精准路由）」
   var AUTO_SAVE_SECTIONS = [
     { sectionId: "section-security", saveBtnIds: ["secSave"] },
-    { sectionId: "section-desktop-pet", saveBtnIds: ["petSaveConfigBtn"] },
+    { sectionId: "section-desktop-pet", saveBtnIds: ["petSaveConfigBtn"], textChangeIds: ["petCustomNameInput"] },
     { sectionId: "section-companion-state", saveBtnIds: ["compSaveCfgBtn", "agySchSaveCfgBtn"] },
     { sectionId: "section-group-styles", saveBtnIds: ["gsSaveCfgBtn"], allowIds: ["gsEnabled"] },
     { sectionId: "section-sticker-ops", saveBtnIds: ["kaomojiSaveBtn"], allowPrefix: "kaomoji" },
@@ -3709,6 +3713,7 @@
     { sectionId: "section-v2-trpg", saveBtnIds: ["v2TrpgSaveBtn"] },
     { sectionId: "section-v2-qzone", saveBtnIds: ["qzSaveConfigBtn"] },
     { sectionId: "section-slang", saveBtnIds: ["slangConfigSave"], allowIds: ["slangEnabled", "slangAutoExtract", "slangAutoResearch", "slangAutoConfirm"] },
+    { sectionId: "section-remote-task", saveBtnIds: ["rtSaveBtn"], denyIds: ["rtEnabled"] },
     { sectionId: "section-join-requests", saveBtnIds: ["jrSaveBtn"], denyPrefix: "jrFilter" },
     { sectionId: "section-bot-permissions", saveBtnIds: ["permSaveBtn"], denyPrefix: "permGroup" },
     { sectionId: "section-bili-config", saveBtnIds: ["biliSaveConfigBtn"] },
@@ -3780,7 +3785,8 @@
         if (!t || !t.tagName) return;
         var tag = String(t.tagName).toUpperCase();
         var type = String(t.type || "").toLowerCase();
-        if (tag === "SELECT" || (tag === "INPUT" && (type === "checkbox" || type === "range"))) {
+        var isTrackedText = tag === "INPUT" && type === "text" && spec.textChangeIds && spec.textChangeIds.indexOf(String(t.id || "")) >= 0;
+        if (tag === "SELECT" || isTrackedText || (tag === "INPUT" && (type === "checkbox" || type === "range"))) {
           if (t.dataset && t.dataset.noAutosave === "1") return;
           var targetBtnId = resolveAutoSaveButtonId(spec, t);
           if (targetBtnId) scheduleSectionAutoSave(spec.sectionId, targetBtnId, 320);

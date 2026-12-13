@@ -1088,6 +1088,18 @@ async function loadMcpCrossPetPose(poseName = 'idle') {
   } catch {}
 }
 
+function setPetElTextKeepSvg(el, text) {
+  if (!el) return;
+  const svg = el.querySelector('svg.lg-sf-ico');
+  if (svg) {
+    const clone = svg.cloneNode(true);
+    el.textContent = '';
+    el.append(clone, document.createTextNode(text));
+  } else {
+    el.textContent = text;
+  }
+}
+
 function renderPetFloatStatus(fl) {
   if (!fl?.ok) return;
   const pill = document.getElementById('petFloatRuntimePill');
@@ -1108,13 +1120,13 @@ function renderPetFloatStatus(fl) {
 
   if (artPill) {
     if (fl.artInstalling) {
-      artPill.textContent = '⏳ 正在下载立绘包…';
+      artPill.textContent = '正在下载立绘包…';
       artPill.className = 'pill y';
     } else if (artInstalled) {
       const mb = art.bytesOnDisk ? `${(art.bytesOnDisk / 1024 / 1024).toFixed(1)}MB` : '6.4MB';
       artPill.textContent = art.source === 'shared-local'
-        ? `✅ 已就绪（复用本机缓存 · ${art.installedWebpCount || 238} 张）`
-        : `✅ 已安装 (${art.installedWebpCount || 238} 张 · ${mb})`;
+        ? `已就绪（复用本机缓存 · ${art.installedWebpCount || 238} 张）`
+        : `已安装 (${art.installedWebpCount || 238} 张 · ${mb})`;
       artPill.className = 'pill g';
     } else {
       artPill.textContent = '未下载（当前内置轻量矢量兜底）';
@@ -1138,7 +1150,9 @@ function renderPetFloatStatus(fl) {
   const curSize = fl.sidecar?.settings?.size || 'm';
 
   document.querySelectorAll('#petFloatSizeGroup [data-pet-size]').forEach((b) => {
-    b.classList.toggle('primary', b.dataset.petSize === curSize);
+    const on = b.dataset.petSize === curSize;
+    b.classList.toggle('primary', on);
+    b.classList.toggle('is-active', on);
   });
 
   if (installing) {
@@ -1146,9 +1160,9 @@ function renderPetFloatStatus(fl) {
     const pct = prog.total > 0 ? Math.min(99, Math.round((prog.received / prog.total) * 100)) : 0;
     const phaseMap = { download: `正在下载悬浮运行时 ${pct}%`, verify: '正在校验 SHA-256…', unpack: '正在解压安装…' };
     const label = phaseMap[prog.phase] || '正在安装悬浮运行时…';
-    if (pill) { pill.textContent = `⏳ ${label}`; pill.className = 'pill y'; }
-    if (head) head.textContent = `⏳ ${label}`;
-    if (primaryBtn) { primaryBtn.disabled = true; primaryBtn.textContent = `⏳ ${label}`; }
+    if (pill) { setPetElTextKeepSvg(pill, label); pill.className = 'pill y'; }
+    if (head) setPetElTextKeepSvg(head, label);
+    if (primaryBtn) { primaryBtn.disabled = true; setPetElTextKeepSvg(primaryBtn, label); }
     if (mirrorBtn) mirrorBtn.hidden = true;
     if (pauseBtn) pauseBtn.hidden = true;
     if (!petFloatPollTimer) {
@@ -1168,30 +1182,30 @@ function renderPetFloatStatus(fl) {
 
   if (primaryBtn) primaryBtn.disabled = false;
   if (floating) {
-    if (pill) { pill.textContent = '🪟 已飘在桌面上'; pill.className = 'pill g'; }
-    if (head) head.textContent = `✨ 哈基米正在桌面上飘着陪你！（按 ${fl.shortcutHint || 'Ctrl+Alt+H'} 一键隐藏/唤出）`;
-    if (desc) desc.textContent = '鼠标穿过空白区域直达下层窗口；拖她会飘、甩她会反弹、塞到屏幕边缘会探头；右键她或点右侧按钮即可和她聊天（点 📷 让她看你的屏幕）或打开设置分页。';
-    if (primaryBtn) primaryBtn.textContent = '🪟 重新唤到最前';
+    if (pill) { setPetElTextKeepSvg(pill, '已飘在桌面上'); pill.className = 'pill g'; }
+    if (head) setPetElTextKeepSvg(head, `哈基米正在桌面上飘着陪你（按 ${fl.shortcutHint || 'Ctrl+Alt+H'} 一键隐藏/唤出）`);
+    if (desc) desc.textContent = '鼠标穿过空白区域直达下层窗口；拖她会飘、甩她会反弹、塞到屏幕边缘会探头；右键她或点右侧按钮即可和她聊天或打开设置分页。';
+    if (primaryBtn) setPetElTextKeepSvg(primaryBtn, '重新唤到最前');
     if (mirrorBtn) mirrorBtn.hidden = true;
     if (pauseBtn) pauseBtn.hidden = false;
   } else if (installed) {
     if (pill) {
-      pill.textContent = artInstalled ? '🐾 悬浮就绪（侧栏待命）' : '🎨 待下载立绘包 (~6.4MB)';
+      setPetElTextKeepSvg(pill, artInstalled ? '悬浮就绪（侧栏待命）' : '待下载立绘包 (~6.4MB)');
       pill.className = 'pill';
     }
-    if (head) head.textContent = '🐾 桌面透明置顶悬浮运行时已就绪';
+    if (head) setPetElTextKeepSvg(head, '桌面透明置顶悬浮运行时已就绪');
     if (desc) {
       desc.textContent = artInstalled
-        ? `点击右侧「🪟 让她飘到桌面上」即可跳出窗口浮在所有应用之上，支持 ${fl.shortcutHint || 'Ctrl+Alt+H'} 一键隐藏与 📷 截图看屏幕。`
-        : 'Electron 悬浮引擎已就绪；点击右侧「🪟 下载立绘并飘到桌面上」自动补齐 6.4MB 立绘包即可跳到桌面！';
+        ? `点击右侧「让她飘到桌面上」即可跳出窗口浮在所有应用之上，支持 ${fl.shortcutHint || 'Ctrl+Alt+H'} 一键隐藏与截图看屏幕。`
+        : 'Electron 悬浮引擎已就绪；点击右侧「下载立绘并飘到桌面上」自动补齐 6.4MB 立绘包即可跳到桌面！';
     }
-    if (primaryBtn) primaryBtn.textContent = artInstalled ? '🪟 让她飘到桌面上' : '🪟 下载立绘并飘到桌面上';
+    if (primaryBtn) setPetElTextKeepSvg(primaryBtn, artInstalled ? '让她飘到桌面上' : '下载立绘并飘到桌面上');
     if (mirrorBtn) mirrorBtn.hidden = artInstalled;
     if (pauseBtn) pauseBtn.hidden = true;
   } else {
-    if (pill) { pill.textContent = '📦 待安装桌面悬浮 (~110MB)'; pill.className = 'pill'; }
-    if (head) head.textContent = '✨ 让她直接飘到桌面上（浮在所有应用之上）';
-    if (primaryBtn) primaryBtn.textContent = artInstalled ? '✨ 安装并飘到桌面上' : '✨ 一键下载全部并飘到桌面';
+    if (pill) { setPetElTextKeepSvg(pill, '待安装桌面悬浮 (~110MB)'); pill.className = 'pill'; }
+    if (head) setPetElTextKeepSvg(head, '让她直接飘到桌面上（浮在所有应用之上）');
+    if (primaryBtn) setPetElTextKeepSvg(primaryBtn, artInstalled ? '安装并飘到桌面上' : '一键下载全部并飘到桌面');
     if (mirrorBtn) mirrorBtn.hidden = false;
     if (pauseBtn) pauseBtn.hidden = true;
   }
@@ -1239,9 +1253,9 @@ async function loadDesktopPetConsolePanel() {
     setChk('petMirrorBubbleCheckbox', cfg.mirrorCrossChannelBubble !== false);
 
     const mcpTitle = document.getElementById('petMcpInlineTitle');
-    if (mcpTitle) mcpTitle.textContent = `🐾 ${snap.displayName || '哈基米猫娘'}（CrossPet 立绘舞台）`;
+    if (mcpTitle) mcpTitle.textContent = `${snap.displayName || '哈基米猫娘'}（CrossPet 立绘舞台）`;
     const mcpEmo = document.getElementById('petMcpInlineEmotion');
-    if (mcpEmo) mcpEmo.textContent = `✨ ${snap.emotion || 'confident'}`;
+    if (mcpEmo) mcpEmo.textContent = `${snap.emotion || 'confident'}`;
     if (snap.lastBubble?.text) {
       const mcpBub = document.getElementById('petMcpInlineBubble');
       if (mcpBub) mcpBub.textContent = snap.lastBubble.text;
@@ -1249,18 +1263,20 @@ async function loadDesktopPetConsolePanel() {
 
     const statusPill = document.getElementById('petConsoleStatusPill');
     if (statusPill) {
-      statusPill.textContent = cfg.focusMode
-        ? '🎯 专注免打扰中'
-        : `✨ ${snap.displayName || '哈基米'} · ${snap.workStatus || 'idle'}`;
+      setPetElTextKeepSvg(
+        statusPill,
+        cfg.focusMode ? '专注免打扰中' : `${snap.displayName || '哈基米'} · ${snap.workStatus || 'idle'}`
+      );
     }
     const interopPill = document.getElementById('petConsoleInteropPill');
     if (interopPill && snap.interop) {
       const ch = ['桌面桌宠'];
       if (snap.interop.ownerQqConfigured) ch.push(`QQ(${snap.interop.ownerQq})`);
       if (snap.interop.ownerWechatConfigured) ch.push(`微信(${snap.interop.ownerWechatId})`);
-      interopPill.textContent = snap.interop.syncEnabled
-        ? `🔗 猫的记忆互通：${ch.join(' ↔ ')}`
-        : '🔒 桌宠独立记忆';
+      setPetElTextKeepSvg(
+        interopPill,
+        snap.interop.syncEnabled ? `猫的记忆互通：${ch.join(' ↔ ')}` : '桌宠独立记忆'
+      );
       interopPill.className = snap.interop.syncEnabled ? 'pill g' : 'pill';
     }
   } catch {}

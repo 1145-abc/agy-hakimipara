@@ -11189,3 +11189,387 @@
     gap: 12px;
     margin-bottom: 16px;
   }
+
+  /* ==========================================================================
+     v3.5.0-beta.52: 全站 11 大模块 Apple HIG 终极去套娃、0.5px 表格底座与联排胶囊收官
+     ========================================================================== */
+
+  /* 1) 跨页表格底座 (.tool-log-table / .slang-scroll / table / .divider) 恢复 0.5px 发丝线与防穿透吸顶表头 */
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .divider {
+    height: 0.5px !important;
+    border: 0 !important;
+    background: rgba(15, 23, 42, 0.10) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .divider {
+    height: 0.5px !important;
+    border: 0 !important;
+    background: rgba(255, 255, 255, 0.10) !important;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(.tool-log-table, .slang-scroll, .lg-inset-box) {
+    border: 0 !important;
+    border-radius: 14px !important;
+    background: rgba(255, 255, 255, 0.46) !important;
+    box-shadow: inset 0 0 0 0.5px rgba(15, 23, 42, 0.11) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(.tool-log-table, .slang-scroll, .lg-inset-box) {
+    border: 0 !important;
+    border-radius: 14px !important;
+    background: rgba(15, 23, 42, 0.36) !important;
+    box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.11) !important;
+  }
+  html:not([data-theme-variant^="google-"]) .lg-inset-box {
+    padding: 10px 14px;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(.tool-log-table, .slang-scroll, section.card) table th {
+    border-bottom: 0.5px solid rgba(15, 23, 42, 0.12) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(.tool-log-table, .slang-scroll, section.card) table th {
+    border-bottom: 0.5px solid rgba(255, 255, 255, 0.12) !important;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(.tool-log-table, .slang-scroll, section.card) table tr:not(:last-child) > td {
+    border-bottom: 0.5px solid rgba(15, 23, 42, 0.08) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(.tool-log-table, .slang-scroll, section.card) table tr:not(:last-child) > td {
+    border-bottom: 0.5px solid rgba(255, 255, 255, 0.08) !important;
+  }
+  html:not([data-theme-variant^="google-"]) :is(.tool-log-table, .slang-scroll) :is(thead th, tr:first-child > th) {
+    position: sticky !important;
+    top: 0 !important;
+    z-index: 3 !important;
+    backdrop-filter: blur(12px) saturate(140%);
+    -webkit-backdrop-filter: blur(12px) saturate(140%);
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(.tool-log-table, .slang-scroll) :is(thead th, tr:first-child > th) {
+    background: rgba(248, 250, 252, 0.94) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(.tool-log-table, .slang-scroll) :is(thead th, tr:first-child > th) {
+    background: rgba(18, 24, 38, 0.94) !important;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) tr.ext-detail-row > td {
+    background: rgba(15, 23, 42, 0.035) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) tr.ext-detail-row > td {
+    background: rgba(255, 255, 255, 0.035) !important;
+  }
+
+  /* 2) 联排媒体控制胶囊 (.lg-media-capsule)、分段药丸 (.lg-seg-pills / .lg-tag-seg) 与无框行内图标钮豁免 */
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(.lg-media-capsule, .lg-seg-pills, .lg-tag-seg) {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 2px !important;
+    padding: 3px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.055);
+    box-shadow: inset 0 0 0 0.5px rgba(15, 23, 42, 0.10);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(.lg-media-capsule, .lg-seg-pills, .lg-tag-seg) {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 2px !important;
+    padding: 3px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.06);
+    box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.11);
+  }
+  html:not([data-theme-variant^="google-"]) :is(
+    .lg-media-capsule > button:not(.is-active):not(.primary),
+    .lg-seg-pills > button:not(.is-active):not(.primary),
+    .lg-tag-seg > button.tag:not(.active),
+    button.sess-detail-chevron
+  ) {
+    background: transparent !important;
+    border: 0 !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+    border-radius: 999px !important;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(
+    .lg-media-capsule > button:not(.is-active):not(.primary):hover,
+    .lg-seg-pills > button:not(.is-active):not(.primary):hover,
+    .lg-tag-seg > button.tag:not(.active):hover,
+    button.sess-detail-chevron:hover
+  ) {
+    background: rgba(15, 23, 42, 0.065) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(
+    .lg-media-capsule > button:not(.is-active):not(.primary):hover,
+    .lg-seg-pills > button:not(.is-active):not(.primary):hover,
+    .lg-tag-seg > button.tag:not(.active):hover,
+    button.sess-detail-chevron:hover
+  ) {
+    background: rgba(255, 255, 255, 0.085) !important;
+  }
+  html:not([data-theme-variant^="google-"]) :is(
+    .lg-media-capsule > button.is-active,
+    .lg-seg-pills > button:is(.is-active, .primary),
+    .lg-tag-seg > button.tag.active
+  ) {
+    border: 0 !important;
+    border-radius: 999px !important;
+    background: linear-gradient(180deg, #3b82f6, #2563eb) !important;
+    color: #ffffff !important;
+    box-shadow: 0 2px 8px rgba(37, 99, 235, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.28) !important;
+  }
+  html:not([data-theme-variant^="google-"]) :is(.lg-media-capsule, .lg-seg-pills) > button {
+    padding: 4px 11px !important;
+    min-height: 28px;
+    font-size: 12px;
+  }
+  html:not([data-theme-variant^="google-"]) .lg-tag-seg > button.tag {
+    padding: 3px 11px !important;
+    margin: 0 !important;
+    font-size: 12px;
+  }
+
+  /* 3) 实时围观 (#section-live)：去四层套娃与双左粗线、无框连接导光点、空闲弱化中止钮与 iMessage 胶囊输入舱 */
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) #section-live .live-turn {
+    border: 0 !important;
+    border-left: 0 !important;
+    border-radius: 16px !important;
+    background: rgba(255, 255, 255, 0.56) !important;
+    box-shadow: inset 0 0 0 0.5px rgba(15, 23, 42, 0.10) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) #section-live .live-turn {
+    border: 0 !important;
+    border-left: 0 !important;
+    border-radius: 16px !important;
+    background: rgba(15, 23, 42, 0.42) !important;
+    box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.10) !important;
+  }
+  html:not([data-theme-variant^="google-"]) #section-live .live-turn.is-running {
+    box-shadow: inset 0 0 0 1px rgba(59, 130, 246, 0.45), 0 4px 14px rgba(37, 99, 235, 0.10) !important;
+  }
+  html:not([data-theme-variant^="google-"]) #section-live .live-turn.is-error {
+    box-shadow: inset 0 0 0 1px rgba(239, 68, 68, 0.42) !important;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) #section-live :is(.live-decision-box, .live-decision-item) {
+    border: 0 !important;
+    border-left: 0 !important;
+    box-shadow: none !important;
+    background: rgba(15, 23, 42, 0.038) !important;
+    border-radius: 12px !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) #section-live :is(.live-decision-box, .live-decision-item) {
+    border: 0 !important;
+    border-left: 0 !important;
+    box-shadow: none !important;
+    background: rgba(255, 255, 255, 0.045) !important;
+    border-radius: 12px !important;
+  }
+  html:not([data-theme-variant^="google-"]) #section-live .live-decision-box .live-decision-item {
+    background: transparent !important;
+    padding: 4px 2px !important;
+    border-radius: 0 !important;
+  }
+  html:not([data-theme-variant^="google-"]) #section-live .live-tools-summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  html:not([data-theme-variant^="google-"]) #liveConnBadge.live-conn-badge {
+    background: transparent !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    padding: 2px 6px 2px 2px !important;
+    font-weight: 500;
+  }
+  html:not([data-theme-variant^="google-"]) #liveAbortBtn.is-live-idle {
+    opacity: 0.46;
+  }
+  html:not([data-theme-variant^="google-"]) #liveAbortBtn.is-live-idle:hover {
+    opacity: 0.85;
+  }
+  html:not([data-theme-variant^="google-"]) .live-inject-bar.lg-imessage-composer {
+    border: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    padding: 8px 0 0 !important;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .live-inject-bar.lg-imessage-composer > .live-inject-capsule {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 6px 8px 6px 10px;
+    border-radius: 20px;
+    background: rgba(255, 255, 255, 0.68);
+    box-shadow: inset 0 0 0 0.5px rgba(15, 23, 42, 0.14), 0 2px 10px rgba(15, 23, 42, 0.04);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .live-inject-bar.lg-imessage-composer > .live-inject-capsule {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 6px 8px 6px 10px;
+    border-radius: 20px;
+    background: rgba(15, 23, 42, 0.54);
+    box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.14), 0 2px 10px rgba(0, 0, 0, 0.18);
+  }
+  html:not([data-theme-variant^="google-"]) .live-inject-bar.lg-imessage-composer #liveInjectSelect,
+  html:not([data-theme-variant^="google-"]) .live-inject-bar.lg-imessage-composer .aq-select {
+    width: auto !important;
+    min-width: 150px;
+    max-width: 220px;
+    flex: 0 0 auto;
+  }
+  html:not([data-theme-variant^="google-"]) .live-inject-bar.lg-imessage-composer #liveInjectKey {
+    width: 190px;
+    flex: 0 0 auto;
+  }
+  html:not([data-theme-variant^="google-"]) .live-inject-bar.lg-imessage-composer #liveInjectText {
+    flex: 1 1 220px;
+    min-height: 32px !important;
+    padding: 6px 8px !important;
+    border: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    resize: none;
+  }
+
+  /* 4) 会话列表行尾 › 指示符与右侧 Get Info 抽屉圆形无框关闭钮 */
+  html:not([data-theme-variant^="google-"]) button.sess-detail-chevron {
+    width: 28px !important;
+    min-width: 28px !important;
+    height: 28px !important;
+    padding: 0 !important;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 18px !important;
+    line-height: 1 !important;
+    color: var(--text-secondary) !important;
+  }
+  html:not([data-theme-variant^="google-"]) #sdCloseBtn.sess-drawer-close {
+    width: 28px !important;
+    min-width: 28px !important;
+    height: 28px !important;
+    padding: 0 !important;
+    border-radius: 999px !important;
+    border: 0 !important;
+    box-shadow: none !important;
+  }
+
+  /* 5) 黑话词库单行顶栏、上下文勾选批处理条与系统参数 0.5px 内凹行 */
+  html:not([data-theme-variant^="google-"]) .slang-toolbar {
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  html:not([data-theme-variant^="google-"]) .slang-selectall-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0 !important;
+    width: auto !important;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  html:not([data-theme-variant^="google-"]) .slang-count-meta {
+    white-space: nowrap;
+    margin-left: auto;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .slang-batch-bar {
+    margin-top: 8px;
+    padding: 6px 12px;
+    border-radius: 12px;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    background: rgba(37, 99, 235, 0.065);
+    box-shadow: inset 0 0 0 0.5px rgba(37, 99, 235, 0.20);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .slang-batch-bar {
+    margin-top: 8px;
+    padding: 6px 12px;
+    border-radius: 12px;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    background: rgba(59, 130, 246, 0.12);
+    box-shadow: inset 0 0 0 0.5px rgba(96, 165, 250, 0.24);
+  }
+  html:not([data-theme-variant^="google-"]) .slang-batch-count {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--accent, #2563eb);
+    margin-right: 4px;
+  }
+  html:not([data-theme-variant^="google-"]) button.slang-confirm-pill {
+    color: var(--accent, #2563eb) !important;
+    font-weight: 600;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .lg-settings-rows > .row + .row {
+    border-top: 0.5px solid rgba(15, 23, 42, 0.08);
+    padding-top: 8px;
+    margin-top: 8px;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .lg-settings-rows > .row + .row {
+    border-top: 0.5px solid rgba(255, 255, 255, 0.08);
+    padding-top: 8px;
+    margin-top: 8px;
+  }
+
+  /* 6) 刷抖音折叠披露箭头、网易云歌词宝石蓝高亮、用量账单会话胶囊与远程派活/体检条目微环 */
+  html:not([data-theme-variant^="google-"]) #dySocialDetails > summary {
+    position: relative;
+    padding-right: 24px;
+  }
+  html:not([data-theme-variant^="google-"]) #dySocialDetails > summary::after {
+    content: "";
+    position: absolute;
+    right: 6px;
+    top: 50%;
+    width: 7px;
+    height: 7px;
+    border-right: 1.6px solid var(--text-secondary);
+    border-bottom: 1.6px solid var(--text-secondary);
+    transform: translateY(-60%) rotate(45deg);
+    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  html:not([data-theme-variant^="google-"]) #dySocialDetails[open]:not(.is-closing) > summary::after {
+    transform: translateY(-30%) rotate(-135deg);
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(.ncm-lyrics-box, .ncm-song-card, #section-usage .usage-key-button, #section-doctor .wake-monitor-item) {
+    border: 0 !important;
+    box-shadow: inset 0 0 0 0.5px rgba(15, 23, 42, 0.11) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(.ncm-lyrics-box, .ncm-song-card, #section-usage .usage-key-button, #section-doctor .wake-monitor-item) {
+    border: 0 !important;
+    box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.11) !important;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) #section-usage .usage-key-button:hover {
+    background: rgba(37, 99, 235, 0.08) !important;
+    box-shadow: inset 0 0 0 0.5px rgba(37, 99, 235, 0.28) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) #section-usage .usage-key-button:hover {
+    background: rgba(59, 130, 246, 0.16) !important;
+    box-shadow: inset 0 0 0 0.5px rgba(96, 165, 250, 0.34) !important;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .ncm-lyric-line.is-current {
+    color: var(--accent, #2563eb) !important;
+    font-weight: 650;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .ncm-lyric-line.is-current {
+    color: #60a5fa !important;
+    font-weight: 650;
+  }
+  html:not([data-theme-variant^="google-"]) .rt-task-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 0;
+    flex-wrap: wrap;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .rt-task-row + .rt-task-row {
+    border-top: 0.5px solid rgba(15, 23, 42, 0.08);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .rt-task-row + .rt-task-row {
+    border-top: 0.5px solid rgba(255, 255, 255, 0.08);
+  }
+

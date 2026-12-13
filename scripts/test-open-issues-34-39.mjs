@@ -3388,7 +3388,7 @@ test('Liquid Glass v3.5.0-beta.46: 全量清零 <11px 微字、#onebotWarn 无�
     }
   };
 
-  assert.equal(h.window.__lgAppleHig.autoSaveSections.length, 18, '全站 18 个纯偏好分区必须全部接入即时防抖自动落盘');
+  assert.equal(h.window.__lgAppleHig.autoSaveSections.length >= 18, true, '全站纯偏好分区（含远程派活）必须全部接入即时防抖自动落盘');
   handlers['section-v2-factcheck']({ type: 'change', target: fcChk });
   handlers['section-v2-trpg']({ type: 'change', target: trpgSel });
   handlers['section-social-v2']({ type: 'change', target: cgChk });
@@ -3783,4 +3783,123 @@ test('Liquid Glass v3.5.0-beta.51: 全站 6 类内嵌小按钮豁免与同心中
     h.stepFrames(3, 16);
     assert.equal(el.style.transform || '', '', '鼠标扫过内嵌子标签或文本按钮时严禁产生悬浮跳动位移');
   }
+});
+
+test('Liquid Glass v3.5.0-beta.52: 全站 11 大模块 Apple HIG 收官提纯 — 0.5px 表格底座与吸顶柔雾底衬、围观输入舱、Get Info 抽屉、联排媒体/分段胶囊、单焦点卡去折叠套娃与动态位图 Emoji 清零', () => {
+  const pubStyles = path.join(REPO_ROOT, 'public', 'styles');
+  const liquidCss = fs.readFileSync(path.join(pubStyles, 'liquid-glass.css'), 'utf8');
+  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public', 'console.html'), 'utf8');
+  const liveJs = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'live.js'), 'utf8');
+  const sessionsJs = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'sessions.js'), 'utf8');
+  const slangSecJs = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'slang-security.js'), 'utf8');
+  const biliJs = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'bilibili.js'), 'utf8');
+  const douyinJs = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'douyin.js'), 'utf8');
+  const personaJs = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'persona.js'), 'utf8');
+  const onboardingJs = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'onboarding.js'), 'utf8');
+  const updaterJs = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'updater-shared.js'), 'utf8');
+  const petSidecarCss = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'pet', 'renderer', 'styles.js'), 'utf8');
+
+  checkBalancedCssBraces(liquidCss, 'liquid-glass.css');
+
+  // 1) 跨页表格 0.5px 发丝底座、吸顶表头 z-index: 3 柔雾底衬与黑话计数外移
+  assert.match(
+    liquidCss,
+    /:is\(\.tool-log-table,\s*\.slang-scroll,\s*section\.card\)\s+table\s+tr:not\(:last-child\)\s*>\s*td\s*\{[\s\S]*?border-bottom:\s*0\.5px\s+solid/,
+    '全站表格行必须恢复 0.5px 发丝底分隔线'
+  );
+  assert.match(
+    liquidCss,
+    /:is\(\.tool-log-table,\s*\.slang-scroll\)\s+:is\(thead\s+th,\s*tr:first-child\s*>\s*th\)\s*\{[\s\S]*?z-index:\s*3\s*!important;/,
+    '吸顶表头必须提升至 z-index: 3 并配备毛玻璃遮罩，防止复选框滚动穿透'
+  );
+  assert.match(consoleHtml, /id="slangCandCountMeta"/, '黑话词条计数应移出 .slang-scroll 滚动盒外');
+  assert.match(consoleHtml, /id="slangCandBatchBar"\s+hidden/, '黑话批量操作栏应按需在勾选时浮现');
+
+  // 2) 实时围观去双左粗线套娃与 iMessage 胶囊输入舱 + 会话 Get Info 抽屉与 › 指示符
+  assert.match(
+    liquidCss,
+    /#section-live\s+\.live-turn\s*\{[\s\S]*?border-left:\s*0\s*!important;/,
+    '.live-turn 必须剥离 3px 左粗竖线套娃'
+  );
+  assert.match(consoleHtml, /class="live-inject-bar lg-imessage-composer"/, '实时围观底部插话栏必须升级为 iMessage 一体式胶囊输入舱');
+  assert.equal(liveJs.includes('🔧 内部动作'), false, 'live.js 内部动作摘要不得残留位图扳手 Emoji');
+  assert.match(sessionsJs, /class="small sess-detail-chevron"/, '会话列表操作列详情入口必须升级为 › 指示符');
+  assert.equal(/🎭|🔕|🌱|⚖️|🔥/.test(sessionsJs), false, 'sessions.js 行内状态胶囊不得残留位图 Emoji');
+  assert.match(consoleHtml, /id="sdCloseBtn"[^>]*class="icon-button sess-drawer-close"|class="icon-button sess-drawer-close"\s+id="sdCloseBtn"/, '会话详情抽屉关闭钮必须为无框圆形图标按钮');
+
+  // 3) 媒体页与桌宠：B 站离线 SVG 头像保护、抖音 QuickTime 联排胶囊、网易云 .setting-list、桌宠尺寸分段胶囊与 11px 字号底线
+  assert.equal(biliJs.includes("avatarFallback.textContent = '📺'"), false, 'bilibili.js 离线态不得用位图电视 Emoji 覆盖矢量 SVG 头像');
+  assert.match(consoleHtml, /class="lg-media-capsule"\s+role="group"\s+aria-label="播放遥控"/, '刷抖音播放控制按钮必须收拢为 .lg-media-capsule 联排胶囊');
+  assert.equal(douyinJs.includes('🟢 ▶ 播放中'), false, 'douyin.js 播放按钮不得注入位图绿圆球与内联绿框');
+  assert.match(consoleHtml, /id="section-ncm-config"[\s\S]*?class="setting-list u-mt-8"/, '网易云听歌配置必须升级为标准 .setting-list 行');
+  assert.match(consoleHtml, /class="row lg-seg-pills"\s+id="petFloatSizeGroup"/, '桌面桌宠尺寸组必须升级为 .lg-seg-pills 一体式分段胶囊');
+  assert.match(personaJs, /function\s+setPetElTextKeepSvg\s*\(/, 'persona.js 刷新桌宠胶囊文案时必须保留前导单色 SVG 图标');
+  assert.equal(/font-size:\s*9px/.test(petSidecarCss), false, '桌面桌宠悬浮窗 .chat-model-caret 字号不得低于 11px');
+
+  // 4) 用量走势分段胶囊 + 安全/运维单焦点子卡去冗余折叠壳 + 体检/插件/审批动态 Emoji 清零
+  assert.match(consoleHtml, /id="usageChartControls"[\s\S]*?class="lg-tag-seg"/, '用量走势筛选芯片必须收拢为 .lg-tag-seg 分段胶囊组');
+  for (const flatSecId of ['section-token', 'section-generic-channel', 'section-test-send', 'section-extensions']) {
+    const secRe = new RegExp(`<section[^>]*id="${flatSecId}"[\\s\\S]*?<\\/section>`);
+    const secHtml = (consoleHtml.match(secRe) || [''])[0];
+    assert.ok(secHtml.length > 50, `应找到 #${flatSecId}`);
+    assert.equal(secHtml.includes('<details class="settings-group'), false, `单焦点专属卡片 #${flatSecId} 不得再包裹冗余单层 details.settings-group 套娃`);
+  }
+  assert.equal(/🩺|🔧/.test(onboardingJs.slice(onboardingJs.indexOf('triggerDoctorFix'))), false, '环境体检运行态不得注入 🩺 或 🔧 位图 Emoji');
+  assert.equal(/⚙️ 设置\/调试|🛡️ 无密钥子进程沙箱|🧪 试跑斜杠命令/.test(updaterJs), false, '扩展插件表格与展开面板不得残留位图 Emoji');
+  assert.equal(/⏳ 待审批|⚡ 执行中|🛑 已中止/.test(slangSecJs), false, '远程派活与入群审批状态胶囊不得残留位图 Emoji');
+
+  // 5) 运行时验证：联排媒体胶囊/尺寸分段胶囊同心零跳动弹簧 + #petCustomNameInput 文本 change 320ms 自动落盘
+  let mediaBtn = null;
+  let sizeBtn = null;
+  let petNameInput = null;
+  let petSaveClicks = 0;
+  let petChangeHandler = null;
+  const virtualTimers = new Map();
+  let nextTid = 1;
+  let clockMs = 0;
+
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    const mediaCap = attach(makeElement('div', { classes: ['lg-media-capsule'], width: 260, height: 34, rect: { left: 80, top: 80, width: 260, height: 34 } }));
+    mediaBtn = attach(makeElement('button', { classes: ['small'], width: 64, height: 28, rect: { left: 84, top: 83, width: 64, height: 28 } }));
+    mediaCap.appendChild(mediaBtn);
+
+    const sizeCap = attach(makeElement('div', { classes: ['lg-seg-pills'], width: 200, height: 34, rect: { left: 80, top: 130, width: 200, height: 34 } }));
+    sizeBtn = attach(makeElement('button', { classes: ['small', 'is-active'], width: 38, height: 28, rect: { left: 120, top: 133, width: 38, height: 28 } }));
+    sizeCap.appendChild(sizeBtn);
+
+    const petSec = attach(makeElement('section', { id: 'section-desktop-pet', classes: ['card'] }));
+    const origAdd = petSec.addEventListener ? petSec.addEventListener.bind(petSec) : null;
+    petSec.addEventListener = (tp, fn, opts) => {
+      if (tp === 'change') petChangeHandler = fn;
+      if (origAdd) return origAdd(tp, fn, opts);
+    };
+    petNameInput = attach(makeElement('input', { id: 'petCustomNameInput', type: 'text' }));
+    const petSaveBtn = attach(makeElement('button', { id: 'petSaveConfigBtn', classes: ['primary', 'small'] }));
+    petSaveBtn.click = () => { petSaveClicks += 1; };
+    petSec.append(petNameInput, petSaveBtn);
+
+    body.append(mediaCap, sizeCap, petSec);
+  });
+
+  for (const btn of [mediaBtn, sizeBtn]) {
+    const prof = h.window.__lgCapsuleHover.getSpringProfile(btn);
+    assert.equal(prof.hover.ty, 0, '联排胶囊内按钮悬停纵向位移必须锁定为 0');
+    assert.equal(prof.hover.magY, 0, '联排胶囊内按钮磁吸纵向牵引必须锁定为 0');
+    assert.equal(prof.press.sx, 0.94, '联排胶囊内按钮按压保持 0.94 同心缩放');
+  }
+
+  h.window.__lgSetTimeout = (fn, delay) => {
+    const id = nextTid++;
+    virtualTimers.set(id, { fn, due: clockMs + (Number(delay) || 0) });
+    return id;
+  };
+  h.window.__lgClearTimeout = (id) => { virtualTimers.delete(id); };
+  assert.equal(typeof petChangeHandler, 'function', '#section-desktop-pet 必须挂载自动保存监听器');
+  petChangeHandler({ type: 'change', target: petNameInput });
+  clockMs += 350;
+  for (const [id, ent] of Array.from(virtualTimers.entries())) {
+    if (ent.due <= clockMs) { virtualTimers.delete(id); ent.fn(); }
+  }
+  assert.equal(petSaveClicks, 1, '修改 #petCustomNameInput 失焦/回车触发 change 后应 320ms 自动落盘');
 });

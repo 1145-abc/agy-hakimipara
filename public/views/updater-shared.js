@@ -2119,7 +2119,7 @@ function renderExtensionDetailRow(ext) {
       const fieldId = `ext_cfg_${id}_${k}`;
       const descHtml = s.description ? `<div class="meta" style="margin-top:2px">${esc(s.description)}</div>` : '';
       if (s.type === 'boolean') {
-        return `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 8px;border-radius:8px;background:var(--surface)">
+        return `<div class="ext-field-item is-bool" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 0">
           <div><label for="${fieldId}" style="margin:0;cursor:pointer;font-weight:500">${esc(s.label)}</label>${descHtml}</div>
           <input type="checkbox" id="${fieldId}" data-ext-field="${k}" data-ext-type="boolean" style="width:auto"${val === true ? ' checked' : ''}>
         </div>`;
@@ -2129,14 +2129,14 @@ function renderExtensionDetailRow(ext) {
           const ov = String(o.value ?? '');
           return `<option value="${esc(ov)}"${String(val ?? '') === ov ? ' selected' : ''}>${esc(o.label ?? ov)}</option>`;
         }).join('');
-        return `<div style="padding:6px 8px;border-radius:8px;background:var(--surface)">
+        return `<div class="ext-field-item">
           <label for="${fieldId}" style="font-size:12px;font-weight:500">${esc(s.label)}</label>
           <select id="${fieldId}" data-ext-field="${k}" data-ext-type="select" style="margin-top:4px;width:100%">${optsHtml}</select>
           ${descHtml}
         </div>`;
       }
       if (s.type === 'textarea') {
-        return `<div style="padding:6px 8px;border-radius:8px;background:var(--surface);grid-column:1 / -1">
+        return `<div class="ext-field-item" style="grid-column:1 / -1">
           <label for="${fieldId}" style="font-size:12px;font-weight:500">${esc(s.label)}</label>
           <textarea id="${fieldId}" data-ext-field="${k}" data-ext-type="textarea" rows="3" placeholder="${esc(s.placeholder || '')}" style="margin-top:4px;width:100%">${esc(val ?? '')}</textarea>
           ${descHtml}
@@ -2146,7 +2146,7 @@ function renderExtensionDetailRow(ext) {
         const minAttr = s.min !== undefined ? ` min="${esc(s.min)}"` : '';
         const maxAttr = s.max !== undefined ? ` max="${esc(s.max)}"` : '';
         const stepAttr = s.step !== undefined ? ` step="${esc(s.step)}"` : '';
-        return `<div style="padding:6px 8px;border-radius:8px;background:var(--surface)">
+        return `<div class="ext-field-item">
           <label for="${fieldId}" style="font-size:12px;font-weight:500">${esc(s.label)}</label>
           <input type="number" id="${fieldId}" data-ext-field="${k}" data-ext-type="number" value="${esc(val ?? 0)}"${minAttr}${maxAttr}${stepAttr} style="margin-top:4px;width:100%">
           ${descHtml}
@@ -2156,7 +2156,7 @@ function renderExtensionDetailRow(ext) {
       const ph = isSecret && secretMap[s.key]
         ? '已配置密钥（留空则保持不变）'
         : (s.placeholder || (isSecret ? '输入密钥/Token…' : ''));
-      return `<div style="padding:6px 8px;border-radius:8px;background:var(--surface)">
+      return `<div class="ext-field-item">
         <label for="${fieldId}" style="font-size:12px;font-weight:500">${esc(s.label)}${isSecret && secretMap[s.key] ? ' <span class="pill g" style="font-size:11px">已配</span>' : ''}</label>
         <input type="${isSecret ? 'password' : 'text'}" id="${fieldId}" data-ext-field="${k}" data-ext-type="${isSecret ? 'password' : 'text'}" value="${isSecret ? '' : esc(val ?? '')}" placeholder="${esc(ph)}" autocomplete="off" style="margin-top:4px;width:100%">
         ${descHtml}
@@ -2165,28 +2165,28 @@ function renderExtensionDetailRow(ext) {
     settingsHtml = `
       <div style="margin-bottom:10px">
         <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
-          <strong style="font-size:12.5px">⚙️ 插件设置（实时生效）</strong>
+          <strong style="font-size:12.5px">插件设置（实时生效）</strong>
           <div class="row" style="gap:6px">
-            <button type="button" class="small primary" data-ext-save-cfg="${id}">💾 保存设置</button>
+            <button type="button" class="small primary" data-ext-save-cfg="${id}">保存设置</button>
           </div>
         </div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(210px,100%),1fr));gap:8px" data-ext-form="${id}">${fieldsHtml}</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(210px,100%),1fr));gap:10px" data-ext-form="${id}">${fieldsHtml}</div>
       </div>`;
   } else {
     const rawJsonText = JSON.stringify(cfg || {}, null, 2);
     settingsHtml = `
       <div style="margin-bottom:10px">
         <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
-          <strong style="font-size:12.5px">⚙️ 自定义 JSON 配置（该扩展未声明可视化字段，可直接编辑持久化配置）</strong>
-          <button type="button" class="small primary" data-ext-save-json="${id}">💾 保存 JSON 配置</button>
+          <strong style="font-size:12.5px">自定义 JSON 配置（该扩展未声明可视化字段，可直接编辑持久化配置）</strong>
+          <button type="button" class="small primary" data-ext-save-json="${id}">保存 JSON 配置</button>
         </div>
-        <textarea rows="4" data-ext-json-input="${id}" spellcheck="false" style="width:100%;font-family:ui-monospace,Consolas,monospace;font-size:12px">${esc(rawJsonText)}</textarea>
+        <textarea rows="4" data-ext-json-input="${id}" spellcheck="false" style="width:100%;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px">${esc(rawJsonText)}</textarea>
       </div>`;
   }
 
   const actionsHtml = actions.length > 0
     ? `<div style="margin-bottom:10px">
-        <div style="font-size:12.5px;font-weight:600;margin-bottom:6px">⚡ 快捷调试动作</div>
+        <div style="font-size:12.5px;font-weight:600;margin-bottom:6px">快捷调试动作</div>
         <div class="row" style="gap:6px;flex-wrap:wrap">
           ${actions.map((a) => `<button type="button" class="small" data-ext-action="${id}" data-ext-action-id="${esc(a.id)}" title="${esc(a.description || a.id)}">${esc(a.label || a.id)}</button>`).join('')}
         </div>
@@ -2195,16 +2195,16 @@ function renderExtensionDetailRow(ext) {
 
   const cmdHtml = cmds.length > 0
     ? `<div>
-        <div style="font-size:12.5px;font-weight:600;margin-bottom:6px">🧪 试跑斜杠命令</div>
+        <div style="font-size:12.5px;font-weight:600;margin-bottom:6px">试跑斜杠命令</div>
         <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
           <input type="text" data-ext-test-input="${id}" value="${esc(cmds[0])}" placeholder="输入测试指令，例如 ${esc(cmds[0])} 参数" style="flex:1;min-width:200px">
-          <button type="button" class="small" data-ext-test-run="${id}">▶ 试跑</button>
+          <button type="button" class="small" data-ext-test-run="${id}">试跑</button>
         </div>
       </div>`
     : '';
 
   return `<tr class="ext-detail-row" data-ext-detail="${id}">
-    <td colspan="6" style="padding:10px 12px;background:var(--surface-sunken)">
+    <td colspan="6" style="padding:12px 14px">
       ${settingsHtml}
       ${actionsHtml}
       ${cmdHtml}
@@ -2218,7 +2218,7 @@ function renderExtensionsTable(data) {
   const dirEl = document.getElementById('extDirHint');
   if (dirEl && data?.stats?.extensionsDir) {
     const sbTag = data.stats.sandboxed
-      ? ` · 🛡️ 无密钥子进程沙箱${data.stats.sandboxPid ? ` (PID ${data.stats.sandboxPid})` : '（按需唤醒）'}`
+      ? ` · 无密钥子进程沙箱${data.stats.sandboxPid ? ` (PID ${data.stats.sandboxPid})` : '（按需唤醒）'}`
       : '';
     dirEl.textContent = `目录：${data.stats.extensionsDir}${sbTag}`;
   }
@@ -2249,7 +2249,7 @@ function renderExtensionsTable(data) {
       + `<td>${stateBadge}</td>`
       + `<td class="meta">${statLine}</td>`
       + `<td style="white-space:nowrap"><div class="row" style="gap:6px;flex-wrap:nowrap">`
-      + `<button type="button" class="small${expanded ? ' primary' : ''}" data-ext-expand="${esc(ext.id)}" ${ext.loadFailed ? 'disabled' : ''}>${expanded ? '收起' : '⚙️ 设置/调试'}</button>`
+      + `<button type="button" class="small${expanded ? ' primary' : ''}" data-ext-expand="${esc(ext.id)}" ${ext.loadFailed ? 'disabled' : ''}>${expanded ? '收起' : '设置/调试'}</button>`
       + `<button type="button" class="small" data-ext-toggle="${esc(ext.id)}" data-ext-next="${ext.enabled ? '0' : '1'}" ${ext.loadFailed ? 'disabled' : ''}>${ext.enabled ? '停用' : '启用'}</button>`
       + `</div></td>`
       + '</tr>';

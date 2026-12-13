@@ -215,15 +215,27 @@ function setSlangTab(tab, { animate = true } = {}) {
     applyDom();
   }
 }
+function syncSlangBatchBar(status) {
+  const barId = status === 'candidate' ? 'slangCandBatchBar' : status === 'confirmed' ? 'slangConfirmedBatchBar' : 'slangRejectedBatchBar';
+  const countId = status === 'candidate' ? 'slangCandSelCount' : status === 'confirmed' ? 'slangConfirmedSelCount' : 'slangRejectedSelCount';
+  const bar = document.getElementById(barId);
+  const cntEl = document.getElementById(countId);
+  const selCount = selectedIdsForStatus(status).length;
+  if (cntEl) cntEl.textContent = `已选 ${selCount} 项`;
+  if (bar) bar.hidden = selCount === 0;
+}
+
 function updateSlangSelectAll(status) {
   const id = status === 'candidate' ? 'slangCandidateSelectAll' : status === 'confirmed' ? 'slangConfirmedSelectAll' : 'slangRejectedSelectAll';
   const el = document.getElementById(id);
-  if (!el) return;
   const list = slangEntriesCache.filter((e) => e.status === status);
   const q = getSlangSearch();
   const filtered = q ? list.filter((e) => slangSearchFields(e).includes(q)) : list;
-  el.checked = filtered.length > 0 && filtered.every((e) => slangSelected.has(e.id));
-  el.indeterminate = filtered.some((e) => slangSelected.has(e.id)) && !el.checked;
+  if (el) {
+    el.checked = filtered.length > 0 && filtered.every((e) => slangSelected.has(e.id));
+    el.indeterminate = filtered.some((e) => slangSelected.has(e.id)) && !el.checked;
+  }
+  syncSlangBatchBar(status);
 }
 
 function ensureSlangListDelegation(box) {
@@ -296,6 +308,8 @@ function renderSlangPanel(opts) {
   const force = Boolean(opts && typeof opts === 'object' && !('target' in opts) && opts.force);
   const status = slangActiveTab;
   const containerId = status === 'candidate' ? 'slangCandidateList' : status === 'confirmed' ? 'slangConfirmedList' : 'slangRejectedList';
+  const countMetaId = status === 'candidate' ? 'slangCandCountMeta' : status === 'confirmed' ? 'slangConfirmedCountMeta' : 'slangRejectedCountMeta';
+  const countMetaEl = document.getElementById(countMetaId);
   const box = document.getElementById(containerId);
   if (!box) return;
   box.dataset.slangStatus = status;
@@ -313,6 +327,7 @@ function renderSlangPanel(opts) {
   const list = slangEntriesCache.filter((e) => e.status === status);
   const filtered = q ? list.filter((e) => slangSearchFields(e).includes(q)) : list;
   if (!filtered.length) {
+    if (countMetaEl) countMetaEl.textContent = '共 0 条';
     const emptyTitle = list.length
       ? '没有符合条件的词条'
       : (status === 'candidate' ? '暂无候选黑话' : (status === 'confirmed' ? '暂无已确认黑话' : '暂无已拒绝词条'));
@@ -325,8 +340,12 @@ function renderSlangPanel(opts) {
     return;
   }
   const shown = filtered.slice(0, limit);
-  let html = `<div class="meta" style="padding:6px 8px">共 ${filtered.length} 条，显示 ${shown.length} 条（可滚动查找）</div>`;
-  html += '<table class="slang-table"><thead><tr>'
+  if (countMetaEl) {
+    countMetaEl.textContent = filtered.length > shown.length
+      ? `显示 ${shown.length} / ${filtered.length} 条`
+      : `共 ${filtered.length} 条`;
+  }
+  let html = '<table class="slang-table"><thead><tr>'
     + '<th class="slang-col-sel">选择</th>'
     + '<th class="slang-col-term">词条</th>'
     + '<th class="slang-col-count">次数</th>'
@@ -341,7 +360,7 @@ function renderSlangPanel(opts) {
     const srcHtml = slangSourcesHtml(e);
     const actions = [];
     if (status === 'candidate') {
-      actions.push(`<button type="button" class="small" data-slang-confirm="${esc(e.id)}">确认</button>`);
+      actions.push(`<button type="button" class="small slang-confirm-pill" data-slang-confirm="${esc(e.id)}">确认</button>`);
       actions.push(`<button type="button" class="small" data-slang-edit="${esc(e.id)}">编辑</button>`);
       actions.push(`<button type="button" class="small" data-slang-reject="${esc(e.id)}">拒绝</button>`);
     } else if (status === 'confirmed') {
@@ -349,7 +368,7 @@ function renderSlangPanel(opts) {
     } else {
       actions.push(`<button type="button" class="small" data-slang-restore="${esc(e.id)}">恢复候选</button>`);
     }
-    actions.push(`<button type="button" class="small danger" data-slang-del="${esc(e.id)}">删</button>`);
+    actions.push(`<button type="button" class="small is-subtle-danger" data-slang-del="${esc(e.id)}">删</button>`);
     html += `<tr>
       <td class="slang-col-sel"><input type="checkbox" data-slang-select="${esc(e.id)}"${checked}></td>
       <td class="slang-col-term"><b>${esc(e.content)}</b><br><span class="${slangStatusClass(status)}">${slangStatusLabel(status)}</span></td>
@@ -703,16 +722,20 @@ function renderRemoteTaskStatus(cfg, st) {
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
   const rowsHtml = tasks.slice(0, 8).map((t) => {
     const taintHtml = t.tainted
-      ? `<span style="color:var(--warn,#d08700);font-weight:600" title="${esc((t.taintReasons || []).join(', '))}">⚠️ 污染保护 (${esc((t.taintReasons || []).slice(0, 2).join(','))})</span>`
-      : '<span style="opacity:.8">纯净私聊</span>';
-    const stText = t.status === 'running'
-      ? '⚡ 执行中'
-      : (t.status === 'completed' ? '✅ 已完成' : (t.status === 'cancelled' ? '🛑 已中止' : `❌ 失败`));
+      ? `<span class="pill y" style="font-size:11px;padding:1px 6px" title="${esc((t.taintReasons || []).join(', '))}">污染保护 (${esc((t.taintReasons || []).slice(0, 2).join(','))})</span>`
+      : '<span class="meta">纯净私聊</span>';
+    const stPill = t.status === 'running'
+      ? '<span class="pill b" style="font-size:11px;padding:1px 6px">执行中</span>'
+      : (t.status === 'completed'
+        ? '<span class="pill g" style="font-size:11px;padding:1px 6px">已完成</span>'
+        : (t.status === 'cancelled'
+          ? '<span class="pill" style="font-size:11px;padding:1px 6px">已中止</span>'
+          : '<span class="pill r" style="font-size:11px;padding:1px 6px">失败</span>'));
     const stopBtn = t.status === 'running'
-      ? ` <button type="button" class="small danger" data-rt-cancel="${esc(t.taskId)}" style="padding:1px 7px;font-size:11.5px">中止</button>`
+      ? ` <button type="button" class="small is-subtle-danger" data-rt-cancel="${esc(t.taskId)}" style="padding:1px 7px;font-size:11.5px">中止</button>`
       : '';
-    return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;border-bottom:1px solid rgba(127,127,127,.12);flex-wrap:wrap">`
-      + `<span><b>${esc(t.taskId)}</b> [${esc(t.model)}] · <code>${esc(t.originKey)}</code> · ${stText} · ${taintHtml}</span>`
+    return `<div class="rt-task-row">`
+      + `<span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap"><b>${esc(t.taskId)}</b> <span class="meta">[${esc(t.model)}]</span> <code>${esc(t.originKey)}</code> ${stPill} ${taintHtml}</span>`
       + `<span>预热:${esc(t.standbySource || '—')}${stopBtn}</span>`
       + `</div>`;
   }).join('');
@@ -726,7 +749,7 @@ function renderRemoteTaskStatus(cfg, st) {
       const r = await api('/api/remote-task/cancel', 'POST', { taskId: tid });
       const msg = document.getElementById('rtSaveMsg');
       if (msg) {
-        msg.textContent = r.ok ? `🛑 已中止 ${tid}` : ('❌ ' + (r.error || '中止失败'));
+        msg.textContent = r.ok ? `已中止 ${tid}` : (r.error || '中止失败');
         msg.className = r.ok ? 'meta ok' : 'meta err';
       }
       void loadRemoteTaskPanel({ fillForm: false });
@@ -870,12 +893,12 @@ function renderJoinRequestsTable(items = [], enabled = false) {
     friend_add: ['好友', 'pill g'],
   };
   const statusMap = {
-    pending: ['⏳ 待审批', 'pill b'],
-    processing: ['⚡ 处理中', 'pill'],
-    approved: ['✅ 已同意', 'pill g'],
-    rejected: ['❌ 已拒绝', 'pill r'],
-    failed: ['⚠️ 失败可重试', 'pill r'],
-    expired: ['⌛ 已失效', 'pill'],
+    pending: ['待审批', 'pill b'],
+    processing: ['处理中', 'pill'],
+    approved: ['已同意', 'pill g'],
+    rejected: ['已拒绝', 'pill r'],
+    failed: ['失败可重试', 'pill r'],
+    expired: ['已失效', 'pill'],
   };
   const srcLabel = {
     auto_rule: '规则自动',
@@ -902,7 +925,7 @@ function renderJoinRequestsTable(items = [], enabled = false) {
     const actBtns = (it.status === 'pending' || it.status === 'failed')
       ? `<div class="row" style="gap:5px;flex-wrap:nowrap">`
         + `<button type="button" class="small primary" data-jr-approve="${Number(it.id)}" ${enabled ? '' : 'disabled'}>同意</button>`
-        + `<button type="button" class="small danger" data-jr-reject="${Number(it.id)}" ${enabled ? '' : 'disabled'}>拒绝</button>`
+        + `<button type="button" class="small is-subtle-danger" data-jr-reject="${Number(it.id)}" ${enabled ? '' : 'disabled'}>拒绝</button>`
         + `</div>`
       : '<span class="meta">—</span>';
     return `<tr>`

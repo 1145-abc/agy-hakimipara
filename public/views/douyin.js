@@ -98,52 +98,57 @@ function updateDouyinRemoteButtonStates(rt, st) {
   dyLastPaused = paused;
   dyLastMuted = muted;
 
-  if (playBtn) {
-    if (connected && hasVid && !paused) {
-      playBtn.textContent = '🟢 ▶ 播放中';
-      playBtn.style.borderColor = 'rgba(16,185,129,0.65)';
-      playBtn.style.background = 'rgba(16,185,129,0.15)';
+  const setBtnLabelKeepSvg = (btn, text) => {
+    if (!btn) return;
+    const svg = btn.querySelector('svg.lg-sf-ico');
+    if (svg) {
+      const clone = svg.cloneNode(true);
+      btn.textContent = '';
+      btn.append(clone, document.createTextNode(text));
     } else {
-      playBtn.textContent = '▶ 播放';
-      playBtn.style.borderColor = '';
-      playBtn.style.background = '';
+      btn.textContent = text;
     }
+  };
+
+  if (playBtn) {
+    const isPlaying = Boolean(connected && hasVid && !paused);
+    setBtnLabelKeepSvg(playBtn, isPlaying ? '播放中' : '播放');
+    playBtn.classList.toggle('is-active', isPlaying);
+    playBtn.style.borderColor = '';
+    playBtn.style.background = '';
   }
   if (pauseBtn) {
-    if (connected && hasVid && paused) {
-      pauseBtn.textContent = '🟡 ⏸ 已暂停';
-      pauseBtn.style.borderColor = 'rgba(245,158,11,0.65)';
-      pauseBtn.style.background = 'rgba(245,158,11,0.15)';
-    } else {
-      pauseBtn.textContent = '⏸ 暂停';
-      pauseBtn.style.borderColor = '';
-      pauseBtn.style.background = '';
-    }
+    const isPausedState = Boolean(connected && hasVid && paused);
+    setBtnLabelKeepSvg(pauseBtn, isPausedState ? '已暂停' : '暂停');
+    pauseBtn.classList.toggle('is-active', isPausedState);
+    pauseBtn.style.borderColor = '';
+    pauseBtn.style.background = '';
   }
   if (muteBtn) {
-    muteBtn.textContent = muted ? '🔇 已静音(点开声)' : '🔊 有声(点静音)';
+    setBtnLabelKeepSvg(muteBtn, muted ? '已静音' : '静音切换');
+    muteBtn.classList.toggle('is-active', muted);
   }
   if (minBtn) {
-    minBtn.textContent = rt?.windowState === 'minimized' ? '🔽 已最小化' : '🔽 静默最小化';
+    minBtn.textContent = rt?.windowState === 'minimized' ? '已最小化' : '静默最小化';
   }
 
   const pill = document.getElementById('dyLiveOverlayPill');
   if (pill) {
     if (!connected) {
-      pill.textContent = '⏹ 浏览器未启动';
+      pill.textContent = '浏览器未启动';
       pill.style.color = '#cbd5e1';
     } else if (st?.isLive) {
       const livePlatformLabel = st.livePlatform === 'bilibili' ? 'B站直播' : '抖音直播';
-      pill.textContent = `🔴 LIVE · ${livePlatformLabel} · ${paused ? '⏸ 已暂停' : '▶ 直播中'}${muted ? ' · 🔇静音' : ''}`;
+      pill.textContent = `LIVE · ${livePlatformLabel} · ${paused ? '已暂停' : '直播中'}${muted ? ' · 静音' : ''}`;
       pill.style.color = paused ? '#fde68a' : '#fda4af';
     } else if (!hasVid) {
-      pill.textContent = '🌐 页面已连接（等待视频）';
+      pill.textContent = '页面已连接（等待视频）';
       pill.style.color = '#93c5fd';
     } else if (!paused) {
-      pill.textContent = `🟢 ▶ 播放中${muted ? ' · 🔇静音' : ''} · ${formatDouyinSec(st.currentTime)} / ${formatDouyinSec(st.duration)}`;
+      pill.textContent = `播放中${muted ? ' · 静音' : ''} · ${formatDouyinSec(st.currentTime)} / ${formatDouyinSec(st.duration)}`;
       pill.style.color = '#6ee7b7';
     } else {
-      pill.textContent = `🟡 ⏸ 已暂停${muted ? ' · 🔇静音' : ''} · ${formatDouyinSec(st.currentTime)} / ${formatDouyinSec(st.duration)}`;
+      pill.textContent = `已暂停${muted ? ' · 静音' : ''} · ${formatDouyinSec(st.currentTime)} / ${formatDouyinSec(st.duration)}`;
       pill.style.color = '#fde68a';
     }
   }

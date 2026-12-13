@@ -50,8 +50,8 @@ function matchBiliShareCandidate(target) {
 }
 
 function labelForBiliShareTarget(target) {
-  if (target === 'bili-dm') return '📺 B站主人私信 (bili-dm)';
-  if (target.startsWith('bili-dm:')) return `📺 B站私信 (${target.slice(8)})`;
+  if (target === 'bili-dm') return 'B站主人私信 (bili-dm)';
+  if (target.startsWith('bili-dm:')) return `B站私信 (${target.slice(8)})`;
   const hit = matchBiliShareCandidate(target);
   if (hit) return hit.label;
   return target;
@@ -68,7 +68,7 @@ function renderBiliTargetPicker(candidates = []) {
   for (const item of biliShareCandidatesCache) {
     opts.push(`<option value="${esc(item.key)}">${esc(item.label || item.key)}</option>`);
   }
-  opts.push('<option value="bili-dm">📺 B站主人私信 (bili-dm)</option>');
+  opts.push('<option value="bili-dm">B站主人私信 (bili-dm)</option>');
   picker.innerHTML = opts.join('');
   picker.dataset.optSig = nextSig;
   if (prevVal && [...picker.options].some((o) => o.value === prevVal)) {
@@ -155,7 +155,7 @@ function renderBiliStatusCard(data) {
     nameEl.textContent = `${acc.uname || 'B站用户'} (UID: ${acc.mid})`;
     badgeEl.textContent = `Lv.${acc.level || 0} · 已连接`;
     badgeEl.className = 'pill g';
-    qrStartBtn.textContent = '📱 切换账号扫码';
+    qrStartBtn.textContent = '切换账号扫码';
     logoutBtn.hidden = false;
 
     const firstChar = Array.from(String(acc.uname || 'B'))[0] || 'B';
@@ -170,15 +170,15 @@ function renderBiliStatusCard(data) {
 
     if (st.relation && st.relation.ok) {
       relBadgeEl.hidden = false;
-      relBadgeEl.textContent = st.relation.mutual ? '✓ 与主人已互关' : st.relation.label;
+      relBadgeEl.textContent = st.relation.mutual ? '与主人已互关' : st.relation.label;
       relBadgeEl.className = st.relation.mutual ? 'pill g' : 'pill y';
     } else {
       relBadgeEl.hidden = true;
     }
 
     const quotaUsed = st.quota ? `${st.quota.commentsUsed}/${st.quota.commentsLimit}` : '0/10';
-    const ffmpegInfo = st.capabilities?.ffmpegAvailable ? ' ｜ 🎞️ FFmpeg 九宫格抽帧：已就绪' : ' ｜ 🏞️ 画面解析：封面省流模式';
-    const banInfo = st.ban?.active ? ` ｜ ⚠️ 风控退避保护中（剩余 ${st.ban.minutesLeft} 分钟）` : ' ｜ 风控健康度：正常';
+    const ffmpegInfo = st.capabilities?.ffmpegAvailable ? ' ｜ FFmpeg 九宫格抽帧：已就绪' : ' ｜ 画面解析：封面省流模式';
+    const banInfo = st.ban?.active ? ` ｜ 风控退避保护中（剩余 ${st.ban.minutesLeft} 分钟）` : ' ｜ 风控健康度：正常';
     metaEl.textContent = `今日公开评论配额：${quotaUsed}${acc.money !== undefined ? ` ｜ 硬币：${acc.money}` : ''}${ffmpegInfo}${banInfo}`;
   } else {
     if (authSec) authSec.classList.remove('is-connected-compact');
@@ -188,8 +188,8 @@ function renderBiliStatusCard(data) {
     badgeEl.className = st.onlineError ? 'pill r' : 'pill';
     relBadgeEl.hidden = true;
     avatarImg.hidden = true;
-    avatarFallback.textContent = '📺';
-    qrStartBtn.textContent = '📱 生成扫码二维码';
+    avatarFallback.innerHTML = '<svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6.5" width="18" height="13" rx="2.4"/><path d="m8 2.8 4 3.7 4-3.7"/></svg>';
+    qrStartBtn.textContent = '生成扫码二维码';
     logoutBtn.hidden = !st.credentials?.present;
     metaEl.textContent = st.onlineError || '点击右侧「生成扫码二维码」，用手机哔哩哔哩 App 扫一扫即可连接（凭据仅存本机 state/，绝不外传）。';
   }
@@ -258,10 +258,10 @@ async function startBiliQrFlow() {
   const refreshBtn = document.getElementById('biliQrRefreshBtn');
   const metaEl = document.getElementById('biliAccountMeta');
   stopBiliQrPollLoop();
-  const prevLabel = startBtn ? startBtn.textContent : '📱 生成扫码二维码';
+  const prevLabel = startBtn ? startBtn.textContent : '生成扫码二维码';
   if (startBtn) {
     startBtn.disabled = true;
-    startBtn.textContent = '⏳ 正在生成…';
+    startBtn.textContent = '正在生成…';
   }
   if (refreshBtn) refreshBtn.disabled = true;
   try {

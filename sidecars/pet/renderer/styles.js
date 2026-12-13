@@ -196,7 +196,7 @@ HAGEMI.css = `
 .chat-model { position: relative; display: inline-flex; align-items: center; gap: 4px; max-width: 100%; margin-top: 2px; padding: 1.5px 8px 1.5px 7px; border-radius: 999px; background: var(--lg-accent-soft); color: var(--lg-accent); font-size: 11px; font-weight: 600; white-space: nowrap; overflow: hidden; box-sizing: border-box; cursor: pointer; }
 .chat-model:hover, .chat-model:focus-within { background: rgba(37, 99, 235, 0.18); }
 .chat-model-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.chat-model-caret { flex: 0 0 auto; font-size: 9px; opacity: 0.75; }
+.chat-model-caret { flex: 0 0 auto; font-size: 11px; opacity: 0.75; }
 .chat-model-pick { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font: inherit; font-size: 12px; }
 .chat-model.changed { animation: hagemi-flash 0.9s ease-out; }
 .chat-btn { flex: 0 0 auto; width: 28px; height: 28px; border: 0; border-radius: 50%; background: transparent; color: var(--lg-muted); font: inherit; font-size: 14px; line-height: 1; cursor: pointer; }

@@ -856,13 +856,13 @@ function renderUnifiedSessionsTableCore() {
       : (x.kind === 'private' ? '<span class="pill b">私聊</span>' : '<span class="pill g">群</span>');
     const ownerTag = x.isOwner ? ' <span class="pill r">管理员</span>' : '';
     const customRole = sessionRoleOverridesCache[x.key] || '';
-    const roleTag = customRole ? ` <span class="pill b" style="font-size:11px;padding:1px 6px" title="本会话专属人设">🎭 ${esc(customRole)}</span>` : '';
+    const roleTag = customRole ? ` <span class="pill b" style="font-size:11px;padding:1px 6px" title="本会话专属人设">${esc(customRole)}</span>` : '';
     const wakeOv = x.kind === 'group' ? resolveWakeOverrideEntry(x.key) : null;
     const wakeBadgeMap = {
-      at_only: '<span class="pill y" style="font-size:11px;padding:1px 6px" title="本群已锁定：仅@唤醒">🔕 仅@</span>',
-      eco: '<span class="pill" style="font-size:11px;padding:1px 6px" title="本群活跃度：极简省流">🌱 省流</span>',
-      balanced: '<span class="pill g" style="font-size:11px;padding:1px 6px" title="本群活跃度：日常均衡">⚖️ 均衡</span>',
-      lively: '<span class="pill r" style="font-size:11px;padding:1px 6px" title="本群活跃度：活跃群聊">🔥 活跃</span>',
+      at_only: '<span class="pill y" style="font-size:11px;padding:1px 6px" title="本群已锁定：仅@唤醒">仅@</span>',
+      eco: '<span class="pill" style="font-size:11px;padding:1px 6px" title="本群活跃度：极简省流">省流</span>',
+      balanced: '<span class="pill g" style="font-size:11px;padding:1px 6px" title="本群活跃度：日常均衡">均衡</span>',
+      lively: '<span class="pill r" style="font-size:11px;padding:1px 6px" title="本群活跃度：活跃群聊">活跃</span>',
     };
     const wakeOvTag = wakeOv?.preset && wakeBadgeMap[wakeOv.preset] ? ` ${wakeBadgeMap[wakeOv.preset]}` : '';
     const countNote = (x.kind === 'group' && x.memberCount > 0)
@@ -893,7 +893,8 @@ function renderUnifiedSessionsTableCore() {
       const warnTok = !overTok && maxTok > 0 && tok >= maxTok * 0.75;
       const meterCls = overTok ? ' over' : (warnTok ? ' warn' : '');
       const offNote = !x.whitelisted ? ' <span class="pill" style="font-size:11px;opacity:.8">白名单已关</span>' : '';
-      const tokLine = `<span>${esc(fmtCtxTokens(tok))} / ${esc(fmtCtxTokens(maxTok))}${overTok ? ' ⚠️' : ''}</span>`
+      const overBadge = overTok ? ' <span class="pill r" style="font-size:11px;padding:1px 6px">超限</span>' : '';
+      const tokLine = `<span>${esc(fmtCtxTokens(tok))} / ${esc(fmtCtxTokens(maxTok))}${overBadge}</span>`
         + `<span class="meta" style="margin-left:6px">第 ${Number(ctx.convTurns) || 0}/${Number(cg.maxTurnsPerConv) || 25} 轮`
         + (ctx.rotationCount ? ` · 换新 ${Number(ctx.rotationCount)} 次` : '') + '</span>' + offNote;
       ctxCell = `<div>${tokLine}</div><div class="sess-meter"><div class="sess-meter-fill${meterCls}" style="width:${pct}%"></div></div>`;
@@ -919,9 +920,9 @@ function renderUnifiedSessionsTableCore() {
       actionBtns.push(`<button type="button" class="small" data-set-owner="${esc(x.rawId)}" title="设为管理员 QQ 并加入私聊白名单">设为管理员</button>`);
     }
     if (s) {
-      actionBtns.push(`<button type="button" class="small primary" data-compact-key="${esc(x.key)}" data-compact-label="${esc(compactLabel)}" title="归档旧长上下文，保留猫猫记忆、角色卡与近期前情">瘦身</button>`);
+      actionBtns.push(`<button type="button" class="small" data-compact-key="${esc(x.key)}" data-compact-label="${esc(compactLabel)}" title="归档旧长上下文，保留猫猫记忆、角色卡与近期前情">瘦身</button>`);
     }
-    actionBtns.push(`<button type="button" class="small" data-detail-key="${esc(x.key)}">详情 →</button>`);
+    actionBtns.push(`<button type="button" class="small sess-detail-chevron" data-detail-key="${esc(x.key)}" aria-label="打开会话详情" title="查看并配置此会话详情"><span aria-hidden="true">›</span></button>`);
 
     const rowCls = [
       'sess-row',

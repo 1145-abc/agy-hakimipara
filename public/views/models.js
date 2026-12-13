@@ -28,6 +28,10 @@ function updateLiveActiveBadge(count) {
     badge.classList.toggle('live-busy', n > 0);
     badge.title = n > 0 ? `${n} 个回合正在思考中` : '当前无活跃回合';
   }
+  const abortBtn = document.getElementById('liveAbortBtn');
+  if (abortBtn) {
+    abortBtn.classList.toggle('is-live-idle', n === 0);
+  }
 }
 
 function applyBackendBranding(status) {
