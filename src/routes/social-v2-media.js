@@ -2067,23 +2067,28 @@ export function createSocialV2MediaRoutes(ctx) {
       const rawKey = String(url.searchParams.get('key') ?? '').trim();
       const key = typeof ctx.canonicalV2Key === 'function' ? (ctx.canonicalV2Key(rawKey) || rawKey) : rawKey;
       const q = String(url.searchParams.get('q') ?? '').trim().toLowerCase();
+      const rawLimit = Number(url.searchParams.get('limit'));
+      const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(500, Math.round(rawLimit)) : 200;
       if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return true; }
       if (req.headers['x-agent-token'] && !ctx.agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return true; }
       if (req.headers['x-agent-token'] && !ctx.v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return true; }
       if (req.headers['x-agent-token'] && !ctx.v2ToolEnabled('slangQuery')) { sendJson({ ok: false, error: '工具未启用：qq_slang_query' }, 403); return true; }
-      const list = ctx.confirmedSlangListV2(key).filter((e) => {
+      const rawList = ctx.confirmedSlangListV2(key, { query: q, limit });
+      const list = rawList.filter((e) => {
         if (!q) return true;
-        return e.content.toLowerCase().includes(q)
-          || e.meaning.toLowerCase().includes(q)
-          || e.usage.toLowerCase().includes(q)
-          || e.example.toLowerCase().includes(q);
+        const c = String(e?.content ?? '').toLowerCase();
+        return c.includes(q)
+          || (c.length >= 2 && q.includes(c))
+          || String(e?.meaning ?? '').toLowerCase().includes(q)
+          || String(e?.usage ?? '').toLowerCase().includes(q)
+          || String(e?.example ?? '').toLowerCase().includes(q);
       });
       sendJson({
         ok: true,
         key,
         total: list.length,
         entries: list,
-        block: buildSlangContext(ctx.slangEntries, ctx.cfg.slang?.injectMax ?? 8, key)
+        block: buildSlangContext(list, Math.max(1, list.length), key),
       });
       return true;
     }

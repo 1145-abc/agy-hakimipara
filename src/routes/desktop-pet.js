@@ -24,7 +24,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { DESKTOP_PET_SESSION_KEY, parsePetReplyEmotion } from '../desktop-pet.js';
+import { buildOwnerRecentCrossChannelDialog, DESKTOP_PET_SESSION_KEY, parsePetReplyEmotion } from '../desktop-pet.js';
 import { buildPrivateCrossGroupMemory } from '../bm25-search.js';
 import { isGroupSessionKey, parsePlatformKey } from '../platform-key.js';
 import { launchSystemBrowserUrl } from '../mcp-console-app.js';
@@ -37,6 +37,7 @@ import { sendChunkableImageJson } from './extensions-and-stickers.js';
 import { DESKTOP_SCRIPT, setupCommand } from '../../sidecars/pet/lib/desktop-pet.mjs';
 import { DESKTOP_APP_DIR, findElectron } from '../../sidecars/pet/lib/electron-setup.mjs';
 import { hagemiPaths, resolveCrossPetArtFile } from '../../sidecars/pet/lib/paths.mjs';
+import { cleanRoleCardForDesktopPet } from '../../sidecars/pet/lib/persona.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..', '..');
@@ -427,8 +428,33 @@ export function createDesktopPetRoutes(ctx) {
     if (req.method === 'POST' && url.pathname === '/api/pet/interop/recall') {
       const body = await readBody();
       const petCfg = petRuntime.readConfig();
+      let persona = null;
+      try {
+        const roleName = String(
+          (typeof ctx.resolveSessionRole === 'function' ? ctx.resolveSessionRole(DESKTOP_PET_SESSION_KEY) : '')
+          || ctx.readRoleState?.()?.role
+          || '',
+        ).trim();
+        const rawHint = roleName
+          ? String(
+            (typeof ctx.currentRoleHintV2 === 'function' ? ctx.currentRoleHintV2(DESKTOP_PET_SESSION_KEY) : '')
+            || (typeof ctx.currentRoleHint === 'function' ? ctx.currentRoleHint(DESKTOP_PET_SESSION_KEY) : '')
+            || '',
+          )
+          : '';
+        const roleCard = cleanRoleCardForDesktopPet(rawHint, 1400);
+        if (roleCard) {
+          const customPetName = String(petCfg?.petName || '').trim();
+          persona = {
+            roleName,
+            displayName: (customPetName && customPetName !== '哈基米') ? customPetName : (roleName || customPetName),
+            ownerName: '主人',
+            roleCard,
+          };
+        }
+      } catch {}
       if (petCfg.syncMemoryWithChat === false) {
-        sendJson({ ok: true, syncEnabled: false, lines: [] });
+        sendJson({ ok: true, syncEnabled: false, lines: [], persona });
         return true;
       }
       const query = String(body?.query ?? '').trim().slice(0, 400);
@@ -439,6 +465,41 @@ export function createDesktopPetRoutes(ctx) {
         ownerWechatId: snap?.interop?.ownerWechatId || String(ctx.cfg?.wechat?.ownerWechatId || '').trim(),
       };
       const lines = [];
+      try {
+        if (ctx.socialV2?.conversations instanceof Map) {
+          const recentOwner = buildOwnerRecentCrossChannelDialog({
+            socialV2: ctx.socialV2,
+            currentKey: DESKTOP_PET_SESSION_KEY,
+            ownerQq: ownerInterop.ownerQq,
+            ownerWechatId: ownerInterop.ownerWechatId,
+            isOwnerPrivateSessionKey: ctx.isOwnerPrivateSessionKey,
+            sanitize: typeof ctx.sanitizeUntrustedText === 'function' ? ctx.sanitizeUntrustedText : ((s) => String(s ?? '')),
+            maxPerChannel: 5,
+            maxTotal: 6,
+            maxChars: 560,
+          });
+          for (const row of recentOwner.lines) lines.push(row);
+        }
+      } catch {}
+      try {
+        if (typeof ctx.sharedMemory?.buildPromptInjection === 'function') {
+          const sharedBlock = String(ctx.sharedMemory.buildPromptInjection({
+            isOwnerSession: true,
+            isGroupSession: false,
+            contextQuery: query,
+          }) || '').trim();
+          if (sharedBlock) {
+            const sharedRows = sharedBlock
+              .split('\n')
+              .map((s) => s.trim())
+              .filter((s) => s && !s.startsWith('【'))
+              .slice(0, 3);
+            for (const row of sharedRows) {
+              lines.push(`[共享记忆] ${row.replace(/^[-*]\s*/, '').slice(0, 140)}`);
+            }
+          }
+        }
+      } catch {}
       try {
         if (ctx.sqliteMemory && ctx.cfg?.socialV2?.memoryV2?.enabled !== false) {
           const hits = ctx.sqliteMemory.recall({
@@ -491,7 +552,7 @@ export function createDesktopPetRoutes(ctx) {
           }
         }
       } catch {}
-      sendJson({ ok: true, syncEnabled: true, lines: lines.slice(0, 9) });
+      sendJson({ ok: true, syncEnabled: true, lines: lines.slice(0, 14), persona });
       return true;
     }
 
@@ -656,7 +717,7 @@ export function createDesktopPetRoutes(ctx) {
         const lines = [
           '喵呜～别揉乱我的呆毛啦！',
           '呼噜呼噜……再摸一下也不是不行～',
-          '嘿嘿，大号猫猫今天手好暖和呀。',
+          '嘿嘿，今天手好暖和呀～',
           '耳朵很敏感的啦！',
         ];
         const pick = lines[Math.floor(Math.random() * lines.length)];

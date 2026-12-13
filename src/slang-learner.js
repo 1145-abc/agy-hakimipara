@@ -279,11 +279,15 @@ export function mergeEvidence(current, incoming) {
  */
 export function buildSlangContext(entries, max = 8, currentKey = '') {
   const confirmed = (entries || [])
-    .filter((e) => e.status === SLANG_STATUS.CONFIRMED && e.content && e.meaning)
+    .map((e, idx) => ({ e, idx }))
+    .filter(({ e }) => e && e.status === SLANG_STATUS.CONFIRMED && e.content && e.meaning)
     // fail-closed：没有 currentKey 时只放行全局条目，不能因为"不知道是谁"就把别人的私有解释注入。
-    .filter((e) => slangScopeVisible(e.scope, currentKey))
-    .sort((a, b) => (b.count || 0) - (a.count || 0))
-    .slice(0, Math.max(1, Math.min(30, Number(max) || 8)));
+    .filter(({ e }) => slangScopeVisible(e.scope, currentKey))
+    .sort((a, b) => (Number(b.e.count) || 0) - (Number(a.e.count) || 0)
+      || String(b.e.updatedAt ?? '').localeCompare(String(a.e.updatedAt ?? ''))
+      || b.idx - a.idx)
+    .slice(0, Math.max(1, Math.min(30, Number(max) || 8)))
+    .map(({ e }) => e);
   if (!confirmed.length) return '';
   const lines = confirmed.map((e) => {
     const clean = (s) => escapeLearnerText(String(s ?? '').replace(/\[CQ:/gi, '[CQ：'));

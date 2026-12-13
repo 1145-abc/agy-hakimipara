@@ -303,14 +303,36 @@ export function createSlangRuntime({
     };
   }
 
-  function confirmedSlangListV2(currentKey) {
+  function scoreSlangQueryMatch(entry, q) {
+    if (!q) return 1;
+    const content = String(entry?.content ?? '').toLowerCase();
+    const meaning = String(entry?.meaning ?? '').toLowerCase();
+    const usage = String(entry?.usage ?? '').toLowerCase();
+    const example = String(entry?.example ?? '').toLowerCase();
+    if (content === q) return 5;
+    if (content.startsWith(q)) return 4;
+    if (content.includes(q)) return 3;
+    if (content.length >= 2 && q.includes(content)) return 2;
+    if (meaning.includes(q) || usage.includes(q) || example.includes(q)) return 1;
+    return 0;
+  }
+
+  function confirmedSlangListV2(currentKey, opts = undefined) {
     const cfg = getCfg();
-    const max = Math.max(1, Math.min(30, Number(cfg.slang?.injectMax) || 8));
+    const hasQueryOpts = Boolean(opts && typeof opts === 'object');
+    const q = hasQueryOpts ? String(opts.query ?? '').trim().toLowerCase() : '';
+    const max = hasQueryOpts
+      ? Math.max(1, Math.min(500, Number(opts.limit) || 200))
+      : Math.max(1, Math.min(30, Number(cfg.slang?.injectMax) || 8));
     return getSlangEntries()
-      .filter((e) => e.status === SLANG_STATUS.CONFIRMED && e.content && e.meaning && slangScopeVisible(e.scope, currentKey))
-      .sort((a, b) => (Number(b.count) || 0) - (Number(a.count) || 0))
+      .map((e, idx) => ({ e, idx, score: scoreSlangQueryMatch(e, q) }))
+      .filter(({ e, score }) => e && e.status === SLANG_STATUS.CONFIRMED && e.content && e.meaning && slangScopeVisible(e.scope, currentKey) && score > 0)
+      .sort((a, b) => b.score - a.score
+        || (Number(b.e.count) || 0) - (Number(a.e.count) || 0)
+        || String(b.e.updatedAt ?? '').localeCompare(String(a.e.updatedAt ?? ''))
+        || b.idx - a.idx)
       .slice(0, max)
-      .map(publicSlangEntry);
+      .map(({ e }) => publicSlangEntry(e));
   }
 
   function withSlangContext(promptText, currentKey = '') {

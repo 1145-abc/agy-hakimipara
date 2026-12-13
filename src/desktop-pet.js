@@ -16,6 +16,85 @@ import { normalizeTtsConfig, synthesizeSpeech } from './tts-engine.js';
 
 export const DESKTOP_PET_SESSION_KEY = 'desktop:pet';
 
+function resolveOwnerChannelLabel(key) {
+  const k = String(key || '').trim();
+  if (k === DESKTOP_PET_SESSION_KEY) return '桌面桌宠';
+  if (k.startsWith('wechat:')) return '微信私聊';
+  return 'QQ私聊';
+}
+
+export function buildOwnerRecentCrossChannelDialog({
+  socialV2,
+  currentKey = DESKTOP_PET_SESSION_KEY,
+  ownerQq = '',
+  ownerWechatId = '',
+  isOwnerPrivateSessionKey = null,
+  sanitize = (s) => String(s ?? ''),
+  maxPerChannel = 5,
+  maxTotal = 7,
+  maxChars = 640,
+  maxAgeMs = 48 * 3600 * 1000,
+  nowMs = Date.now(),
+} = {}) {
+  if (!(socialV2?.conversations instanceof Map)) return { lines: [], block: '' };
+  const cur = String(currentKey || '').trim();
+  const curIsQqOwner = Boolean(ownerQq && (cur === `qq:private:${ownerQq}` || cur === `private:${ownerQq}`));
+  const qqStr = String(ownerQq || '').trim();
+  const wxStr = String(ownerWechatId || '').trim();
+  const candidateKeys = new Set();
+  if (cur !== DESKTOP_PET_SESSION_KEY) candidateKeys.add(DESKTOP_PET_SESSION_KEY);
+  if (qqStr && !curIsQqOwner) {
+    candidateKeys.add(`qq:private:${qqStr}`);
+    candidateKeys.add(`private:${qqStr}`);
+  }
+  if (wxStr && cur !== `wechat:private:${wxStr}`) {
+    candidateKeys.add(`wechat:private:${wxStr}`);
+  }
+  if (typeof isOwnerPrivateSessionKey === 'function') {
+    for (const k of socialV2.conversations.keys()) {
+      if (k === cur) continue;
+      if (curIsQqOwner && (k === `qq:private:${qqStr}` || k === `private:${qqStr}`)) continue;
+      if (isOwnerPrivateSessionKey(k)) candidateKeys.add(k);
+    }
+  }
+  const items = [];
+  const seenDedupe = new Set();
+  for (const k of candidateKeys) {
+    const st = socialV2.conversations.get(k);
+    const recent = Array.isArray(st?.recentMessages) ? st.recentMessages.slice(-Math.max(1, maxPerChannel)) : [];
+    const channelLabel = resolveOwnerChannelLabel(k);
+    for (let idx = 0; idx < recent.length; idx += 1) {
+      const m = recent[idx];
+      if (!m) continue;
+      const rawText = String(m.plain ?? m.text ?? '').replace(/\s+/g, ' ').trim();
+      if (!rawText) continue;
+      const ts = Number(m.ts ?? m.timestamp) || 0;
+      if (ts > 0 && maxAgeMs > 0 && nowMs - ts > maxAgeMs) continue;
+      const who = m.isSelf ? '你' : '主人';
+      const clean = sanitize(rawText).replace(/\s+/g, ' ').trim().slice(0, 130);
+      if (!clean) continue;
+      const dedupeKey = `${channelLabel}|${who}|${clean}`;
+      if (seenDedupe.has(dedupeKey)) continue;
+      seenDedupe.add(dedupeKey);
+      items.push({ ts, order: items.length, line: `[近期跨端·${channelLabel}] ${who}：${clean}` });
+    }
+  }
+  if (!items.length) return { lines: [], block: '' };
+  items.sort((a, b) => (a.ts && b.ts && a.ts !== b.ts ? a.ts - b.ts : a.order - b.order));
+  const picked = items.slice(-Math.max(1, maxTotal));
+  const lines = [];
+  let usedChars = 0;
+  for (const it of picked) {
+    if (usedChars + it.line.length > maxChars && lines.length > 0) break;
+    lines.push(it.line);
+    usedChars += it.line.length + 1;
+  }
+  if (!lines.length) return { lines: [], block: '' };
+  const bulletBody = lines.map((l) => `- ${l.replace(/^\[近期跨端·/, '[')}`).join('\n');
+  const block = `【主人跨端近期对话（桌面桌宠 ↔ QQ ↔ 微信同一只猫实时互通，可直接接续刚才的话题）】\n${bulletBody}`;
+  return { lines, block };
+}
+
 export const PET_SKINS = Object.freeze(['crosspet-hagemi', 'gemini-rig', 'aboutme-gemini', 'custom-avatar']);
 
 export const PET_EMOTIONS = Object.freeze(['confident', 'curious', 'shocked', 'sleepy']);
@@ -619,6 +698,16 @@ export function createDesktopPetChatRunner({
           sanitize: sanitizeUntrustedText,
         })
         : '';
+      const ownerRecentCross = interopCtx
+        ? buildOwnerRecentCrossChannelDialog({
+          socialV2,
+          currentKey: DESKTOP_PET_SESSION_KEY,
+          ownerQq: interopCtx.ownerQq,
+          ownerWechatId: interopCtx.ownerWechatId,
+          isOwnerPrivateSessionKey,
+          sanitize: sanitizeUntrustedText,
+        })
+        : { block: '' };
       const sharedBlock = sharedMemory.buildPromptInjection({
         isOwnerSession: true,
         isGroupSession: false,
@@ -632,12 +721,13 @@ export function createDesktopPetChatRunner({
       const fullPrompt = [
         roleHint ? `【当前角色设定】\n${roleHint}` : '',
         [compLine, schedLine].filter(Boolean).join('\n'),
+        ownerRecentCross.block,
         sqliteBlock,
         crossBlock,
         sharedBlock ? sharedBlock.trim() : '',
         recentHistory ? `【桌面萌宠近期对话】\n${recentHistory}` : '',
         `【主人刚刚在电脑桌面上对你说】\n主人：${sanitizeUntrustedText(userText)}`,
-        '你是正在主人电脑桌面上陪伴主人的桌宠猫猫（与 QQ 和微信里的你是同一个意识、共用同一份猫的记忆）。请在回复最开头附带一个情绪标签：[confident]、[curious]、[shocked] 或 [sleepy]，紧接着直接输出自然口语化的简短回复（1~3句，不要使用 Markdown 代码块，不要调用任何外部发送工具）。',
+        '你是正在主人电脑桌面上陪伴主人的桌宠（与 QQ 和微信里的你是同一个角色与意识、共用同一份猫的记忆，请严格保持角色设定的人格与称呼）。请在回复最开头附带一个情绪标签：[confident]、[curious]、[shocked] 或 [sleepy]，紧接着直接输出自然口语化的简短回复（1~3句，不要使用 Markdown 代码块，不要调用任何外部发送工具）。',
       ].filter(Boolean).join('\n\n');
 
       learnerCollectors.delete(petSessionId);

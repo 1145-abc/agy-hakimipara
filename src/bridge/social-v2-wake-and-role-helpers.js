@@ -302,6 +302,41 @@ export function createWakeAndRoleHelpers({
     return { hard, timed, soft, guaranteed, stale };
   }
 
+  function findSocialV2StateReadOnly(rawKey) {
+    const socialV2 = getSocialV2();
+    const canonical = canonicalV2Key(rawKey);
+    if (!canonical) return null;
+    if (canonical === 'desktop:pet') return socialV2.conversations.get('desktop:pet') || null;
+    const parsed = parsePlatformKey(canonical);
+    if (!parsed) return socialV2.conversations.get(canonical) || null;
+    const bareKey = `${parsed.kind}:${parsed.id}`;
+    if (parsed.explicit) {
+      const exact = socialV2.conversations.get(canonical);
+      if (exact) return exact;
+      if (parsed.platform === 'qq' && !socialV2.conversations.has(`wechat:${bareKey}`)) {
+        const resolved = resolveSessionPlatform(bareKey);
+        if (!resolved?.ambiguous && (!resolved?.ok || resolved.platform === 'qq')) {
+          return socialV2.conversations.get(bareKey) || null;
+        }
+      }
+      return null;
+    }
+    const resolved = resolveSessionPlatform(bareKey);
+    if (resolved?.ambiguous) return null;
+    if (resolved?.ok && resolved.key) {
+      const hit = socialV2.conversations.get(resolved.key);
+      if (hit) return hit;
+      if (resolved.platform === 'qq') return socialV2.conversations.get(bareKey) || null;
+      return null;
+    }
+    const hasQq = socialV2.conversations.has(`qq:${bareKey}`);
+    const hasWx = socialV2.conversations.has(`wechat:${bareKey}`);
+    if (hasQq && hasWx) return null;
+    if (hasQq) return socialV2.conversations.get(`qq:${bareKey}`) || null;
+    if (hasWx) return null;
+    return socialV2.conversations.get(bareKey) || null;
+  }
+
   function getSocialV2State(key) {
     const socialV2 = getSocialV2();
     const canonical = canonicalV2Key(key);
@@ -621,6 +656,7 @@ export function createWakeAndRoleHelpers({
     hasExplicitEndV2,
     isSleepingConfigV2,
     computeWakeSafetyV2,
+    findSocialV2StateReadOnly,
     getSocialV2State,
     extractContextQueryV2,
     formatMemoryV2,

@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Brain, Budget, ModelResolver } from './lib/brain.mjs';
-import { clearPetSidecarManifest, recallCatMemoryForPet, recordPetTurnToCatMemory, writePetSidecarManifest } from './lib/bridge-interop.mjs';
+import { clearPetSidecarManifest, readBridgeConversationIds, readLocalBridgePersona, recallPetBridgeContext, recordPetTurnToCatMemory, writePetSidecarManifest } from './lib/bridge-interop.mjs';
 import { RendererBridge } from './lib/cdp.mjs';
 import { Chat } from './lib/chat.mjs';
 import { promote } from './lib/fallback.mjs';
@@ -116,7 +116,8 @@ const chat = new Chat({
   getSettings: () => settings.value,
   getLanguage: language,
   getFacts: chatFacts,
-  getExtraFacts: (lang, query) => recallCatMemoryForPet({ bridgeStateDirs, query, language: lang }),
+  getPersona: () => readLocalBridgePersona(bridgeStateDirs),
+  getExtraFacts: (lang, query) => recallPetBridgeContext({ bridgeStateDirs, query, language: lang }),
   onTurn: turn => recordPetTurnToCatMemory({ bridgeStateDirs, ...turn }),
   tmpDir: join(dataDir, 'tmp'),
   onChange: state => pets.broadcast({ t: 'chat', chat: state }),
@@ -128,6 +129,7 @@ const brain = new Brain({
   getSettings: () => settings.value,
   getLanguage: language,
   getPresence: () => presence,
+  getPersona: () => chat.bridgePersona || readLocalBridgePersona(bridgeStateDirs),
   // Comments are paid for by their own models, not by the one selected for the agent: she stops
   // only once every model she may use is low.
   getQuotaLevel: () => {
@@ -243,6 +245,8 @@ function onEvent(event) {
 let previousRunning = 0, previousWaiting = false;
 const monitor = new Monitor({
   ls, onEvent, log,
+  getIgnoredIds: () => readBridgeConversationIds(bridgeStateDirs),
+  getContextLevel: () => settings.value.ai.contextLevel,
   onFacts(next) {
     const now = Date.now();
     facts = { ...next, quietMs: lastToolAt ? now - lastToolAt : 0 };

@@ -1,5 +1,5 @@
 // Where her files live, shared by the sidecar, the main bridge and the desktop setup script.
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,23 +8,49 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '..', '..', '..');
 const SAFE_CROSSPET_REL_RE = /^(?:(?:blink|cut|tail|under)\/)?[a-z0-9_-]{1,40}\.(?:webp|json|png)$/i;
 
+export function readDataDirRedirect(home = homedir(), geminiDir = '') {
+  const candidates = [...new Set([
+    geminiDir ? join(geminiDir, 'agy-hakimipara-datadir.json') : '',
+    home ? join(home, '.gemini', 'agy-hakimipara-datadir.json') : '',
+  ].filter(Boolean))];
+  for (const pointerFile of candidates) {
+    try {
+      if (!existsSync(pointerFile)) continue;
+      const raw = JSON.parse(readFileSync(pointerFile, 'utf8').replace(/^\uFEFF/, ''));
+      const target = String(raw?.dataDir || '').trim();
+      if (target) return resolve(target);
+    } catch {}
+  }
+  return '';
+}
+
 export function hagemiPaths(env = process.env, home = homedir()) {
   const geminiDir = env.ANTIGRAVITY_GEMINI_DIR || join(home, '.gemini');
   const appDataDir = resolve(geminiDir, env.ANTIGRAVITY_APP_DATA_DIR || 'antigravity');
-  const qqCatDataDir = env.QQ_CAT_DATA_DIR ? resolve(env.QQ_CAT_DATA_DIR) : '';
+  const rawQqCatDataDir = env.QQ_CAT_DATA_DIR ? resolve(env.QQ_CAT_DATA_DIR) : '';
+  const defaultHomeDataDir = resolve(join(home, '.gemini', 'agy-hakimipara'));
+  const redirectedDataDir = readDataDirRedirect(home, geminiDir);
+  const qqCatDataDir = rawQqCatDataDir
+    ? (redirectedDataDir && env.QQ_CAT_SIDECAR_MODE === '1' && rawQqCatDataDir.toLowerCase() === defaultHomeDataDir.toLowerCase()
+      ? redirectedDataDir
+      : rawQqCatDataDir)
+    : redirectedDataDir;
   const dataDir = env.HAGEMI_DATA_DIR
     || env.ANTIGRAVITY_EXECUTABLE_DATA_DIR
     || (qqCatDataDir
       ? join(qqCatDataDir, 'state', 'hagemi-pet')
       : join(appDataDir, 'sidecar_data', 'agy-hakimipara', 'pet', 'data'));
   // Reuse an already-downloaded Electron runtime from standalone hagemi-pet-agy or sandbox cache if present.
-  const legacyDesktopRuntimeDir = [
+  const legacyDesktopRuntimeDir = [...new Set([
+    qqCatDataDir ? join(qqCatDataDir, 'state', 'hagemi-pet', 'desktop-runtime') : '',
     join(appDataDir, 'sidecar_data', 'hagemi-pet-agy', 'pet', 'data', 'desktop-runtime'),
     join(home, '.gemini', 'users', 'user1', '.gemini', 'antigravity', 'sidecar_data', 'agy-hakimipara', 'pet', 'data', 'desktop-runtime'),
     join(REPO_ROOT, '.desktop-runtime'),
-  ];
+  ].filter(Boolean))];
   const bridgeStateDirs = [...new Set([
     qqCatDataDir ? join(qqCatDataDir, 'state') : '',
+    rawQqCatDataDir ? join(rawQqCatDataDir, 'state') : '',
+    redirectedDataDir ? join(redirectedDataDir, 'state') : '',
     join(geminiDir, 'agy-hakimipara', 'state'),
     join(appDataDir, 'sidecar_data', 'agy-hakimipara', 'cat_studio', 'data', 'state'),
     join(home, '.agy-hakimipara-data', 'state'),
@@ -52,6 +78,8 @@ export function hagemiPaths(env = process.env, home = homedir()) {
   return {
     geminiDir,
     appDataDir,
+    qqCatDataDir,
+    redirectedDataDir,
     dataDir,
     desktopRuntimeDir: join(dataDir, 'desktop-runtime'),
     legacyDesktopRuntimeDir,

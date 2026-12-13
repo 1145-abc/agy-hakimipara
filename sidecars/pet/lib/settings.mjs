@@ -32,7 +32,7 @@ export const DEFAULTS = Object.freeze({
     maxPerDay: 300,
     dailyTokenBudget: 200000,
     pauseBelowQuota: 0.1,
-    contextLevel: 'snippets',
+    contextLevel: 'minimal',
     onlyWhenFocused: true,
     personaExtra: '',
   }),
@@ -55,7 +55,7 @@ const names = (value, fallback) => {
 const place = (value, fallback) => (value === null ? null : value && Number.isFinite(value.x) && Number.isFinite(value.y)
   ? { x: number(value.x, 0, 1, 0.8), y: number(value.y, 0, 1, 0.8), ...(value.dock === 'left' || value.dock === 'right' ? { dock: value.dock } : {}) } : fallback);
 
-const SETTINGS_VERSION = 2;
+const SETTINGS_VERSION = 3;
 // Version 1 saved every value, defaults included, which would have pinned them forever.
 // Values still matching the old defaults were never chosen, so they follow the new ones.
 const V1_AI_DEFAULTS = { minIntervalMin: 10, maxPerHour: 4, maxPerDay: 24, dailyTokenBudget: 12000, pauseBelowQuota: 0.15 };
@@ -67,7 +67,9 @@ function migrate(saved) {
   if (typeof ai.model === 'string' && !Array.isArray(ai.models) && !RETIRED_MODELS.includes(ai.model)) ai.models = [ai.model];
   delete ai.model;
   if (Array.isArray(ai.models)) ai.models = ai.models.filter(name => !RETIRED_MODELS.includes(name));
-  if (!(saved.version >= SETTINGS_VERSION)) for (const [key, value] of Object.entries(V1_AI_DEFAULTS)) if (ai[key] === value) delete ai[key];
+  if (!(saved.version >= 2)) for (const [key, value] of Object.entries(V1_AI_DEFAULTS)) if (ai[key] === value) delete ai[key];
+  // Version 2 defaulted contextLevel to 'snippets'; migrate pre-v3 installs to privacy-safe 'minimal'.
+  if (!(saved.version >= 3) && ai.contextLevel === 'snippets') delete ai.contextLevel;
   return { ...saved, ai };
 }
 

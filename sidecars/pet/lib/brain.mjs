@@ -89,8 +89,8 @@ export class ModelResolver {
 }
 
 export class Brain {
-  constructor({ ls, budget, models, getSettings, getLanguage, getPresence, getQuotaLevel, now = Date.now, random = Math.random, say, log = () => {}, cooldowns = new Map() }) {
-    Object.assign(this, { ls, budget, models, getSettings, getLanguage, getPresence, getQuotaLevel, now, random, say, log, cooldowns });
+  constructor({ ls, budget, models, getSettings, getLanguage, getPresence, getQuotaLevel, getPersona = () => null, now = Date.now, random = Math.random, say, log = () => {}, cooldowns = new Map() }) {
+    Object.assign(this, { ls, budget, models, getSettings, getLanguage, getPresence, getQuotaLevel, getPersona, now, random, say, log, cooldowns });
     this.lastTrigger = new Map();
     this.lastBubbleAt = 0;
     this.inFlight = false;
@@ -159,7 +159,8 @@ export class Brain {
       .filter(model => model.remaining == null || model.remaining > ai.pauseBelowQuota);
     if (!candidates.length) return null;
     const { situation, facts } = this.describe(trigger, context, language);
-    const prompt = buildPrompt({ language, situation, facts, recent: this.recent.slice(-2), personaExtra: ai.personaExtra });
+    const bridgePersona = this.getPersona?.() || null;
+    const prompt = buildPrompt({ language, situation, facts, recent: this.recent.slice(-2), personaExtra: ai.personaExtra, bridgePersona });
     const key = createHash('sha1').update(`${language}|${situation}|${facts.slice(1).join('|')}`).digest('hex');
     if (this.seen.has(key) && this.now() - this.seen.get(key) < 6 * HOUR) return null;
     const replyAllowance = language === 'zhs' ? 60 : 50;

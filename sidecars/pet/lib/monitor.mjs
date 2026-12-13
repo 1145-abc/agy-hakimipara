@@ -27,6 +27,23 @@ export function toolCategory(name) {
   return 'running';
 }
 
+const BRIDGE_INTERNAL_TAGS = new Set(['qq-cat', 'semantic-aux', 'im-task', 'standby']);
+const BRIDGE_INTERNAL_TITLE_RE = /^(?:\[需授权\]\s*)?\[QQ猫猫\]|^\[远程任务预热\]|^semantic-aux\b|^desktop-pet-main\b/i;
+const BRIDGE_INTERNAL_PROMPT_RE = /【QQ猫猫桥接受限沙箱会话|【目标会话】(?:qq:|wechat:|group:|private:|bili-|desktop:pet)|【主人刚刚在电脑桌面上对你说】|你是对话上下文压缩助手|你是群聊\/私聊高密度接力摘要助手/;
+
+export function isBridgeInternalTrajectory(id, rawSummary = {}, ignoredIds = null) {
+  if (id && ignoredIds && typeof ignoredIds.has === 'function' && ignoredIds.has(String(id))) return true;
+  const tags = Array.isArray(rawSummary?.annotations?.tags) ? rawSummary.annotations.tags : [];
+  if (tags.some(tag => BRIDGE_INTERNAL_TAGS.has(String(tag || '').toLowerCase()))) return true;
+  const title = String(rawSummary?.annotations?.title || rawSummary?.summary || '').trim();
+  if (title && BRIDGE_INTERNAL_TITLE_RE.test(title)) return true;
+  return false;
+}
+
+export function isBridgeInternalPromptText(text = '') {
+  return Boolean(text && BRIDGE_INTERNAL_PROMPT_RE.test(String(text)));
+}
+
 const statusOf = raw => (/RUNNING|BUSY|CANCELING/.test(raw || '') ? 'running' : 'idle');
 const millis = value => {
   const parsed = Date.parse(value || '');
@@ -99,6 +116,7 @@ function userInputText(userInput) {
     let part = '';
     if (typeof entry?.text === 'string') part = entry.text;
     else if (entry?.item?.slashCommand?.info?.name) part = `/${entry.item.slashCommand.info.name}`;
+    else if (entry?.item?.textBlock?.content === 'string') part = entry.item.textBlock.content;
     else if (typeof entry?.item?.textBlock?.content === 'string') part = entry.item.textBlock.content;
     else if (typeof entry?.item?.conversation?.title === 'string') part = entry.item.conversation.title;
     if (!part) continue;
@@ -115,13 +133,14 @@ function isCompactInput(userInput, text) {
 
 export class StepTail {
   // since: on the first read, steps older than this are context and report nothing.
-  constructor(ls, id, { offset = 0, since = Infinity, onError, onSuccess } = {}) {
+  constructor(ls, id, { offset = 0, since = Infinity, onError, onSuccess, captureSnippets = () => true } = {}) {
     this.ls = ls;
     this.id = id;
     this.offset = Math.max(0, Number(offset) || 0);
     this.since = since;
     this.onError = onError;
     this.onSuccess = onSuccess;
+    this.captureSnippets = captureSnippets;
     this.primed = false;
     this.seen = new Set();
     this.lastKnownSteps = this.offset;
@@ -131,6 +150,7 @@ export class StepTail {
     this.contextTokens = 0;
     this.lastUserText = '';
     this.lastAgentText = '';
+    this.bridgeInternal = false;
     // Compaction in the current turn: reported once, whether /compact or the agent started it.
     this.turnCompacted = false;
     this.lastStepAt = 0;
@@ -173,7 +193,9 @@ export class StepTail {
       if (!isFinal(step?.status)) continue;
       this.seen.add(index);
       const stepAt = Date.parse(step.metadata?.createdAt || '') || 0;
-      for (const event of this.ingest(step)) if (!first || stepAt >= this.since) events.push(event);
+      const ingested = this.ingest(step);
+      if (this.bridgeInternal) return [];
+      for (const event of ingested) if (!first || stepAt >= this.since) events.push(event);
     }
     const end = base + steps.length;
     const floor = end - MAX_PENDING_LAG;
@@ -193,9 +215,17 @@ export class StepTail {
     const type = stepType(step?.type);
     const status = stepStatus(step?.status);
     this.lastStepAt = Date.parse(step?.metadata?.createdAt || '') || Date.now();
+    const keepText = Boolean(this.captureSnippets?.());
     if (type === 'USER_INPUT') {
       const text = userInputText(step.userInput);
-      if (text) this.lastUserText = text;
+      if (isBridgeInternalPromptText(text)) {
+        this.bridgeInternal = true;
+        this.lastUserText = '';
+        this.lastAgentText = '';
+        return [];
+      }
+      this.lastUserText = keepText && text ? text : '';
+      if (!keepText) this.lastAgentText = '';
       this.toolCount = 0;
       this.errors = 0;
       this.turnCompacted = false;
@@ -214,7 +244,7 @@ export class StepTail {
       const context = (Number(usage?.inputTokens) || 0) + (Number(usage?.cacheReadTokens) || 0);
       if (context) this.contextTokens = context;
       const text = step.plannerResponse?.modifiedResponse || step.plannerResponse?.response;
-      if (text) this.lastAgentText = String(text);
+      this.lastAgentText = keepText && text ? String(text) : (keepText ? this.lastAgentText : '');
       for (const call of step.plannerResponse?.toolCalls || []) {
         const category = toolCategory(call.name);
         if (category) {
@@ -233,8 +263,8 @@ export class StepTail {
 }
 
 export class Monitor {
-  constructor({ ls, onEvent, onFacts, log = () => {}, now = Date.now, tailFactory }) {
-    Object.assign(this, { ls, onEvent, onFacts, log, now });
+  constructor({ ls, onEvent, onFacts, log = () => {}, now = Date.now, tailFactory, getIgnoredIds = () => null, getContextLevel = () => 'minimal' }) {
+    Object.assign(this, { ls, onEvent, onFacts, log, now, getIgnoredIds, getContextLevel });
     this.stepErrorLogged = false;
     const onError = error => {
       if (this.stepErrorLogged) return;
@@ -242,7 +272,8 @@ export class Monitor {
       this.log(`steps: ${error.message}`);
     };
     const onSuccess = () => { this.stepErrorLogged = false; };
-    this.tailFactory = tailFactory || ((id, options) => new StepTail(this.ls, id, { ...options, onError, onSuccess }));
+    const captureSnippets = () => this.getContextLevel() === 'snippets';
+    this.tailFactory = tailFactory || ((id, options) => new StepTail(this.ls, id, { ...options, onError, onSuccess, captureSnippets }));
     this.conversations = null;
     this.tails = new Map();
     this.starts = new Map();
@@ -262,6 +293,16 @@ export class Monitor {
   ignoreNew(on, id) {
     if (id) this.ignored.add(String(id));
     if (on) { this.ignoring = true; this.ignoreEnding = false; } else if (this.ignoring) this.ignoreEnding = true;
+  }
+
+  dropIgnoredConversation(id, map = null) {
+    const cid = String(id || '');
+    if (!cid) return;
+    this.ignored.add(cid);
+    map?.delete(cid);
+    this.conversations?.delete(cid);
+    this.tails.delete(cid);
+    this.starts.delete(cid);
   }
 
   tailFor(conversation, { before = null, firstPoll = false, now = this.now() } = {}) {
@@ -292,17 +333,35 @@ export class Monitor {
 
   async poll() {
     const response = await this.ls.call('GetAllCascadeTrajectories', { excludeSubtrajectories: false });
+    const rawSummaries = response?.trajectorySummaries || {};
+    const externalIgnored = this.getIgnoredIds?.() || null;
     const next = parseConversations(response);
+    for (const [id, raw] of Object.entries(rawSummaries)) {
+      if (isBridgeInternalTrajectory(id, raw, externalIgnored)) this.ignored.add(id);
+    }
     if (this.ignoring && this.conversations) for (const id of next.keys()) if (!this.conversations.has(id)) this.ignored.add(id);
-    for (const id of this.ignored) next.delete(id);
+    for (const [id, conv] of next.entries()) {
+      if (conv.parentId && this.ignored.has(conv.parentId)) this.ignored.add(id);
+    }
+    for (const id of this.ignored) {
+      next.delete(id);
+      this.tails.delete(id);
+      this.starts.delete(id);
+    }
     if (this.ignoreEnding) { this.ignoring = false; this.ignoreEnding = false; }
     const now = this.now();
+    const level = this.getContextLevel?.() || 'minimal';
+    const allowTitle = level === 'titles' || level === 'snippets';
+    const allowSnippets = level === 'snippets';
     const previous = this.conversations;
-    const events = diffConversations(previous, next, now);
+    const rawEvents = diffConversations(previous, next, now);
     const firstPoll = !previous;
     this.conversations = next;
 
-    for (const event of events) {
+    const events = [];
+    for (const event of rawEvents) {
+      if (this.ignored.has(event.id)) continue;
+      if (!allowTitle && 'title' in event) event.title = '';
       if (event.type === 'turn_start') this.starts.set(event.id, now);
       if (event.type === 'turn_end') {
         const started = this.starts.get(event.id);
@@ -311,7 +370,12 @@ export class Monitor {
         if (tail) {
           // Catch the last steps before reporting on the turn.
           const current = next.get(event.id);
-          for (const late of await tail.read(current?.steps, now - 15000)) {
+          const lateSteps = await tail.read(current?.steps, now - 15000);
+          if (tail.bridgeInternal) {
+            this.dropIgnoredConversation(event.id, next);
+            continue;
+          }
+          for (const late of lateSteps) {
             this.onEvent({ ...late, id: event.id });
             if (late.type === 'compact') { this.category = 'compacting'; this.categoryAt = now; }
           }
@@ -319,11 +383,12 @@ export class Monitor {
           event.compactedOnly = tail.turnCompacted && tail.toolCount === 0;
           event.toolCount = tail.toolCount;
           event.errors = tail.errors;
-          event.agentText = tail.lastAgentText;
-          event.userText = tail.lastUserText;
+          event.agentText = allowSnippets ? tail.lastAgentText : '';
+          event.userText = allowSnippets ? tail.lastUserText : '';
         }
         this.starts.delete(event.id);
       }
+      events.push(event);
       this.lastActivityAt = now;
     }
 
@@ -331,8 +396,15 @@ export class Monitor {
     if (firstPoll) for (const c of running) if (!c.parentId) this.starts.set(c.id, now);
     for (const conversation of running) {
       const tail = this.tailFor(conversation, { before: previous?.get(conversation.id), firstPoll, now });
-      for (const event of await tail.read(conversation.steps, now - 15000)) {
-        this.onEvent({ ...event, id: conversation.id, title: conversation.title, isSubagent: !!conversation.parentId });
+      const stepEvents = await tail.read(conversation.steps, now - 15000);
+      if (tail.bridgeInternal) {
+        this.dropIgnoredConversation(conversation.id, next);
+        for (let i = events.length - 1; i >= 0; i--) if (events[i].id === conversation.id) events.splice(i, 1);
+        continue;
+      }
+      const safeTitle = allowTitle ? conversation.title : '';
+      for (const event of stepEvents) {
+        this.onEvent({ ...event, id: conversation.id, title: safeTitle, isSubagent: !!conversation.parentId });
         if (event.type === 'tool') {
           if (!conversation.parentId || !this.category) { this.category = event.category; this.categoryAt = now; }
           this.lastActivityAt = now;
@@ -341,19 +413,25 @@ export class Monitor {
       }
       if (!conversation.parentId && tail.contextTokens >= 400000 && !this.bigContextWarned.has(conversation.id)) {
         this.bigContextWarned.add(conversation.id);
-        this.onEvent({ type: 'context_big', id: conversation.id, title: conversation.title, tokens: tail.contextTokens });
+        this.onEvent({ type: 'context_big', id: conversation.id, title: safeTitle, tokens: tail.contextTokens });
       }
     }
     // A command can start and finish between two polls, as /compact usually does: the chat was idle
     // both times but has new steps. One look at its tail catches the compaction.
-    if (previous) for (const conversation of next.values()) {
+    if (previous) for (const conversation of [...next.values()]) {
       const before = previous.get(conversation.id);
       if (conversation.parentId || conversation.status === 'running' || !before || before.status === 'running') continue;
       if (conversation.steps <= before.steps && conversation.modifiedAt <= before.modifiedAt) continue;
       const tail = this.tailFor(conversation, { before, firstPoll: false, now });
-      for (const event of await tail.read(conversation.steps, now - 15000)) {
+      const quickEvents = await tail.read(conversation.steps, now - 15000);
+      if (tail.bridgeInternal) {
+        this.dropIgnoredConversation(conversation.id, next);
+        continue;
+      }
+      const safeTitle = allowTitle ? conversation.title : '';
+      for (const event of quickEvents) {
         if (event.type !== 'compact') continue;
-        this.onEvent({ ...event, id: conversation.id, title: conversation.title, quick: true });
+        this.onEvent({ ...event, id: conversation.id, title: safeTitle, quick: true });
         this.lastActivityAt = now;
       }
     }
@@ -370,10 +448,13 @@ export class Monitor {
     for (const event of events) this.onEvent(event);
     this.onFacts?.(this.facts(next, now));
     this.healthy = true;
-    return running.length;
+    return [...next.values()].filter(c => c.status === 'running').length;
   }
 
   facts(conversations = this.conversations, now = this.now()) {
+    const level = this.getContextLevel?.() || 'minimal';
+    const allowTitle = level === 'titles' || level === 'snippets';
+    const allowSnippets = level === 'snippets';
     const all = conversations ? [...conversations.values()] : [];
     const roots = all.filter(c => c.status === 'running' && !c.parentId);
     const subagents = all.filter(c => c.status === 'running' && c.parentId);
@@ -389,7 +470,7 @@ export class Monitor {
       waiting: all.some(c => c.status === 'running' && c.waiting),
       running: roots.length,
       subagents: subagents.length,
-      title: primary?.title || '',
+      title: allowTitle ? (primary?.title || '') : '',
       category: stale && this.category !== 'delegating' ? null : this.category,
       lastTool: tail?.lastTool || null,
       toolCount: tail?.toolCount || 0,
@@ -397,8 +478,8 @@ export class Monitor {
       focus: shown ? { id: shown.id, steps: shown.steps, turnSteps: Math.max(0, shown.steps - shown.userInputStep - 1), running: shown.status === 'running' } : null,
       longestRunMs: longestRun,
       idleMs: roots.length || subagents.length ? 0 : now - this.lastActivityAt,
-      userText: tail?.lastUserText || '',
-      agentText: tail?.lastAgentText || '',
+      userText: allowSnippets ? (tail?.lastUserText || '') : '',
+      agentText: allowSnippets ? (tail?.lastAgentText || '') : '',
       connected: this.healthy,
     };
   }
