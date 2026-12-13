@@ -4572,7 +4572,7 @@ test('48. v3.5.0-beta.65: Topbar (.topbar) & Bottom floating capsule dock (.lg-b
   assert.ok(
     lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.085)') &&
     lgCss.includes('--lg-dock-bg: rgba(8, 13, 28, 0.17)') &&
-    lgCss.includes(') .topbar {') &&
+    lgCss.includes(':is(.sidebar, .topbar) {') &&
     lgCss.includes('var(--lg-dock-filter,'),
     'Both .topbar and .lg-bottom-dock must share 8.5% Regular white-haze de-fogging and --lg-dock-filter'
   );
@@ -4584,7 +4584,7 @@ test('48. v3.5.0-beta.65: Topbar (.topbar) & Bottom floating capsule dock (.lg-b
 
   // 2) Symmetric 7.5px hollow 3D curved capsule meniscus refraction ring (::after with edge backdrop-filter) + cyan/coral-rose lateral dispersion
   assert.ok(
-    lgCss.includes(':is(.topbar, .lg-bottom-dock.v2-main-tabs:not([data-lg-hscroll-mask]))::before') &&
+    lgCss.includes(':is(.sidebar, .topbar, .lg-bottom-dock.v2-main-tabs:not([data-lg-hscroll-mask]))::before') &&
     lgCss.includes(':is(.topbar, .lg-bottom-dock.v2-main-tabs:not([data-lg-hscroll-mask]))::after') &&
     lgCss.includes('padding: 7.5px;') &&
     lgCss.includes('backdrop-filter: blur(5.5px) saturate(235%) contrast(1.12) brightness(1.07);') &&
@@ -4601,5 +4601,32 @@ test('48. v3.5.0-beta.65: Topbar (.topbar) & Bottom floating capsule dock (.lg-b
     lgJs.includes('opts.refract * (item.refractGain || 1.0)') &&
     lgJs.includes('opts.disp * (item.dispGain || 1.0)'),
     'WebGL progLens pass must apply per-panel refractGain/dispGain compensation for both .topbar and .lg-bottom-dock'
+  );
+});
+
+test('49. v3.5.0-beta.67: Left sidebar (.sidebar), Topbar (.topbar) & Bottom capsule dock (.lg-bottom-dock) share unified 8.5%/10% crystal translucency across Regular & custom wallpapers plus harmonized corner RGB dispersion', () => {
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const lgJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
+
+  // 1) .sidebar shares :is(.sidebar, .topbar) --lg-dock-bg (8.5% Regular / 10% custom wallpaper / 17% dark) & 3.5px --lg-dock-filter, overriding 50%-54% custom-bg whitewash
+  assert.ok(
+    lgCss.includes(') :is(.sidebar, .topbar) {') &&
+    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.10);') &&
+    lgCss.includes(':is(.sidebar, .topbar, .lg-bottom-dock.v2-main-tabs:not([data-lg-hscroll-mask]))::before'),
+    'Left .sidebar must share --lg-dock-bg, --lg-dock-filter, bi-lateral RGB dispersion shadows, and 1.15px plus-lighter Fresnel rim with .topbar and .lg-bottom-dock'
+  );
+
+  // 2) Smooth Gaussian radial corner spectral caustics on .sidebar::after (without forbidden content-box hard inner rectangle on .card/.sidebar)
+  assert.ok(
+    lgCss.includes('.sidebar::after {') &&
+    lgCss.includes('radial-gradient(64px 64px at 0% 0%, rgba(0, 216, 255, 0.28)') &&
+    !/:is\(\.card,\s*\.sidebar,\s*\.topbar,\s*\.overview-summary\s*>\s*\.metric\)::after\s*\{/.test(lgCss),
+    '.sidebar::after must render smooth Gaussian corner prism caustics without hard content-box picture-frame cuts'
+  );
+
+  // 3) WebGL 7-wavelength Snell refraction & dispersion boost on .sidebar harmonizes with .topbar and .lg-bottom-dock
+  assert.ok(
+    lgJs.includes('rad: 28, mag: 0.26, refractGain: 1.38, dispGain: 1.58'),
+    'WebGL progLens must apply harmonized refractGain/dispGain on .sidebar rounded corners while keeping mag: 0.26'
   );
 });

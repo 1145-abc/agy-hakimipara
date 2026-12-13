@@ -2667,7 +2667,7 @@
     // sticky 顶栏/底栏与滚动卡片走 Chromium SVG RGB 色散 backdrop-filter，保证滚动零拖影。
     var sb = document.querySelector('.sidebar');
     if (sb && window.getComputedStyle(sb).position === 'fixed' && sb.getClientRects().length > 0) {
-      panels.push({ el: sb, rad: 28, mag: 0.26 });
+      panels.push({ el: sb, rad: 28, mag: 0.26, refractGain: 1.38, dispGain: 1.58 });
     }
     var tb = document.querySelector('.topbar');
     if (tb && !tb.hidden && tb.getClientRects().length > 0) {
