@@ -1652,7 +1652,14 @@ export function createSocialV2CoreRoutes(ctx) {
       if (ctx.cfg.socialV2?.sticker?.enabled !== false) {
         try { await ctx.syncStickerLibrary(false); } catch {}
       }
-      const slangList = (ctx.confirmedSlangListV2(key) || [])
+      const promptContextQuery = typeof ctx.extractContextQueryV2 === 'function'
+        ? ctx.extractContextQueryV2(st)
+        : [...(Array.isArray(st?.unread) ? st.unread : []), ...(Array.isArray(st?.recentMessages) ? st.recentMessages.slice(-6) : [])]
+            .filter((m) => m && !m.isSelf)
+            .map((m) => String(m.plain || m.text || '').trim())
+            .filter(Boolean)
+            .join(' ');
+      const slangList = (ctx.confirmedSlangListV2(key, { contextQuery: promptContextQuery }) || [])
         .slice(0, 15)
         .map((e) => ({ content: e?.content || '', meaning: e?.meaning || '', usage: e?.usage || '' }));
       sendJson({
@@ -1680,7 +1687,7 @@ export function createSocialV2CoreRoutes(ctx) {
         slang: {
           enabled: ctx.cfg.slang?.enabled !== false,
           entries: slangList,
-          block: buildSlangContext(ctx.slangEntries, ctx.cfg.slang?.injectMax ?? 8, key)
+          block: buildSlangContext(ctx.slangEntries, ctx.cfg.slang?.injectMax ?? 8, key, { contextQuery: promptContextQuery })
         },
         stickers: (() => {
           const stickerAllowed = ctx.cfg.socialV2?.sticker?.enabled !== false;

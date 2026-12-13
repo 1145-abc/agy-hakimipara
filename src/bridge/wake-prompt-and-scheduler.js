@@ -352,7 +352,7 @@ export function createWakePromptAndScheduler(deps) {
     if (hasSmartChime) {
       const ecoZeroed = (sessionOv?.preset === 'eco' || cfg.socialV2?.activePreset === 'eco') && Number(tr.probability) <= 0;
       const slangTerms = typeof confirmedSlangListV2 === 'function'
-        ? confirmedSlangListV2(key).map((e) => e?.content).filter(Boolean)
+        ? confirmedSlangListV2(key, { query: '', limit: 200 }).map((e) => e?.content).filter(Boolean)
         : [];
       const chimeRes = evaluateGroupSmartChime({
         st,

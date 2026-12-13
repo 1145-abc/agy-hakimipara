@@ -18,7 +18,7 @@ import {
   notifyInterceptedReply,
 } from '../v2-hybrid-speedup.js';
 import { stripHiddenProactiveTags } from '../owner-proactive.js';
-import { slangScopeVisible } from '../slang-learner.js';
+import { SLANG_STATUS, slangScopeVisible } from '../slang-learner.js';
 import { evaluateStickerTurnGate } from '../sticker-lib.js';
 import {
   DEFAULT_KAOMOJI_CONFIG,
@@ -805,10 +805,27 @@ export function createMuxAndNoticeRuntime({
                         sqliteMemory,
                         querySlangFn: (q, sc) => {
                           const entries = Array.isArray(getSlangEntries?.()) ? getSlangEntries() : [];
-                          const kw = String(q || '').toLowerCase();
+                          const kw = String(q || '').trim().toLowerCase();
+                          const scoreHit = (e) => {
+                            if (!kw) return 1;
+                            const c = String(e.content || e.term || '').toLowerCase();
+                            const m = String(e.meaning || '').toLowerCase();
+                            const u = String(e.usage || '').toLowerCase();
+                            const ex = String(e.example || '').toLowerCase();
+                            if (c === kw) return 5;
+                            if (c.startsWith(kw)) return 4;
+                            if (c.includes(kw)) return 3;
+                            if (c.length >= 2 && kw.includes(c)) return 2;
+                            if (m.includes(kw) || u.includes(kw) || ex.includes(kw)) return 1;
+                            return 0;
+                          };
                           return entries
-                            .filter((e) => e && slangScopeVisible(e.scope, sc) && (!kw || String(e.term || e.content || '').toLowerCase().includes(kw) || String(e.meaning || '').toLowerCase().includes(kw)))
-                            .slice(0, 6);
+                            .filter((e) => e && (!e.status || e.status === SLANG_STATUS.CONFIRMED) && (e.content || e.term) && e.meaning && slangScopeVisible(e.scope, sc))
+                            .map((e, idx) => ({ e, idx, score: scoreHit(e) }))
+                            .filter((x) => x.score > 0)
+                            .sort((a, b) => b.score - a.score || (Number(b.e.count) || 0) - (Number(a.e.count) || 0) || b.idx - a.idx)
+                            .slice(0, 6)
+                            .map((x) => x.e);
                         },
                         sanitize: sanitizeUntrustedText,
                       });

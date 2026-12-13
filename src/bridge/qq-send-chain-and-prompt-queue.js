@@ -788,6 +788,7 @@ export function createSendChainAndPromptQueue(deps) {
       sharedSkipped: false,
     };
     let livePromptPreview = typeof opts.promptPreview === 'string' ? opts.promptPreview.trim() : '';
+    let slangContextQuery = '';
     if (opts.wakeReason) {
       if (typeof opts.beforeDispatch === 'function' && opts.beforeDispatch() === false) {
         return opts.wakeReason ? skipWake() : { ok: true, skipped: true };
@@ -854,6 +855,7 @@ export function createSendChainAndPromptQueue(deps) {
       const wakeContextQuery = ((wantRecallAsync || wakeSnapshot) && typeof extractContextQueryV2 === 'function')
         ? extractContextQueryV2(wakeState)
         : '';
+      slangContextQuery = wakeContextQuery || (typeof extractContextQueryV2 === 'function' ? extractContextQueryV2(wakeState) : '');
       const plan = inputPlan(key, wakeState, wakeContextQuery, opts.wakeReason);
       const deferVision = !wakeSnapshot || plan.deferVision;
       const reuse = early && early.access === plan.access && early.st === wakeState && early.seq === wakeState.lastUnreadSeq
@@ -984,6 +986,7 @@ export function createSendChainAndPromptQueue(deps) {
         .slice(-5)
         .map((m) => m?.plain || m?.text || '')
         .join(' ');
+      slangContextQuery = `${String(promptText || '').slice(0, 600)} ${recentPlainQuery}`.trim();
       const sharedMemBlock = typeof sharedMemory?.buildPromptInjection === 'function'
         ? sharedMemory.buildPromptInjection({
             isOwnerSession: isOwnerNow,
@@ -1011,7 +1014,7 @@ export function createSendChainAndPromptQueue(deps) {
     } else if (!livePromptPreview && typeof summarizePromptForLivePreview === 'function') {
       livePromptPreview = summarizePromptForLivePreview(promptText);
     }
-    const rawWithSlang = withSlangContext(promptText, key);
+    const rawWithSlang = withSlangContext(promptText, key, { contextQuery: slangContextQuery });
     const slangFits = rawWithSlang.length <= promptCharBudget || rawWithSlang.length === promptText.length;
     let preBudgetPrompt = slangFits ? rawWithSlang : promptText;
     // The clock and glossary used to precede even the static role card. Move
