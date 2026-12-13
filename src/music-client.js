@@ -14,6 +14,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { detectAudioFormat, prepareNativeAudioFile } from './native-media.js';
+import {
+  encryptWeapi,
+  filterAndRankMusicCandidates,
+  isNeteaseDecoySongList,
+  normalizeMusicQueryTokens,
+  scoreMusicCandidateRelevance,
+} from './ncm-together.js';
 import { sanitizeUntrustedText } from './qq-model-view.js';
 import { resolveDataDir } from './runtime-paths.js';
 import { looksLikeImageBuffer, safeFetchBuffer, validateFetchUrl } from './safe-fetch.js';
@@ -292,22 +299,40 @@ export function classifyMusicUrl(rawUrl = '') {
   return { kind: 'unknown' };
 }
 
-export function createMusicClient({ dataDir = resolveDataDir(), log = () => {} } = {}) {
+export function createMusicClient({
+  dataDir = resolveDataDir(),
+  log = () => {},
+  fetchImpl = proxyAwareFetch,
+  validateUrlImpl = validateFetchUrl,
+} = {}) {
   const stateDir = path.join(dataDir, 'state');
   const credFile = path.join(stateDir, 'music-credentials.json');
+  const ncmStateFile = path.join(stateDir, 'ncm-together.json');
   const mediaCacheDir = path.join(stateDir, 'media-cache');
+
+  function loadNcmTogetherFallbackCookie() {
+    try {
+      if (!fs.existsSync(ncmStateFile)) return '';
+      const raw = JSON.parse(fs.readFileSync(ncmStateFile, 'utf8'));
+      return normalizeNeteaseCookieInput(raw?.cookie || '');
+    } catch {
+      return '';
+    }
+  }
 
   function loadCredentials() {
     try {
-      if (!fs.existsSync(credFile)) return { neteaseCookie: '', qqMusicCookie: '', updatedAt: 0 };
+      if (!fs.existsSync(credFile)) {
+        return { neteaseCookie: loadNcmTogetherFallbackCookie(), qqMusicCookie: '', updatedAt: 0 };
+      }
       const raw = JSON.parse(fs.readFileSync(credFile, 'utf8'));
       return {
-        neteaseCookie: normalizeNeteaseCookieInput(raw?.neteaseCookie || ''),
+        neteaseCookie: normalizeNeteaseCookieInput(raw?.neteaseCookie || '') || loadNcmTogetherFallbackCookie(),
         qqMusicCookie: cleanCookieHeader(raw?.qqMusicCookie || ''),
         updatedAt: Number(raw?.updatedAt) || 0,
       };
     } catch {
-      return { neteaseCookie: '', qqMusicCookie: '', updatedAt: 0 };
+      return { neteaseCookie: loadNcmTogetherFallbackCookie(), qqMusicCookie: '', updatedAt: 0 };
     }
   }
 
@@ -351,7 +376,7 @@ export function createMusicClient({ dataDir = resolveDataDir(), log = () => {} }
     let currentBody = body;
 
     for (let hop = 0; hop <= maxRedirects; hop++) {
-      const { url } = await validateFetchUrl(currentUrl);
+      const { url } = await validateUrlImpl(currentUrl);
       const reqHeaders = {
         'user-agent': DEFAULT_UA,
         accept: 'application/json, text/plain, */*',
@@ -360,20 +385,24 @@ export function createMusicClient({ dataDir = resolveDataDir(), log = () => {} }
       if (isNeteaseOfficialHost(url.hostname)) {
         reqHeaders.referer = `${NE_ORIGIN}/`;
         reqHeaders.origin = NE_ORIGIN;
-        if (attachCookie && creds.neteaseCookie) {
-          reqHeaders.cookie = creds.neteaseCookie;
-        } else {
-          reqHeaders.cookie = 'os=pc; appver=2.10.13';
+        if (!reqHeaders.cookie) {
+          if (attachCookie && creds.neteaseCookie) {
+            reqHeaders.cookie = creds.neteaseCookie.includes('os=')
+              ? creds.neteaseCookie
+              : `os=pc; appver=3.0.18.203152; channel=netease; ${creds.neteaseCookie}`;
+          } else {
+            reqHeaders.cookie = 'os=pc; appver=3.0.18.203152; channel=netease';
+          }
         }
       } else if (isQqMusicOfficialHost(url.hostname)) {
         reqHeaders.referer = `${QQ_ORIGIN}/`;
         reqHeaders.origin = QQ_ORIGIN;
-        if (attachCookie && creds.qqMusicCookie) {
+        if (attachCookie && creds.qqMusicCookie && !reqHeaders.cookie) {
           reqHeaders.cookie = creds.qqMusicCookie;
         }
       }
 
-      const res = await proxyAwareFetch(url.toString(), {
+      const res = await fetchImpl(url.toString(), {
         method: currentMethod,
         headers: reqHeaders,
         body: currentBody,
@@ -409,12 +438,12 @@ export function createMusicClient({ dataDir = resolveDataDir(), log = () => {} }
   async function resolveShortRedirectTarget(shortUrl) {
     let currentUrl = String(shortUrl);
     for (let hop = 0; hop < 5; hop++) {
-      const { url } = await validateFetchUrl(currentUrl);
+      const { url } = await validateUrlImpl(currentUrl);
       const classified = classifyMusicUrl(url.toString());
       if (classified.kind === 'netease' || classified.kind === 'qq') {
         return classified;
       }
-      const res = await proxyAwareFetch(url.toString(), {
+      const res = await fetchImpl(url.toString(), {
         method: 'GET',
         headers: { 'user-agent': DEFAULT_UA },
         redirect: 'manual',
@@ -561,53 +590,118 @@ export function createMusicClient({ dataDir = resolveDataDir(), log = () => {} }
     };
   }
 
-  async function searchNeteaseSongs(query, limit = 6) {
-    const form = new URLSearchParams({
-      s: String(query || '').trim(),
-      type: '1',
-      offset: '0',
-      limit: String(Math.min(15, Math.max(1, limit))),
-      total: 'true',
-    });
-    let songs = [];
-    try {
-      const r = await musicHttpRequest(`${NE_ORIGIN}/api/cloudsearch/pc`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/x-www-form-urlencoded' },
-        body: form.toString(),
-        attachCookie: true,
-      });
-      songs = r.json()?.result?.songs || [];
-    } catch {}
-    if (!Array.isArray(songs) || songs.length === 0) {
-      const r2 = await musicHttpRequest(`${NE_ORIGIN}/api/search/get`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/x-www-form-urlencoded' },
-        body: form.toString(),
-        attachCookie: true,
-      });
-      songs = r2.json()?.result?.songs || [];
+  function mapNeteaseSearchItem(s) {
+    const ar = Array.isArray(s?.ar) ? s.ar : (Array.isArray(s?.artists) ? s.artists : []);
+    const al = s?.al || s?.album || {};
+    const fee = Number(s?.fee ?? 0);
+    const id = String(s?.id || '');
+    const aliases = [];
+    for (const arr of [s?.alia, s?.alias, s?.tns, s?.transNames]) {
+      if (Array.isArray(arr)) aliases.push(...arr.filter(Boolean));
     }
-    return (Array.isArray(songs) ? songs : []).slice(0, limit).map((s) => {
-      const ar = Array.isArray(s.ar) ? s.ar : (Array.isArray(s.artists) ? s.artists : []);
-      const al = s.al || s.album || {};
-      const fee = Number(s.fee ?? 0);
-      const id = String(s.id || '');
-      return {
-        platform: 'netease',
-        platformName: '网易云音乐',
-        id,
-        songId: id,
-        songMid: '',
-        title: sanitizeUntrustedText(s.name || ''),
-        artists: ar.map((a) => sanitizeUntrustedText(a?.name || '')).filter(Boolean).join(' / ') || '未知歌手',
-        album: sanitizeUntrustedText(al?.name || ''),
-        durationSec: Math.round((Number(s.dt ?? s.duration ?? 0)) / 1000),
-        isVip: fee === 1 || fee === 4,
-        coverUrl: al?.picUrl ? `${upgradeToHttps(al.picUrl)}?param=300y300` : '',
-        shareUrl: `${NE_ORIGIN}/#/song?id=${id}`,
-      };
-    }).filter((s) => s.id && s.title);
+    for (const a of ar) {
+      for (const arr of [a?.alias, a?.alia, a?.tns, a?.transNames]) {
+        if (Array.isArray(arr)) aliases.push(...arr.filter(Boolean));
+      }
+    }
+    return {
+      platform: 'netease',
+      platformName: '网易云音乐',
+      id,
+      songId: id,
+      songMid: '',
+      title: sanitizeUntrustedText(s?.name || ''),
+      artists: ar.map((a) => sanitizeUntrustedText(a?.name || '')).filter(Boolean).join(' / ') || '未知歌手',
+      album: sanitizeUntrustedText(al?.name || ''),
+      durationSec: Math.round((Number(s?.dt ?? s?.duration ?? 0)) / 1000),
+      isVip: fee === 1 || fee === 4,
+      coverUrl: al?.picUrl ? `${upgradeToHttps(al.picUrl)}?param=300y300` : '',
+      shareUrl: `${NE_ORIGIN}/#/song?id=${id}`,
+      aliases,
+    };
+  }
+
+  async function searchNeteaseSongs(query, limit = 6) {
+    const q = String(query || '').trim();
+    if (!q) return [];
+    const cap = Math.min(15, Math.max(1, Number(limit) || 6));
+    const fetchLimit = Math.min(20, Math.max(8, cap * 2));
+    const creds = loadCredentials();
+    const csrfMatch = /(?:^|;\s*)__csrf=([^;]+)/.exec(creds.neteaseCookie || '');
+    const csrf = csrfMatch ? csrfMatch[1] : '';
+
+    const queryNeteasePass = async (searchKeyword, rankQuery, requirePrimaryTitleHit = false) => {
+      const { tokens: fullTokens } = normalizeMusicQueryTokens(rankQuery);
+      const primaryTok = fullTokens[0] || '';
+      const attempts = [
+        { url: `${NE_ORIGIN}/weapi/cloudsearch/get/web?csrf_token=${encodeURIComponent(csrf)}`, weapi: true, attachCookie: true },
+        { url: `${NE_ORIGIN}/weapi/search/get?csrf_token=${encodeURIComponent(csrf)}`, weapi: true, attachCookie: true },
+        ...(creds.neteaseCookie ? [
+          { url: `${NE_ORIGIN}/weapi/cloudsearch/get/web?csrf_token=`, weapi: true, attachCookie: false },
+          { url: `${NE_ORIGIN}/weapi/search/get?csrf_token=`, weapi: true, attachCookie: false },
+        ] : []),
+        { url: `${NE_ORIGIN}/api/search/get`, weapi: false, attachCookie: true },
+        { url: `${NE_ORIGIN}/api/cloudsearch/pc`, weapi: false, attachCookie: true },
+      ];
+      for (const att of attempts) {
+        try {
+          const bodyStr = att.weapi
+            ? new URLSearchParams(encryptWeapi({
+              s: searchKeyword,
+              type: 1,
+              offset: 0,
+              limit: fetchLimit,
+              total: true,
+              csrf_token: att.attachCookie ? csrf : '',
+            })).toString()
+            : new URLSearchParams({
+              s: searchKeyword,
+              type: '1',
+              offset: '0',
+              limit: String(fetchLimit),
+              total: 'true',
+            }).toString();
+          const r = await musicHttpRequest(att.url, {
+            method: 'POST',
+            headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            body: bodyStr,
+            attachCookie: att.attachCookie,
+          });
+          const parsed = r.json();
+          const code = Number(parsed?.code ?? 200);
+          if (code && code !== 200) continue;
+          const rawSongs = Array.isArray(parsed?.result?.songs) ? parsed.result.songs : [];
+          if (!rawSongs.length || isNeteaseDecoySongList(rawSongs, rankQuery)) continue;
+          let mapped = rawSongs.map(mapNeteaseSearchItem).filter((s) => s.id && s.title);
+          if (requirePrimaryTitleHit && primaryTok) {
+            mapped = mapped.filter((item) => {
+              const t = normalizeMusicQueryTokens(`${item.title} ${(item.aliases || []).join(' ')}`);
+              return t.normFull.includes(primaryTok) || t.compactFull.includes(primaryTok);
+            });
+          }
+          const ranked = filterAndRankMusicCandidates(mapped, rankQuery, cap)
+            .map(({ aliases, ...clean }) => clean);
+          if (ranked.length > 0) return ranked;
+        } catch {}
+      }
+      return [];
+    };
+
+    const direct = await queryNeteasePass(q, q, false);
+    if (direct.length > 0) return direct;
+
+    const { tokens } = normalizeMusicQueryTokens(q);
+    if (tokens.length >= 2) {
+      const nonCjkPhrase = tokens.filter((t) => /^[a-z0-9]+$/i.test(t)).join(' ');
+      const primaryCandidate = nonCjkPhrase.length >= 2
+        ? nonCjkPhrase
+        : (tokens[0].length >= 2 ? tokens[0] : tokens.reduce((a, b) => (b.length > a.length ? b : a), tokens[0]));
+      if (primaryCandidate && primaryCandidate !== q.toLowerCase()) {
+        const relaxed = await queryNeteasePass(primaryCandidate, q, true);
+        if (relaxed.length > 0) return relaxed;
+      }
+    }
+    return [];
   }
 
   // ── QQ 音乐：详情 / 歌词 / 热评 / 音源 / 搜索 ─────────────────────────────
@@ -812,35 +906,39 @@ export function createMusicClient({ dataDir = resolveDataDir(), log = () => {} }
       return { ok: true, query: q, platform: 'netease', items };
     }
     if (plat === 'qq') {
-      const items = await searchQqSongs(q, cleanLimit);
+      const rawQq = await searchQqSongs(q, Math.max(cleanLimit, 8));
+      const items = filterAndRankMusicCandidates(rawQq, q, cleanLimit);
       return { ok: true, query: q, platform: 'qq', items };
     }
 
+    const perPlatLimit = Math.max(5, Math.ceil(cleanLimit / 2) + 2);
     const [neRes, qqRes] = await Promise.allSettled([
-      searchNeteaseSongs(q, Math.max(4, Math.ceil(cleanLimit / 2) + 1)),
-      searchQqSongs(q, Math.max(4, Math.ceil(cleanLimit / 2) + 1)),
+      searchNeteaseSongs(q, perPlatLimit),
+      searchQqSongs(q, perPlatLimit),
     ]);
     const neItems = neRes.status === 'fulfilled' ? neRes.value : [];
-    const qqItems = qqRes.status === 'fulfilled' ? qqRes.value : [];
+    const qqItems = qqRes.status === 'fulfilled' ? filterAndRankMusicCandidates(qqRes.value, q, perPlatLimit) : [];
     const merged = [];
     const maxLen = Math.max(neItems.length, qqItems.length);
     for (let i = 0; i < maxLen; i++) {
       if (neItems[i]) merged.push(neItems[i]);
       if (qqItems[i]) merged.push(qqItems[i]);
     }
-    const qLower = q.toLowerCase();
-    merged.sort((a, b) => {
-      const aExact = a.title.toLowerCase() === qLower ? 1 : 0;
-      const bExact = b.title.toLowerCase() === qLower ? 1 : 0;
-      if (aExact !== bExact) return bExact - aExact;
-      if (a.isVip !== b.isVip) return a.isVip ? 1 : -1;
-      return 0;
-    });
+    const ranked = merged
+      .map((item) => ({ item, rel: scoreMusicCandidateRelevance(item, q) }))
+      .filter((x) => x.rel > 0)
+      .sort((a, b) => {
+        if (Math.abs(b.rel - a.rel) > 5) return b.rel - a.rel;
+        if (Boolean(a.item.isVip) !== Boolean(b.item.isVip)) return a.item.isVip ? 1 : -1;
+        return b.rel - a.rel;
+      })
+      .slice(0, cleanLimit)
+      .map((x) => x.item);
     return {
       ok: true,
       query: q,
       platform: 'auto',
-      items: merged.slice(0, cleanLimit),
+      items: ranked,
     };
   }
 

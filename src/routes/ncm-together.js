@@ -99,27 +99,35 @@ export function createNcmTogetherRoutes(ctx) {
     }
     if (req.method === 'POST' && url.pathname === '/api/ncm/queue') {
       const body = await readBody();
-      const r = await mgr.controlQueue({
-        action: body?.action || 'add',
-        songId: body?.songId || '',
-        query: body?.query || '',
-        playMode: body?.playMode || '',
-      });
-      const snap = await mgr.getStatusSnapshot();
-      sendJson({ ...r, status: snap });
+      try {
+        const r = await mgr.controlQueue({
+          action: body?.action || 'add',
+          songId: body?.songId || '',
+          query: body?.query || '',
+          playMode: body?.playMode || '',
+        });
+        const snap = await mgr.getStatusSnapshot();
+        sendJson({ ...r, status: snap });
+      } catch (err) {
+        sendJson({ ok: false, error: err?.message ?? String(err) }, 200);
+      }
       return true;
     }
     if (req.method === 'POST' && url.pathname === '/api/ncm/link/preview') {
       const body = await readBody();
-      const info = await mgr.resolveLinkFromText(String(body?.text || ''));
-      if (!info || !info.songId) {
-        sendJson({ ok: false, error: '未识别到有效的网易云歌曲链接' }, 400);
-        return true;
+      try {
+        const info = await mgr.resolveLinkFromText(String(body?.text || ''));
+        if (!info || !info.songId) {
+          sendJson({ ok: false, error: '未识别到有效的网易云歌曲链接' }, 400);
+          return true;
+        }
+        const prep = await mgr.prepareTrackForListening(info.songId, {
+          ffmpegPath: ctx.cfg.socialV2?.voice?.ffmpegPath || '',
+        });
+        sendJson(prep);
+      } catch (err) {
+        sendJson({ ok: false, error: err?.message ?? String(err) }, 500);
       }
-      const prep = await mgr.prepareTrackForListening(info.songId, {
-        ffmpegPath: ctx.cfg.socialV2?.voice?.ffmpegPath || '',
-      });
-      sendJson(prep);
       return true;
     }
     if (req.method === 'POST' && url.pathname === '/api/ncm/logs/clear') {
@@ -138,66 +146,71 @@ export function createNcmTogetherRoutes(ctx) {
         return true;
       }
 
-      if (req.method === 'POST' && url.pathname === '/api/ncm/agent/room-join') {
-        const r = await mgr.createOrJoinRoom({ input: body?.input || '' });
-        sendJson(r);
-        return true;
-      }
-      if (req.method === 'POST' && url.pathname === '/api/ncm/agent/room-status') {
-        const snap = await mgr.getStatusSnapshot();
-        sendJson({
-          ok: true,
-          loggedIn: snap.loggedIn,
-          accountNickname: snap.account?.nickname || '',
-          room: snap.room,
-          lyrics: snap.lyrics,
-          clientRunning: snap.clientRunning,
-          localTrack: snap.localTrack,
-        });
-        return true;
-      }
-      if (req.method === 'POST' && url.pathname === '/api/ncm/agent/queue') {
-        const r = await mgr.controlQueue({
-          action: body?.action || 'add',
-          songId: body?.songId || '',
-          query: body?.query || '',
-          playMode: body?.playMode || '',
-        });
-        sendJson(r);
-        return true;
-      }
-      if (req.method === 'POST' && url.pathname === '/api/ncm/agent/lyrics') {
-        const songId = String(body?.songId || mgr.getState()?.room?.songId || '').trim();
-        if (!songId) {
-          sendJson({ ok: false, error: '当前没有播放中的歌曲，也未提供 songId' }, 400);
-          return true;
-        }
-        const pos = body?.positionSec !== undefined ? Number(body.positionSec) : mgr.getCurrentPositionSec();
-        const win = await mgr.getLyricsWindowAt(songId, pos);
-        sendJson({ ok: true, songId, positionSec: pos, ...win });
-        return true;
-      }
-      if (req.method === 'POST' && url.pathname === '/api/ncm/agent/analyze') {
-        const action = String(body?.action || 'prepare').trim();
-        if (action === 'save_card') {
-          const r = mgr.saveSongCard(body?.songId, body?.card || body);
+      try {
+        if (req.method === 'POST' && url.pathname === '/api/ncm/agent/room-join') {
+          const r = await mgr.createOrJoinRoom({ input: body?.input || '' });
           sendJson(r);
           return true;
         }
-        let songId = String(body?.songId || '').trim();
-        if (!songId && body?.url) {
-          const parsed = await mgr.resolveLinkFromText(String(body.url));
-          songId = parsed?.songId || '';
-        }
-        if (!songId) songId = String(mgr.getState()?.room?.songId || '').trim();
-        if (!songId) {
-          sendJson({ ok: false, error: '请提供 songId 或网易云歌曲链接' }, 400);
+        if (req.method === 'POST' && url.pathname === '/api/ncm/agent/room-status') {
+          const snap = await mgr.getStatusSnapshot();
+          sendJson({
+            ok: true,
+            loggedIn: snap.loggedIn,
+            accountNickname: snap.account?.nickname || '',
+            room: snap.room,
+            lyrics: snap.lyrics,
+            clientRunning: snap.clientRunning,
+            localTrack: snap.localTrack,
+          });
           return true;
         }
-        const prep = await mgr.prepareTrackForListening(songId, {
-          ffmpegPath: ctx.cfg.socialV2?.voice?.ffmpegPath || '',
-        });
-        sendJson(prep);
+        if (req.method === 'POST' && url.pathname === '/api/ncm/agent/queue') {
+          const r = await mgr.controlQueue({
+            action: body?.action || 'add',
+            songId: body?.songId || '',
+            query: body?.query || '',
+            playMode: body?.playMode || '',
+          });
+          sendJson(r);
+          return true;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/ncm/agent/lyrics') {
+          const songId = String(body?.songId || mgr.getState()?.room?.songId || '').trim();
+          if (!songId) {
+            sendJson({ ok: false, error: '当前没有播放中的歌曲，也未提供 songId' }, 400);
+            return true;
+          }
+          const pos = body?.positionSec !== undefined ? Number(body.positionSec) : mgr.getCurrentPositionSec();
+          const win = await mgr.getLyricsWindowAt(songId, pos);
+          sendJson({ ok: true, songId, positionSec: pos, ...win });
+          return true;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/ncm/agent/analyze') {
+          const action = String(body?.action || 'prepare').trim();
+          if (action === 'save_card') {
+            const r = mgr.saveSongCard(body?.songId, body?.card || body);
+            sendJson(r);
+            return true;
+          }
+          let songId = String(body?.songId || '').trim();
+          if (!songId && body?.url) {
+            const parsed = await mgr.resolveLinkFromText(String(body.url));
+            songId = parsed?.songId || '';
+          }
+          if (!songId) songId = String(mgr.getState()?.room?.songId || '').trim();
+          if (!songId) {
+            sendJson({ ok: false, error: '请提供 songId 或网易云歌曲链接' }, 400);
+            return true;
+          }
+          const prep = await mgr.prepareTrackForListening(songId, {
+            ffmpegPath: ctx.cfg.socialV2?.voice?.ffmpegPath || '',
+          });
+          sendJson(prep);
+          return true;
+        }
+      } catch (err) {
+        sendJson({ ok: false, error: err?.message ?? String(err) }, 200);
         return true;
       }
     }

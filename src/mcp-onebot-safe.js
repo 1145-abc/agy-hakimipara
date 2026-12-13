@@ -490,7 +490,7 @@ async function legacyReadToolAllowed() {
   return String(status?.mode ?? '') === 'closed-agent';
 }
 
-const server = new McpServer({ name: 'onebot-safe', version: '3.4.18' });
+const server = new McpServer({ name: 'onebot-safe', version: '3.4.19' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
 //
@@ -3881,12 +3881,12 @@ server.tool(
 
 server.tool(
   'ncm_queue_control',
-  '在网易云「一起听」房间内搜歌推歌（add）、切下一首（next）或切换播放模式（mode，仅主人私聊或桌面端可用）。',
+  '在网易云「一起听」房间内搜歌（search）、推歌入队（add）、切歌/切下一首（next）或切换播放模式（mode，仅主人私聊或桌面端可用）。',
   {
-    action: z.enum(['add', 'next', 'mode']).describe('操作：add=搜歌/按 songId 推歌进房间，next=切下一首，mode=切换播放模式'),
-    query: z.string().optional().describe('action="add" 时可选：搜歌关键词（如“晴天 周杰伦”）'),
-    songId: z.union([z.string(), z.number()]).optional().describe('action="add" 时可选：指定网易云 songId'),
-    playMode: z.string().optional().describe('action="mode" 时可选：LIST_LOOP / SINGLE_LOOP / RANDOM'),
+    action: z.enum(['add', 'next', 'mode', 'search']).describe('操作：search=只读搜歌核对候选版本；add=搜歌或按 songId/链接推歌进房间；next=切歌（不传 query/songId 直接切房间队列下一首，传入则立即插播切到该曲）；mode=切换播放模式'),
+    query: z.string().optional().describe('action 为 search / add / next 时可选：搜歌关键词（如“夏夜晚风 伍佰”）或网易云歌曲链接'),
+    songId: z.union([z.string(), z.number()]).optional().describe('action 为 add / next / search 时可选：指定网易云纯数字 songId'),
+    playMode: z.string().optional().describe('action="mode" 时必填：ORDER_LOOP（兼容 LIST_LOOP）/ SINGLE_LOOP / RANDOM'),
     key: z.string().optional().describe('可选：当前会话 key'),
     token: z.string().optional().describe('可选：当前会话令牌'),
   },
