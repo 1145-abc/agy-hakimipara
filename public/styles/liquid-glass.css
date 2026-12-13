@@ -1,4 +1,4 @@
-/* AGY Hakimipara — Apple HIG Liquid Glass Stylesheet (Losslessly Consolidated v3.5.0-beta.55) */
+/* AGY Hakimipara — Apple HIG Liquid Glass Stylesheet (Losslessly Consolidated v3.5.0-beta.56) */
 :root {
   --bg: #f2f5fd;
   --surface: rgba(255, 255, 255, 0.44);
@@ -1444,16 +1444,17 @@ html:not(.spring-reduced-motion) .settings-group > summary:active { transform: s
 html:not(.spring-reduced-motion) .is-subpanel-pop { animation: subPanelReveal 0.20s cubic-bezier(0.22, 1, 0.36, 1) both !important; }
 @keyframes subDropdownPop {
   0% {
-    opacity: 0; transform: translate3d(0, -5px, 0) scale(0.95); filter: blur(3px);
+    opacity: 0; transform: translate3d(0, -5px, 0) scale(0.95);
   }
   100% {
-    opacity: 1; transform: translate3d(0, 0, 0) scale(1); filter: blur(0);
+    opacity: 1; transform: translate3d(0, 0, 0) scale(1);
   }
 }
 html:not(.spring-reduced-motion) .lg-tuner-pop:not([hidden]),
 html:not(.spring-reduced-motion) #bgSettingsPopover:not([hidden]),
 html:not(.spring-reduced-motion) .search-results:not([hidden]) {
   transform-origin: top right;
+  will-change: transform, opacity;
   animation: subDropdownPop 0.19s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 button.ms-model-card, button.ms-effort-pill { position: relative; overflow: hidden; }
@@ -5012,18 +5013,18 @@ html[data-theme="dark"]:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav
     opacity: 0; transform: translate3d(calc(var(--modal-ox, 0px) * 0.45), calc(var(--modal-oy, 10px) * 0.45), 0) scale(0.955);
   }
 }
+html:not([data-theme-variant^="google-"]) .modal-overlay {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
 html:not(.spring-reduced-motion) .modal-overlay.open { display: flex; animation: lgModalBackdropIn 0.19s cubic-bezier(0.22, 1, 0.36, 1) both; }
-html:not(.spring-reduced-motion) .modal-overlay.open > .modal { animation: lgModalSpringIn 0.245s cubic-bezier(0.22, 1.11, 0.36, 1) both; }
-html:not(.spring-reduced-motion) .modal-overlay.open > .modal > * { animation: lgTabOpticalFocus 0.17s cubic-bezier(0.22, 1, 0.36, 1) both; }
+html:not(.spring-reduced-motion) .modal-overlay.open > .modal { will-change: transform, opacity; animation: lgModalSpringIn 0.245s cubic-bezier(0.22, 1.11, 0.36, 1) both; }
 html:not(.spring-reduced-motion) .modal-overlay.is-closing {
   display: flex !important;
   pointer-events: none !important;
   animation: lgModalBackdropOut 0.165s cubic-bezier(0.32, 0.72, 0, 1) both;
 }
-html:not(.spring-reduced-motion) .modal-overlay.is-closing > .modal { animation: lgModalEaseOut 0.165s cubic-bezier(0.32, 0.72, 0, 1) both; }
-html:not(.spring-reduced-motion) .modal-overlay.is-closing > .modal > * {
-  animation: lgTabGhostChildDefocus 0.16s cubic-bezier(0.32, 0.72, 0, 1) both;
-}
+html:not(.spring-reduced-motion) .modal-overlay.is-closing > .modal { will-change: transform, opacity; animation: lgModalEaseOut 0.165s cubic-bezier(0.32, 0.72, 0, 1) both; }
 .sess-drawer { transition: transform 0.26s cubic-bezier(0.22, 1.06, 0.36, 1) !important; }
 html:not(.spring-reduced-motion) .sess-drawer.is-open .sess-drawer-body {
   animation: lgTabOpticalFocus 0.18s cubic-bezier(0.22, 1, 0.36, 1) both;
@@ -5780,10 +5781,10 @@ html:not([data-theme-variant^="google-"]):not(.spring-reduced-motion) .lg-capsul
 }
 @keyframes subDropdownClose {
   0% {
-    opacity: 1; transform: translate3d(0, 0, 0) scale(1); filter: blur(0);
+    opacity: 1; transform: translate3d(0, 0, 0) scale(1);
   }
   100% {
-    opacity: 0; transform: translate3d(0, -4px, 0) scale(0.945); filter: blur(3px);
+    opacity: 0; transform: translate3d(0, -4px, 0) scale(0.945);
   }
 }
 html:not(.spring-reduced-motion) .lg-tuner-pop.is-pop-closing,
@@ -5791,6 +5792,7 @@ html:not(.spring-reduced-motion) #bgSettingsPopover.is-pop-closing,
 html:not(.spring-reduced-motion) .search-results.is-pop-closing,
 html:not(.spring-reduced-motion) .aq-select-menu.is-pop-closing {
   pointer-events: none !important;
+  will-change: transform, opacity;
   animation: subDropdownClose 0.145s cubic-bezier(0.32, 0.72, 0, 1) both !important;
 }
 @keyframes lgToastSpringIn {

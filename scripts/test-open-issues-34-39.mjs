@@ -1528,7 +1528,7 @@ test('Liquid Glass v3.5.0-beta.12: 高透双对角菲涅尔折射倒角、极光
   assert.match(lgCss, /:is\(\.topbar,\s*\.save-bar,\s*\.sidebar,\s*\.overview-summary\s*>\s*\.metric,\s*section\.card,\s*\.modal,\s*\.lg-tuner-pop,\s*#bgSettingsPopover\)::before/);
   assert.match(lgCss, /font-variant-numeric:\s*tabular-nums/);
   assert.match(lgCss, /letter-spacing:\s*-0\.022em/);
-  assert.match(lgCss, /@keyframes\s+subDropdownPop[\s\S]*?filter:\s*blur\(3px\)/);
+  assert.match(lgCss, /@keyframes\s+subDropdownPop[\s\S]*?scale\(0\.95\)/);
   assert.match(lgJs, /float causticA = pow\(/);
   assert.match(lgJs, /mag:\s*0\.26/);
   assert.match(routerJs, /maxDelay:\s*90/);
@@ -4144,4 +4144,178 @@ test('Liquid Glass v3.5.0-beta.55: 液态玻璃滑块切换零掉帧 6 维性能
   assert.doesNotMatch(mcpAppJs, /activeStatusPromise/, 'MCP 内嵌面板严禁跨故障恢复期复用超时的旧 activeStatusPromise');
 });
 
+test('Liquid Glass v3.5.0-beta.56: 7 项连续拖拽与弹窗开关满帧压榨契约 — 光学调谐器 rAF 合并与根变量脏值守卫、通用滑块零 move-Rect、拖拽期聚光灯休眠、240Hz 推理档位单帧合并与浮层纯 GPU 合成', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  const pkgLock = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package-lock.json'), 'utf8'));
+  const pluginJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'plugin.json'), 'utf8'));
+  const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
+  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const liquidCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const liquidJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
+  const updaterJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/updater-shared.js'), 'utf8');
+  const modelsJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/models.js'), 'utf8');
+  const routerJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/router.js'), 'utf8');
+  const sessionsJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/sessions.js'), 'utf8');
+  const mcpHost = fs.readFileSync(path.join(REPO_ROOT, 'src/mcp-host-server.js'), 'utf8');
+  const mcpSafe = fs.readFileSync(path.join(REPO_ROOT, 'src/mcp-onebot-safe.js'), 'utf8');
+  const webSearch = fs.readFileSync(path.join(REPO_ROOT, 'src/web-search.js'), 'utf8');
+
+  // 1) 8 处版本号一致对齐 >= 3.5.0-beta.56
+  assert.match(pkg.version, /^3\.5\.0-beta\.(?:5[6-9]|[6-9]\d|\d{3,})$/);
+  assert.equal(pkgLock.version, pkg.version);
+  assert.equal(pkgLock.packages[''].version, pkg.version);
+  assert.equal(pluginJson.version, pkg.version);
+  assert.ok(readme.includes(`当前版本：v${pkg.version}`));
+  assert.ok(consoleHtml.includes(`id="brandVerBadge">v${pkg.version}<`));
+  assert.ok(consoleHtml.includes(`id="updateBtnLabel">v${pkg.version}<`));
+  assert.ok(consoleHtml.includes(`id="footerVerBadge">v${pkg.version}<`));
+  assert.ok(mcpHost.includes(`version: '${pkg.version}'`));
+  assert.ok(mcpSafe.includes(`version: '${pkg.version}'`));
+  assert.ok(webSearch.includes(`agy-hakimi-web-search/${pkg.version}`));
+
+  // 2) 优化 5 & 6：气泡浮层剥离动态 filter: blur(3px)，液态玻璃模式下模态框遮罩禁用双层 backdrop-filter 且移除子节点逐个 blur 动画
+  const popOpenKf = (liquidCss.match(/@keyframes\s+subDropdownPop\s*\{[\s\S]*?\n\}/) || [''])[0];
+  const popCloseKf = (liquidCss.match(/@keyframes\s+subDropdownClose\s*\{[\s\S]*?\n\}/) || [''])[0];
+  assert.ok(popOpenKf.length > 0 && popCloseKf.length > 0, '应存在 subDropdownPop 与 subDropdownClose 关键帧');
+  assert.doesNotMatch(popOpenKf, /filter:\s*blur/, 'subDropdownPop 严禁在 backdrop-filter 节点上叠加 filter: blur()');
+  assert.doesNotMatch(popCloseKf, /filter:\s*blur/, 'subDropdownClose 严禁在 backdrop-filter 节点上叠加 filter: blur()');
+  assert.match(liquidCss, /html:not\(\[data-theme-variant\^="google-"\]\)\s+\.modal-overlay\s*\{[^}]*backdrop-filter:\s*none\s*!important/, '液态玻璃模式下 .modal-overlay 遮罩应剥离第一层 backdrop-filter');
+  assert.doesNotMatch(liquidCss, /\.modal-overlay\.(?:open|is-closing)\s*>\s*\.modal\s*>\s*\*/, '严禁对 .modal 所有直接子节点集体跑逐帧 filter: blur() 动画');
+  checkBalancedCssBraces(liquidCss, 'liquid-glass.css');
+  assert.ok(liquidCss.split('\n').length <= 9000, 'liquid-glass.css 行数应严守 <= 9,000 行上限');
+
+  // 3) 优化 7 源码与运行时契约：弹窗、气泡浮层与会话抽屉开合接入 WebGL 过渡让路，且浮层关闭复用缓存 transformOrigin
+  assert.match(routerJs, /window\.__lgYieldWebglForTransition\(isOpen\s*\?\s*245\s*:\s*175\)/, '模态弹窗开合应触发 WebGL 过渡带宽让路');
+  assert.match(sessionsJs, /__lgYieldWebglForTransition\(265\)/, '会话详情抽屉开合应触发 WebGL 过渡带宽让路');
+  assert.match(liquidJs, /window\.__lgWakeWebglOnce\s*=\s*function/, '应导出 __lgWakeWebglOnce 节拍对齐唤醒接口');
+  assert.match(updaterJs, /st\.snapRect\s*=\s*host\.wrap\.getBoundingClientRect/, '通用连续滑块应在 pointerdown 时一次性快照 snapRect');
+  assert.match(modelsJs, /__lgSlider\.pendingDragFn/, '推理档位滑块应将高刷 pointermove 合并至 rAF 帧首结算');
+
+  let hostCard; let effortTrack; let effortThumb; let effortPills = [];
+  let rangeHost; let rangeInput;
+  let tunerBtn; let tunerPop; let inRef; let inRim; let vRef; let vRim;
+  let popEl; let popTrigger;
+
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    for (const id of ['lgDispImgThumb', 'lgDispImg', 'lgDispImgBar', 'lgDispImgCard', 'lgDispThumbR', 'lgDispThumbG', 'lgDispThumbB', 'lgDispNodeR', 'lgDispNode', 'lgDispNodeB', 'lgDispBarR', 'lgDispBarG', 'lgDispBarB', 'lgDispCardR', 'lgDispCardG', 'lgDispCardB']) {
+      body.appendChild(attach(makeElement('div', { id })));
+    }
+    hostCard = attach(makeElement('section', { id: 'testModelCard', classes: ['card'], width: 640, height: 320, rect: { left: 20, top: 20, width: 640, height: 320 } }));
+    effortTrack = attach(makeElement('div', { id: 'msEffortTrack', classes: ['ms-effort-track'], width: 320, height: 44, rect: { left: 40, top: 80, width: 320, height: 44 } }));
+    effortThumb = attach(makeElement('div', { id: 'msLgThumb', classes: ['ms-lg-thumb'], width: 96, height: 36 }));
+    effortPills = ['low', 'medium', 'high'].map((lvl, idx) => attach(makeElement('button', {
+      classes: idx === 0 ? ['ms-effort-pill', 'is-selected'] : ['ms-effort-pill'],
+      dataset: { effortId: lvl },
+      offsetLeft: 4 + idx * 102,
+      offsetTop: 4,
+      width: 98,
+      height: 36,
+      rect: { left: 44 + idx * 102, top: 84, width: 98, height: 36 },
+    })));
+    effortTrack.append(effortThumb, ...effortPills);
+    hostCard.appendChild(effortTrack);
+
+    rangeHost = attach(makeElement('div', { classes: ['lg-slider-wrap'], width: 200, height: 28, rect: { left: 40, top: 200, width: 200, height: 28 } }));
+    rangeInput = attach(makeElement('input', { classes: ['lg-slider'], type: 'range', min: '0', max: '100', step: '1', value: '30', width: 200, height: 28, rect: { left: 40, top: 200, width: 200, height: 28 } }));
+    rangeHost.appendChild(rangeInput);
+
+    tunerBtn = attach(makeElement('button', { id: 'lgTunerBtn', width: 34, height: 34, rect: { left: 900, top: 24, width: 34, height: 34 } }));
+    tunerPop = attach(makeElement('div', { id: 'lgTunerPop', classes: ['lg-tuner-pop'], hidden: true, width: 280, height: 320, rect: { left: 680, top: 68, width: 280, height: 320 } }));
+    inRef = attach(makeElement('input', { id: 'lgInRefract', classes: ['lg-slider'], type: 'range', min: '0', max: '2.2', step: '0.05', value: '1.20' }));
+    inRim = attach(makeElement('input', { id: 'lgInRim', classes: ['lg-slider'], type: 'range', min: '0.2', max: '1.5', step: '0.05', value: '0.82' }));
+    vRef = attach(makeElement('b', { id: 'lgValRefract' }));
+    vRim = attach(makeElement('b', { id: 'lgValRim' }));
+    tunerPop.append(inRef, inRim, vRef, vRim);
+
+    popTrigger = attach(makeElement('button', { width: 36, height: 36, rect: { left: 820, top: 24, width: 36, height: 36 } }));
+    popEl = attach(makeElement('div', { classes: ['lg-tuner-pop'], hidden: true, width: 240, height: 200, rect: { left: 620, top: 68, width: 240, height: 200 } }));
+
+    body.append(hostCard, rangeHost, tunerBtn, tunerPop, popTrigger, popEl);
+  });
+
+  // A) 优化 1 验证：单帧连续 10 次拨动折射率/高光滑条，数值标签同步更新，但 :root 全局卡片滤镜 (--lg-card-filter) 0 次失效写入，且 localStorage 不被同步刷爆
+  let cardFilterWrites = 0;
+  const origRootSet = h.docEl.style.setProperty.bind(h.docEl.style);
+  h.docEl.style.setProperty = (prop, val) => {
+    if (prop === '--lg-card-filter' || prop === '--lg-bar-filter') cardFilterWrites += 1;
+    return origRootSet(prop, val);
+  };
+  let localSetCalls = 0;
+  const origStorageSet = h.window.localStorage.setItem.bind(h.window.localStorage);
+  h.window.localStorage.setItem = (k, v) => {
+    if (k === 'agy-hakimi-optics') localSetCalls += 1;
+    return origStorageSet(k, v);
+  };
+  for (let stepIdx = 1; stepIdx <= 10; stepIdx += 1) {
+    inRef.value = (1.20 + stepIdx * 0.04).toFixed(2);
+    inRef.dispatch('input', { target: inRef });
+    inRim.value = (0.82 + stepIdx * 0.03).toFixed(2);
+    inRim.dispatch('input', { target: inRim });
+  }
+  assert.equal(vRef.textContent, '1.60', '折射率读数应在交互首帧同步更新');
+  assert.equal(vRim.textContent, '1.12', '高光读数应在交互首帧同步更新');
+  assert.equal(localSetCalls, 0, '连续 input 拖拽途中严禁同步高频刷写 localStorage');
+  h.stepFrames(1, 16);
+  assert.equal(cardFilterWrites, 0, '拖动折射率与边缘高光时严禁重写 :root --lg-card-filter 造成全页大卡片滤镜失效');
+  inRef.dispatch('change', { target: inRef });
+  assert.equal(localSetCalls, 1, '松手 change 时应精确落盘 1 次 localStorage');
+
+  // B) 优化 2 验证：通用连续滑块连续 25 次 pointermove 期间 0 次 getBoundingClientRect() 布局读取，且无连续重复 setProperty
+  let moveRectReads = 0;
+  const wrapEl = rangeInput.parentElement;
+  const origWrapRect = wrapEl.getBoundingClientRect.bind(wrapEl);
+  h.document.dispatch('pointerdown', { target: rangeInput, button: 0, clientX: 80, clientY: 210 });
+  wrapEl.getBoundingClientRect = () => { moveRectReads += 1; return origWrapRect(); };
+  const seenRangeVars = new Map();
+  let dupRangeWrites = 0;
+  const origWrapSetProp = wrapEl.style.setProperty.bind(wrapEl.style);
+  wrapEl.style.setProperty = (prop, val) => {
+    const sv = String(val);
+    if (['--thumb-sx', '--press-p', '--over-x'].includes(prop)) {
+      if (seenRangeVars.has(prop) && seenRangeVars.get(prop) === sv) dupRangeWrites += 1;
+      seenRangeVars.set(prop, sv);
+    }
+    return origWrapSetProp(prop, sv);
+  };
+  for (let m = 0; m < 25; m += 1) {
+    h.window.dispatch('pointermove', { clientX: 80 + m * 8, clientY: 210 });
+  }
+  h.stepFrames(12, 16);
+  assert.equal(moveRectReads, 0, '通用连续滑块在 pointermove 全程必须保持 0 次 getBoundingClientRect 布局读取');
+  assert.equal(dupRangeWrites, 0, '通用连续滑块步进量化守卫开启后严禁重复写入相同 CSS 变量值');
+  h.window.dispatch('pointerup', {});
+  h.stepFrames(60, 16);
+
+  // C) 优化 3 & 4 验证：拖拽 #msEffortTrack 期间底层父级 .card 聚光灯 0 次重绘，且 240Hz 高刷指针爆发合并至单帧结算
+  effortTrack.replaceChildren(effortThumb, ...effortPills);
+  vm.runInContext('syncLiquidEffortThumb', h.context)({ immediate: true });
+  let cardSpotlightWrites = 0;
+  const origCardSet = hostCard.style.setProperty.bind(hostCard.style);
+  hostCard.style.setProperty = (prop, val) => {
+    if (prop === '--lx' || prop === '--ly' || prop === '--lit-o') cardSpotlightWrites += 1;
+    return origCardSet(prop, val);
+  };
+  effortTrack.dispatch('pointerdown', { button: 0, clientX: 60, clientY: 96, target: effortPills[0] });
+  assert.equal(h.window.__lgIsControlDragging(), true, '按下滑块后全局拖拽活动状态应为 true');
+  for (let burst = 0; burst < 8; burst += 1) {
+    const cx = 70 + burst * 28;
+    h.window.dispatch('pointermove', { clientX: cx, clientY: 96 });
+    h.document.dispatch('pointermove', { target: effortTrack, clientX: cx, clientY: 96 });
+  }
+  h.stepFrames(1, 16);
+  assert.equal(cardSpotlightWrites, 0, '拖拽推理滑块期间父级大卡片聚光灯必须休眠，保持 0 次径向渐变重绘写入');
+  assert.equal(effortPills[2].classList.contains('is-selected'), true, '单帧 rAF 合并结算后应准确跟手切入第 3 档 high');
+  h.window.dispatch('pointerup', { clientX: 266, clientY: 96 });
+  assert.equal(h.window.__lgIsControlDragging(), false, '松手后全局拖拽活动状态应自动归零');
+
+  // D) 优化 7 验证：气泡浮层打开测量一次原点，关闭时直接复用缓存原点（0 次 getBoundingClientRect）
+  let popRectReads = 0;
+  const origPopRect = popEl.getBoundingClientRect.bind(popEl);
+  popEl.getBoundingClientRect = () => { popRectReads += 1; return origPopRect(); };
+  h.window.__lgPopover.open(popEl, popTrigger);
+  assert.equal(popRectReads, 1, '打开浮层时测量 1 次锚点几何');
+  h.window.__lgPopover.close(popEl, popTrigger);
+  assert.equal(popRectReads, 1, '关闭浮层时应直接复用已缓存的 transformOrigin，保持 0 次额外 getBoundingClientRect');
+});
 

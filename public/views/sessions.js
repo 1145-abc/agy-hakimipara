@@ -1042,6 +1042,7 @@ function closeSessionDetailDrawer() {
     if (immediate) {
       drawer.hidden = true;
     } else {
+      if (typeof window.__lgYieldWebglForTransition === 'function') window.__lgYieldWebglForTransition(265);
       sessionDrawerHideTimer = setTimeout(() => {
         if (!activeSessionDrawerKey) drawer.hidden = true;
       }, 280);
@@ -1299,6 +1300,7 @@ async function openSessionDetailDrawer(key) {
   const drawerBody = drawer?.querySelector?.('.sess-drawer-body') || null;
   if (drawer) {
     clearTimeout(sessionDrawerHideTimer);
+    if (typeof window.__lgYieldWebglForTransition === 'function') window.__lgYieldWebglForTransition(265);
     drawer.hidden = false;
     requestAnimationFrame(() => {
       drawer.classList.add('is-open');

@@ -202,16 +202,27 @@
     el.setAttribute('href', url);
     el.setAttributeNS('http://www.w3.org/1999/xlink', 'href', url);
   }
+  var feScaleNodeCache = Object.create(null);
+  var lastTripletScales = Object.create(null);
+  function setFeNodeScaleCached(id, valStr) {
+    if (lastTripletScales[id] === valStr) return;
+    var el = feScaleNodeCache[id];
+    if (!el || !el.isConnected) {
+      el = document.getElementById(id);
+      if (el) feScaleNodeCache[id] = el;
+    }
+    if (el) {
+      lastTripletScales[id] = valStr;
+      el.setAttribute('scale', valStr);
+    }
+  }
   function setChromaticTripletScale(idR, idG, idB, baseScale, chroma) {
     var gVal = Math.max(0, baseScale);
     var rVal = Math.max(0, gVal * (1 - chroma));
     var bVal = Math.max(0, gVal * (1 + chroma));
-    var elR = document.getElementById(idR);
-    var elG = document.getElementById(idG);
-    var elB = document.getElementById(idB);
-    if (elR) elR.setAttribute('scale', rVal.toFixed(3));
-    if (elG) elG.setAttribute('scale', gVal.toFixed(3));
-    if (elB) elB.setAttribute('scale', bVal.toFixed(3));
+    setFeNodeScaleCached(idR, rVal.toFixed(3));
+    setFeNodeScaleCached(idG, gVal.toFixed(3));
+    setFeNodeScaleCached(idB, bVal.toFixed(3));
   }
   var OPTICS_PRESETS = {
     regular: { refract: 1.20, disp: 0.32, rim: 0.82, svgScale: 22, curvature: 1.00, vibrancy: 1.35 },
@@ -238,20 +249,39 @@
     return '';
   }
   var refreshDropletRimFilterScales = function () {};
+  var lastRootOpticsVars = Object.create(null);
+  var lastOpticsPresetAttr = null;
+  var lastRimFilterSig = '';
+  var cachedBackdropSvgSupport = null;
+  function setRootOpticVar(rootStyle, prop, val) {
+    if (!rootStyle || lastRootOpticsVars[prop] === val) return false;
+    lastRootOpticsVars[prop] = val;
+    rootStyle.setProperty(prop, val);
+    return true;
+  }
   function syncRootOpticalCssVars() {
     var rootEl = document.documentElement;
     var rootStyle = rootEl && rootEl.style;
     if (!rootStyle) return;
     var presetKey = detectActiveOpticsPreset();
-    if (rootEl.dataset) {
-      rootEl.dataset.opticsPreset = presetKey || 'custom';
+    var nextAttr = presetKey || 'custom';
+    if (rootEl.dataset && lastOpticsPresetAttr !== nextAttr) {
+      lastOpticsPresetAttr = nextAttr;
+      rootEl.dataset.opticsPreset = nextAttr;
     }
-    rootStyle.setProperty('--lg-curvature', opts.curvature.toFixed(2));
-    rootStyle.setProperty('--lg-vibrancy', opts.vibrancy.toFixed(2));
-    rootStyle.setProperty('--lg-disp', opts.disp.toFixed(3));
-    rootStyle.setProperty('--lg-disp-gain', (opts.disp / 0.42).toFixed(3));
-    rootStyle.setProperty('--lg-rim-gain', (opts.rim / 0.82).toFixed(3));
-    refreshDropletRimFilterScales();
+    var curvStr = opts.curvature.toFixed(2);
+    var vibStr = opts.vibrancy.toFixed(2);
+    var dispStr = opts.disp.toFixed(3);
+    setRootOpticVar(rootStyle, '--lg-curvature', curvStr);
+    setRootOpticVar(rootStyle, '--lg-vibrancy', vibStr);
+    setRootOpticVar(rootStyle, '--lg-disp', dispStr);
+    setRootOpticVar(rootStyle, '--lg-disp-gain', (opts.disp / 0.42).toFixed(3));
+    setRootOpticVar(rootStyle, '--lg-rim-gain', (opts.rim / 0.82).toFixed(3));
+    var rimSig = curvStr + '|' + dispStr + '|' + String(opts.svgScale);
+    if (lastRimFilterSig !== rimSig) {
+      lastRimFilterSig = rimSig;
+      refreshDropletRimFilterScales();
+    }
   }
   // Apple iOS 26 分段选项卡 (.ms-lg-thumb / .lg-seg-thumb) 专属连续凸水滴贴图：中心平滑放大途经文字 (~1.15x) + 四周圆角边缘球面弯月折射与 RGB 色散
   function generateSegmentedDropletMapUrl(w, h, rRatio, curvScale) {
@@ -348,12 +378,12 @@
         var embRoot = document.documentElement && document.documentElement.style;
         if (embRoot) {
           var embActive = baseScale > 0;
-          embRoot.setProperty('--lg-thumb-filter', embActive ? 'contrast(1.10) brightness(1.05) saturate(' + satThumb + ')' : 'saturate(' + satFallback + ')');
-          embRoot.setProperty('--lg-seg-droplet-filter', embActive ? 'contrast(1.09) brightness(1.06) saturate(' + satSegDrop + ')' : 'saturate(' + satFallback + ')');
-          embRoot.setProperty('--lg-capsule-filter', 'blur(' + capBlurPx + 'px) saturate(' + (embActive ? satCap : satFallback) + ')');
-          embRoot.setProperty('--lg-pill-filter', 'blur(' + pillBlurPx + 'px) saturate(' + (embActive ? satPill : satFallback) + ')');
-          embRoot.setProperty('--lg-bar-filter', 'blur(' + barBlurPx + 'px) saturate(' + (embActive ? satBar : satFallback) + ')');
-          embRoot.setProperty('--lg-card-filter', 'blur(' + cardBlurPx + 'px) saturate(' + (embActive ? satCard : satFallback) + ')');
+          setRootOpticVar(embRoot, '--lg-thumb-filter', embActive ? 'contrast(1.10) brightness(1.05) saturate(' + satThumb + ')' : 'saturate(' + satFallback + ')');
+          setRootOpticVar(embRoot, '--lg-seg-droplet-filter', embActive ? 'contrast(1.09) brightness(1.06) saturate(' + satSegDrop + ')' : 'saturate(' + satFallback + ')');
+          setRootOpticVar(embRoot, '--lg-capsule-filter', 'blur(' + capBlurPx + 'px) saturate(' + (embActive ? satCap : satFallback) + ')');
+          setRootOpticVar(embRoot, '--lg-pill-filter', 'blur(' + pillBlurPx + 'px) saturate(' + (embActive ? satPill : satFallback) + ')');
+          setRootOpticVar(embRoot, '--lg-bar-filter', 'blur(' + barBlurPx + 'px) saturate(' + (embActive ? satBar : satFallback) + ')');
+          setRootOpticVar(embRoot, '--lg-card-filter', 'blur(' + cardBlurPx + 'px) saturate(' + (embActive ? satCard : satFallback) + ')');
         }
         return;
       }
@@ -382,36 +412,43 @@
       setChromaticTripletScale('lgDispNodeR', 'lgDispNode', 'lgDispNodeB', (effScale * 0.96) / 118, Math.min(0.72, chroma * 1.12));
       setChromaticTripletScale('lgDispBarR', 'lgDispBarG', 'lgDispBarB', (effScale * edgeBoost) / 560, chroma);
       setChromaticTripletScale('lgDispCardR', 'lgDispCardG', 'lgDispCardB', (effScale * 0.92 * edgeBoost) / 420, chroma);
-      if (window.CSS && CSS.supports && CSS.supports('backdrop-filter', 'url(#lg-disp-capsule) blur(4px)')) {
+      if (cachedBackdropSvgSupport === null) {
+        cachedBackdropSvgSupport = Boolean(window.CSS && CSS.supports && CSS.supports('backdrop-filter', 'url(#lg-disp-capsule) blur(4px)'));
+      }
+      if (cachedBackdropSvgSupport) {
         var rootStyle = document.documentElement.style;
         var active = baseScale > 0;
-        rootStyle.setProperty(
+        setRootOpticVar(
+          rootStyle,
           '--lg-thumb-filter',
           active
             ? 'url(#lg-lens-thumb-filter) contrast(1.14) brightness(1.05) saturate(' + satThumb + ')'
             : 'contrast(1.08) brightness(1.04) saturate(' + satFallback + ')'
         );
-        rootStyle.setProperty(
+        setRootOpticVar(
+          rootStyle,
           '--lg-seg-droplet-filter',
           active
             ? 'contrast(1.09) brightness(1.06) saturate(' + satSegDrop + ')'
             : 'saturate(' + satFallback + ')'
         );
-        rootStyle.setProperty(
+        setRootOpticVar(
+          rootStyle,
           '--lg-capsule-filter',
           'blur(' + capBlurPx + 'px) saturate(' + (active ? satCap : satFallback) + ')'
         );
-        rootStyle.setProperty(
+        setRootOpticVar(
+          rootStyle,
           '--lg-pill-filter',
           'blur(' + pillBlurPx + 'px) saturate(' + (active ? satPill : satFallback) + ')'
         );
-        // v3.5.0-beta.34: 顶栏/侧边栏与大卡片主底采用严丝合缝贴合圆角裁切的纯净 GPU Dual-Kawase (blur + saturate)，
-        // 根除 Chromium/Skia 在 backdrop-filter: url(#lg-lens-*) 下的 90° 直角矩形外溢三角与 8-bit 128/255 中心十字脏带；曲边弯月折射改由 CSS ::after 9px 镂空圆角棱镜环承载
-        rootStyle.setProperty(
+        setRootOpticVar(
+          rootStyle,
           '--lg-bar-filter',
           'blur(' + barBlurPx + 'px) saturate(' + (active ? satBar : satFallback) + ')'
         );
-        rootStyle.setProperty(
+        setRootOpticVar(
+          rootStyle,
           '--lg-card-filter',
           'blur(' + cardBlurPx + 'px) saturate(' + (active ? satCard : satFallback) + ')'
         );
@@ -792,8 +829,11 @@
     if (!active) {
       if (rec) {
         rec.wasActive = false;
-        if (rec.lens && rec.lens.classList) rec.lens.classList.remove('is-live');
-        if (track.classList && track.classList.remove) track.classList.remove('is-rim-lens-active');
+        if (rec.isLiveClass) {
+          rec.isLiveClass = false;
+          if (rec.lens && rec.lens.classList) rec.lens.classList.remove('is-live');
+          if (track.classList && track.classList.remove) track.classList.remove('is-rim-lens-active');
+        }
         clearTrackCutouts(rec);
       }
       return;
@@ -834,6 +874,9 @@
         lastW: -1,
         lastH: -1,
         lastR: '',
+        lastLensTf: '',
+        lastSceneTf: '',
+        isLiveClass: false,
         itemCount: 0,
         itemBoxes: [],
         maskedItems: new Set()
@@ -863,6 +906,7 @@
       rec.wasActive = true;
     }
     if (rec.itemCount <= 0) {
+      rec.isLiveClass = false;
       rec.lens.classList.remove('is-live');
       clearTrackCutouts(rec);
       return;
@@ -903,7 +947,11 @@
     var effSy = (h * sy) / bh;
     var lx = cx - bw * 0.5;
     var ly = cy - bh * 0.5;
-    rec.lens.style.transform = 'translate3d(' + lx.toFixed(2) + 'px,' + ly.toFixed(2) + 'px,0) scale(' + effSx.toFixed(4) + ',' + effSy.toFixed(4) + ')' + (Math.abs(skewDeg) >= 0.02 ? (' skewX(' + skewDeg.toFixed(2) + 'deg)') : '');
+    var nextLensTf = 'translate3d(' + lx.toFixed(2) + 'px,' + ly.toFixed(2) + 'px,0) scale(' + effSx.toFixed(4) + ',' + effSy.toFixed(4) + ')' + (Math.abs(skewDeg) >= 0.02 ? (' skewX(' + skewDeg.toFixed(2) + 'deg)') : '');
+    if (rec.lastLensTf !== nextLensTf) {
+      rec.lastLensTf = nextLensTf;
+      rec.lens.style.transform = nextLensTf;
+    }
 
     // 中心锚定等比凸透镜微放大 (1.042x) 并精确抵消桶缩放与果冻弹性形变/倾角
     var mag = 1.042;
@@ -911,11 +959,18 @@
     var invSy = mag / effSy;
     var txScene = bw * 0.5 - invSx * cx;
     var tyScene = bh * 0.5 - invSy * cy;
-    rec.scene.style.transform = (Math.abs(skewDeg) >= 0.02 ? ('skewX(' + (-skewDeg).toFixed(2) + 'deg) ') : '') +
+    var nextSceneTf = (Math.abs(skewDeg) >= 0.02 ? ('skewX(' + (-skewDeg).toFixed(2) + 'deg) ') : '') +
       'translate3d(' + txScene.toFixed(2) + 'px,' + tyScene.toFixed(2) + 'px,0) scale(' + invSx.toFixed(4) + ',' + invSy.toFixed(4) + ')';
+    if (rec.lastSceneTf !== nextSceneTf) {
+      rec.lastSceneTf = nextSceneTf;
+      rec.scene.style.transform = nextSceneTf;
+    }
 
-    rec.lens.classList.add('is-live');
-    if (track.classList && track.classList.add) track.classList.add('is-rim-lens-active');
+    if (!rec.isLiveClass) {
+      rec.isLiveClass = true;
+      rec.lens.classList.add('is-live');
+      if (track.classList && track.classList.add) track.classList.add('is-rim-lens-active');
+    }
 
     // 纯内存 AABB 碰撞检测（0 DOM layout 读取）更新胶囊圆角 XOR 镂空坐标
     var visW = w * sx;
@@ -1796,6 +1851,7 @@
       activeDrag = {
         host: host,
         st: st,
+        snapRect: host.wrap.getBoundingClientRect ? host.wrap.getBoundingClientRect() : null,
         startX: ev.clientX,
         startY: ev.clientY,
         lastX: ev.clientX,
@@ -1807,6 +1863,7 @@
         span: Math.max(12, Number(host.travelPx) || 18),
         moved: false
       };
+      window.__lgToggleDragging = true;
       kickToggle(st);
     }, { passive: true });
 
@@ -1832,7 +1889,7 @@
         st.wrap.classList.add('is-toggle-dragging');
       }
       if (!d.moved) return;
-      var r = st.wrap.getBoundingClientRect();
+      var r = d.snapRect || (st.wrap.getBoundingClientRect ? st.wrap.getBoundingClientRect() : null);
       if (!r || r.width <= 8) return;
       var pad = Math.max(8, Math.min(13, r.width * 0.25));
       var span = Math.max(8, r.width - pad * 2);
@@ -1859,6 +1916,7 @@
       if (!activeDrag) return;
       var d = activeDrag;
       activeDrag = null;
+      window.__lgToggleDragging = false;
       var st = d.st;
       var input = d.host.input;
       st.pressed = false;
@@ -1967,12 +2025,23 @@
       resetAllSprings();
     }
   });
+  function isAnyControlDragging() {
+    return Boolean(
+      window.__lgToggleDragging ||
+      window.__lgRangeDragging ||
+      window.__lgEffortDragging ||
+      window.__lgSegDragging ||
+      window.__lgNavDragging
+    );
+  }
+  window.__lgIsControlDragging = isAnyControlDragging;
   document.addEventListener('pointermove', function (ev) {
     if (isGoogleDarkTheme()) return;
     ptrClient.x = ev.clientX;
     ptrClient.y = ev.clientY;
     ptrClient.active = 1;
     ptrTarget = ev.target;
+    if (isAnyControlDragging()) return;
     if (pressedSpringEl && pressedSpringEl.isConnected) {
       setPressSpecularCoords(pressedSpringEl, ev.clientX, ev.clientY);
     }
@@ -2052,14 +2121,49 @@
       }
     }, 90);
   }
+  var opticsInteractiveRaf = 0;
+  var opticsLocalPersistTimer = 0;
+  function flushOpticsLocalPersist() {
+    if (opticsLocalPersistTimer) {
+      clearTimeout(opticsLocalPersistTimer);
+      opticsLocalPersistTimer = 0;
+    }
+    try { localStorage.setItem('agy-hakimi-optics', JSON.stringify(getOpticsSnapshot())); } catch (e) {}
+  }
+  function scheduleOpticsLocalPersist(delayMs) {
+    if (opticsLocalPersistTimer) clearTimeout(opticsLocalPersistTimer);
+    opticsLocalPersistTimer = setTimeout(function () {
+      opticsLocalPersistTimer = 0;
+      try { localStorage.setItem('agy-hakimi-optics', JSON.stringify(getOpticsSnapshot())); } catch (e) {}
+    }, delayMs || 180);
+  }
   function persistAndRefreshOptics(optsCfg) {
     var cfg = optsCfg || {};
+    if (cfg.interactiveInput) {
+      buildCapsuleDisplacementMap(opts.svgScale, false);
+      syncTunerUiFn(cfg.skipInput || null);
+      if (cfg.debounceCurvMap) scheduleCurvatureMapRebuild();
+      if (cfg.persistLocal !== false) scheduleOpticsLocalPersist(180);
+      if (!cfg.skipRemote) scheduleRemoteOpticsSync(220);
+      if (!opticsInteractiveRaf) {
+        opticsInteractiveRaf = requestAnimationFrame(function () {
+          opticsInteractiveRaf = 0;
+          if (typeof window.__lgWakeWebglOnce === 'function') window.__lgWakeWebglOnce();
+          else if (typeof window.__lgRenderNow === 'function') window.__lgRenderNow();
+        });
+      }
+      return;
+    }
+    if (opticsInteractiveRaf) {
+      cancelAnimationFrame(opticsInteractiveRaf);
+      opticsInteractiveRaf = 0;
+    }
     if (cfg.persistLocal !== false) {
-      try { localStorage.setItem('agy-hakimi-optics', JSON.stringify(getOpticsSnapshot())); } catch (e) {}
+      flushOpticsLocalPersist();
     }
     buildCapsuleDisplacementMap(opts.svgScale, Boolean(cfg.rebuildMaps));
     if (cfg.debounceCurvMap) scheduleCurvatureMapRebuild();
-    syncTunerUiFn();
+    syncTunerUiFn(cfg.skipInput || null);
     if (typeof window.__lgRenderNow === 'function') window.__lgRenderNow();
     if (!cfg.skipRemote) {
       scheduleRemoteOpticsSync(cfg.immediateRemote ? 0 : 220);
@@ -2112,27 +2216,35 @@
     var inVib = document.getElementById('lgInVib');
     var inSvg = document.getElementById('lgInSvg');
     var presetWrap = document.getElementById('lgTunerPresets');
-    syncTunerUiFn = function () {
-      if (inRef) inRef.value = String(opts.refract);
-      if (inDisp) inDisp.value = String(opts.disp);
-      if (inRim) inRim.value = String(opts.rim);
-      if (inCurv) inCurv.value = String(opts.curvature);
-      if (inVib) inVib.value = String(opts.vibrancy);
-      if (inSvg) inSvg.value = String(opts.svgScale);
-      var vRef = document.getElementById('lgValRefract');
-      var vDisp = document.getElementById('lgValDisp');
-      var vRim = document.getElementById('lgValRim');
-      var vCurv = document.getElementById('lgValCurv');
-      var vVib = document.getElementById('lgValVib');
-      var vSvg = document.getElementById('lgValSvg');
-      if (vRef) vRef.textContent = opts.refract.toFixed(2);
-      if (vDisp) vDisp.textContent = opts.disp.toFixed(2);
-      if (vRim) vRim.textContent = opts.rim.toFixed(2);
-      if (vCurv) vCurv.textContent = opts.curvature.toFixed(2);
-      if (vVib) vVib.textContent = opts.vibrancy.toFixed(2);
-      if (vSvg) vSvg.textContent = String(opts.svgScale);
+    var vRef = document.getElementById('lgValRefract');
+    var vDisp = document.getElementById('lgValDisp');
+    var vRim = document.getElementById('lgValRim');
+    var vCurv = document.getElementById('lgValCurv');
+    var vVib = document.getElementById('lgValVib');
+    var vSvg = document.getElementById('lgValSvg');
+    var lastUiPreset = null;
+    function setLabelIfChanged(el, txt) {
+      if (el && el.__lastOptTxt !== txt) {
+        el.__lastOptTxt = txt;
+        el.textContent = txt;
+      }
+    }
+    syncTunerUiFn = function (skipInput) {
+      if (inRef && inRef !== skipInput) inRef.value = String(opts.refract);
+      if (inDisp && inDisp !== skipInput) inDisp.value = String(opts.disp);
+      if (inRim && inRim !== skipInput) inRim.value = String(opts.rim);
+      if (inCurv && inCurv !== skipInput) inCurv.value = String(opts.curvature);
+      if (inVib && inVib !== skipInput) inVib.value = String(opts.vibrancy);
+      if (inSvg && inSvg !== skipInput) inSvg.value = String(opts.svgScale);
+      setLabelIfChanged(vRef, opts.refract.toFixed(2));
+      setLabelIfChanged(vDisp, opts.disp.toFixed(2));
+      setLabelIfChanged(vRim, opts.rim.toFixed(2));
+      setLabelIfChanged(vCurv, opts.curvature.toFixed(2));
+      setLabelIfChanged(vVib, opts.vibrancy.toFixed(2));
+      setLabelIfChanged(vSvg, String(opts.svgScale));
       var activePreset = detectActiveOpticsPreset();
-      if (presetWrap && presetWrap.children) {
+      if (lastUiPreset !== activePreset && presetWrap && presetWrap.children) {
+        lastUiPreset = activePreset;
         for (var pi = 0; pi < presetWrap.children.length; pi++) {
           var pb = presetWrap.children[pi];
           if (!pb || !pb.dataset) continue;
@@ -2221,30 +2333,27 @@
         if (isTunerPopOpen()) setTunerPopOpen(false);
       });
     }
-    if (inRef) inRef.addEventListener('input', function () {
-      opticsUserEdited = true; assignNormalizedOptics({ refract: this.value });
-      persistAndRefreshOptics({});
-    });
-    if (inDisp) inDisp.addEventListener('input', function () {
-      opticsUserEdited = true; assignNormalizedOptics({ disp: this.value });
-      persistAndRefreshOptics({});
-    });
-    if (inRim) inRim.addEventListener('input', function () {
-      opticsUserEdited = true; assignNormalizedOptics({ rim: this.value });
-      persistAndRefreshOptics({});
-    });
-    if (inCurv) inCurv.addEventListener('input', function () {
-      opticsUserEdited = true; assignNormalizedOptics({ curvature: this.value });
-      persistAndRefreshOptics({ debounceCurvMap: true });
-    });
-    if (inVib) inVib.addEventListener('input', function () {
-      opticsUserEdited = true; assignNormalizedOptics({ vibrancy: this.value });
-      persistAndRefreshOptics({});
-    });
-    if (inSvg) inSvg.addEventListener('input', function () {
-      opticsUserEdited = true; assignNormalizedOptics({ svgScale: this.value });
-      persistAndRefreshOptics({});
-    });
+    function bindTunerRangeInput(el, key, extraCfg) {
+      if (!el) return;
+      el.addEventListener('input', function () {
+        opticsUserEdited = true;
+        var patch = {};
+        patch[key] = this.value;
+        assignNormalizedOptics(patch);
+        var cfg = { interactiveInput: true, skipInput: this };
+        if (extraCfg && extraCfg.debounceCurvMap) cfg.debounceCurvMap = true;
+        persistAndRefreshOptics(cfg);
+      });
+      el.addEventListener('change', function () {
+        flushOpticsLocalPersist();
+      });
+    }
+    bindTunerRangeInput(inRef, 'refract');
+    bindTunerRangeInput(inDisp, 'disp');
+    bindTunerRangeInput(inRim, 'rim');
+    bindTunerRangeInput(inCurv, 'curvature', { debounceCurvMap: true });
+    bindTunerRangeInput(inVib, 'vibrancy');
+    bindTunerRangeInput(inSvg, 'svgScale');
     var resetBtn = document.getElementById('lgTunerReset');
     if (resetBtn) resetBtn.addEventListener('click', function () {
       opticsUserEdited = true;
@@ -2654,6 +2763,11 @@
     drawWebglFrame(performance.now());
     hasStaticFrameDrawn = true;
     lastStaticTheme = String(document.documentElement.dataset.theme || 'dark');
+  };
+  window.__lgWakeWebglOnce = function () {
+    if (isWebglSurfaceHidden() || isGoogleDarkTheme() || document.hidden) return;
+    lastGlDraw = 0;
+    if (!glRaf) glRaf = requestAnimationFrame(renderFrame);
   };
 
   function syncEngineWithThemeVariant() {
@@ -3123,8 +3237,14 @@
     if (popEl.classList) popEl.classList.remove('is-pop-closing');
   }
 
-  function anchorPopoverOrigin(popEl, triggerEl) {
+  function anchorPopoverOrigin(popEl, triggerEl, useCached) {
     if (!popEl || !triggerEl || !popEl.style) return;
+    if (useCached && popEl.__lgCachedOrigin && popEl.__lgOriginTrigger === triggerEl) {
+      if (popEl.style.transformOrigin !== popEl.__lgCachedOrigin) {
+        popEl.style.transformOrigin = popEl.__lgCachedOrigin;
+      }
+      return;
+    }
     if (typeof popEl.getBoundingClientRect !== 'function' || typeof triggerEl.getBoundingClientRect !== 'function') return;
     var pr = popEl.getBoundingClientRect();
     var tr = triggerEl.getBoundingClientRect();
@@ -3133,7 +3253,10 @@
     var ty = (tr.top + tr.height * 0.5) - pr.top;
     var ox = Math.max(-48, Math.min(pr.width + 48, tx));
     var oy = Math.max(-48, Math.min(pr.height + 48, ty));
-    popEl.style.transformOrigin = ox.toFixed(1) + 'px ' + oy.toFixed(1) + 'px';
+    var originStr = ox.toFixed(1) + 'px ' + oy.toFixed(1) + 'px';
+    popEl.__lgCachedOrigin = originStr;
+    popEl.__lgOriginTrigger = triggerEl;
+    popEl.style.transformOrigin = originStr;
   }
 
   var activeExclusivePopovers = new Map();
@@ -3160,8 +3283,11 @@
       });
     }
     cancelPopoverClose(popEl);
+    if (!isSimpleOrReducedMode(false) && typeof window.__lgYieldWebglForTransition === 'function') {
+      window.__lgYieldWebglForTransition(195);
+    }
     popEl.hidden = false;
-    anchorPopoverOrigin(popEl, triggerEl);
+    anchorPopoverOrigin(popEl, triggerEl, false);
   }
 
   function closePopover(popEl, triggerEl, opts) {
@@ -3196,7 +3322,10 @@
       return;
     }
 
-    anchorPopoverOrigin(popEl, triggerEl);
+    if (typeof window.__lgYieldWebglForTransition === 'function') {
+      window.__lgYieldWebglForTransition(155);
+    }
+    anchorPopoverOrigin(popEl, triggerEl, true);
     if (popEl.classList) popEl.classList.add('is-pop-closing');
     var state = {
       removeOnFinish: removeOnFinish,

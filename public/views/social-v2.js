@@ -2715,10 +2715,17 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
   let lastPaintW = -1;
   let lastPaintH = -1;
   let lastBorderRadius = '';
+  let lastThumbTf = '';
+  let pendingFollowFn = null;
   let pendingTugDelta = 0;
   let hasPendingTug = false;
   let lastLiveClass = false;
   const lastVars = Object.create(null);
+  const setThumbTf = (tf) => {
+    if (lastThumbTf === tf) return;
+    lastThumbTf = tf;
+    thumb.style.transform = tf;
+  };
   const setTrackVar = (prop, val) => {
     if (lastVars[prop] === val) return;
     lastVars[prop] = val;
@@ -2750,9 +2757,9 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
         lastBorderRadius = '';
       }
       if (Math.abs(skewDeg) < 0.01 && Math.abs(liftY) < 0.01 && Math.abs(sx - 1) < 0.0005 && Math.abs(sy - 1) < 0.0005) {
-        thumb.style.transform = `translate3d(${st.x.toFixed(2)}px, ${st.y.toFixed(2)}px, 0) scale(1, 1)`;
+        setThumbTf(`translate3d(${st.x.toFixed(2)}px, ${st.y.toFixed(2)}px, 0) scale(1, 1)`);
       } else {
-        thumb.style.transform = `translate3d(${st.x.toFixed(2)}px, ${curY.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)}) skewX(${skewDeg.toFixed(2)}deg)`;
+        setThumbTf(`translate3d(${st.x.toFixed(2)}px, ${curY.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)}) skewX(${skewDeg.toFixed(2)}deg)`);
       }
     } else {
       if (liveBaseW <= 0) liveBaseW = curW;
@@ -2781,7 +2788,7 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
         thumb.style.borderRadius = '';
         lastBorderRadius = '';
       }
-      thumb.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${effSx.toFixed(4)}, ${effSy.toFixed(4)}) skewX(${skewDeg.toFixed(2)}deg)`;
+      setThumbTf(`translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${effSx.toFixed(4)}, ${effSy.toFixed(4)}) skewX(${skewDeg.toFixed(2)}deg)`);
     }
     if (typeof window.__lgSyncDropletLens === 'function') {
       const lensOn = Boolean(liveTextLens && !isBypassed());
@@ -2823,8 +2830,13 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
   };
 
   const step = (now) => {
+    if (typeof pendingFollowFn === 'function') {
+      const fn = pendingFollowFn;
+      pendingFollowFn = null;
+      fn();
+    }
     if (track.offsetParent === null) { st.raf = 0; return; }
-    if (isBypassed()) { snap(); st.raf = 0; return; }
+    if (isBypassed()) { lastThumbTf = ''; snap(); st.raf = 0; return; }
     if (hasPendingTug) {
       hasPendingTug = false;
       if (st.dragging && typeof window.applySubTabDragTug === 'function') {
@@ -2982,6 +2994,8 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
     const startActiveBox = itemBoxes.find((b) => b.el.classList.contains(activeClass)) || itemBoxes[0];
     const startActiveCenter = startActiveBox ? (startActiveBox.left + startActiveBox.width * 0.5) : 0;
 
+    if (typeof window !== 'undefined') window.__lgSegDragging = true;
+    lastThumbTf = '';
     if (!isBypassed()) {
       st.pressed = true;
       st.overRatio = 0;
@@ -3050,12 +3064,28 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
         track.classList.add('is-dragging');
         try { track.setPointerCapture(ev.pointerId); } catch {}
       }
-      if (moved) follow(mv.clientX, mv.clientY);
+      if (moved) {
+        if (isBypassed()) {
+          pendingFollowFn = null;
+          follow(mv.clientX, mv.clientY);
+        } else {
+          const fx = mv.clientX;
+          const fy = mv.clientY;
+          pendingFollowFn = () => follow(fx, fy);
+          wake();
+        }
+      }
     };
     const onUp = (upEv) => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      if (typeof window !== 'undefined') window.__lgSegDragging = false;
+      if (typeof pendingFollowFn === 'function') {
+        const fn = pendingFollowFn;
+        pendingFollowFn = null;
+        fn();
+      }
       st.pressed = false;
       st.overRatio = 0;
       track.classList.remove('is-pressing');

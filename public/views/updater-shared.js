@@ -242,6 +242,9 @@ function setLgSliderPct(el) {
         hovered: false, active: false,
         lastVal: Number(input?.value) || 0,
         lastInputTs: 0,
+        snapRect: null,
+        lastSubsiding: false,
+        lastVars: Object.create(null),
       };
       states.set(wrap, st);
     }
@@ -274,24 +277,38 @@ function setLgSliderPct(el) {
     }
   }
 
+  function setWrapVar(wrap, st, prop, val) {
+    if (st.lastVars[prop] === val) return;
+    st.lastVars[prop] = val;
+    wrap.style.setProperty(prop, val);
+  }
+  const qRangeScale = (v) => (Math.abs(v - 1) < 0.0015 ? '1.0000' : (Math.round(v * 500) / 500).toFixed(4));
+  const qRangeUnit = (v) => (v <= 0.002 ? '0.0000' : (v >= 0.998 && v <= 1.002 ? '1.0000' : (Math.round(v * 250) / 250).toFixed(4)));
+  const qRangeSkew = (v) => (Math.abs(v) < 0.04 ? '0deg' : (Math.round(v * 20) / 20).toFixed(2) + 'deg');
+  const qRangePx = (v) => (Math.abs(v) < 0.02 ? '0px' : (Math.round(v * 50) / 50).toFixed(2) + 'px');
+
   function writeWrapVars(wrap, st) {
     const overClamped = Math.max(-12, Math.min(12, st.overX));
     const overRatio = Math.min(1, Math.abs(overClamped) / MAX_OVER_PX);
     const pr = Math.max(0, Math.min(1.02, st.pressP));
     const gelClamped = Math.max(0, Math.min(0.24, st.gel));
     const thumbChroma = Math.min(1.45, pr * 0.88 + Math.min(0.62, Math.max(Math.abs(st.skew) / 9, gelClamped * 2.8)) + overRatio * 0.25);
-    wrap.style.setProperty('--thumb-sx', Math.max(0.76, Math.min(1.85, st.sx)).toFixed(4));
-    wrap.style.setProperty('--thumb-sy', Math.max(0.72, Math.min(1.68, st.sy)).toFixed(4));
-    wrap.style.setProperty('--thumb-skew', Math.max(-18, Math.min(18, st.skew)).toFixed(2) + 'deg');
-    wrap.style.setProperty('--track-sy', Math.max(0.90, Math.min(1.36, st.track)).toFixed(4));
-    wrap.style.setProperty('--press-p', pr.toFixed(4));
-    wrap.style.setProperty('--thumb-gel', gelClamped.toFixed(4));
-    wrap.style.setProperty('--thumb-chroma', thumbChroma.toFixed(3));
-    if (Math.abs(st.skew) > 0.15) wrap.style.setProperty('--thumb-dir', st.skew <= 0 ? '1' : '-1');
-    wrap.style.setProperty('--over-x', overClamped.toFixed(2) + 'px');
-    wrap.style.setProperty('--track-over-x', (overClamped * 0.36).toFixed(2) + 'px');
-    wrap.style.setProperty('--track-sx', (1 + overRatio * 0.022).toFixed(4));
-    wrap.classList?.toggle?.('is-subsiding', !st.active && pr > 0.015);
+    setWrapVar(wrap, st, '--thumb-sx', qRangeScale(Math.max(0.76, Math.min(1.85, st.sx))));
+    setWrapVar(wrap, st, '--thumb-sy', qRangeScale(Math.max(0.72, Math.min(1.68, st.sy))));
+    setWrapVar(wrap, st, '--thumb-skew', qRangeSkew(Math.max(-18, Math.min(18, st.skew))));
+    setWrapVar(wrap, st, '--track-sy', qRangeScale(Math.max(0.90, Math.min(1.36, st.track))));
+    setWrapVar(wrap, st, '--press-p', qRangeUnit(pr));
+    setWrapVar(wrap, st, '--thumb-gel', qRangeUnit(gelClamped));
+    setWrapVar(wrap, st, '--thumb-chroma', thumbChroma <= 0.005 ? '0' : (Math.round(thumbChroma * 100) / 100).toFixed(2));
+    if (Math.abs(st.skew) > 0.15) setWrapVar(wrap, st, '--thumb-dir', st.skew <= 0 ? '1' : '-1');
+    setWrapVar(wrap, st, '--over-x', qRangePx(overClamped));
+    setWrapVar(wrap, st, '--track-over-x', qRangePx(overClamped * 0.36));
+    setWrapVar(wrap, st, '--track-sx', qRangeScale(1 + overRatio * 0.022));
+    const nextSubsiding = Boolean(!st.active && pr > 0.015);
+    if (st.lastSubsiding !== nextSubsiding) {
+      st.lastSubsiding = nextSubsiding;
+      wrap.classList?.toggle?.('is-subsiding', nextSubsiding);
+    }
   }
 
   function resetWrapNeutral(wrap, st) {
@@ -419,12 +436,15 @@ function setLgSliderPct(el) {
     if (!host || host.input.disabled) return;
     syncLgSliderWidth(host.wrap, { useRect: true });
     const st = getState(host.wrap, host.input);
+    st.snapRect = host.wrap.getBoundingClientRect?.() || null;
     activeDragHost = host;
+    if (typeof window !== 'undefined') window.__lgRangeDragging = true;
     pressedSet.add(host.wrap);
     st.active = true;
     st.tOverX = 0;
     st.lastVal = Number(host.input.value) || 0;
     st.lastInputTs = performance.now();
+    st.lastSubsiding = false;
     host.wrap.classList.remove('is-subsiding');
     host.wrap.classList.add('is-active');
     syncTargets(st);
@@ -437,7 +457,7 @@ function setLgSliderPct(el) {
     const st = states.get(wrap);
     if (!st || !st.active || !wrap.isConnected || input.disabled) return;
     if (isBypassed()) return;
-    const rect = wrap.getBoundingClientRect?.();
+    const rect = st.snapRect || wrap.getBoundingClientRect?.();
     if (!rect || rect.width <= 4) return;
     const relX = e.clientX - rect.left;
     let excess = 0;
@@ -454,8 +474,8 @@ function setLgSliderPct(el) {
       : 0;
     if (Math.abs(nextOver - st.tOverX) > 0.02) {
       st.tOverX = nextOver;
-      if (sign < 0) wrap.style.setProperty('--track-origin-x', '100%');
-      else if (sign > 0) wrap.style.setProperty('--track-origin-x', '0%');
+      if (sign < 0) setWrapVar(wrap, st, '--track-origin-x', '100%');
+      else if (sign > 0) setWrapVar(wrap, st, '--track-origin-x', '0%');
       syncTargets(st);
       kick(wrap);
     }
@@ -463,6 +483,7 @@ function setLgSliderPct(el) {
 
   const releaseAllActive = () => {
     activeDragHost = null;
+    if (typeof window !== 'undefined') window.__lgRangeDragging = false;
     if (pressedSet.size === 0) return;
     const list = [...pressedSet];
     pressedSet.clear();
@@ -471,6 +492,7 @@ function setLgSliderPct(el) {
       wrap.classList.remove('is-active');
       if (!st) continue;
       st.active = false;
+      st.snapRect = null;
       st.tOverX = 0;
       st.tGel = 0;
       syncTargets(st);

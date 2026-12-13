@@ -780,6 +780,9 @@ document.addEventListener('click', (ev) => {
         modalCloseTimers.delete(overlay);
       }
       const reduced = Boolean((__reducedMotionQuery && __reducedMotionQuery.matches) || document.documentElement?.classList?.contains('spring-reduced-motion'));
+      if (!reduced && typeof window.__lgYieldWebglForTransition === 'function') {
+        window.__lgYieldWebglForTransition(isOpen ? 245 : 175);
+      }
       if (isOpen) {
         overlay.classList.remove('is-closing');
         if (!reduced && (Date.now() - lastTriggerAt) < 900 && window.innerWidth > 0 && window.innerHeight > 0) {
@@ -1254,6 +1257,7 @@ window.setConsolePage = setConsolePage;
   let lastMoveY = 0;
   let lastMoveT = 0;
   let dragVy = 0;
+  let dragNavSnapshot = null;
   nav.addEventListener?.('pointerdown', (ev) => {
     if (ev.button !== 0) return;
     const btn = ev.target?.closest?.('.nav-item.active');
@@ -1264,6 +1268,13 @@ window.setConsolePage = setConsolePage;
     lastMoveY = ev.clientY;
     lastMoveT = Date.now();
     dragVy = 0;
+    const visItems = Array.from(nav.querySelectorAll('.nav-item')).filter((b) => b.offsetHeight > 0 && b.style.display !== 'none');
+    dragNavSnapshot = visItems.length ? {
+      minY: visItems[0].offsetTop,
+      maxY: visItems[visItems.length - 1].offsetTop,
+      boxes: visItems.map((b) => ({ el: b, cy: b.offsetTop + b.offsetHeight * 0.5 })),
+    } : null;
+    window.__lgNavDragging = true;
     st.pressing = true;
     st.dragging = false;
     nav.classList?.add?.('is-nav-pressing');
@@ -1283,10 +1294,8 @@ window.setConsolePage = setConsolePage;
     dragVy = dragVy * 0.35 + instVy * 0.65;
     lastMoveY = ev.clientY;
     lastMoveT = now;
-    const items = Array.from(nav.querySelectorAll('.nav-item')).filter((b) => b.offsetHeight > 0 && b.style.display !== 'none');
-    if (!items.length) return;
-    const minY = items[0].offsetTop;
-    const maxY = items[items.length - 1].offsetTop;
+    if (!dragNavSnapshot) return;
+    const { minY, maxY } = dragNavSnapshot;
     let targetY = baseThumbY + dy;
     if (targetY < minY) targetY = minY - (1 - Math.exp(-(minY - targetY) / 28)) * 7;
     else if (targetY > maxY) targetY = maxY + (1 - Math.exp(-(targetY - maxY) / 28)) * 7;
@@ -1296,7 +1305,10 @@ window.setConsolePage = setConsolePage;
   const finishDrag = (ev) => {
     if (dragPtrId == null || (ev?.pointerId != null && ev.pointerId !== dragPtrId)) return;
     const wasDragging = st.dragging;
+    const snap = dragNavSnapshot;
+    dragNavSnapshot = null;
     dragPtrId = null;
+    window.__lgNavDragging = false;
     st.pressing = false;
     st.dragging = false;
     nav.classList?.remove?.('is-nav-pressing', 'is-nav-dragging');
@@ -1307,7 +1319,7 @@ window.setConsolePage = setConsolePage;
       }
       return;
     }
-    const items = Array.from(nav.querySelectorAll('.nav-item')).filter((b) => b.offsetHeight > 0 && b.style.display !== 'none');
+    const items = snap ? snap.boxes.map((x) => x.el) : Array.from(nav.querySelectorAll('.nav-item')).filter((b) => b.offsetHeight > 0 && b.style.display !== 'none');
     if (!items.length) { sync(); return; }
     const projectedCenterY = st.y + st.h * 0.5 + Math.max(-180, Math.min(180, dragVy * 0.085));
     let best = items[0];
