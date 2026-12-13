@@ -703,7 +703,7 @@ test('Fix 5: /api/music/agent/* gateway allowlist, isLoopback propagation & qq_s
   assert.equal(adminBlocked.statusCode, 403);
 
   // 5) Scoped MCP intent gate recognizes /api/music/agent/share and broader song recommendation phrases
-  const sniff = sniffWakePromptIntents({ unread: [{ text: '猫猫给我推荐一首好听的歌吧' }] });
+  const sniff = sniffWakePromptIntents({ unreadMessages: [{ text: '猫猫给我推荐一首好听的歌吧' }] });
   assert.equal(sniff.needsMusic, true);
   const gated = evaluateScopedMcpAccess({
     boundKey: 'qq:group:888888',
