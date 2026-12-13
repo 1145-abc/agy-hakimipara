@@ -376,11 +376,12 @@ export function buildMcpConsoleHtml() {
     return sc;
   }
 
-  // 严格遵守 Antigravity MCP App 单视图最多 4 个在途 serverTool 调用的限制（普通请求限流并发数为 3，api/status 单槽位优先探活且并发合并防堆积）
-  var MAX_CONCURRENT = 3;
+  // 严格遵守 Antigravity MCP App 单视图最多 4 个在途 serverTool 调用的限制（常规请求限流并发数为 2，为 api/status 预留 2 个高优探活槽位且不复用超时在途旧 Promise）
+  var MAX_CONCURRENT = 2;
+  var MAX_STATUS_CONCURRENT = 2;
+  var MAX_TOTAL_INFLIGHT = 4;
   var inFlight = 0;
   var statusInFlight = 0;
-  var activeStatusPromise = null;
   var queue = [];
 
   function isStatusProbeTask(task) {
@@ -392,28 +393,27 @@ export function buildMcpConsoleHtml() {
   }
 
   function pumpQueue() {
-    while (queue.length > 0) {
-      if (isStatusProbeTask(queue[0])) {
-        if (statusInFlight < 1 && (inFlight + statusInFlight) < 4) {
-          var sTask = queue.shift();
-          statusInFlight += 1;
-          runTask(sTask, true);
-          continue;
+    while (queue.length > 0 && (inFlight + statusInFlight) < MAX_TOTAL_INFLIGHT) {
+      var dispatched = false;
+      for (var i = 0; i < queue.length; i += 1) {
+        var cand = queue[i];
+        if (isStatusProbeTask(cand)) {
+          if (statusInFlight < MAX_STATUS_CONCURRENT) {
+            queue.splice(i, 1);
+            statusInFlight += 1;
+            runTask(cand, true);
+            dispatched = true;
+            break;
+          }
+        } else if (inFlight < MAX_CONCURRENT) {
+          queue.splice(i, 1);
+          inFlight += 1;
+          runTask(cand, false);
+          dispatched = true;
+          break;
         }
-        if ((inFlight + statusInFlight) >= MAX_CONCURRENT) break;
       }
-      if ((inFlight + statusInFlight) >= MAX_CONCURRENT) break;
-      var nextIdx = 0;
-      if (isStatusProbeTask(queue[0]) && statusInFlight >= 1) {
-        nextIdx = -1;
-        for (var qi = 1; qi < queue.length; qi += 1) {
-          if (!isStatusProbeTask(queue[qi])) { nextIdx = qi; break; }
-        }
-        if (nextIdx < 0) break;
-      }
-      var task = nextIdx === 0 ? queue.shift() : queue.splice(nextIdx, 1)[0];
-      inFlight += 1;
-      runTask(task, false);
+      if (!dispatched) break;
     }
   }
 
@@ -446,10 +446,7 @@ export function buildMcpConsoleHtml() {
     var cleanProbe = String(reqPath || '');
     while (cleanProbe.charAt(0) === '/') cleanProbe = cleanProbe.slice(1);
     var isStatusGet = upperMethod === 'GET' && cleanProbe === 'api/status';
-    if (isStatusGet && activeStatusPromise) {
-      return activeStatusPromise;
-    }
-    var p = new Promise(function (resolve, reject) {
+    return new Promise(function (resolve, reject) {
       var item = {
         toolName: 'qq_cat_api_proxy',
         args: {
@@ -464,14 +461,6 @@ export function buildMcpConsoleHtml() {
       else queue.push(item);
       pumpQueue();
     });
-    if (isStatusGet) {
-      activeStatusPromise = p;
-      var clearActive = function () {
-        if (activeStatusPromise === p) activeStatusPromise = null;
-      };
-      p.then(clearActive, clearActive);
-    }
-    return p;
   };
 
   function buildFallbackBridgeUrl() {
