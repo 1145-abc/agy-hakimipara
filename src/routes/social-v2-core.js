@@ -152,6 +152,10 @@ export function createSocialV2CoreRoutes(ctx) {
     'feedback',
     'context',
     'smartChime',
+    'repeatChain',
+    'longForward',
+    'groupWelcome',
+    'silenceJudge',
   ];
 
   function clonePlainJson(val) {
@@ -218,6 +222,21 @@ export function createSocialV2CoreRoutes(ctx) {
     }
     if (v2Snap.smartChime !== undefined) {
       v2Snap.smartChime = normalizeSmartChimeConfig(v2Snap.smartChime, DEFAULT_SMART_CHIME_CONFIG);
+    }
+    if (v2Snap.repeatChain !== undefined) {
+      v2Snap.repeatChain = normalizeRepeatChainConfig(v2Snap.repeatChain);
+    }
+    if (v2Snap.longForward !== undefined) {
+      v2Snap.longForward = normalizeLongForwardConfig(v2Snap.longForward);
+    }
+    if (v2Snap.groupWelcome !== undefined) {
+      v2Snap.groupWelcome = normalizeGroupWelcomeConfig(v2Snap.groupWelcome);
+    }
+    if (isPlainObj(v2Snap.silenceJudge)) {
+      v2Snap.silenceJudge = {
+        ...(v2Snap.silenceJudge.mode !== undefined ? { mode: String(v2Snap.silenceJudge.mode) } : {}),
+        ...(Number.isFinite(Number(v2Snap.silenceJudge.threshold)) ? { threshold: Number(v2Snap.silenceJudge.threshold) } : {}),
+      };
     }
     if (isPlainObj(v2Snap.wake)) {
       delete v2Snap.wake.sessionHintOverrides;
@@ -291,16 +310,21 @@ export function createSocialV2CoreRoutes(ctx) {
     return [];
   }
 
-  function syncRuntimeWakeAndProactiveV2({ forceSync = false, wakeDefaultChanged = false, mergedProactive = null } = {}) {
+  function syncRuntimeWakeAndProactiveV2({ forceSync = false, resetAdminOverrides = false, wakeDefaultChanged = false, mergedProactive = null } = {}) {
     let forceSyncedCount = 0;
     const convs = ctx.socialV2?.conversations;
     if (!convs || typeof convs.values !== 'function') return 0;
     if (forceSync) {
       for (const st of convs.values()) {
-        if (st && st.wakeConfig) {
-          st.wakeConfig.confirmedBy = 'default';
-          forceSyncedCount += 1;
+        if (!st || !st.wakeConfig) continue;
+        if (!resetAdminOverrides && st.wakeConfig.confirmedBy === 'set_wake_config_admin') {
+          continue;
         }
+        if (resetAdminOverrides && Object.prototype.hasOwnProperty.call(st.wakeConfig, 'maxWakePerHour')) {
+          delete st.wakeConfig.maxWakePerHour;
+        }
+        st.wakeConfig.confirmedBy = 'default';
+        forceSyncedCount += 1;
       }
       ctx.refreshAllDefaultWakeConfigsV2?.();
     } else if (wakeDefaultChanged) {
@@ -891,8 +915,10 @@ export function createSocialV2CoreRoutes(ctx) {
       ];
       const wakeDefaultChanged = body.wake && typeof body.wake === 'object' &&
         WAKE_DEFAULT_KEYS.some((k) => Object.prototype.hasOwnProperty.call(body.wake, k));
+      const forceSyncAll = body.forceSyncSessions === 'all';
       const forceSyncedCount = syncRuntimeWakeAndProactiveV2({
-        forceSync: body.forceSyncSessions === true,
+        forceSync: body.forceSyncSessions === true || forceSyncAll,
+        resetAdminOverrides: forceSyncAll,
         wakeDefaultChanged,
         mergedProactive: merged.proactive,
       });
@@ -1264,6 +1290,17 @@ export function createSocialV2CoreRoutes(ctx) {
               snapVal,
               isPlainObj(restoredV2.smartChime) ? restoredV2.smartChime : DEFAULT_SMART_CHIME_CONFIG,
             );
+          } else if (k === 'repeatChain') {
+            restoredV2.repeatChain = normalizeRepeatChainConfig({ ...(isPlainObj(restoredV2.repeatChain) ? restoredV2.repeatChain : {}), ...(isPlainObj(snapVal) ? snapVal : {}) });
+          } else if (k === 'longForward') {
+            restoredV2.longForward = normalizeLongForwardConfig({ ...(isPlainObj(restoredV2.longForward) ? restoredV2.longForward : {}), ...(isPlainObj(snapVal) ? snapVal : {}) });
+          } else if (k === 'groupWelcome') {
+            restoredV2.groupWelcome = normalizeGroupWelcomeConfig({ ...(isPlainObj(restoredV2.groupWelcome) ? restoredV2.groupWelcome : {}), ...(isPlainObj(snapVal) ? snapVal : {}) });
+          } else if (k === 'silenceJudge') {
+            const mergedSj = { ...(isPlainObj(restoredV2.silenceJudge) ? restoredV2.silenceJudge : {}), ...(isPlainObj(snapVal) ? snapVal : {}) };
+            restoredV2.silenceJudge = typeof ctx.silenceJudge?.updateConfig === 'function'
+              ? ctx.silenceJudge.updateConfig(mergedSj)
+              : mergedSj;
           } else if (isPlainObj(snapVal) && isPlainObj(restoredV2[k])) {
             restoredV2[k] = { ...restoredV2[k], ...snapVal };
             if (k === 'sticker' && (isPlainObj(restoredV2.sticker?.collect) || isPlainObj(snapVal.collect))) {
@@ -1314,8 +1351,18 @@ export function createSocialV2CoreRoutes(ctx) {
         }
 
         ctx.atomicWriteJson(configFile, file);
+        if (snap.socialV2.tools !== undefined || snap.socialV2.wake?.preSleepWaitEnabled !== undefined) {
+          import('../client-ls-runner.js')
+            .then((m) => m.refreshClientLsOnebotMcp?.({ log: ctx.log }))
+            .catch(() => {});
+        }
+        if (snap.socialV2.proactive !== undefined) {
+          ctx.scheduleOwnerProactiveV2?.('', { reschedule: true });
+        }
+        const forceSyncAllApply = body?.forceSyncSessions === 'all';
         const forceSyncedCount = syncRuntimeWakeAndProactiveV2({
           forceSync: body?.forceSyncSessions !== false,
+          resetAdminOverrides: forceSyncAllApply,
           wakeDefaultChanged: true,
           mergedProactive: restoredV2.proactive,
         });

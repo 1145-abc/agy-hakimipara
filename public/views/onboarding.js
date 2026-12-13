@@ -1193,6 +1193,14 @@ async function applyV2WakeEcoPreset(presetId) {
       label: '🛡️ 极致省流档（推荐）',
       disableSlang: true,
       kaomoji: { enabled: false },
+      sticker: {
+        enabled: true,
+        includeInPrompt: false,
+        sendProbability: 1,
+      },
+      smartChime: {
+        chimeProbability: 0,
+      },
       wake: {
         defaultMode: 'diving',
         preSleepWaitEnabled: false,
@@ -1218,6 +1226,14 @@ async function applyV2WakeEcoPreset(presetId) {
       label: '⚖️ 均衡群友档',
       disableSlang: true,
       kaomoji: { enabled: false },
+      sticker: {
+        enabled: true,
+        includeInPrompt: true,
+        sendProbability: 1,
+      },
+      smartChime: {
+        chimeProbability: 0.1,
+      },
       wake: {
         defaultMode: 'diving',
         preSleepWaitEnabled: false,
@@ -1244,6 +1260,14 @@ async function applyV2WakeEcoPreset(presetId) {
       disableSlang: false,
       enableSlang: true,
       kaomoji: { enabled: true },
+      sticker: {
+        enabled: true,
+        includeInPrompt: true,
+        sendProbability: 1,
+      },
+      smartChime: {
+        chimeProbability: 0.2,
+      },
       wake: {
         defaultMode: 'diving',
         preSleepWaitEnabled: false,
@@ -1277,6 +1301,9 @@ async function applyV2WakeEcoPreset(presetId) {
         enabled: true,
         includeInPrompt: true,
         sendProbability: 1,
+      },
+      smartChime: {
+        chimeProbability: 0.3,
       },
       wake: {
         defaultMode: 'diving',
@@ -1348,6 +1375,9 @@ async function applyV2WakeEcoPreset(presetId) {
     }
     if (chosen.sticker) {
       payload.sticker = chosen.sticker;
+    }
+    if (chosen.smartChime) {
+      payload.smartChime = chosen.smartChime;
     }
     if (chosen.kaomoji) {
       payload.kaomoji = chosen.kaomoji;
@@ -1622,9 +1652,9 @@ async function renderV2WakeMonitor() {
         : '';
       const customTuneHtml = isGroup && wakePreset !== 'at_only'
         ? `<div class="wake-group-tune">`
-          + `<div class="wake-group-tune-row"><span style="flex:1">本群随机概率：<b data-group-prob-label="${esc(c.key)}" style="color:var(--accent)">${probPct}%</b></span><span class="meta">0%=仅@与叫名字</span></div>`
+          + `<div class="wake-group-tune-row"><span style="flex:1">本群随机概率：<b data-group-prob-label="${esc(c.key)}" style="color:var(--accent)">${probPct}%</b></span><span class="meta">0%=仅@与叫名字 · 自动保存</span></div>`
           + `<input type="range" class="lg-slider" data-group-prob-slider="${esc(c.key)}" min="0" max="30" step="1" value="${probPct}" style="--pct:${(probPct / 30 * 100).toFixed(1)}%">`
-          + `<div class="wake-group-tune-row"><label style="margin:0;flex:0 0 auto">本群小时上限</label><input type="number" data-group-hour-input="${esc(c.key)}" min="0" max="200" value="${customGroupHour || ''}" placeholder="跟随全局(${maxHour || '不限'})" style="width:118px;padding:4px 8px;font-size:12px"><button type="button" class="small primary" data-group-save-wake="${esc(c.key)}">保存</button></div>`
+          + `<div class="wake-group-tune-row"><label style="margin:0;flex:0 0 auto">本群小时上限</label><input type="number" data-group-hour-input="${esc(c.key)}" min="0" max="200" value="${customGroupHour || ''}" placeholder="跟随全局(${maxHour || '不限'})" style="width:118px;padding:4px 8px;font-size:12px"><span class="meta" data-group-save-status="${esc(c.key)}">已热生效</span><button type="button" class="small" data-group-save-wake="${esc(c.key)}" hidden>保存</button></div>`
           + `</div>`
         : '';
       const dn = typeof getLiveSessionDisplayName === 'function' ? getLiveSessionDisplayName(c.key) : '';
@@ -1734,6 +1764,47 @@ async function renderV2WakeMonitor() {
     });
 
     upgradeLgGlassSliders(listEl);
+    const groupWakeTimers = new Map();
+    const saveGroupWakeForKey = async (key) => {
+      const sl = [...listEl.querySelectorAll('[data-group-prob-slider]')].find((el) => el.dataset.groupProbSlider === key);
+      const hrInp = [...listEl.querySelectorAll('[data-group-hour-input]')].find((el) => el.dataset.groupHourInput === key);
+      const stSpan = [...listEl.querySelectorAll('[data-group-save-status]')].find((el) => el.dataset.groupSaveStatus === key);
+      const btn = [...listEl.querySelectorAll('[data-group-save-wake]')].find((el) => el.dataset.groupSaveWake === key);
+      const prob = Number((Math.max(0, Math.min(30, Number(sl?.value) || 0)) / 100).toFixed(2));
+      const rawHr = hrInp?.value?.trim() || '';
+      const customHr = rawHr === '' ? 0 : Math.min(200, Math.max(0, Math.round(Number(rawHr) || 0)));
+      if (btn) btn.disabled = true;
+      if (stSpan) stSpan.textContent = '保存中…';
+      try {
+        const res = await api('/api/socialV2/wake-config', 'POST', {
+          key,
+          config: {
+            mode: 'diving',
+            maxWakePerHour: customHr,
+            triggers: { anyMessage: false, probability: prob, atMention: true, nameMention: true, poke: true, question: false },
+          },
+        });
+        if (res && res.ok) {
+          if (stSpan) stSpan.textContent = '✅ 已保存';
+          showConsoleToast(`✅ 已自动保存 ${key} 独立频率（${Math.round(prob * 100)}%${customHr > 0 ? `，上限 ${customHr} 次/时` : '，上限跟随全局'}）`);
+          void renderV2WakeMonitor();
+        } else {
+          if (stSpan) stSpan.textContent = '❌ 失败';
+          showConsoleToast('❌ 保存失败：' + (res?.error || '未知错误'));
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    };
+    const scheduleGroupWakeSave = (key, delayMs = 280) => {
+      const prev = groupWakeTimers.get(key);
+      if (prev) clearTimeout(prev);
+      groupWakeTimers.set(key, setTimeout(() => {
+        groupWakeTimers.delete(key);
+        void saveGroupWakeForKey(key);
+      }, delayMs));
+    };
+
     listEl.querySelectorAll('[data-group-prob-slider]').forEach((sl) => {
       setLgSliderPct(sl);
       sl.addEventListener('input', () => {
@@ -1741,35 +1812,17 @@ async function renderV2WakeMonitor() {
         const lbl = [...listEl.querySelectorAll('[data-group-prob-label]')].find((el) => el.dataset.groupProbLabel === sl.dataset.groupProbSlider);
         if (lbl) lbl.textContent = `${sl.value}%`;
       });
+      sl.addEventListener('change', () => scheduleGroupWakeSave(sl.dataset.groupProbSlider, 260));
     });
-
+    listEl.querySelectorAll('[data-group-hour-input]').forEach((inp) => {
+      inp.addEventListener('change', () => scheduleGroupWakeSave(inp.dataset.groupHourInput, 260));
+    });
     listEl.querySelectorAll('[data-group-save-wake]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
+      btn.addEventListener('click', () => {
         const key = btn.dataset.groupSaveWake;
-        const sl = [...listEl.querySelectorAll('[data-group-prob-slider]')].find((el) => el.dataset.groupProbSlider === key);
-        const hrInp = [...listEl.querySelectorAll('[data-group-hour-input]')].find((el) => el.dataset.groupHourInput === key);
-        const prob = Number((Math.max(0, Math.min(30, Number(sl?.value) || 0)) / 100).toFixed(2));
-        const rawHr = hrInp?.value?.trim() || '';
-        const customHr = rawHr === '' ? 0 : Math.min(200, Math.max(0, Math.round(Number(rawHr) || 0)));
-        btn.disabled = true;
-        try {
-          const res = await api('/api/socialV2/wake-config', 'POST', {
-            key,
-            config: {
-              mode: 'diving',
-              maxWakePerHour: customHr,
-              triggers: { anyMessage: false, probability: prob, atMention: true, nameMention: true, poke: true, question: false },
-            },
-          });
-          if (res && res.ok) {
-            showConsoleToast(`✅ 已保存 ${key} 独立频率（${Math.round(prob * 100)}%${customHr > 0 ? `，上限 ${customHr} 次/时` : '，上限跟随全局'}）`);
-            void renderV2WakeMonitor();
-          } else {
-            showConsoleToast('❌ 保存失败：' + (res?.error || '未知错误'));
-          }
-        } finally {
-          btn.disabled = false;
-        }
+        const prev = groupWakeTimers.get(key);
+        if (prev) { clearTimeout(prev); groupWakeTimers.delete(key); }
+        void saveGroupWakeForKey(key);
       });
     });
 
