@@ -720,3 +720,257 @@ test('Fix 5: /api/music/agent/* gateway allowlist, isLoopback propagation & qq_s
   });
   assert.equal(unlocked.allowed, true);
 });
+
+const ISSUE48_DECOY_SONGS = [
+  { id: 19869614, name: '22', ar: [{ name: 'Taylor Swift' }], al: { name: 'Red' }, dt: 232000, fee: 0 },
+  { id: 150565, name: '二十二', ar: [{ name: '陶喆' }], al: { name: '黑色柳丁' }, dt: 262000, fee: 0 },
+  { id: 441491828, name: 'Barricades', ar: [{ name: 'Hiroyuki Sawano' }, { name: 'mpi' }], al: { name: 'Attack on Titan' }, dt: 258000, fee: 0 },
+];
+
+function makeIssue48JsonResp(obj, status = 200) {
+  const txt = typeof obj === 'string' ? obj : JSON.stringify(obj);
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: new Map(),
+    text: async () => txt,
+    json: async () => JSON.parse(txt),
+  };
+}
+
+test('Issue #48 (1): 反爬蜜罐歌单识别与关键词相关性评分严格拦截无关歌曲，保留真实搜歌需求', async () => {
+  const {
+    filterAndRankMusicCandidates,
+    isNeteaseDecoySongList,
+    scoreMusicCandidateRelevance,
+  } = await import('../src/ncm-together.js');
+
+  assert.equal(isNeteaseDecoySongList(ISSUE48_DECOY_SONGS, '夏夜晚风 伍佰'), true);
+  assert.equal(isNeteaseDecoySongList(ISSUE48_DECOY_SONGS, 'Plastic Love 竹内玛莉亚'), true);
+  assert.equal(isNeteaseDecoySongList(ISSUE48_DECOY_SONGS, '二十二 陶喆'), false);
+  assert.equal(isNeteaseDecoySongList(ISSUE48_DECOY_SONGS, '22 Taylor Swift'), false);
+
+  assert.equal(scoreMusicCandidateRelevance({ title: '22', artists: 'Taylor Swift' }, '夏夜晚风 伍佰'), 0);
+  assert.equal(scoreMusicCandidateRelevance({ title: '二十二', artists: '陶喆' }, '夏夜晚风 伍佰'), 0);
+
+  const ranked = filterAndRankMusicCandidates([
+    { id: '1', title: '夏夜晚风 (DJ版)', artists: '某主播', isVip: false },
+    { id: '2', title: '夏夜晚风', artists: '伍佰 & China Blue', isVip: true },
+    { id: '150565', title: '二十二', artists: '陶喆', isVip: false },
+  ], '夏夜晚风 伍佰', 5);
+  assert.equal(ranked.length, 2, '无关的陶喆《二十二》必须被彻底剔除');
+  assert.equal(ranked[0].id, '2', '原唱 VIP《夏夜晚风 - 伍佰 & China Blue》必须排在非 VIP DJ 翻唱之前');
+});
+
+test('Issue #48 (2): weapiPost 兼容空响应体 ACK、瞬时断连自动重试，且路由层绝不抛出 Unexpected end of JSON input', async (t) => {
+  const { createNcmTogetherManager } = await import('../src/ncm-together.js');
+  const { createNcmTogetherRoutes } = await import('../src/routes/ncm-together.js');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-ncm-48-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const stateFile = path.join(tmpDir, 'ncm-together.json');
+  fs.writeFileSync(stateFile, JSON.stringify({
+    cookie: 'MUSIC_U=mock_u_tok; __csrf=mock_csrf_1',
+    account: { userId: '88001', nickname: '测试听歌小号', vipType: 11 },
+    room: {
+      roomId: 'room_48_test',
+      active: true,
+      songId: '1001',
+      name: '旧曲目',
+      artist: '歌手A',
+      queueIds: ['1001', '1002'],
+      playMode: 'ORDER_LOOP',
+      playing: true,
+    },
+  }), 'utf8');
+
+  let transientTriggered = false;
+  const mockFetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/weapi/listen/together/sync/list/command/report')) {
+      if (!transientTriggered) {
+        transientTriggered = true;
+        throw new TypeError('fetch failed');
+      }
+      return makeIssue48JsonResp('', 200);
+    }
+    if (u.includes('/weapi/listen/together/play/command/report')) {
+      return makeIssue48JsonResp('', 200);
+    }
+    if (u.includes('/weapi/v3/song/detail')) {
+      return makeIssue48JsonResp({
+        code: 200,
+        songs: [{ id: 25706282, name: '夏夜晚风', ar: [{ name: '伍佰 & China Blue' }], al: { name: '白鸽' }, dt: 215000, fee: 1 }],
+      });
+    }
+    return makeIssue48JsonResp({ code: 200 });
+  };
+
+  const mgr = createNcmTogetherManager({
+    stateFile,
+    cacheDir: path.join(tmpDir, 'cache'),
+    getConfig: () => ({ enabled: false, processHookEnabled: false }),
+    fetchImpl: mockFetch,
+  });
+  t.after(() => mgr.stopProcessHook());
+
+  const route = createNcmTogetherRoutes({
+    ncmTogether: mgr,
+    cfg: { ncm: { enabled: false }, socialV2: {} },
+    ROOT: tmpDir,
+    agentTokenOk: () => true,
+    log: () => {},
+  });
+
+  const res = await invokeRoute(route, {
+    method: 'POST',
+    urlPath: '/api/ncm/agent/queue',
+    body: { action: 'next', songId: '25706282' },
+  });
+  assert.equal(res.handled, true);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body?.ok, true, `空响应体切歌必须成功，实际: ${JSON.stringify(res.body)}`);
+  assert.equal(res.body?.songId, '25706282');
+  assert.equal(res.body?.song?.name, '夏夜晚风');
+  assert.equal(transientTriggered, true, '瞬时 fetch failed 应触发自动重试恢复');
+  assert.equal(mgr.getState().room.songId, '25706282');
+});
+
+test('Issue #48 (3): 无参 next 自动切房间队列下一首、兼容 LIST_LOOP/SINGLE_LOOP 模式与多级跨语种搜歌回退', async (t) => {
+  const { createNcmTogetherManager } = await import('../src/ncm-together.js');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-ncm-next-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const stateFile = path.join(tmpDir, 'ncm-together.json');
+  fs.writeFileSync(stateFile, JSON.stringify({
+    cookie: 'MUSIC_U=mock_u_tok; __csrf=mock_csrf_2',
+    room: {
+      roomId: 'room_next_test',
+      active: true,
+      songId: '5001',
+      queueIds: [],
+      playMode: 'ORDER_LOOP',
+      playing: true,
+    },
+  }), 'utf8');
+
+  let cloudsearchCalls = 0;
+  const mockFetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/weapi/listen/together/sync/playlist/get')) {
+      return makeIssue48JsonResp({
+        code: 200,
+        data: {
+          playlist: { playMode: 'ORDER_LOOP', displayList: { result: [5001, 5002, 5003] } },
+          playCommand: { targetSongId: 5001, playStatus: 'PLAY', progress: 12000 },
+        },
+      });
+    }
+    if (u.includes('/weapi/listen/together/play/command/report') || u.includes('/weapi/listen/together/sync/list/command/report')) {
+      return makeIssue48JsonResp({ code: 200 });
+    }
+    if (u.includes('/weapi/v3/song/detail')) {
+      return makeIssue48JsonResp({
+        code: 200,
+        songs: [{ id: 5002, name: 'Plastic Love', ar: [{ name: '竹内まりや' }], al: { name: 'VARIETY' }, dt: 296000 }],
+      });
+    }
+    if (u.includes('/weapi/cloudsearch/get/web')) {
+      cloudsearchCalls += 1;
+      if (cloudsearchCalls === 1) return makeIssue48JsonResp({ code: -460, message: 'Cheating' });
+      return makeIssue48JsonResp({ code: 200, result: { songs: [] } });
+    }
+    if (u.includes('/weapi/search/get')) {
+      if (cloudsearchCalls <= 2) {
+        return makeIssue48JsonResp({ code: 200, result: { songs: ISSUE48_DECOY_SONGS } });
+      }
+      return makeIssue48JsonResp({
+        code: 200,
+        result: {
+          songs: [
+            { id: 22707008, name: 'Plastic Love', artists: [{ name: '竹内まりや', alias: ['竹内玛莉亚'] }], album: { name: 'VARIETY' }, duration: 296000 },
+            { id: 990001, name: 'Plastic Love (伴奏)', artists: [{ name: '群星' }], album: { name: '伴奏合集' }, duration: 296000 },
+          ],
+        },
+      });
+    }
+    return makeIssue48JsonResp({ code: 200 });
+  };
+
+  const mgr = createNcmTogetherManager({
+    stateFile,
+    cacheDir: path.join(tmpDir, 'cache'),
+    getConfig: () => ({ enabled: false, processHookEnabled: false }),
+    fetchImpl: mockFetch,
+  });
+  t.after(() => mgr.stopProcessHook());
+
+  const nextRes = await mgr.controlQueue({ action: 'next' });
+  assert.equal(nextRes.ok, true, `无参 next 应直接切到队列下一首: ${JSON.stringify(nextRes)}`);
+  assert.equal(nextRes.songId, '5002');
+  assert.equal(mgr.getState().room.songId, '5002');
+
+  const modeList = await mgr.controlQueue({ action: 'mode', playMode: 'LIST_LOOP' });
+  assert.equal(modeList.ok, true);
+  assert.equal(modeList.playMode, 'ORDER_LOOP');
+  const modeSingle = await mgr.controlQueue({ action: 'mode', playMode: 'SINGLE_LOOP' });
+  assert.equal(modeSingle.ok, true);
+  assert.equal(modeSingle.playMode, 'SINGLE_LOOP');
+
+  const searchRes = await mgr.controlQueue({ action: 'search', query: 'Plastic Love 竹内玛莉亚' });
+  assert.equal(searchRes.ok, true);
+  assert.ok(searchRes.items.length >= 1);
+  assert.equal(searchRes.items[0].songId, '22707008');
+  assert.equal(searchRes.items[0].name, 'Plastic Love');
+});
+
+test('Issue #48 (4): 通用音乐搜索 createMusicClient 升级 weapi 并彻底过滤网易云反爬蜜罐歌单', async (t) => {
+  const { createMusicClient } = await import('../src/music-client.js');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-music-48-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const mockFetch = async (url) => {
+    const u = String(url);
+    if (u.includes('music.163.com')) {
+      return makeIssue48JsonResp({ code: 200, result: { songs: ISSUE48_DECOY_SONGS } });
+    }
+    if (u.includes('u.y.qq.com/cgi-bin/musicu.fcg')) {
+      return makeIssue48JsonResp({
+        req: {
+          data: {
+            body: {
+              song: {
+                list: [{
+                  id: 1023456,
+                  mid: '003wXiaYeWanFeng',
+                  name: '夏夜晚风',
+                  singer: [{ name: '伍佰 & China Blue' }],
+                  album: { mid: '001Alb', name: '白鸽' },
+                  interval: 215,
+                  pay: { pay_play: 1 },
+                }],
+              },
+            },
+          },
+        },
+      });
+    }
+    return makeIssue48JsonResp({});
+  };
+
+  const client = createMusicClient({
+    dataDir: tmpDir,
+    fetchImpl: mockFetch,
+    validateUrlImpl: async (raw) => ({ url: new URL(raw) }),
+  });
+
+  const neOnly = await client.searchMusic('夏夜晚风 伍佰', { platform: 'netease', limit: 5 });
+  assert.equal(neOnly.ok, true);
+  assert.deepEqual(neOnly.items, []);
+
+  const autoRes = await client.searchMusic('夏夜晚风 伍佰', { platform: 'auto', limit: 5 });
+  assert.equal(autoRes.ok, true);
+  assert.equal(autoRes.items.length, 1);
+  assert.equal(autoRes.items[0].title, '夏夜晚风');
+  assert.match(autoRes.items[0].artists, /伍佰/);
+});

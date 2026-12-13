@@ -98,6 +98,173 @@ export function encryptWeapi(payloadObj = {}) {
   return { params, encSecKey };
 }
 
+const NCM_DECOY_SONG_IDS = new Set(['150565', '19869614', '27591651', '441491828', '28195217']);
+
+export function normalizeMusicQueryTokens(rawQuery = '') {
+  const cleaned = String(rawQuery ?? '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[《》「」『』【】()（）[\]"'“”‘’、，,。！？!?·~～:：;；/\\|+&]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const tokens = cleaned ? cleaned.split(' ').filter(Boolean) : [];
+  return {
+    normFull: cleaned,
+    compactFull: tokens.join(''),
+    tokens,
+  };
+}
+
+function extractCjkBigrams(str = '') {
+  const out = new Set();
+  const runs = String(str || '').match(/[\u4e00-\u9fff]{2,}/g) || [];
+  for (const run of runs) {
+    for (let i = 0; i < run.length - 1; i++) {
+      out.add(run.slice(i, i + 2));
+    }
+  }
+  return out;
+}
+
+/**
+ * 识别网易云明文/风控搜歌接口常见的固定反爬蜜罐歌单（如 Taylor Swift《22》、陶喆《二十二》150565、《Barricades》）。
+ */
+export function isNeteaseDecoySongList(rawSongs = [], query = '') {
+  if (!Array.isArray(rawSongs) || rawSongs.length === 0) return false;
+  const { compactFull } = normalizeMusicQueryTokens(query);
+  if (/(?:^22$|二十二|taylor|陶喆|barricades|sawano|泽野|150565)/i.test(compactFull)) {
+    return false;
+  }
+  let decoyHits = 0;
+  const sample = rawSongs.slice(0, 6);
+  for (const s of sample) {
+    const id = String(s?.id ?? s?.songId ?? '').trim();
+    const name = String(s?.name ?? s?.title ?? '').normalize('NFKC').toLowerCase().trim();
+    const arList = Array.isArray(s?.ar) ? s.ar : (Array.isArray(s?.artists) ? s.artists : []);
+    const artist = (arList.length ? arList.map((a) => a?.name || '').join(' ') : String(s?.artists ?? s?.artist ?? ''))
+      .normalize('NFKC')
+      .toLowerCase();
+    if (
+      NCM_DECOY_SONG_IDS.has(id)
+      || (name === '22' && artist.includes('taylor'))
+      || (name === '二十二' && artist.includes('陶喆'))
+      || (name === 'barricades' && (artist.includes('sawano') || artist.includes('mpi') || artist.includes('泽野')))
+    ) {
+      decoyHits += 1;
+    }
+  }
+  return decoyHits >= 2 || (sample.length <= 2 && decoyHits >= 1);
+}
+
+/**
+ * 计算候选歌曲与搜歌关键词的相关性得分；完全无关（0 词元且 0 双字重合）严格返回 0。
+ */
+export function scoreMusicCandidateRelevance(candidate = {}, query = '') {
+  const { normFull, compactFull, tokens } = normalizeMusicQueryTokens(query);
+  if (!compactFull || tokens.length === 0) return 0;
+
+  const rawTitle = String(candidate?.title ?? candidate?.name ?? '');
+  const rawArtist = String(candidate?.artists ?? candidate?.artist ?? '');
+  const rawAlbum = String(candidate?.album ?? '');
+  const rawAliases = Array.isArray(candidate?.aliases)
+    ? candidate.aliases.join(' ')
+    : String(candidate?.aliases ?? '');
+
+  const tNorm = normalizeMusicQueryTokens(rawTitle);
+  const aNorm = normalizeMusicQueryTokens(rawArtist);
+  const alNorm = normalizeMusicQueryTokens(rawAlbum);
+  const aliasNorm = normalizeMusicQueryTokens(rawAliases);
+
+  const titleHay = `${tNorm.normFull} ${tNorm.compactFull} ${aliasNorm.normFull} ${aliasNorm.compactFull}`;
+  const artistHay = `${aNorm.normFull} ${aNorm.compactFull}`;
+  const albumHay = `${alNorm.normFull} ${alNorm.compactFull}`;
+
+  let score = 0;
+  let titleTokenHits = 0;
+  let artistTokenHits = 0;
+  let albumTokenHits = 0;
+  let bigramHits = 0;
+
+  const hayTitleBigrams = extractCjkBigrams(`${tNorm.compactFull} ${aliasNorm.compactFull}`);
+  const hayArtistBigrams = extractCjkBigrams(aNorm.compactFull);
+
+  for (const tok of tokens) {
+    const isMeaningful = tok.length >= 2 || /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(tok);
+    if (!isMeaningful && tokens.length > 1) continue;
+    let matchedThisTok = false;
+    if (titleHay.includes(tok)) {
+      score += 55;
+      titleTokenHits += 1;
+      matchedThisTok = true;
+    }
+    if (artistHay.includes(tok)) {
+      score += 42;
+      artistTokenHits += 1;
+      matchedThisTok = true;
+    } else if (!matchedThisTok && albumHay.includes(tok)) {
+      score += 16;
+      albumTokenHits += 1;
+      matchedThisTok = true;
+    }
+    if (!matchedThisTok) {
+      for (const bg of extractCjkBigrams(tok)) {
+        if (hayTitleBigrams.has(bg)) {
+          score += 24;
+          titleTokenHits += 1;
+          bigramHits += 1;
+          break;
+        }
+        if (hayArtistBigrams.has(bg)) {
+          score += 22;
+          artistTokenHits += 1;
+          bigramHits += 1;
+          break;
+        }
+      }
+    }
+  }
+
+  if (titleTokenHits === 0 && artistTokenHits === 0 && albumTokenHits === 0 && bigramHits === 0) {
+    return 0;
+  }
+  // 多关键词查询（如“夏夜晚风 伍佰”）必须至少命中歌名/别名或歌手之一，防止仅撞无关专辑词
+  if (tokens.length >= 2 && titleTokenHits === 0 && artistTokenHits === 0) {
+    return 0;
+  }
+
+  if (tNorm.compactFull && tNorm.compactFull === compactFull) {
+    score += 120;
+  } else if (tNorm.compactFull && tokens[0] && tNorm.compactFull === tokens[0] && artistTokenHits > 0) {
+    score += 110;
+  }
+  if (tokens.length >= 2 && titleTokenHits > 0 && artistTokenHits > 0) {
+    score += 130;
+  }
+
+  const penaltyRe = /(?:伴奏|instrumental|karaoke|dj版|翻唱|cover)/i;
+  if (penaltyRe.test(rawTitle) && !penaltyRe.test(normFull)) {
+    score = Math.max(5, score - 22);
+  }
+  return score;
+}
+
+export function filterAndRankMusicCandidates(candidates = [], query = '', limit = 6) {
+  if (!Array.isArray(candidates) || candidates.length === 0) return [];
+  if (isNeteaseDecoySongList(candidates, query)) return [];
+  const scored = [];
+  for (const item of candidates) {
+    const rel = scoreMusicCandidateRelevance(item, query);
+    if (rel > 0) scored.push({ item, rel });
+  }
+  scored.sort((a, b) => {
+    if (Math.abs(b.rel - a.rel) > 5) return b.rel - a.rel;
+    if (Boolean(a.item?.isVip) !== Boolean(b.item?.isVip)) return a.item?.isVip ? 1 : -1;
+    return b.rel - a.rel;
+  });
+  const cap = Math.max(1, Number(limit) || 6);
+  return scored.slice(0, cap).map((x) => x.item);
+}
+
 /** 解析 LRC / YRC 歌词为按秒排序的时间轴数组 */
 export function parseNcmLyrics(rawLrc = '') {
   const lines = String(rawLrc || '').split(/\r?\n/);
@@ -358,34 +525,71 @@ export function createNcmTogetherManager({
     return [...map.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
   }
 
-  async function weapiPost(endpoint, payload = {}, { cookieOverride = null, timeoutMs = 15000 } = {}) {
-    const activeCookie = cookieOverride !== null ? cookieOverride : (state.cookie || 'os=pc; appver=3.0.18.203152');
+  function ensureDesktopCookie(rawCookie = '') {
+    const base = 'os=pc; appver=3.0.18.203152; channel=netease';
+    if (!rawCookie) return base;
+    return mergeCookies(base, String(rawCookie).split(';').map((s) => s.trim()).filter(Boolean));
+  }
+
+  async function weapiPost(endpoint, payload = {}, { cookieOverride = null, timeoutMs = 15000, retries = 1 } = {}) {
+    const rawCookie = cookieOverride !== null ? cookieOverride : state.cookie;
+    const activeCookie = ensureDesktopCookie(rawCookie);
     const csrf = extractCsrf(activeCookie);
     const enc = encryptWeapi({ ...payload, csrf_token: csrf });
     const body = new URLSearchParams(enc).toString();
     const url = `https://music.163.com${endpoint}${endpoint.includes('?') ? '&' : '?'}csrf_token=${encodeURIComponent(csrf)}`;
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-    try {
-      const res = await fetchImpl(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          'User-Agent': NCM_UA,
-          'Referer': 'https://music.163.com/',
-          'Cookie': activeCookie,
-        },
-        body,
-        signal: ctrl.signal,
-      });
-      const setCookies = typeof res.headers?.getSetCookie === 'function'
-        ? res.headers.getSetCookie()
-        : (res.headers?.get?.('set-cookie') ? [res.headers.get('set-cookie')] : []);
-      const data = await res.json();
-      return { ok: true, data, setCookies };
-    } finally {
-      clearTimeout(timer);
+
+    let lastErr = null;
+    const maxAttempts = Math.max(1, Number(retries) + 1);
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        const res = await fetchImpl(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'User-Agent': NCM_UA,
+            'Referer': 'https://music.163.com/',
+            'Cookie': activeCookie,
+          },
+          body,
+          signal: ctrl.signal,
+        });
+        const setCookies = typeof res.headers?.getSetCookie === 'function'
+          ? res.headers.getSetCookie()
+          : (res.headers?.get?.('set-cookie') ? [res.headers.get('set-cookie')] : []);
+        const rawText = typeof res.text === 'function'
+          ? await res.text()
+          : JSON.stringify(await res.json());
+        const trimmed = String(rawText ?? '').trim();
+        if (!trimmed) {
+          if (res.ok) {
+            return { ok: true, status: res.status, data: { code: 200, _emptyBody: true }, setCookies };
+          }
+          throw new Error(`网易云接口返回空响应 (HTTP ${res.status})`);
+        }
+        let data;
+        try {
+          data = JSON.parse(trimmed);
+        } catch {
+          throw new Error(`网易云接口返回非 JSON 响应 (HTTP ${res.status ?? 'unknown'})`);
+        }
+        return { ok: Boolean(res.ok), status: res.status, data, setCookies };
+      } catch (err) {
+        lastErr = err;
+        const isTimeoutAbort = ctrl.signal.aborted || err?.name === 'AbortError';
+        const isJsonSyntax = /返回(?:空|非 JSON)响应/.test(String(err?.message || ''));
+        if (attempt + 1 < maxAttempts && !isTimeoutAbort && !isJsonSyntax) {
+          await new Promise((r) => setTimeout(r, 220));
+          continue;
+        }
+        throw err;
+      } finally {
+        clearTimeout(timer);
+      }
     }
+    throw lastErr || new Error('网易云请求失败');
   }
 
   async function refreshAccount() {
@@ -492,22 +696,110 @@ export function createNcmTogetherManager({
     return entry;
   }
 
-  async function searchSongs(query, limit = 5) {
-    const q = String(query || '').trim();
-    if (!q) return [];
-    const { data } = await weapiPost('/weapi/cloudsearch/get/web', {
-      s: q,
-      type: 1,
-      limit: Math.min(20, Math.max(1, Number(limit) || 5)),
-      offset: 0,
-    });
-    const list = Array.isArray(data?.result?.songs) ? data.result.songs : [];
-    return list.map((song) => ({
+  function mapRawNcmSearchSong(song) {
+    if (!song || !song.id) return null;
+    const arList = Array.isArray(song.ar) ? song.ar : (Array.isArray(song.artists) ? song.artists : []);
+    const alObj = song.al || song.album || {};
+    const aliasParts = [];
+    for (const arr of [song.alia, song.alias, song.tns, song.transNames]) {
+      if (Array.isArray(arr)) aliasParts.push(...arr.filter(Boolean));
+    }
+    for (const a of arList) {
+      for (const arr of [a?.alias, a?.alia, a?.tns, a?.transNames]) {
+        if (Array.isArray(arr)) aliasParts.push(...arr.filter(Boolean));
+      }
+    }
+    const fee = Number(song.fee ?? 0);
+    return {
       songId: String(song.id),
       name: String(song.name || ''),
-      artist: (Array.isArray(song.ar) ? song.ar.map((a) => a.name).filter(Boolean).join(' / ') : '') || '未知歌手',
-      durationSec: Math.round((Number(song.dt) || 0) / 1000),
-    }));
+      artist: (arList.map((a) => a?.name).filter(Boolean).join(' / ')) || '未知歌手',
+      album: String(alObj?.name || ''),
+      durationSec: Math.round((Number(song.dt ?? song.duration ?? 0)) / 1000),
+      isVip: fee === 1 || fee === 4,
+      aliases: aliasParts,
+    };
+  }
+
+  async function searchSongsWithMeta(query, limit = 5) {
+    const q = String(query || '').trim();
+    if (!q) return { items: [], upstreamError: '', decoyBlocked: false };
+    const cap = Math.min(20, Math.max(1, Number(limit) || 5));
+    const fetchLimit = Math.min(20, Math.max(8, cap * 2));
+    const endpoints = ['/weapi/cloudsearch/get/web', '/weapi/search/get'];
+    const cookieModes = state.cookie ? [null, ''] : [null];
+
+    let upstreamError = '';
+    let decoyBlocked = false;
+
+    const runPass = async (searchKeyword, rankAgainstQuery, requirePrimaryTitleHit = false) => {
+      const { tokens: fullTokens } = normalizeMusicQueryTokens(rankAgainstQuery);
+      const primaryTok = fullTokens[0] || '';
+      for (const cookieOverride of cookieModes) {
+        for (const ep of endpoints) {
+          try {
+            const { data } = await weapiPost(
+              ep,
+              { s: searchKeyword, type: 1, limit: fetchLimit, offset: 0, total: true },
+              { cookieOverride, retries: 0 },
+            );
+            const code = Number(data?.code ?? 200);
+            if (code && code !== 200) {
+              upstreamError = data?.message || data?.msg || `code=${code}`;
+              continue;
+            }
+            const rawList = Array.isArray(data?.result?.songs) ? data.result.songs : [];
+            if (!rawList.length) continue;
+            if (isNeteaseDecoySongList(rawList, rankAgainstQuery)) {
+              decoyBlocked = true;
+              continue;
+            }
+            let mapped = rawList.map(mapRawNcmSearchSong).filter(Boolean);
+            if (requirePrimaryTitleHit && primaryTok) {
+              mapped = mapped.filter((item) => {
+                const t = normalizeMusicQueryTokens(`${item.name} ${(item.aliases || []).join(' ')}`);
+                return t.normFull.includes(primaryTok) || t.compactFull.includes(primaryTok);
+              });
+            }
+            const ranked = filterAndRankMusicCandidates(mapped, rankAgainstQuery, cap)
+              .map(({ aliases, ...clean }) => clean);
+            if (ranked.length > 0) {
+              return ranked;
+            }
+          } catch (err) {
+            upstreamError = err?.message ?? String(err);
+          }
+        }
+      }
+      return null;
+    };
+
+    const directHits = await runPass(q, q, false);
+    if (directHits && directHits.length > 0) {
+      return { items: directHits, upstreamError: '', decoyBlocked: false };
+    }
+
+    // 多词跨语种兜底：例如搜“Plastic Love 竹内玛莉亚”，云端登记歌手为日文“竹内まりや”导致整串 0 命中时，自动按主歌名回退并按全词相关性择优
+    const { tokens } = normalizeMusicQueryTokens(q);
+    if (tokens.length >= 2) {
+      const nonCjkPhrase = tokens.filter((t) => /^[a-z0-9]+$/i.test(t)).join(' ');
+      const primaryCandidate = nonCjkPhrase.length >= 2
+        ? nonCjkPhrase
+        : (tokens[0].length >= 2 ? tokens[0] : tokens.reduce((a, b) => (b.length > a.length ? b : a), tokens[0]));
+      if (primaryCandidate && primaryCandidate !== q.toLowerCase()) {
+        const relaxedHits = await runPass(primaryCandidate, q, true);
+        if (relaxedHits && relaxedHits.length > 0) {
+          return { items: relaxedHits, upstreamError: '', decoyBlocked: false };
+        }
+      }
+    }
+
+    return { items: [], upstreamError, decoyBlocked };
+  }
+
+  async function searchSongs(query, limit = 5) {
+    const res = await searchSongsWithMeta(query, limit);
+    return res.items;
   }
 
   /** 解析短链 163cn.tv -> 最终歌曲 ID 或房间 ID（优先直接读 302 Location 头，更快更稳） */
@@ -973,36 +1265,266 @@ export function createNcmTogetherManager({
     return { ok: true };
   }
 
+  function normalizeNcmSongIdInput(rawInput = '') {
+    const s = String(rawInput ?? '').trim();
+    if (!s) return '';
+    if (/^\d+$/.test(s)) return s;
+    const pref = /^(?:163|netease|wy|ncm)\s*[:：]\s*(\d+)$/i.exec(s);
+    if (pref) return pref[1];
+    const info = extractNcmLinkInfo(s);
+    if (info?.songId && /^\d+$/.test(String(info.songId))) return String(info.songId);
+    return '';
+  }
+
+  function normalizeTogetherPlayMode(rawMode = '') {
+    const s = String(rawMode ?? '').trim().toUpperCase().replace(/[\s-]+/g, '_');
+    if (!s) return '';
+    if (['ORDER', 'ORDER_LOOP', 'LIST_LOOP', 'LOOP', '列表循环', '顺序', '顺序播放'].includes(s)) return 'ORDER_LOOP';
+    if (['SINGLE', 'SINGLE_LOOP', 'REPEAT_ONE', 'ONE', '单曲', '单曲循环'].includes(s)) return 'SINGLE_LOOP';
+    if (['RANDOM', 'SHUFFLE', '随机', '随机播放'].includes(s)) return 'RANDOM';
+    return '';
+  }
+
   async function controlQueue({ action = 'add', songId = '', query = '', playMode = '' } = {}) {
-    if (!state.cookie || !state.room?.active) return { ok: false, error: '当前未在一起听房间中' };
-    let targetId = String(songId || '').trim();
-    if (!targetId && query) {
-      const hits = await searchSongs(query, 1);
-      if (!hits.length) return { ok: false, error: `未搜到歌曲：${query}` };
-      targetId = hits[0].songId;
+    const act = String(action || 'add').trim().toLowerCase();
+    const rawQuery = String(query ?? '').trim();
+    const rawSongId = String(songId ?? '').trim();
+
+    // 1. 只读搜歌（可在进房前或房内先核对候选版本，避免盲推错版）
+    if (act === 'search') {
+      if (!rawQuery && !rawSongId) {
+        return { ok: false, error: '搜歌请提供关键词 query' };
+      }
+      const directId = normalizeNcmSongIdInput(rawSongId || rawQuery);
+      if (directId) {
+        const detail = await fetchSongDetail(directId).catch(() => null);
+        return detail
+          ? { ok: true, action: 'search', query: rawQuery || directId, items: [detail] }
+          : { ok: false, error: `未找到指定 songId 的歌曲信息：${directId}` };
+      }
+      if (/https?:\/\//i.test(rawQuery)) {
+        const linkInfo = await resolveLinkFromText(rawQuery);
+        if (linkInfo?.songId) {
+          const detail = await fetchSongDetail(linkInfo.songId).catch(() => null);
+          if (detail) return { ok: true, action: 'search', query: rawQuery, items: [detail] };
+        }
+      }
+      const searched = await searchSongsWithMeta(rawQuery, 6);
+      if (!searched.items.length && (searched.upstreamError || searched.decoyBlocked)) {
+        const reason = searched.decoyBlocked ? '触发反爬蜜罐拦截' : searched.upstreamError;
+        return { ok: false, error: `网易云搜歌失败（${reason}），请稍后重试或直接传入网易云歌曲链接 / songId` };
+      }
+      return { ok: true, action: 'search', query: rawQuery, items: searched.items };
     }
-    if (action === 'mode' && playMode) {
-      const modeMap = { order: 'ORDER', single: 'SINGLE', random: 'RANDOM' };
-      const m = modeMap[String(playMode).toLowerCase()] || 'ORDER';
-      await weapiPost('/weapi/listen/together/play/command/report', {
+
+    if (!state.cookie || !state.room?.active) {
+      return { ok: false, error: '当前未在一起听房间中' };
+    }
+
+    // 2. 切换播放模式（统一兼容 ORDER_LOOP / LIST_LOOP / SINGLE_LOOP / RANDOM）
+    if (act === 'mode') {
+      const m = normalizeTogetherPlayMode(playMode);
+      if (!m) {
+        return { ok: false, error: '切换播放模式请提供有效的 playMode（ORDER_LOOP / LIST_LOOP / SINGLE_LOOP / RANDOM）' };
+      }
+      const modeRes = await weapiPost('/weapi/listen/together/play/command/report', {
         roomId: state.room.roomId,
         commandInfo: JSON.stringify({ commandType: 'CHANGE_PLAY_MODE', playMode: m }),
       });
+      const modeCode = Number(modeRes?.data?.code ?? 200);
+      if (modeCode && modeCode !== 200) {
+        return { ok: false, error: modeRes?.data?.message || `切换一起听播放模式失败 (code=${modeCode})` };
+      }
       state.room.playMode = m;
+      saveState();
       pushLog(`已切换播放模式：${m}`);
-      return { ok: true, playMode: m };
+      return { ok: true, action: 'mode', playMode: m };
     }
-    if (targetId) {
-      await weapiPost('/weapi/listen/together/sync/list/command/report', {
+
+    // 3. 解析可选的指定歌曲（支持数字 songId、netease:ID、网易云长短链、关键词相关性搜歌）
+    let targetId = '';
+    let matchedCandidates = null;
+    if (rawSongId) {
+      if (/https?:\/\//i.test(rawSongId)) {
+        const parsedLink = await resolveLinkFromText(rawSongId);
+        targetId = normalizeNcmSongIdInput(parsedLink?.songId || '');
+      } else {
+        targetId = normalizeNcmSongIdInput(rawSongId);
+      }
+      if (!targetId) {
+        return { ok: false, error: `无效的网易云 songId：${rawSongId}（需为纯数字歌曲 ID 或网易云歌曲链接）` };
+      }
+    } else if (rawQuery) {
+      if (/https?:\/\//i.test(rawQuery)) {
+        const parsedLink = await resolveLinkFromText(rawQuery);
+        targetId = normalizeNcmSongIdInput(parsedLink?.songId || '');
+      }
+      if (!targetId) {
+        targetId = normalizeNcmSongIdInput(rawQuery);
+      }
+      if (!targetId) {
+        const searched = await searchSongsWithMeta(rawQuery, 5);
+        if (!searched.items.length) {
+          if (searched.upstreamError || searched.decoyBlocked) {
+            const reason = searched.decoyBlocked ? '上游返回风控无关结果已拦截' : searched.upstreamError;
+            return { ok: false, error: `网易云搜歌失败（${reason}），可尝试直接发送网易云歌曲链接或 songId` };
+          }
+          return { ok: false, error: `未搜到与「${rawQuery}」匹配的歌曲` };
+        }
+        matchedCandidates = searched.items;
+        targetId = searched.items[0].songId;
+      }
+    }
+
+    // 4. 切歌（action === 'next'）：支持无参切房间队列下一首，也支持指定 songId / query 立即插播切歌
+    if (act === 'next') {
+      let queueIds = Array.isArray(state.room.queueIds) ? state.room.queueIds.map(String).filter(Boolean) : [];
+      let curSongId = String(state.room.songId || '').trim();
+
+      if (!targetId && queueIds.length <= 1) {
+        try {
+          const syncRes = await weapiPost('/weapi/listen/together/sync/playlist/get', { roomId: state.room.roomId });
+          const pl = syncRes?.data?.data?.playlist;
+          const pm = String(pl?.playMode || state.room.playMode || 'ORDER_LOOP');
+          const rawList = (pm.includes('RANDOM') && Array.isArray(pl?.randomList) && pl.randomList.length)
+            ? pl.randomList
+            : (Array.isArray(pl?.displayList?.result) ? pl.displayList.result : []);
+          if (rawList.length) {
+            queueIds = rawList.map((x) => String(x)).filter(Boolean);
+            state.room.queueIds = queueIds;
+          }
+          const cmdTarget = syncRes?.data?.data?.playCommand?.targetSongId;
+          if (cmdTarget) curSongId = String(cmdTarget);
+        } catch {}
+      }
+
+      let nextId = targetId;
+      if (!nextId) {
+        if (queueIds.length > 1) {
+          const idx = curSongId ? queueIds.indexOf(curSongId) : -1;
+          nextId = idx >= 0
+            ? queueIds[(idx + 1) % queueIds.length]
+            : (queueIds.find((id) => id !== curSongId) || queueIds[0]);
+        } else if (queueIds.length === 1) {
+          if (queueIds[0] !== curSongId || String(state.room.playMode || '').includes('SINGLE')) {
+            nextId = queueIds[0];
+          } else {
+            return { ok: false, error: '当前一起听歌单仅有 1 首歌曲，请先点歌加入队列，或在 next 时传入 query / songId 直接指定切歌' };
+          }
+        } else {
+          return { ok: false, error: '当前一起听房间歌单为空，请先点歌或传入 query / songId 指定切歌' };
+        }
+      }
+
+      // 若指定切播的新歌尚未在房间歌单中，先推入歌单再发切播指令
+      if (targetId && !queueIds.includes(String(nextId))) {
+        const addRes = await weapiPost('/weapi/listen/together/sync/list/command/report', {
+          roomId: state.room.roomId,
+          commandType: 'ADD',
+          addSongIds: JSON.stringify([Number(nextId)]),
+          commandInfo: JSON.stringify({
+            commandType: 'ADD',
+            anchorSongId: curSongId || '',
+            addSongIds: [Number(nextId)],
+          }),
+        });
+        const addCode = Number(addRes?.data?.code ?? 200);
+        if (addCode && addCode !== 200) {
+          return { ok: false, error: addRes?.data?.message || `将歌曲加入一起听歌单失败 (code=${addCode})` };
+        }
+        const insIdx = curSongId ? queueIds.indexOf(curSongId) : -1;
+        if (insIdx >= 0) queueIds.splice(insIdx + 1, 0, String(nextId));
+        else queueIds.push(String(nextId));
+        state.room.queueIds = queueIds;
+      }
+
+      const playRes = await weapiPost('/weapi/listen/together/play/command/report', {
         roomId: state.room.roomId,
-        commandType: action === 'next' ? 'NEXT' : 'ADD',
-        addSongIds: JSON.stringify([Number(targetId)]),
+        commandInfo: JSON.stringify({
+          commandType: 'NEXT',
+          playStatus: 'PLAY',
+          targetSongId: String(nextId),
+          progress: 0,
+        }),
       });
-      const detail = await fetchSongDetail(targetId).catch(() => ({ name: targetId, artist: '' }));
-      pushLog(`已向一起听歌单推送：《${detail.name}》- ${detail.artist}`);
-      return { ok: true, song: detail };
+      const playCode = Number(playRes?.data?.code ?? 200);
+      if (playCode && playCode !== 200) {
+        return { ok: false, error: playRes?.data?.message || `一起听切歌指令失败 (code=${playCode})` };
+      }
+
+      const detail = await fetchSongDetail(nextId).catch(() => {
+        const cand = matchedCandidates?.find((c) => String(c.songId) === String(nextId));
+        return { songId: String(nextId), name: cand?.name || String(nextId), artist: cand?.artist || '' };
+      });
+      Object.assign(state.room, detail, {
+        songId: String(nextId),
+        playing: true,
+        positionSec: 0,
+        positionSyncedAt: Date.now(),
+      });
+      saveState();
+      pushLog(`已切歌至：《${detail.name}》- ${detail.artist}`);
+      return { ok: true, action: 'next', songId: String(nextId), song: detail };
     }
-    return { ok: false, error: '请提供 songId、query 或 playMode' };
+
+    // 5. 点歌加入队列（action === 'add'）
+    if (act === 'add') {
+      if (!targetId) {
+        return { ok: false, error: '推歌进房间请提供 query（歌名/歌手）或 songId' };
+      }
+      const curSongId = String(state.room.songId || '').trim();
+      const listRes = await weapiPost('/weapi/listen/together/sync/list/command/report', {
+        roomId: state.room.roomId,
+        commandType: 'ADD',
+        addSongIds: JSON.stringify([Number(targetId)]),
+        commandInfo: JSON.stringify({
+          commandType: 'ADD',
+          anchorSongId: curSongId || '',
+          addSongIds: [Number(targetId)],
+        }),
+      });
+      const listCode = Number(listRes?.data?.code ?? 200);
+      if (listCode && listCode !== 200) {
+        return { ok: false, error: listRes?.data?.message || `向一起听歌单推歌失败 (code=${listCode})` };
+      }
+      const queueIds = Array.isArray(state.room.queueIds) ? state.room.queueIds.map(String).filter(Boolean) : [];
+      if (!queueIds.includes(String(targetId))) {
+        queueIds.push(String(targetId));
+        state.room.queueIds = queueIds;
+      }
+      const detail = await fetchSongDetail(targetId).catch(() => {
+        const cand = matchedCandidates?.find((c) => String(c.songId) === String(targetId));
+        return { songId: String(targetId), name: cand?.name || String(targetId), artist: cand?.artist || '' };
+      });
+      if (!curSongId) {
+        await weapiPost('/weapi/listen/together/play/command/report', {
+          roomId: state.room.roomId,
+          commandInfo: JSON.stringify({
+            commandType: 'PLAY',
+            playStatus: 'PLAY',
+            targetSongId: String(targetId),
+            progress: 0,
+          }),
+        }).catch(() => null);
+        Object.assign(state.room, detail, {
+          songId: String(targetId),
+          playing: true,
+          positionSec: 0,
+          positionSyncedAt: Date.now(),
+        });
+      }
+      saveState();
+      pushLog(`已向一起听歌单推送：《${detail.name}》- ${detail.artist}`);
+      return {
+        ok: true,
+        action: 'add',
+        songId: String(targetId),
+        song: detail,
+        ...(matchedCandidates ? { candidates: matchedCandidates.slice(0, 3) } : {}),
+      };
+    }
+
+    return { ok: false, error: `不支持的歌单操作 action：${action}（可选 add / next / mode / search）` };
   }
 
   // ── Windows 网易云启动事件钩子（平时 0 轮询 0 日志） ────────────────────
