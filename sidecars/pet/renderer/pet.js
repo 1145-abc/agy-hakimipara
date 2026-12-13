@@ -809,7 +809,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
   function renderChat() {
     if (!chatBuilt) return;
     const c = chatBuilt;
-    c.name.textContent = t('chat_title', 'Hagemi');
+    c.name.textContent = chatState.roleName || t('chat_title', 'Hagemi');
     c.clear.title = t('chat_clear', 'Clear');
     c.clear.setAttribute('aria-label', t('chat_clear', 'Clear'));
     c.close.title = t('close', 'Close');

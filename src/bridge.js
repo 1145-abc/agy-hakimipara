@@ -377,6 +377,7 @@ async function main() {
     dismissedFriendUids: new Set(),
     quarantinedContacts: [],
   };
+  let findSocialV2StateReadOnly = (k) => socialV2.conversations.get(k) || null;
 
   if (!cfg.allow.private.length && !cfg.allow.groups.length && cfg.allowAllWhenEmpty) {
     log('⚠️  白名单为空且 allowAllWhenEmpty=true：将转发所有私聊/群聊消息给 agent');
@@ -443,7 +444,7 @@ async function main() {
         || (String(sid || '').startsWith('bili-') ? String(sid) : '')
         || (learnerSessions.has(sid) || (slangLearnerSessionId && sid === slangLearnerSessionId) ? 'slang:learner' : '');
       if (!k) return '';
-      const v2st = socialV2.conversations.get(k);
+      const v2st = findSocialV2StateReadOnly(k);
       if (v2st?.agentToken) return String(v2st.agentToken);
       if (biliRuntime.sessionTokens.has(k)) return String(biliRuntime.sessionTokens.get(k) || '');
       if (/^(?:bili-dm:\d{1,20}|bili-inbox:\d{1,20}|bili-roam(?:-comment)?)$/.test(k)) {
@@ -1122,7 +1123,7 @@ async function main() {
     WAKE_TRIGGER_KEYS, rememberSeenForwardIds, forwardMediaKey, rememberForwardMedia,
     normalizeSpeakerIdsV2, pickWakeTriggersV2, resolveSessionWakeOverrideV2,
     defaultWakeConfigV2, refreshDefaultWakeConfigV2, applySessionWakeOverrideNowV2,
-    hasExplicitEndV2, isSleepingConfigV2, computeWakeSafetyV2, getSocialV2State,
+    hasExplicitEndV2, isSleepingConfigV2, computeWakeSafetyV2, findSocialV2StateReadOnly: findV2StateReadOnly, getSocialV2State,
     extractContextQueryV2, formatMemoryV2, roleHintForMode, currentRoleHint,
     convertExampleSpacesToComma, findCjkSpaceWarning, findSplitBoundaryWarning,
     roleCardSignature, roleInjectStore, saveRoleInjectStore,
@@ -1143,6 +1144,7 @@ async function main() {
     selectHybridMemories, sanitizeUntrustedText, readRoleState, resolveSessionRole,
     sanitizeRoleName, selectRoleText, truncateText, atomicWriteJson,
   });
+  findSocialV2StateReadOnly = findV2StateReadOnly;
 
   function refreshAllDefaultWakeConfigsV2() {
     let changed = false;
@@ -1493,15 +1495,7 @@ async function main() {
       return x.length === y.length && crypto.timingSafeEqual(x, y);
     };
     const agentTokenOk = (key, token) => {
-      const canonical = canonicalV2Key(key);
-      let st = socialV2.conversations.get(canonical ?? key);
-      if (!st) {
-        const parsed = parsePlatformKey(key);
-        if (parsed && !parsed.explicit) {
-          const resolved = resolveSessionPlatform(key);
-          if (resolved.ok && resolved.key) st = socialV2.conversations.get(resolved.key);
-        }
-      }
+      const st = findSocialV2StateReadOnly(key);
       return !!st && !!st.agentToken && tokenEq(token, st.agentToken);
     };
     const resolveKeyBySessionId = (sid) => {
@@ -1631,7 +1625,7 @@ async function main() {
       applyStickerNoteV2, assertGroupMember, backupPresetFile, resolveWechatLauncherConfig,
       normalizeWechatConfig, isWechatKey, getBotForKey, resolveSessionPlatform, parsePlatformKey,
       makePlatformKey, contactCompositeKey, isGroupSessionKey, isPrivateSessionKey,
-      buildV2TargetTokenHeader, cancelAllSocialTimers, cancelPendingEntry, cancelProactiveCheckV2,
+      buildV2TargetTokenHeader, isCliProcessIdentityBound, cancelAllSocialTimers, cancelPendingEntry, cancelProactiveCheckV2,
       cancelReplyCheckV2, cancelSocialTimers, captureSendGuard, catAgentsMdPath, checkDsh,
       cleanupSocialForModeChange, clearAllPendingWakeLeases, disarmPendingWakeLease, resetSendChain,
       clearAllSocialV2Timers, clearSocialV2Timers, collectStickerV2, computeGapsV2, computeWakeSafetyV2,

@@ -3665,9 +3665,9 @@ test('Liquid Glass v3.5.0-beta.51: 全站 6 类内嵌小按钮豁免与同心中
   const pluginJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'plugin.json'), 'utf8'));
   const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
 
-  assert.equal(pkg.version, '3.5.0-beta.51');
-  assert.equal(pluginJson.version, '3.5.0-beta.51');
-  assert.match(consoleHtml, /id="updateBtnLabel">v3\.5\.0-beta\.51</);
+  assert.match(pkg.version, /^3\.5\.0-beta\.(?:5[1-9]|[6-9]\d|\d{3,})$/);
+  assert.equal(pluginJson.version, pkg.version);
+  assert.ok(consoleHtml.includes(`id="updateBtnLabel">v${pkg.version}<`));
 
   // CSS 花括号严格平衡 + 零 iOS 绿 / 零 dashed 虚线回归护栏
   checkBalancedCssBraces(liquidCss, 'liquid-glass.css');

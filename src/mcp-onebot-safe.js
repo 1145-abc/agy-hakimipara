@@ -490,7 +490,7 @@ async function legacyReadToolAllowed() {
   return String(status?.mode ?? '') === 'closed-agent';
 }
 
-const server = new McpServer({ name: 'onebot-safe', version: '3.5.0-beta.51' });
+const server = new McpServer({ name: 'onebot-safe', version: '3.5.0-beta.52' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
 //
@@ -2057,7 +2057,7 @@ server.tool(
   '查看当前已确认的群聊黑话/梗/网络表达（只读）。返回已确认词条列表和格式化黑话表；遇到不熟悉的词可先查这里，再决定是否搜索/使用。',
   {
     key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
-    token: z.string().min(1).describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
     q: z.string().optional().describe('可选搜索词，按词条/含义/用法/示例过滤')
   },
   async ({ key, token, q }) => {

@@ -4,6 +4,7 @@ import { rememberIncomingRef } from './group-member-reply-resolver.js';
 import { resolveEffectiveContextGuard } from '../agy-client.js';
 import { resolveCodexBinary } from '../codex-imagegen.js';
 import { buildPrivateCrossGroupMemory } from '../bm25-search.js';
+import { buildOwnerRecentCrossChannelDialog } from '../desktop-pet.js';
 import {
   evaluateGroupRhythmGuardrails,
   evaluateGroupSmartChime,
@@ -535,6 +536,22 @@ export function createWakePromptAndScheduler(deps) {
         maxChars: Number(ctxCfg.privateReadGroupMaxChars) || 900,
       });
       if (crossText) crossGroupLine = `${crossText}\n\n`;
+    }
+    if (isOwnerMemorySession && activeOwnerInterop) {
+      const ownerRecent = buildOwnerRecentCrossChannelDialog({
+        socialV2,
+        currentKey: key,
+        ownerQq: activeOwnerInterop.ownerQq || cfg.ownerQQ,
+        ownerWechatId: activeOwnerInterop.ownerWechatId || '',
+        isOwnerPrivateSessionKey,
+        sanitize: sanitizeUntrustedText,
+        maxPerChannel: 5,
+        maxTotal: 6,
+        maxChars: 560,
+      });
+      if (ownerRecent.block) {
+        crossGroupLine += `${ownerRecent.block}\n\n`;
+      }
     }
     if (!isOwnerMemorySession && isPrivateSessionKey(key) && typeof resolveLinkedPeer === 'function') {
       const parsedPriv = parsePlatformKey(key);

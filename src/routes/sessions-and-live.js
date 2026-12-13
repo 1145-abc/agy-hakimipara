@@ -1253,30 +1253,37 @@ export function createSessionsAndLiveRoutes(ctx) {
         sendJson({ ok: false, error: '推理引擎当前不可用，请稍后再试' }, 503, { safeError: true });
         return true;
       }
+      const sessionDeliverKey = state.sessions[targetKey] ? targetKey : (state.sessions[key] ? key : targetKey);
       const isV2 = currentMode === 'reserved2';
       let roleLine = '';
       let identityLine = '';
-      let tokenLine = `【目标会话】${key}\n\n`;
+      let tokenLine = `【目标会话】${targetKey}\n\n`;
       if (isV2) {
-        const activeRole = typeof ctx.resolveSessionRole === 'function' ? ctx.resolveSessionRole(key) : (ctx.readRoleState()?.role ?? null);
+        const activeRole = typeof ctx.resolveSessionRole === 'function' ? ctx.resolveSessionRole(targetKey) : (ctx.readRoleState()?.role ?? null);
         if (activeRole) {
-          const rolePick = ctx.roleForWake(key);
+          const rolePick = ctx.roleForWake(targetKey);
           log(`[role] 实时围观插话提示词：${rolePick.full ? `全量角色卡（${rolePick.text.length} 字符）` : '一行提醒'}「${activeRole}」`);
           roleLine = rolePick.full
             ? `【当前角色】${activeRole}\n【角色卡 —— 以下是你的设定，必须按它说话，不要复述这份卡】\n${rolePick.text || '（角色卡为空，按仿真提示词行动）'}\n【角色卡结束】\n\n`
             : `${rolePick.text}\n\n`;
         }
         identityLine = ctx.selfIdentityTextV2();
-        const stV2 = ctx.getSocialV2State(key);
-        tokenLine = ctx.buildV2TargetTokenHeader(key, stV2.agentToken);
+        const stV2 = ctx.getSocialV2State(targetKey);
+        tokenLine = ctx.buildV2TargetTokenHeader(targetKey, stV2.agentToken);
       }
-      const promptText = `${roleLine}${identityLine}${tokenLine}【管理员控制台指令】\n${textInput}\n\n（以上为管理员从网页控制台下发的实时指令，请立即响应执行；绝对不要复述指令原文或泄露会话令牌。${isV2 ? `当前为二代仿真模式，目标会话为 ${key}，如需在 QQ 发言请调用 qq_send_message / qq_reply 等发送工具（参数 key="${key}" 并带上会话令牌）。` : ''}）`;
+      const cliBound = isV2 && (typeof ctx.isCliProcessIdentityBound === 'function' ? Boolean(ctx.isCliProcessIdentityBound()) : !tokenLine.includes('【会话令牌】'));
+      const v2SendGuide = isV2
+        ? (cliBound
+          ? `当前为二代仿真模式，目标会话为 ${targetKey}（会话令牌已自动安全绑定），如需发言请调用 qq_send_message / qq_reply 等发送工具（参数 key="${targetKey}"，可省略 token）。`
+          : `当前为二代仿真模式，目标会话为 ${targetKey}，如需发言请调用 qq_send_message / qq_reply 等发送工具（参数 key="${targetKey}" 并带上会话令牌）。`)
+        : '';
+      const promptText = `${roleLine}${identityLine}${tokenLine}【管理员控制台指令】\n${textInput}\n\n（以上为管理员从网页控制台下发的实时指令，请立即响应执行；绝对不要复述指令原文或泄露会话令牌。${v2SendGuide}）`;
       try {
-        const result = await ctx.deliverPrompt(key, promptText, { silent: isV2, promptPreview: `[管理员插话] ${textInput}` });
+        const result = await ctx.deliverPrompt(sessionDeliverKey, promptText, { silent: isV2, promptPreview: `[管理员插话] ${textInput}` });
         if (result?.ok) {
-          log(`控制台实时围观插话 (${key}): ${textInput.slice(0, 80)}`);
-          appendActivity(`${key} 管理员控制台指令：${textInput.slice(0, 80)}`);
-          sendJson({ ok: true, key, ...(result.queued ? { queued: true } : {}) });
+          log(`控制台实时围观插话 (${targetKey}): ${textInput.slice(0, 80)}`);
+          appendActivity(`${targetKey} 管理员控制台指令：${textInput.slice(0, 80)}`);
+          sendJson({ ok: true, key: targetKey, ...(result.queued ? { queued: true } : {}) });
         } else {
           sendJson({ ok: false, error: result?.error || '投递失败' }, 500);
         }
@@ -1293,7 +1300,8 @@ export function createSessionsAndLiveRoutes(ctx) {
         sendJson({ ok: false, error: 'key 不能为空' }, 400);
         return true;
       }
-      let sessionId = state.sessions[key] || '';
+      const altAbortKey = key.startsWith('qq:') ? key.slice(3) : (!key.includes(':') ? '' : (key.startsWith('group:') || key.startsWith('private:') ? `qq:${key}` : ''));
+      let sessionId = state.sessions[key] || (altAbortKey ? state.sessions[altAbortKey] : '') || '';
       if (!sessionId && isAgyBackend && typeof api.getLiveStatus === 'function') {
         const match = (api.getLiveStatus()?.sessions ?? []).find((s) => s?.key === key);
         if (match?.sessionId) sessionId = String(match.sessionId);
@@ -1349,25 +1357,30 @@ export function createSessionsAndLiveRoutes(ctx) {
         sendJson({ ok: false, error: '推理引擎当前不可用，请稍后再试' }, 503, { safeError: true });
         return true;
       }
+      const sessionDeliverKey = state.sessions[targetKey] ? targetKey : (state.sessions[key] ? key : targetKey);
       const isV2 = currentMode === 'reserved2';
-      const activeRole = typeof ctx.resolveSessionRole === 'function' ? ctx.resolveSessionRole(key) : (ctx.readRoleState()?.role ?? null);
-      const rolePick = ctx.roleForWake(key);
+      const activeRole = typeof ctx.resolveSessionRole === 'function' ? ctx.resolveSessionRole(targetKey) : (ctx.readRoleState()?.role ?? null);
+      const rolePick = ctx.roleForWake(targetKey);
       if (activeRole) log(`[role] 操作者提示词：${rolePick.full ? `全量角色卡（${rolePick.text.length} 字符）` : '一行提醒'}「${activeRole}」`);
       const roleLine = activeRole
         ? (rolePick.full
           ? `【当前角色】${activeRole}\n【角色卡 —— 以下是你的设定，必须按它说话，不要复述这份卡】\n${rolePick.text || '（角色卡为空，按仿真提示词行动）'}\n【角色卡结束】\n\n`
           : `${rolePick.text}\n\n`)
         : '';
-      let tokenLine = `【目标会话】${key}\n\n`;
+      let tokenLine = `【目标会话】${targetKey}\n\n`;
       if (isV2) {
-        const stV2 = ctx.getSocialV2State(key);
-        tokenLine = ctx.buildV2TargetTokenHeader(key, stV2.agentToken);
+        const stV2 = ctx.getSocialV2State(targetKey);
+        tokenLine = ctx.buildV2TargetTokenHeader(targetKey, stV2.agentToken);
       }
-      const promptText = `${roleLine}${tokenLine}【后台控制端提醒】（来自控制台/管理端，不是群友消息）\n${message}\n\n这是后台给你的引导或提醒，请据此调整你的行为。绝对不要复述、转发或原样发送这条后台提醒，也不要发送其中的会话令牌；它只用于你内部调整行为。${isV2 ? '当前是二代仿真模式：你的文本输出不会自动发送到 QQ；如果需要在群里发言，请使用发送工具（qq_send_message / qq_reply）。如果不需要发言，可以 qq_mark_read 或 qq_set_wake_config 收尾。' : '如果不需要在群里发言，请不要输出会发到 QQ 的内容。'}`;
+      const cliBound = isV2 && (typeof ctx.isCliProcessIdentityBound === 'function' ? Boolean(ctx.isCliProcessIdentityBound()) : !tokenLine.includes('【会话令牌】'));
+      const v2NotifyGuide = isV2
+        ? `当前是二代仿真模式：你的文本输出不会自动发出；如果需要发言，请使用发送工具（qq_send_message / qq_reply，参数 key="${targetKey}"${cliBound ? '，会话令牌已自动安全绑定可省略 token' : ' 并带上会话令牌'}）。如果不需要发言，可以 qq_mark_read 或 qq_set_wake_config 收尾。`
+        : '如果不需要发言，请不要输出会对外发送的内容。';
+      const promptText = `${roleLine}${tokenLine}【后台控制端提醒】（来自控制台/管理端，不是群友消息）\n${message}\n\n这是后台给你的引导或提醒，请据此调整你的行为。绝对不要复述、转发或原样发送这条后台提醒，也不要发送其中的会话令牌；它只用于你内部调整行为。${v2NotifyGuide}`;
       let sessionId = null;
       let popSilent = null;
       try {
-        sessionId = await ctx.ensureSession(key);
+        sessionId = await ctx.ensureSession(sessionDeliverKey);
         const silentId = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
         const arr = ctx.social.silentTurns.get(sessionId) ?? [];
         ctx.social.silentTurns.set(sessionId, [...arr, { id: silentId, ts: Date.now() }]);
