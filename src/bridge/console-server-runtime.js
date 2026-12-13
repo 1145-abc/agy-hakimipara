@@ -190,6 +190,13 @@ export function startConsoleServerRuntime(deps) {
     getAllowedBiliMids,
     isOwnerBiliSessionKey,
     isOwnerQqSessionKey,
+    isOwnerWechatSessionKey = () => false,
+    isOwnerChatSessionKey = isOwnerQqSessionKey,
+    isOwnerPrivateSessionKey = isOwnerQqSessionKey,
+    isOwnerUser = () => false,
+    resolveOwnerWechatUid = () => '',
+    getResolvedIdentityLinks = () => [],
+    resolveLinkedPeer = () => null,
     sendToQQ,
     canonicalV2Key,
     normalizeBiliConfig,
@@ -428,9 +435,13 @@ export function startConsoleServerRuntime(deps) {
     }
     for (const [k, st] of socialV2.conversations.entries()) {
       if (st?.agentToken && tokenEq(token, st.agentToken)) {
+        const isOwnerChat = typeof isOwnerChatSessionKey === 'function'
+          ? isOwnerChatSessionKey(k)
+          : isOwnerQqSessionKey(k);
         return {
           valid: true,
-          kind: isOwnerQqSessionKey(k) ? 'qq-owner' : 'qq-other',
+          kind: isOwnerChat ? 'qq-owner' : 'qq-other',
+          channel: String(k).startsWith('wechat:') ? 'wechat' : 'qq',
           key: k,
           mid: '',
         };
@@ -541,6 +552,13 @@ export function startConsoleServerRuntime(deps) {
     tokenEq,
     v2SessionAllowed,
     isOwnerQqSessionKey,
+    isOwnerWechatSessionKey,
+    isOwnerChatSessionKey,
+    isOwnerPrivateSessionKey,
+    isOwnerUser,
+    resolveOwnerWechatUid,
+    getResolvedIdentityLinks,
+    resolveLinkedPeer,
     getBoundBridgePort: () => server?.address()?.port ?? port,
     biliClient,
     BiliAuthError,

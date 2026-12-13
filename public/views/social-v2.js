@@ -1764,19 +1764,30 @@ function renderOwnerProactiveLiveCards(st) {
     badge.textContent = badgeText;
     badge.className = 'v2-op-badge' + (badgeCls ? ' ' + badgeCls : '');
   }
+  const ownerChannelsDesc = [
+    st.ownerQQ ? `QQ(${st.ownerQQ}${st.qqOnline ? '·在线' : ''})` : '',
+    st.ownerWechatId ? `微信(${st.ownerWechatRaw || st.ownerWechatId}${st.wechatOnline ? '·在线' : ''})` : '',
+  ].filter(Boolean).join(' + ') || '未配置';
+  const activeTargetLabel = st.activePlatform === 'wechat' ? '微信私聊' : 'QQ 私聊';
+  const platHintEl = document.getElementById('v2OpPlatformLiveHint');
+  if (platHintEl) {
+    platHintEl.textContent = st.configured
+      ? `已绑定主人通道：${ownerChannelsDesc} · 当前下一轮投递目标：${activeTargetLabel}（目标端离线时自动回退另一在线端）。`
+      : '请先在「基础设置」配置管理员 QQ 或在「微信桥接」配置主人微信 ID。';
+  }
   if (hint) {
     if (!st.configured) {
-      hint.textContent = '尚未配置管理员 QQ（ownerQQ），请先在「基础设置」中填写管理员 QQ。';
+      hint.textContent = '尚未配置管理员 QQ（ownerQQ）或主人微信 ID（wechat.ownerWechatId），请先配置至少一端。';
     } else if (!st.enabled) {
-      hint.textContent = `总开关已关闭（管理员 QQ: ${st.ownerQQ}）。可先调好 6 时段作息与闹钟参数，打开右上角开关立即生效。`;
+      hint.textContent = `总开关已关闭（${ownerChannelsDesc}）。可先调好首选平台、6 时段作息与闹钟参数，打开右上角开关立即生效。`;
     } else if (st.statusMode === 'sleeping') {
-      hint.textContent = '当前处于休眠模式，早安催醒闹钟会按设定档位提醒与追催；若你表达不想睡了，模型会自主取消休眠。';
+      hint.textContent = `当前处于休眠模式（当前目标：${activeTargetLabel}），早安催醒闹钟会按设定档位提醒与追催；若你在任意端表达不想睡了，模型会自主取消休眠。`;
     } else if (st.statusMode === 'paused_unanswered') {
-      hint.textContent = `连续 ${st.unansweredProactiveCount} 条主动消息未获回复，已自动闭嘴防打扰，你一开口就会自动恢复。`;
+      hint.textContent = `连续 ${st.unansweredProactiveCount} 条主动消息未获回复，已自动闭嘴防打扰，你在 QQ 或微信私聊任意开口就会立即恢复。`;
     } else if (st.statusMode === 'temp_active' && st.tempActiveUntil > now) {
-      hint.textContent = `休眠时段开口已解锁临时活跃模式，剩余 ${formatOpRemain(st.tempActiveUntil - now)}。`;
+      hint.textContent = `休眠时段开口已解锁临时活跃模式（当前目标：${activeTargetLabel}），剩余 ${formatOpRemain(st.tempActiveUntil - now)}。`;
     } else {
-      hint.textContent = `管理员 QQ: ${st.ownerQQ} · 到点直接唤醒模型结合北京时间、记忆与对话氛围自主决定是否搭话。`;
+      hint.textContent = `主人通道：${ownerChannelsDesc} · 当前目标：${activeTargetLabel} · 到点结合北京时间、猫的记忆与双端近期对话自主决定是否搭话。`;
     }
   }
 
@@ -1993,6 +2004,7 @@ function hydrateOwnerProactiveForm(sched) {
   const allowBotEl = document.getElementById('v2OpAllowBotAdjust');
   if (allowBotEl) allowBotEl.checked = sched.allowBotAdjustSlots !== false;
   const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = String(v); };
+  setVal('v2OpPreferredPlatform', sched.preferredPlatform || 'last_active');
   setVal('v2OpAlarmLowRepeatMin', sched.alarms?.lowRepeatMin ?? 20);
   setVal('v2OpAlarmMidRepeatMin', sched.alarms?.midRepeatMin ?? 15);
   setVal('v2OpAlarmHighDelayMin', sched.alarms?.highDelayMin ?? 30);
@@ -2029,6 +2041,7 @@ function collectOwnerProactiveScheduleFromForm() {
     });
   });
   return {
+    preferredPlatform: document.getElementById('v2OpPreferredPlatform')?.value || prev.preferredPlatform || 'last_active',
     allowBotAdjustSlots: document.getElementById('v2OpAllowBotAdjust')?.checked !== false,
     cooldownMs: Math.max(0, Math.round((Number(document.getElementById('v2OpCooldownMin')?.value) || 0) * 60000)),
     sleepAlarmHours: Math.max(0.5, Number(document.getElementById('v2OpSleepAlarmHours')?.value) || 6),
@@ -2140,6 +2153,17 @@ document.getElementById('v2OpMasterSwitch')?.addEventListener('change', async (e
   } finally {
     input.__lgSaving = false;
     swWrap?.classList.remove('is-toggle-saving');
+  }
+});
+document.getElementById('v2OpPreferredPlatform')?.addEventListener('change', async (ev) => {
+  const preferredPlatform = ev.target.value || 'last_active';
+  try {
+    const r = await api('/api/socialV2/config', 'POST', { proactive: { ownerSchedule: { preferredPlatform } } });
+    if (!r?.ok) throw new Error(r?.error || '保存失败');
+    await fetchOwnerProactiveStatus({ hydrateForm: false });
+    showConsoleToast('已更新主动关怀首选平台');
+  } catch (err) {
+    showConsoleToast('首选平台保存失败：' + (err?.message ?? err));
   }
 });
 function setOwnerProactiveSubTab(tabName) {

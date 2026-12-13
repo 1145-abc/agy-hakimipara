@@ -76,6 +76,7 @@ import {
   createDesktopPetRuntime,
   normalizeDesktopPetConfig,
 } from './desktop-pet.js';
+import { createIdentityResolver } from './identity-links.js';
 import { sanitizeForwardId } from './forward.js';
 import { loadSlang } from './slang-learner.js';
 import {
@@ -194,6 +195,7 @@ const {
   getRoleInjectMaxChars: () => roleInjectMaxChars,
 });
 
+let lateResolveOwnerWechatUid = () => '';
 const {
   KNOWN_AGENT_TOKENS, CONVERSATION_TOKENS, EXTRA_PROTECTED_TOKENS, rememberAgentToken,
   forgetAgentToken, rememberProtectedCredential, hasKnownTokenFragment, redactSensitiveText,
@@ -202,6 +204,7 @@ const {
 } = createConfigAndTokenGuard({
   ROOT, safeResolveAgyBinary,
   setRoleInjectMaxChars: (v) => { roleInjectMaxChars = v; },
+  resolveOwnerWechatUid: () => lateResolveOwnerWechatUid(),
   log,
 });
 
@@ -518,50 +521,23 @@ async function main() {
     getConfig: () => cfg.sharedMemory,
   });
 
-  function isOwnerQqSessionKey(key) {
-    const owner = cfg.ownerQQ != null && String(cfg.ownerQQ).trim() !== '' ? String(cfg.ownerQQ).trim() : '';
-    if (!owner) return false;
-    const parsed = parsePlatformKey(key);
-    if (!parsed || parsed.kind !== 'private' || parsed.id !== owner) return false;
-    if (parsed.explicit) return parsed.platform === 'qq';
-    if (typeof wechatEntityIds === 'object' && wechatEntityIds.friends?.has?.(owner)) return false;
-    return true;
-  }
-
-  function resolveOwnerWechatUid() {
-    const raw = String(cfg.wechat?.ownerWechatId ?? '').trim().replace(/^wechat:private:/i, '').trim();
-    if (!raw) return '';
-    if (/^\d+$/.test(raw)) return raw;
-    const friends = Array.isArray(state?.contacts?.friends) ? state.contacts.friends : [];
-    const hit = friends.find((f) => {
-      if (!f || (f.platform && f.platform !== 'wechat')) return false;
-      return f.rawId === raw || f.wxid === raw || f.user_id === raw || f.nickname === raw || f.remark === raw;
-    });
-    const mapped = hit ? String(hit.id ?? hit.user_id ?? '').trim() : '';
-    return /^\d+$/.test(mapped) ? mapped : '';
-  }
-
-  function isOwnerWechatSessionKey(key) {
-    const ownerWx = resolveOwnerWechatUid();
-    if (!ownerWx) return false;
-    const parsed = parsePlatformKey(key);
-    if (!parsed || parsed.kind !== 'private' || parsed.id !== ownerWx) return false;
-    if (parsed.explicit) return parsed.platform === 'wechat';
-    return Boolean(typeof wechatEntityIds === 'object' && wechatEntityIds.friends?.has?.(ownerWx));
-  }
-
-  function isOwnerPrivateSessionKey(key) {
-    if (String(key ?? '').trim().toLowerCase() === DESKTOP_PET_SESSION_KEY) return true;
-    return isOwnerQqSessionKey(key) || isOwnerWechatSessionKey(key);
-  }
-
-  function getOwnerInteropContext() {
-    return {
-      syncEnabled: cfg.desktopPet?.syncMemoryWithChat !== false,
-      ownerQq: cfg.ownerQQ != null ? String(cfg.ownerQQ).trim() : '',
-      ownerWechatId: resolveOwnerWechatUid(),
-    };
-  }
+  const {
+    resolveOwnerWechatUid, isOwnerQqSessionKey, isOwnerWechatSessionKey, isOwnerChatSessionKey,
+    isOwnerPrivateSessionKey, isOwnerUser, getOwnerInteropContext, getResolvedIdentityLinks,
+    resolveLinkedPeer,
+  } = createIdentityResolver({
+    getCfg: () => cfg,
+    getWechatFriends: () => [
+      ...(Array.isArray(memContactsCache?.friends) ? memContactsCache.friends : []),
+      ...(Array.isArray(state?.contacts?.friends) ? state.contacts.friends : []),
+    ],
+    getWechatIdMap: () => {
+      const raw = readJsonSafe(WECHAT_ID_MAP_FILE, null);
+      return raw?.entries && typeof raw.entries === 'object' ? raw.entries : raw;
+    },
+    getWechatEntityIds: () => wechatEntityIds,
+  });
+  lateResolveOwnerWechatUid = resolveOwnerWechatUid;
 
   function isOwnerBiliSessionKey(sessionKey) {
     const ownerMid = String(cfg.bilibili?.ownerMid || '').trim();
@@ -615,6 +591,8 @@ async function main() {
     stateDir: STATE_DIR,
     affectionConfig: cfg.socialV2?.affection,
     getOwnerQq: () => cfg.ownerQQ,
+    getOwnerWechatId: () => resolveOwnerWechatUid(),
+    getIdentityLinks: () => getResolvedIdentityLinks({ includeUnresolved: false }),
     getMoodState: () => (typeof companionState !== 'undefined' ? companionState?.getState?.() : null),
     log,
   });
@@ -835,7 +813,7 @@ async function main() {
     setDshPresetIds: (v) => { dshPresetIds = v; },
     getDshDefaultPreset: () => dshDefaultPreset,
     setDshDefaultPreset: (v) => { dshDefaultPreset = v; },
-    settingFromDshNamespace, normalizeModeInput, normalizeOwnerQQ, isOwnerQqSessionKey, allowed,
+    settingFromDshNamespace, normalizeModeInput, normalizeOwnerQQ, isOwnerQqSessionKey, isOwnerChatSessionKey, resolveOwnerWechatUid, allowed,
     readJsonSafe, withTimeout, forgetDeliveryCursor,
     cancelPendingEntry: (...a) => cancelPendingEntry(...a),
     clearSocialV2Timers: (k) => clearSocialV2Timers(k),
@@ -883,7 +861,7 @@ async function main() {
     getSelfUserId: () => selfUserId,
     getSelfDisplayName: () => selfDisplayName,
     getSelfNickname: () => selfNickname,
-    hasKnownTokenFragment, redactSensitiveText, canonicalV2Key, allowed, isOwnerQqSessionKey,
+    hasKnownTokenFragment, redactSensitiveText, canonicalV2Key, allowed, isOwnerQqSessionKey, isOwnerChatSessionKey,
     isOwnerPrivateSessionKey, getOwnerInteropContext,
     rememberSelfSentMessageId: (k, id) => rememberSelfSentMessageId(k, id),
     markGroupMuted: (...a) => markGroupMuted(...a),
@@ -1038,7 +1016,7 @@ async function main() {
 
   const {
     selfRefShownSessions, verifyVoiceMessageSent, sendVoiceForV2, speakVoiceV2,
-    rememberSelfSentMessageId, isSelfSentMessageId, sendStickerV2, resolveSelfAvatarPath,
+    rememberSelfSentMessageId, isSelfSentMessageId, sendStickerV2, sendFastPokeV2, resolveSelfAvatarPath,
     getSelfAvatarThumbForSession, sendSelfImageV2, sendGeneratedImageV2, sendWebImageV2,
     runSlangResearch,
   } = createMediaAndVoiceActions({
@@ -1055,7 +1033,7 @@ async function main() {
     getSelfDisplayName: () => selfDisplayName,
     getSocialV2State: (k) => getSocialV2State(k),
     saveSocialV2State: (...a) => saveSocialV2State(...a),
-    isOwnerQqSessionKey,
+    isOwnerQqSessionKey, isOwnerChatSessionKey,
     onOwnerPrivateSentV2: (...a) => onOwnerPrivateSentV2(...a),
     onOwnerRawSleepTagV2: (...a) => onOwnerRawSleepTagV2(...a),
     voiceCfg, resolveVoicePathForV2, voiceBudgetCheck, voiceBudgetCommit, sendVoiceV2,
@@ -1068,7 +1046,7 @@ async function main() {
     cancelReplyCheckV2: (k) => cancelReplyCheckV2(k),
     sendMessagesV2,
     recordSentMessagesV2: (k, m) => recordSentMessagesV2(k, m),
-    captureSendGuard, getStickerImageData, readStickerImageBuffer,
+    captureSendGuard, assertGroupMember: (...a) => assertGroupMember(...a), v2ToolEnabled, getStickerImageData, readStickerImageBuffer,
     saveStickerStoreSafe, sendChainKey, sendChainFor, rememberSendChain, resolveSessionRole,
     canonicalV2Key,
     ensureSlangLearnerSession: (...a) => ensureSlangLearnerSession(...a),
@@ -1239,7 +1217,8 @@ async function main() {
     getCurrentMode: () => currentMode,
     getDshReady: () => dshReady,
     isOnebotOnline: () => Boolean(onebotHealth.connected || bot?.isConnected),
-    isOwnerQqSessionKey,
+    isWechatOnline: () => Boolean(wechatHealth.connected || wechatBot?.isConnected),
+    isOwnerQqSessionKey, isOwnerChatSessionKey, resolveOwnerWechatUid,
     proactiveTargetEnabled: (k) => proactiveTargetEnabled(k),
     getSocialV2State,
     saveSocialV2State: (...a) => saveSocialV2State(...a),
@@ -1330,7 +1309,7 @@ async function main() {
     wechatHealth, sqliteMemory, semanticAux, companionState, extensionManager, factCheckStore,
     pendingFactCheckByKey, groupWelcomeTracker, parsePlatformKey, isGroupSessionKey, convKey,
     canonicalV2Key, allowed, modeAllowed, shouldBlockSilentReply, getSocialV2State,
-    saveSocialV2State, isOwnerQqSessionKey, onOwnerPrivateIncomingV2, onOwnerPrivateSentV2,
+    saveSocialV2State, isOwnerQqSessionKey, isOwnerChatSessionKey, onOwnerPrivateIncomingV2, onOwnerPrivateSentV2,
     onOwnerCrossChannelBubble: (k, dir, txt) => {
       if (isOwnerQqSessionKey(k)) desktopPetRuntime?.notifyCrossChannelOwnerMessage?.({ channel: 'qq', direction: dir, text: txt });
       else if (isOwnerWechatSessionKey(k)) desktopPetRuntime?.notifyCrossChannelOwnerMessage?.({ channel: 'wechat', direction: dir, text: txt });
@@ -1382,7 +1361,7 @@ async function main() {
     getCurrentMode: () => currentMode,
     getSelfUserId: () => selfUserId,
     getStickerEntries: () => stickerEntries,
-    canonicalV2Key, allowed, isOwnerQqSessionKey, isOwnerPrivateSessionKey, getOwnerInteropContext, getSocialV2State, saveSocialV2State,
+    canonicalV2Key, allowed, isOwnerQqSessionKey, isOwnerChatSessionKey, isOwnerPrivateSessionKey, isOwnerUser, resolveLinkedPeer, getOwnerInteropContext, getSocialV2State, saveSocialV2State,
     rememberSeenForwardIds, onOwnerPrivateIncomingV2,
     onOwnerCrossChannelBubble: (k, dir, txt) => {
       if (isOwnerQqSessionKey(k)) desktopPetRuntime?.notifyCrossChannelOwnerMessage?.({ channel: 'qq', direction: dir, text: txt });
@@ -1482,6 +1461,8 @@ async function main() {
     isSessionAllowedInCurrentMode, isCurrentSession, retireSession, saveState,
     hasKnownTokenFragment, redactSensitiveText, shouldAuditKey, sendToQQ,
     handleIncoming: (...a) => handleIncoming(...a),
+    resolveOwnerWechatUid,
+    onWechatConnected: () => { triggerOwnerStartupProactiveCheckV2('wechat_connected'); },
     sleep, appendActivity, log,
   });
 
@@ -1537,7 +1518,7 @@ async function main() {
       if (activeSemanticAuxTurns > 0) return true;
       for (const sid of v2TurnStartAt.keys()) {
         const k = resolveKeyBySessionId(sid);
-        if (!k || !isOwnerQqSessionKey(k)) return true;
+        if (!k || !isOwnerChatSessionKey(k)) return true;
       }
       for (const sid of learnerCollectors.keys()) {
         if (!isOwnerBiliSessionKey(sid)) return true;
@@ -1636,7 +1617,7 @@ async function main() {
       normalizeSemanticAuxConfig, maskSemanticAuxConfig, runSleepWithSemantic, embedSingleFactQuietly,
       currentEmbeddingModelLabel, getMemContactsCached, dismissFriendProfile, undismissFriendProfile,
       sanitizeDisplayName, normalizeSharedMemoryConfig, normalizeGenericChannelConfig,
-      getAllowedBiliMids, isOwnerBiliSessionKey, isOwnerQqSessionKey, sendToQQ, canonicalV2Key,
+      getAllowedBiliMids, isOwnerBiliSessionKey, isOwnerQqSessionKey, isOwnerWechatSessionKey, isOwnerChatSessionKey, isOwnerPrivateSessionKey, isOwnerUser, resolveOwnerWechatUid, getResolvedIdentityLinks, resolveLinkedPeer, sendToQQ, canonicalV2Key,
       normalizeBiliConfig, parseRoamShareTargets, normalizeCompanionConfig, normalizeGroupStyleConfig,
       getGroupRecentMessagesForStyle, getBiliShareCandidates, isSessionAllowedInCurrentMode,
       normalizeDouyinConfig, scheduleBiliWatch, triggerBiliRoamShare, resolveBiliStickerFilePath,
@@ -1726,6 +1707,7 @@ async function main() {
     getBot: () => bot,
     getSelfUserId: () => selfUserId,
     botPermissions,
+    isOwnerUser,
     sendToQQ: (...a) => sendToQQ(...a),
     convKey,
     appendActivity,
@@ -1775,7 +1757,8 @@ async function main() {
     appendSummary, triggerActiveDurationExit, scheduleSocialReply, isDirectAddress, enterActive,
     buildContextBlock, deliverPrompt, sendQueueHintOnce, appendSocialV2Poke, getSocialV2State,
     scheduleWakeV2,
-    isPokeBlockedByOverride: (key) => resolveSessionWakeOverrideV2(key)?.preset === 'at_only',
+    isOwnerUser,
+    isPokeBlockedByOverride: (a, b) => resolveSessionWakeOverrideV2(b || a)?.preset === 'at_only',
     appendActivity, log,
   });
 
@@ -1803,7 +1786,7 @@ async function main() {
     sanitizeToolArgs, appendToolLog, v2SessionAllowed, v2ToolEnabled, shouldBlockSilentReply,
     shouldAuditKey, hasKnownTokenFragment, redactSensitiveText, isSleepingConfigV2, preSleepWaitBlockedV2,
     readThroughSeqV2, requestedReadThroughSeqV2, acknowledgeMessagesV2, ensureWakeableV2,
-    cancelReplyCheckV2, scheduleReplyCheckV2, resolveReplyTargetV2, sendStickerV2,
+    cancelReplyCheckV2, scheduleReplyCheckV2, resolveReplyTargetV2, sendStickerV2, sendFastPokeV2,
     computeGapsV2, sendMessagesV2, recordSentMessagesV2, armPendingWakeLease,
     disarmPendingWakeLease, clearAllPendingWakeLeases, deliverPrompt, buildWakeReminderPromptV2,
     defaultWakeConfigV2, replayPendingWakeReasonsV2, onOwnerProactiveTurnEndedV2,

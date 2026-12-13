@@ -31,6 +31,7 @@ export function createSnapshotAndNoticesRuntime({
   getSocialV2State,
   saveSocialV2State,
   isOwnerQqSessionKey,
+  isOwnerChatSessionKey = isOwnerQqSessionKey,
   onOwnerPrivateIncomingV2,
   onOwnerPrivateSentV2,
   onOwnerCrossChannelBubble = null,
@@ -80,7 +81,9 @@ export function createSnapshotAndNoticesRuntime({
       kind: 'poke',
       quoteTargetIsSelf: !!targetIsSelf,
       isOwner: !!isOwner,
-      ownerLabel: isOwner ? `管理员（ownerQQ ${cfg.ownerQQ ?? ''}）` : '',
+      ownerLabel: isOwner
+        ? (String(key).startsWith('wechat:') ? `管理员（微信 ${userId ?? ''}）` : `管理员（ownerQQ ${cfg.ownerQQ ?? ''}）`)
+        : '',
       isSelf: false,
       media: [],
       hasMedia: false,
@@ -91,7 +94,7 @@ export function createSnapshotAndNoticesRuntime({
     };
     st.lastUnreadSeq = msg.seq;
     st.lastIncomingAt = Date.now();
-    if (isOwnerQqSessionKey(key)) {
+    if ((typeof isOwnerChatSessionKey === 'function' ? isOwnerChatSessionKey : isOwnerQqSessionKey)(key)) {
       onOwnerPrivateIncomingV2(key, st, msgText);
     }
     st.preSleepWaitSatisfiedAt = 0;
@@ -198,7 +201,7 @@ export function createSnapshotAndNoticesRuntime({
     if (isGroupSessionKey(key) && list.length > 0) {
       recordSmartChimeReply(st, { count: list.length, now });
     }
-    if (isOwnerQqSessionKey(key) && list.length > 0) {
+    if ((typeof isOwnerChatSessionKey === 'function' ? isOwnerChatSessionKey : isOwnerQqSessionKey)(key) && list.length > 0) {
       onOwnerPrivateSentV2(key, st, list);
     }
     const joinedSent = list.map((x) => String(x ?? '')).join('\n');

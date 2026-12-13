@@ -26,6 +26,7 @@ export function createSharedMemoryAndGenericRoutes(ctx) {
     tokenEq,
     v2SessionAllowed,
     isOwnerQqSessionKey,
+    isOwnerPrivateSessionKey,
     verifyDesktopOwnerCall,
     getBoundBridgePort,
     appendActivity,
@@ -178,8 +179,14 @@ export function createSharedMemoryAndGenericRoutes(ctx) {
         if (!cKey || !stV2 || !agentTok || !stV2.agentToken || !tokenEq(agentTok, stV2.agentToken) || !v2SessionAllowed(cKey)) {
           return null;
         }
-        const isOwner = isOwnerQqSessionKey(cKey);
-        return { cKey, isOwner, sourceTag: isOwner ? 'qq-owner' : cKey };
+        const checkOwnerFn = typeof isOwnerPrivateSessionKey === 'function'
+          ? isOwnerPrivateSessionKey
+          : isOwnerQqSessionKey;
+        const isOwner = Boolean(checkOwnerFn?.(cKey));
+        const ownerSourceTag = String(cKey).startsWith('wechat:')
+          ? 'wechat-owner'
+          : (cKey === 'desktop:pet' ? 'desktop-pet' : 'qq-owner');
+        return { cKey, isOwner, sourceTag: isOwner ? ownerSourceTag : cKey };
       };
 
       if (req.method === 'GET' && url.pathname === '/api/socialV2/shared-memory') {

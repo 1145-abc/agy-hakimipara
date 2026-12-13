@@ -46,6 +46,7 @@ import { normalizeTrpgConfig } from '../trpg-dice.js';
 import { normalizeFactCheckConfig } from '../fact-check.js';
 import { normalizeSemanticAuxConfig } from '../semantic-backend.js';
 import { normalizeDesktopPetConfig } from '../desktop-pet.js';
+import { cleanWechatAccountRef, normalizeIdentityLinks } from '../identity-links.js';
 import {
   normalizeDisabledPacks,
   normalizeStickerSendProbability,
@@ -80,6 +81,7 @@ export function createConfigAndTokenGuard({
   ROOT,
   safeResolveAgyBinary,
   setRoleInjectMaxChars,
+  resolveOwnerWechatUid = null,
   log,
 }) {
   const KNOWN_AGENT_TOKENS = new Set();
@@ -719,6 +721,7 @@ export function createConfigAndTokenGuard({
       ...((cfg.socialV2?.media && typeof cfg.socialV2.media === 'object' && !Array.isArray(cfg.socialV2.media)) ? cfg.socialV2.media : {}),
     };
     cfg.socialV2.affection = normalizeAffectionConfig(cfg.socialV2?.affection ?? DEFAULT_AFFECTION_CONFIG);
+    cfg.socialV2.identityLinks = normalizeIdentityLinks(file.socialV2?.identityLinks ?? cfg.socialV2?.identityLinks);
 
     {
       const raw = Number(cfg.socialV2?.initialPromptMaxChars);
@@ -874,14 +877,19 @@ export function createConfigAndTokenGuard({
     const s = String(id);
     const p = String(platform ?? '').trim().toLowerCase();
     const normPlat = SUPPORTED_PLATFORMS.includes(p) ? p : '';
-    const denyList = cfg.deny[kind] ?? cfg.deny[kind + 's'] ?? [];
+    const denyList = cfg?.deny?.[kind] ?? cfg?.deny?.[kind + 's'] ?? [];
     if (matchesPlatformScopedList(denyList, kind, s, normPlat)) return false;
-    if (kind === 'private' && (!normPlat || normPlat === 'qq') && cfg.ownerQQ != null && String(cfg.ownerQQ).trim() !== '' && s === String(cfg.ownerQQ).trim()) {
+    if (kind === 'private' && (!normPlat || normPlat === 'qq') && cfg?.ownerQQ != null && String(cfg.ownerQQ).trim() !== '' && s === String(cfg.ownerQQ).trim()) {
       return true;
     }
-    const allowList = cfg.allow[kind] ?? cfg.allow[kind + 's'] ?? [];
+    if (kind === 'private' && normPlat === 'wechat') {
+      const ownerWx = (typeof resolveOwnerWechatUid === 'function' ? String(resolveOwnerWechatUid() || '').trim() : '')
+        || (() => { const raw = cleanWechatAccountRef(cfg?.wechat?.ownerWechatId ?? ''); return /^\d+$/.test(raw) ? raw : ''; })();
+      if (ownerWx && s === ownerWx) return true;
+    }
+    const allowList = cfg?.allow?.[kind] ?? cfg?.allow?.[kind + 's'] ?? [];
     if (allowList.length > 0) return matchesPlatformScopedList(allowList, kind, s, normPlat);
-    return cfg.allowAllWhenEmpty;
+    return Boolean(cfg?.allowAllWhenEmpty);
   }
 
   function canonicalV2Key(key) {

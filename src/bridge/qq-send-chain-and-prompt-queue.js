@@ -73,6 +73,7 @@ export function createSendChainAndPromptQueue(deps) {
     canonicalV2Key,
     allowed,
     isOwnerQqSessionKey,
+    isOwnerChatSessionKey = isOwnerQqSessionKey,
     rememberSelfSentMessageId,
     markGroupMuted,
     sessionPolicy,
@@ -337,10 +338,14 @@ export function createSendChainAndPromptQueue(deps) {
     return lastSendFailed.get(key) !== true;
   }
 
+  const checkOwnerChat = (k) => (typeof isOwnerChatSessionKey === 'function'
+    ? Boolean(isOwnerChatSessionKey(k))
+    : Boolean(isOwnerQqSessionKey?.(k)));
+
   function shouldAuditKey(key) {
     const liveMode = typeof getCurrentMode === 'function' ? getCurrentMode() : currentMode;
     if (liveMode === 'closed-agent') {
-      return !isOwnerQqSessionKey(key);
+      return !checkOwnerChat(key);
     }
     return true;
   }
@@ -381,7 +386,7 @@ export function createSendChainAndPromptQueue(deps) {
 
   function shouldBlockSilentReply(key) {
     const roleState = readRoleState();
-    return roleState.mode === 'silent' && !isOwnerQqSessionKey(key);
+    return roleState.mode === 'silent' && !checkOwnerChat(key);
   }
 
   async function reportTurnFailure(key, kind, error, notify = true) {
@@ -683,7 +688,7 @@ export function createSendChainAndPromptQueue(deps) {
       return opts.wakeReason && (curMode !== 'reserved2' || socialV2.paused || cfg.socialV2?.enabled === false
         || ((opts.wakeReason === 'proactiveCheck' || opts.wakeReason === 'ownerEventAlarm' || opts.wakeReason === 'ownerMorningAlarm')
           && (typeof proactiveTargetEnabled === 'function' && !proactiveTargetEnabled(key))
-          && !(typeof isOwnerQqSessionKey === 'function' && isOwnerQqSessionKey(key) && socialV2.conversations?.get?.(key)?.ownerProactive?.forceTestWake)));
+          && !(checkOwnerChat(key) && socialV2.conversations?.get?.(key)?.ownerProactive?.forceTestWake)));
     };
     const skipWake = () => {
       pendingWakeKeys.delete(key);
@@ -974,7 +979,7 @@ export function createSendChainAndPromptQueue(deps) {
       if (!livePromptPreview && typeof summarizePromptForLivePreview === 'function') {
         livePromptPreview = summarizePromptForLivePreview(promptText);
       }
-      const isOwnerNow = typeof isOwnerQqSessionKey === 'function' ? isOwnerQqSessionKey(key) : false;
+      const isOwnerNow = checkOwnerChat(key);
       const recentPlainQuery = (social.recentMessages?.get?.(key) || [])
         .slice(-5)
         .map((m) => m?.plain || m?.text || '')
@@ -1045,7 +1050,7 @@ export function createSendChainAndPromptQueue(deps) {
         content,
         silent: Boolean(opts.silent),
         ...(isAgyBackend && opts.wakeReason
-          ? { priority: wakeSlotPriority(key, opts.wakeReason, isOwnerQqSessionKey(key)) }
+          ? { priority: wakeSlotPriority(key, opts.wakeReason, checkOwnerChat(key)) }
           : {}),
         ...(wakeTiming ? { wakeTiming } : {}),
         ...(isAgyBackend && opts.lookupContinuation ? {

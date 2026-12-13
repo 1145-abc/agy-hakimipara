@@ -2,10 +2,12 @@
  * 主人私聊 6 时段作息主动关怀、闹钟追催与群聊主动搭话调度器
  * (src/bridge/owner-proactive-scheduler.js)
  *
- * 从 src/bridge.js 渐进剥离的高内聚时间状态机（约 820 行）：
+ * 从 src/bridge.js 渐进剥离的高内聚时间状态机：
  * - 北京时间 6 时段作息档位计算、读空气退避与晚安休眠模式
+ * - 双平台主人状态共享（QQ `ownerQQ` + 微信 `wechat.ownerWechatId` 共享同一份休眠/闹钟/冷却态）
+ * - 支持首选平台选择（`last_active` 按最近活跃端 / `qq` 优先 QQ / `wechat` 优先微信，对端离线自动降级）
  * - 事件/早安催醒闹钟创建、持久化恢复、离线顺延与追催上限管理
- * - 启动连上 QQ 首检与群聊主动机会检查定时器
+ * - 启动连上 QQ/微信 首检与群聊主动机会检查定时器
  */
 import path from 'node:path';
 import {
@@ -37,7 +39,10 @@ export function createOwnerProactiveScheduler({
   getCurrentMode,
   getDshReady,
   isOnebotOnline,
+  isWechatOnline = null,
   isOwnerQqSessionKey,
+  isOwnerChatSessionKey = null,
+  resolveOwnerWechatUid = null,
   proactiveTargetEnabled,
   getSocialV2State,
   saveSocialV2State,
@@ -50,12 +55,90 @@ export function createOwnerProactiveScheduler({
   log = () => {},
 }) {
   let ownerStartupCheckDone = false;
+  const checkOwnerChat = typeof isOwnerChatSessionKey === 'function'
+    ? isOwnerChatSessionKey
+    : isOwnerQqSessionKey;
+  const checkWechatOnline = typeof isWechatOnline === 'function'
+    ? isWechatOnline
+    : () => false;
 
   function getOwnerProactiveSchedule() {
     return normalizeOwnerProactiveSchedule(cfg.socialV2?.proactive?.ownerSchedule);
   }
 
-  function ensureOwnerProactiveState(st) {
+  function getOwnerCandidates() {
+    const ownerQq = cfg.ownerQQ != null && String(cfg.ownerQQ).trim() !== '' ? String(cfg.ownerQQ).trim() : '';
+    const ownerWx = typeof resolveOwnerWechatUid === 'function' ? String(resolveOwnerWechatUid() || '').trim() : '';
+    const qqKey = ownerQq ? convKey('private', ownerQq, 'qq') : '';
+    const wxKey = ownerWx ? convKey('private', ownerWx, 'wechat') : '';
+    const primaryKey = qqKey || wxKey;
+    return { ownerQq, ownerWx, qqKey, wxKey, primaryKey };
+  }
+
+  function isTargetKeyOnline(targetKey) {
+    if (String(targetKey || '').startsWith('wechat:')) return Boolean(checkWechatOnline());
+    return Boolean(isOnebotOnline());
+  }
+
+  function isAnyOwnerChannelOnline() {
+    const { qqKey, wxKey } = getOwnerCandidates();
+    if (qqKey && isOnebotOnline()) return true;
+    if (wxKey && checkWechatOnline()) return true;
+    return false;
+  }
+
+  /**
+   * 按 `ownerSchedule.preferredPlatform` (`last_active` / `qq` / `wechat`) 与各通道在线状态，
+   * 决定下一次主动搭话 / 催醒闹钟投递到哪一个主人私聊端。
+   */
+  function resolveOwnerProactiveTargetKey(hintKey = '', { honorExplicitHint = false } = {}) {
+    const { qqKey, wxKey } = getOwnerCandidates();
+    if (honorExplicitHint && hintKey && checkOwnerChat(hintKey)) return hintKey;
+    if (qqKey && !wxKey) return qqKey;
+    if (wxKey && !qqKey) return wxKey;
+    if (!qqKey && !wxKey) return '';
+
+    const sched = getOwnerProactiveSchedule();
+    const qqOnline = Boolean(isOnebotOnline());
+    const wxOnline = Boolean(checkWechatOnline());
+    const lastAct = (k) => {
+      const s = k ? socialV2.conversations.get(k) : null;
+      return s ? Math.max(Number(s.lastIncomingAt) || 0, Number(s.lastAiReplyAt) || 0) : 0;
+    };
+
+    let desired = 'qq';
+    if (sched.preferredPlatform === 'wechat') {
+      desired = 'wechat';
+    } else if (sched.preferredPlatform === 'qq') {
+      desired = 'qq';
+    } else {
+      const qqTs = lastAct(qqKey);
+      const wxTs = lastAct(wxKey);
+      if (wxTs > qqTs) desired = 'wechat';
+      else if (qqTs > wxTs) desired = 'qq';
+      else if (hintKey && String(hintKey).startsWith('wechat:')) desired = 'wechat';
+      else if (!qqOnline && wxOnline) desired = 'wechat';
+    }
+
+    if (desired === 'wechat') {
+      if (wxOnline || !qqOnline) return wxKey;
+      return qqKey;
+    }
+    if (qqOnline || !wxOnline) return qqKey;
+    return wxKey;
+  }
+
+  function getOwnerPrivateSessionKey() {
+    return resolveOwnerProactiveTargetKey();
+  }
+
+  function getCanonicalOwnerTimerHost() {
+    const { primaryKey } = getOwnerCandidates();
+    if (!primaryKey) return { hostKey: '', hostSt: null };
+    return { hostKey: primaryKey, hostSt: getSocialV2State(primaryKey) };
+  }
+
+  function normalizeLocalOwnerProactiveObject(st) {
     if (!st.ownerProactive || typeof st.ownerProactive !== 'object') {
       st.ownerProactive = normalizeOwnerProactiveState();
     }
@@ -64,6 +147,114 @@ export function createOwnerProactiveScheduler({
     if (!Array.isArray(st.ownerProactive.recentProactiveEvents)) st.ownerProactive.recentProactiveEvents = [];
     if (!(st.ownerAlarmTimers instanceof Map)) st.ownerAlarmTimers = new Map();
     return st.ownerProactive;
+  }
+
+  function mergeSiblingOwnerProactiveInto(canonOp, siblingOp) {
+    if (!siblingOp || typeof siblingOp !== 'object' || siblingOp === canonOp) return;
+    canonOp.lastChatTime = Math.max(Number(canonOp.lastChatTime) || 0, Number(siblingOp.lastChatTime) || 0);
+    canonOp.ownerGoodnightAt = Math.max(Number(canonOp.ownerGoodnightAt) || 0, Number(siblingOp.ownerGoodnightAt) || 0);
+    canonOp.tempActiveUntil = Math.max(Number(canonOp.tempActiveUntil) || 0, Number(siblingOp.tempActiveUntil) || 0);
+    const canonSleepTs = Math.max(Number(canonOp.sleepEnteredAt) || 0, Number(canonOp.lastWokeUpAt) || 0);
+    const sibSleepTs = Math.max(Number(siblingOp.sleepEnteredAt) || 0, Number(siblingOp.lastWokeUpAt) || 0);
+    if (sibSleepTs > canonSleepTs) {
+      canonOp.isSleeping = siblingOp.isSleeping === true;
+      canonOp.sleepEnteredAt = Number(siblingOp.sleepEnteredAt) || canonOp.sleepEnteredAt;
+      canonOp.lastWokeUpAt = Number(siblingOp.lastWokeUpAt) || canonOp.lastWokeUpAt;
+      canonOp.wakeUpAt = Number(siblingOp.wakeUpAt) || canonOp.wakeUpAt;
+      canonOp.morningAlarmSent = siblingOp.morningAlarmSent === true;
+    }
+    if (Array.isArray(siblingOp.eventAlarms) && siblingOp.eventAlarms.length) {
+      const seenIds = new Set((canonOp.eventAlarms || []).map((a) => a?.id).filter(Boolean));
+      for (const a of siblingOp.eventAlarms) {
+        if (a && a.status === 'active' && a.id && !seenIds.has(a.id)) {
+          seenIds.add(a.id);
+          canonOp.eventAlarms.push(normalizeOwnerEventAlarm(a));
+        }
+      }
+      if (canonOp.eventAlarms.length > 20) {
+        canonOp.eventAlarms = canonOp.eventAlarms.slice(-20);
+      }
+    }
+    if (Array.isArray(siblingOp.logs) && siblingOp.logs.length) {
+      const existingTexts = new Set((canonOp.logs || []).map((l) => `${l?.ts || 0}:${l?.text || ''}`));
+      const mergedLogs = [...(canonOp.logs || [])];
+      for (const l of siblingOp.logs) {
+        if (!l || typeof l !== 'object') continue;
+        const sig = `${l.ts || 0}:${l.text || ''}`;
+        if (!existingTexts.has(sig)) {
+          existingTexts.add(sig);
+          mergedLogs.push(l);
+        }
+      }
+      mergedLogs.sort((a, b) => (Number(a?.ts) || 0) - (Number(b?.ts) || 0));
+      canonOp.logs = mergedLogs.slice(-60);
+    }
+  }
+
+  function ensureOwnerProactiveState(st) {
+    if (!st) return normalizeOwnerProactiveState();
+    const { qqKey, wxKey, primaryKey } = getOwnerCandidates();
+    if (primaryKey) {
+      const primarySt = getSocialV2State(primaryKey);
+      const canonOp = normalizeLocalOwnerProactiveObject(primarySt);
+      const qqSt = qqKey ? socialV2.conversations.get(qqKey) : null;
+      const wxSt = wxKey ? socialV2.conversations.get(wxKey) : null;
+      const isOwnerSt = st === primarySt || st === qqSt || st === wxSt || (st.key && checkOwnerChat(st.key));
+      if (isOwnerSt) {
+        for (const sibSt of [qqSt, wxSt, st]) {
+          if (!sibSt || sibSt === primarySt) continue;
+          if (!(sibSt.ownerAlarmTimers instanceof Map)) sibSt.ownerAlarmTimers = new Map();
+          if (sibSt.ownerProactive && sibSt.ownerProactive !== canonOp) {
+            mergeSiblingOwnerProactiveInto(canonOp, sibSt.ownerProactive);
+          }
+          sibSt.ownerProactive = canonOp;
+          if (sibSt.proactiveTimer) {
+            clearTimeout(sibSt.proactiveTimer);
+            sibSt.proactiveTimer = null;
+          }
+          if (sibSt.ownerWakeUpTimer) {
+            clearTimeout(sibSt.ownerWakeUpTimer);
+            sibSt.ownerWakeUpTimer = null;
+          }
+          if (sibSt.ownerAlarmTimers.size > 0) {
+            for (const t of sibSt.ownerAlarmTimers.values()) clearTimeout(t);
+            sibSt.ownerAlarmTimers.clear();
+          }
+        }
+        return canonOp;
+      }
+    }
+    return normalizeLocalOwnerProactiveObject(st);
+  }
+
+  function getCombinedOwnerContextV2() {
+    const { qqKey, wxKey, primaryKey } = getOwnerCandidates();
+    const qqSt = qqKey ? socialV2.conversations.get(qqKey) : null;
+    const wxSt = wxKey ? socialV2.conversations.get(wxKey) : null;
+    const primarySt = primaryKey ? getSocialV2State(primaryKey) : null;
+    const op = primarySt ? ensureOwnerProactiveState(primarySt) : normalizeOwnerProactiveState();
+    const lastOwnerAt = Math.max(Number(qqSt?.lastIncomingAt) || 0, Number(wxSt?.lastIncomingAt) || 0);
+    const lastAiAt = Math.max(Number(qqSt?.lastAiReplyAt) || 0, Number(wxSt?.lastAiReplyAt) || 0);
+    const lastChatTime = Math.max(Number(op.lastChatTime) || 0, lastOwnerAt, lastAiAt);
+    const combined = [];
+    if (Array.isArray(qqSt?.recentMessages)) {
+      for (const m of qqSt.recentMessages.slice(-20)) {
+        if (m) combined.push(m);
+      }
+    }
+    if (Array.isArray(wxSt?.recentMessages)) {
+      for (const m of wxSt.recentMessages.slice(-20)) {
+        if (m) combined.push(m);
+      }
+    }
+    combined.sort((a, b) => (Number(a?.time || a?.at) || 0) - (Number(b?.time || b?.at) || 0));
+    return {
+      op,
+      lastOwnerAt,
+      lastAiAt,
+      lastChatTime,
+      recentMessages: combined.slice(-24),
+    };
   }
 
   function pushOwnerProactiveLog(st, message) {
@@ -99,9 +290,11 @@ export function createOwnerProactiveScheduler({
     if (st?.ownerProactive) st.ownerProactive.proactiveNextAt = 0;
   }
 
-  function getOwnerPrivateSessionKey() {
-    if (!cfg.ownerQQ) return '';
-    return convKey('private', cfg.ownerQQ, 'qq');
+  function isOwnerProactiveAnyTargetEnabled() {
+    const { qqKey, wxKey } = getOwnerCandidates();
+    if (qqKey && proactiveTargetEnabled(qqKey)) return true;
+    if (wxKey && proactiveTargetEnabled(wxKey)) return true;
+    return false;
   }
 
   /** 解析北京时间 HH:MM 或 YYYY-MM-DD HH:MM 为目标时间戳 */
@@ -125,16 +318,17 @@ export function createOwnerProactiveScheduler({
     return 0;
   }
 
-  function scheduleSingleOwnerAlarmTimerV2(key, alarm) {
-    const st = getSocialV2State(key);
-    const op = ensureOwnerProactiveState(st);
-    const prev = st.ownerAlarmTimers.get(alarm.id);
+  function scheduleSingleOwnerAlarmTimerV2(_key, alarm) {
+    const { hostKey, hostSt } = getCanonicalOwnerTimerHost();
+    if (!hostKey || !hostSt) return;
+    const op = ensureOwnerProactiveState(hostSt);
+    const prev = hostSt.ownerAlarmTimers.get(alarm.id);
     if (prev) {
       clearTimeout(prev);
-      st.ownerAlarmTimers.delete(alarm.id);
+      hostSt.ownerAlarmTimers.delete(alarm.id);
     }
     if (!alarm || alarm.status !== 'active') return;
-    if (!proactiveTargetEnabled(key) || cfg.socialV2?.enabled === false) return;
+    if (!isOwnerProactiveAnyTargetEnabled() || cfg.socialV2?.enabled === false) return;
     if (socialV2.paused || getCurrentMode() !== 'reserved2') return;
 
     const now = Date.now();
@@ -144,28 +338,27 @@ export function createOwnerProactiveScheduler({
         op.isSleeping = false;
         op.wakeUpAt = 0;
       }
-      pushOwnerProactiveLog(st, `闹钟「${alarm.title}」已过期超过 4 小时，自动结束并恢复正常作息`);
+      pushOwnerProactiveLog(hostSt, `闹钟「${alarm.title}」已过期超过 4 小时，自动结束并恢复正常作息`);
       saveSocialV2State();
       return;
     }
 
     const delay = Math.max(2000, (alarm.nextFireAt || now) - now);
     const timer = setTimeout(() => {
-      st.ownerAlarmTimers.delete(alarm.id);
-      fireOwnerEventAlarmNowV2(key, alarm.id);
+      hostSt.ownerAlarmTimers.delete(alarm.id);
+      fireOwnerEventAlarmNowV2('', alarm.id);
     }, Math.min(delay, 2147483647));
     timer.unref?.();
-    st.ownerAlarmTimers.set(alarm.id, timer);
+    hostSt.ownerAlarmTimers.set(alarm.id, timer);
   }
 
-  function syncOwnerEventAlarmsV2(key) {
-    const targetKey = key || getOwnerPrivateSessionKey();
-    if (!targetKey) return;
-    const st = getSocialV2State(targetKey);
-    const op = ensureOwnerProactiveState(st);
-    clearOwnerAlarmTimers(st);
-    clearOwnerWakeUpTimer(st);
-    if (!proactiveTargetEnabled(targetKey) || cfg.socialV2?.enabled === false) return;
+  function syncOwnerEventAlarmsV2(_key) {
+    const { hostKey, hostSt } = getCanonicalOwnerTimerHost();
+    if (!hostKey || !hostSt) return;
+    const op = ensureOwnerProactiveState(hostSt);
+    clearOwnerAlarmTimers(hostSt);
+    clearOwnerWakeUpTimer(hostSt);
+    if (!isOwnerProactiveAnyTargetEnabled() || cfg.socialV2?.enabled === false) return;
     const sched = getOwnerProactiveSchedule();
     const now = Date.now();
 
@@ -174,7 +367,7 @@ export function createOwnerProactiveScheduler({
       if (op.wakeUpAt > 0 && now - op.wakeUpAt > 4 * 3600 * 1000) {
         op.isSleeping = false;
         op.wakeUpAt = 0;
-        pushOwnerProactiveLog(st, '重启检测到休眠早安闹钟已过期超过 4 小时 -> 自动解除休眠，恢复正常作息');
+        pushOwnerProactiveLog(hostSt, '重启检测到休眠早安闹钟已过期超过 4 小时 -> 自动解除休眠，恢复正常作息');
       } else {
         const fireAt = op.wakeUpAt > 0 ? op.wakeUpAt : (now + Math.round(sched.sleepAlarmHours * 3600 * 1000));
         const migrated = normalizeOwnerEventAlarm({
@@ -192,27 +385,30 @@ export function createOwnerProactiveScheduler({
 
     op.eventAlarms = op.eventAlarms.filter((a) => a && a.status === 'active').slice(-20);
     for (const alarm of op.eventAlarms) {
-      scheduleSingleOwnerAlarmTimerV2(targetKey, alarm);
+      scheduleSingleOwnerAlarmTimerV2(hostKey, alarm);
     }
     saveSocialV2State();
   }
 
   function fireOwnerEventAlarmNowV2(key, alarmId) {
-    const targetKey = key || getOwnerPrivateSessionKey();
-    if (!targetKey) return { ok: false, error: '未配置 ownerQQ' };
-    const st = getSocialV2State(targetKey);
-    const op = ensureOwnerProactiveState(st);
+    const { hostKey, hostSt } = getCanonicalOwnerTimerHost();
+    if (!hostKey || !hostSt) return { ok: false, error: '未配置主人 QQ 或主人微信' };
+    const deliveryKey = resolveOwnerProactiveTargetKey(key);
+    if (!deliveryKey) return { ok: false, error: '未配置主人 QQ 或主人微信' };
+    const deliverySt = getSocialV2State(deliveryKey);
+    const op = ensureOwnerProactiveState(deliverySt);
     const alarm = op.eventAlarms.find((a) => a.id === alarmId && a.status === 'active');
     if (!alarm) return { ok: false, error: '闹钟不存在或已结束' };
-    if (!proactiveTargetEnabled(targetKey) || cfg.socialV2?.enabled === false) {
+    if (!proactiveTargetEnabled(deliveryKey) || cfg.socialV2?.enabled === false) {
       return { ok: false, skipped: true, reason: '总开关未开启' };
     }
     const now = Date.now();
-    if (!isOnebotOnline()) {
+    if (!isTargetKeyOnline(deliveryKey)) {
       alarm.nextFireAt = now + 60 * 1000;
       if (alarm.kind === 'morning') op.wakeUpAt = alarm.nextFireAt;
-      scheduleSingleOwnerAlarmTimerV2(targetKey, alarm);
-      pushOwnerProactiveLog(st, `闹钟「${alarm.title}」到点但 OneBot 当前离线 -> 不扣追催次数，顺延 1 分钟后重试`);
+      scheduleSingleOwnerAlarmTimerV2(hostKey, alarm);
+      const chanName = deliveryKey.startsWith('wechat:') ? '微信' : 'QQ';
+      pushOwnerProactiveLog(hostSt, `闹钟「${alarm.title}」到点但${chanName}通道当前离线 -> 不扣追催次数，顺延 1 分钟后重试`);
       saveSocialV2State();
       return { ok: true, deferred: true, alarm };
     }
@@ -224,34 +420,34 @@ export function createOwnerProactiveScheduler({
     }
 
     const tierName = alarm.tier === 'high' ? '高档' : (alarm.tier === 'mid' ? '中档' : '低档');
+    const chanBadge = deliveryKey.startsWith('wechat:') ? '微信' : 'QQ';
     const reachedMax = alarm.nagCount >= alarm.maxNagCount;
     if (reachedMax) {
       alarm.status = 'done';
       alarm.nextFireAt = 0;
       if (alarm.kind === 'morning') op.wakeUpAt = 0;
-      pushOwnerProactiveLog(st, `闹钟触发 [${tierName}]「${alarm.title}」（第 ${alarm.nagCount}/${alarm.maxNagCount} 次，已达追催上限，发完后结束）`);
+      pushOwnerProactiveLog(hostSt, `闹钟触发 [${tierName}·${chanBadge}]「${alarm.title}」（第 ${alarm.nagCount}/${alarm.maxNagCount} 次，已达追催上限，发完后结束）`);
     } else {
       alarm.nextFireAt = now + Math.max(1, alarm.repeatMin) * 60 * 1000;
       if (alarm.kind === 'morning') op.wakeUpAt = alarm.nextFireAt;
       const nextBj = getBeijingTimeParts(alarm.nextFireAt);
-      pushOwnerProactiveLog(st, `闹钟触发 [${tierName}]「${alarm.title}」（第 ${alarm.nagCount}/${alarm.maxNagCount} 次）-> 若未回复，将于 ${nextBj.hhmm}（${alarm.repeatMin}分钟后）再次提醒`);
-      scheduleSingleOwnerAlarmTimerV2(targetKey, alarm);
+      pushOwnerProactiveLog(hostSt, `闹钟触发 [${tierName}·${chanBadge}]「${alarm.title}」（第 ${alarm.nagCount}/${alarm.maxNagCount} 次）-> 若未回复，将于 ${nextBj.hhmm}（${alarm.repeatMin}分钟后）再次提醒`);
+      scheduleSingleOwnerAlarmTimerV2(hostKey, alarm);
     }
 
     op.pendingAlarmId = alarm.id;
-    ensureWakeableV2(st, { key: targetKey });
-    void sendWakePromptV2(targetKey, 'ownerEventAlarm').catch((error) => {
-      log(`[ownerProactive] 事件闹钟唤醒异常 ${targetKey}:`, error?.message ?? error);
+    ensureWakeableV2(deliverySt, { key: deliveryKey });
+    void sendWakePromptV2(deliveryKey, 'ownerEventAlarm').catch((error) => {
+      log(`[ownerProactive] 事件闹钟唤醒异常 ${deliveryKey}:`, error?.message ?? error);
     });
     saveSocialV2State();
-    return { ok: true, alarm };
+    return { ok: true, alarm, targetKey: deliveryKey };
   }
 
   function createOwnerEventAlarmV2(key, { title = '', tier = 'low', delayMin = 0, targetTime = '', kind = 'event' } = {}) {
-    const targetKey = key || getOwnerPrivateSessionKey();
-    if (!targetKey) return { ok: false, error: '未配置 ownerQQ' };
-    const st = getSocialV2State(targetKey);
-    const op = ensureOwnerProactiveState(st);
+    const { hostKey, hostSt } = getCanonicalOwnerTimerHost();
+    if (!hostKey || !hostSt) return { ok: false, error: '未配置主人 QQ 或主人微信' };
+    const op = ensureOwnerProactiveState(hostSt);
     const sched = getOwnerProactiveSchedule();
     const now = Date.now();
 
@@ -289,45 +485,43 @@ export function createOwnerProactiveScheduler({
     op.eventAlarms = op.eventAlarms.filter((a) => a && a.status === 'active');
     op.eventAlarms.push(alarm);
     if (op.eventAlarms.length > 20) op.eventAlarms.splice(0, op.eventAlarms.length - 20);
-    scheduleSingleOwnerAlarmTimerV2(targetKey, alarm);
+    scheduleSingleOwnerAlarmTimerV2(hostKey, alarm);
 
     const fireBj = getBeijingTimeParts(fireAt);
     const tierName = cleanTier === 'high' ? '高档' : (cleanTier === 'mid' ? '中档' : '低档');
-    pushOwnerProactiveLog(st, `已创建 [${tierName}] 闹钟「${cleanTitle}」-> 预计 ${fireBj.hhmm} 首次提醒，未回则每 ${repeatMin} 分钟追催（上限 ${alarm.maxNagCount} 次）`);
+    pushOwnerProactiveLog(hostSt, `已创建 [${tierName}] 闹钟「${cleanTitle}」-> 预计 ${fireBj.hhmm} 首次提醒，未回则每 ${repeatMin} 分钟追催（上限 ${alarm.maxNagCount} 次）`);
     saveSocialV2State();
     return { ok: true, alarm };
   }
 
-  function cancelOwnerEventAlarmV2(key, alarmId, reason = '已取消/完成') {
-    const targetKey = key || getOwnerPrivateSessionKey();
-    if (!targetKey) return { ok: false, error: '未配置 ownerQQ' };
-    const st = getSocialV2State(targetKey);
-    const op = ensureOwnerProactiveState(st);
+  function cancelOwnerEventAlarmV2(_key, alarmId, reason = '已取消/完成') {
+    const { hostKey, hostSt } = getCanonicalOwnerTimerHost();
+    if (!hostKey || !hostSt) return { ok: false, error: '未配置主人 QQ 或主人微信' };
+    const op = ensureOwnerProactiveState(hostSt);
     const idx = op.eventAlarms.findIndex((a) => a.id === alarmId);
     if (idx < 0) return { ok: false, error: '未找到对应闹钟' };
     const [removed] = op.eventAlarms.splice(idx, 1);
-    const t = st.ownerAlarmTimers.get(alarmId);
+    const t = hostSt.ownerAlarmTimers.get(alarmId);
     if (t) {
       clearTimeout(t);
-      st.ownerAlarmTimers.delete(alarmId);
+      hostSt.ownerAlarmTimers.delete(alarmId);
     }
     if (removed.kind === 'morning') op.wakeUpAt = 0;
-    pushOwnerProactiveLog(st, `闹钟「${removed.title}」已结束（${reason}）`);
+    pushOwnerProactiveLog(hostSt, `闹钟「${removed.title}」已结束（${reason}）`);
     saveSocialV2State();
     return { ok: true, removed };
   }
 
   function enterOwnerSleepModeV2(key, reason = '开启休眠', { alarmDelayMin = 0, targetTime = '', tier = 'low', title = '早安催醒' } = {}) {
-    const targetKey = key || getOwnerPrivateSessionKey();
-    if (!targetKey) return { ok: false, error: '未配置 ownerQQ' };
-    const st = getSocialV2State(targetKey);
-    const op = ensureOwnerProactiveState(st);
+    const { hostKey, hostSt } = getCanonicalOwnerTimerHost();
+    if (!hostKey || !hostSt) return { ok: false, error: '未配置主人 QQ 或主人微信' };
+    const op = ensureOwnerProactiveState(hostSt);
     const sched = getOwnerProactiveSchedule();
-    clearOwnerProactiveTimerOnly(st);
-    clearOwnerWakeUpTimer(st);
+    clearOwnerProactiveTimerOnly(hostSt);
+    clearOwnerWakeUpTimer(hostSt);
     for (const a of op.eventAlarms.filter((x) => x.kind === 'morning')) {
-      const t = st.ownerAlarmTimers.get(a.id);
-      if (t) { clearTimeout(t); st.ownerAlarmTimers.delete(a.id); }
+      const t = hostSt.ownerAlarmTimers.get(a.id);
+      if (t) { clearTimeout(t); hostSt.ownerAlarmTimers.delete(a.id); }
     }
     op.eventAlarms = op.eventAlarms.filter((x) => x.kind !== 'morning');
 
@@ -341,7 +535,7 @@ export function createOwnerProactiveScheduler({
     op.pendingProactiveEventLabel = '';
 
     const delayMin = Number(alarmDelayMin) > 0 ? Number(alarmDelayMin) : Math.round(sched.sleepAlarmHours * 60);
-    const created = createOwnerEventAlarmV2(targetKey, {
+    const created = createOwnerEventAlarmV2(key || hostKey, {
       kind: 'morning',
       tier: VALID_ALARM_TIERS.includes(tier) ? tier : 'low',
       title: title || '早安催醒',
@@ -350,44 +544,42 @@ export function createOwnerProactiveScheduler({
     });
     op.wakeUpAt = created?.alarm?.nextFireAt || 0;
     const wakeBj = op.wakeUpAt ? getBeijingTimeParts(op.wakeUpAt).hhmm : '--';
-    pushOwnerProactiveLog(st, `${reason} -> 进入休眠模式 -> 早安催醒闹钟已定在 ${wakeBj}`);
+    pushOwnerProactiveLog(hostSt, `${reason} -> 进入休眠模式 -> 早安催醒闹钟已定在 ${wakeBj}`);
     saveSocialV2State();
     return { ok: true, wakeUpAt: op.wakeUpAt, alarm: created?.alarm };
   }
 
   function cancelOwnerSleepModeV2(key, reason = '模型判断取消休眠') {
-    const targetKey = key || getOwnerPrivateSessionKey();
-    if (!targetKey) return { ok: false, error: '未配置 ownerQQ' };
-    const st = getSocialV2State(targetKey);
-    const op = ensureOwnerProactiveState(st);
+    const { hostKey, hostSt } = getCanonicalOwnerTimerHost();
+    if (!hostKey || !hostSt) return { ok: false, error: '未配置主人 QQ 或主人微信' };
+    const op = ensureOwnerProactiveState(hostSt);
     const wasSleeping = op.isSleeping === true;
-    clearOwnerWakeUpTimer(st);
+    clearOwnerWakeUpTimer(hostSt);
     for (const a of op.eventAlarms.filter((x) => x.kind === 'morning')) {
-      const t = st.ownerAlarmTimers.get(a.id);
-      if (t) { clearTimeout(t); st.ownerAlarmTimers.delete(a.id); }
+      const t = hostSt.ownerAlarmTimers.get(a.id);
+      if (t) { clearTimeout(t); hostSt.ownerAlarmTimers.delete(a.id); }
     }
     op.eventAlarms = op.eventAlarms.filter((x) => x.kind !== 'morning');
     op.isSleeping = false;
     if (wasSleeping) op.lastWokeUpAt = Date.now();
     op.wakeUpAt = 0;
     op.morningAlarmSent = false;
-    pushOwnerProactiveLog(st, `${reason} -> 已关闭休眠，恢复 6 时段作息循环`);
-    scheduleOwnerProactiveV2(targetKey, { reschedule: true });
+    pushOwnerProactiveLog(hostSt, `${reason} -> 已关闭休眠，恢复 6 时段作息循环`);
+    scheduleOwnerProactiveV2(key || hostKey, { reschedule: true });
     saveSocialV2State();
     return { ok: true };
   }
 
   function wakeResetOwnerProactiveV2(key, reason = '手动解除休眠/重置状态') {
-    const targetKey = key || getOwnerPrivateSessionKey();
-    if (!targetKey) return { ok: false, error: '未配置 ownerQQ' };
-    const st = getSocialV2State(targetKey);
-    const op = ensureOwnerProactiveState(st);
+    const { hostKey, hostSt } = getCanonicalOwnerTimerHost();
+    if (!hostKey || !hostSt) return { ok: false, error: '未配置主人 QQ 或主人微信' };
+    const op = ensureOwnerProactiveState(hostSt);
     const wasSleeping = op.isSleeping === true;
-    clearOwnerWakeUpTimer(st);
-    clearOwnerProactiveTimerOnly(st);
+    clearOwnerWakeUpTimer(hostSt);
+    clearOwnerProactiveTimerOnly(hostSt);
     for (const a of op.eventAlarms.filter((x) => x.kind === 'morning')) {
-      const t = st.ownerAlarmTimers.get(a.id);
-      if (t) { clearTimeout(t); st.ownerAlarmTimers.delete(a.id); }
+      const t = hostSt.ownerAlarmTimers.get(a.id);
+      if (t) { clearTimeout(t); hostSt.ownerAlarmTimers.delete(a.id); }
     }
     op.eventAlarms = op.eventAlarms.filter((x) => x.kind !== 'morning');
     op.isSleeping = false;
@@ -399,15 +591,15 @@ export function createOwnerProactiveScheduler({
     op.pendingProactiveTurn = false;
     op.pendingProactiveCategory = '';
     op.pendingProactiveEventLabel = '';
-    pushOwnerProactiveLog(st, `${reason} -> 恢复正常 6 时段作息循环`);
-    scheduleOwnerProactiveV2(targetKey, { reschedule: true });
+    pushOwnerProactiveLog(hostSt, `${reason} -> 恢复正常 6 时段作息循环`);
+    scheduleOwnerProactiveV2(key || hostKey, { reschedule: true });
     saveSocialV2State();
     return { ok: true };
   }
 
   function adjustOwnerSlotByBotV2(key, { slotIndex, tier, name, reason = '' } = {}) {
-    const targetKey = key || getOwnerPrivateSessionKey();
-    if (!targetKey) return { ok: false, error: '未配置 ownerQQ' };
+    const { hostKey, hostSt } = getCanonicalOwnerTimerHost();
+    if (!hostKey || !hostSt) return { ok: false, error: '未配置主人 QQ 或主人微信' };
     const sched = getOwnerProactiveSchedule();
     if (!sched.allowBotAdjustSlots) {
       return { ok: false, error: '控制台已关闭「允许 Bot 自动调整作息权重」' };
@@ -445,33 +637,33 @@ export function createOwnerProactiveScheduler({
     if (!cfg.socialV2.proactive || typeof cfg.socialV2.proactive !== 'object') cfg.socialV2.proactive = {};
     cfg.socialV2.proactive.ownerSchedule = nextSched;
 
-    const st = getSocialV2State(targetKey);
-    const op = ensureOwnerProactiveState(st);
+    const op = ensureOwnerProactiveState(hostSt);
     const slot = nextSched.slots[idx];
     const tierLabel = nextSched.tiers[tier]?.label || tier;
     const note = `Bot 将「${slot.name} (${slot.startHour}:00-${slot.endHour}:00)」调整为 ${tierLabel}${reason ? `（原因：${String(reason).slice(0, 60)}）` : ''}`;
     op.lastBotSlotAdjustNote = `[${getBeijingTimeParts(Date.now()).full}] ${note}`;
-    pushOwnerProactiveLog(st, note);
-    scheduleOwnerProactiveV2(targetKey, { reschedule: true });
+    pushOwnerProactiveLog(hostSt, note);
+    scheduleOwnerProactiveV2(key || hostKey, { reschedule: true });
     return { ok: true, slot, schedule: nextSched };
   }
 
-  function clearOwnerProactiveLogsV2(key) {
-    const targetKey = key || getOwnerPrivateSessionKey();
-    if (!targetKey) return { ok: false, error: '未配置 ownerQQ' };
-    const st = getSocialV2State(targetKey);
-    const op = ensureOwnerProactiveState(st);
+  function clearOwnerProactiveLogsV2(_key) {
+    const { hostKey, hostSt } = getCanonicalOwnerTimerHost();
+    if (!hostKey || !hostSt) return { ok: false, error: '未配置主人 QQ 或主人微信' };
+    const op = ensureOwnerProactiveState(hostSt);
     op.logs = [];
     saveSocialV2State();
     return { ok: true };
   }
 
   function onOwnerRawSleepTagV2(key) {
-    if (!isOwnerQqSessionKey(key)) return;
+    if (!checkOwnerChat(key)) return;
     enterOwnerSleepModeV2(key, '模型触发隐藏休眠标记 [SLEEP]');
   }
 
   function onOwnerPrivateIncomingV2(key, st, msgText) {
+    const { hostSt } = getCanonicalOwnerTimerHost();
+    const targetSt = hostSt || st;
     const op = ensureOwnerProactiveState(st);
     const sched = getOwnerProactiveSchedule();
     const now = Date.now();
@@ -498,10 +690,10 @@ export function createOwnerProactiveScheduler({
       op.lastWokeUpAt = now;
       op.wakeUpAt = 0;
       op.morningAlarmSent = false;
-      pushOwnerProactiveLog(st, '早安提醒后主人已回复 -> 确认醒来，进入起床醒神过渡并恢复 6 时段作息循环');
+      pushOwnerProactiveLog(targetSt, '早安提醒后主人已回复 -> 确认醒来，进入起床醒神过渡并恢复 6 时段作息循环');
       needReschedule = true;
     } else if (wasPausedByUnanswered) {
-      pushOwnerProactiveLog(st, '主人主动回复 -> 解除读空气暂停，恢复主动搭话');
+      pushOwnerProactiveLog(targetSt, '主人主动回复 -> 解除读空气暂停，恢复主动搭话');
       needReschedule = true;
     }
 
@@ -512,18 +704,19 @@ export function createOwnerProactiveScheduler({
       op.tempActiveUntil = now + unlockMs;
       const tierLabel = sched.tiers[sched.daytimeUnlockTier]?.label || '中档';
       if (!wasTemp) {
-        pushOwnerProactiveLog(st, `休眠时段检测到主人开口 -> 开启 ${sched.daytimeUnlockHours} 小时临时活跃模式（${tierLabel}）`);
+        pushOwnerProactiveLog(targetSt, `休眠时段检测到主人开口 -> 开启 ${sched.daytimeUnlockHours} 小时临时活跃模式（${tierLabel}）`);
         needReschedule = true;
       }
     }
 
-    if (proactiveTargetEnabled(key) && (needReschedule || st.proactiveTimer)) {
-      // 每次主人开口互动后顺延重置主动搭话计时器，避免旧定时器在刚聊完几分钟后立即到点触发
+    if (proactiveTargetEnabled(key) && (needReschedule || targetSt?.proactiveTimer)) {
       scheduleOwnerProactiveV2(key, { reschedule: true, silent: !needReschedule });
     }
   }
 
   function onOwnerPrivateSentV2(key, st, sentList) {
+    const { hostSt } = getCanonicalOwnerTimerHost();
+    const targetSt = hostSt || st;
     const op = ensureOwnerProactiveState(st);
     const sched = getOwnerProactiveSchedule();
     const now = Date.now();
@@ -563,23 +756,25 @@ export function createOwnerProactiveScheduler({
         }
       }
       const evtTag = evtLabel ? ` [${evtLabel}]` : '';
-      pushOwnerProactiveLog(st, `${tierLabel}${evtTag} -> 模型决定主动搭话并已发送（连续未回复 ${op.unansweredProactiveCount}/${sched.maxUnanswered}）`);
+      const chanBadge = String(key || '').startsWith('wechat:') ? '微信' : 'QQ';
+      pushOwnerProactiveLog(targetSt, `${tierLabel}${evtTag} -> 模型决定在${chanBadge}主动搭话并已发送（连续未回复 ${op.unansweredProactiveCount}/${sched.maxUnanswered}）`);
       if (op.unansweredProactiveCount >= sched.maxUnanswered) {
-        clearOwnerProactiveTimerOnly(st);
-        pushOwnerProactiveLog(st, `连续 ${op.unansweredProactiveCount} 条主动消息未获回复 -> 读空气自动暂停，等待主人主动开口`);
+        clearOwnerProactiveTimerOnly(targetSt);
+        pushOwnerProactiveLog(targetSt, `连续 ${op.unansweredProactiveCount} 条主动消息未获回复 -> 读空气自动暂停，等待主人主动开口`);
         return;
       }
     }
-    if (proactiveTargetEnabled(key) && st.proactiveTimer) {
+    if (proactiveTargetEnabled(key) && targetSt?.proactiveTimer) {
       scheduleOwnerProactiveV2(key, { reschedule: true, silent: true });
     }
   }
 
   function onOwnerProactiveTurnEndedV2(key, turnReplied) {
-    if (!isOwnerQqSessionKey(key)) return;
-    const st = socialV2.conversations.get(key);
-    if (!st?.ownerProactive) return;
-    const op = st.ownerProactive;
+    if (!checkOwnerChat(key)) return;
+    const { hostSt } = getCanonicalOwnerTimerHost();
+    const st = hostSt || socialV2.conversations.get(key);
+    if (!st) return;
+    const op = ensureOwnerProactiveState(st);
     op.forceTestWake = false;
     if (op.pendingProactiveTurn) {
       const tierLabel = op.pendingProactiveTierLabel || '当前档位';
@@ -602,11 +797,16 @@ export function createOwnerProactiveScheduler({
 
   function computeOwnerProactiveEffectiveState(st, sched, now = Date.now()) {
     const op = ensureOwnerProactiveState(st);
+    const combined = getCombinedOwnerContextV2();
     const resolved = resolveOwnerProactiveSlot(sched, now);
     const isTempActive = resolved.tierKey === 'sleep' && op.tempActiveUntil > now;
     const effectiveTierKey = isTempActive ? sched.daytimeUnlockTier : resolved.tierKey;
     const effectiveTierCfg = sched.tiers[effectiveTierKey] || sched.tiers.mid;
-    const lastChat = Math.max(Number(op.lastChatTime) || 0, Number(st.lastIncomingAt) || 0, Number(st.lastAiReplyAt) || 0);
+    const lastChat = Math.max(
+      Number(combined.lastChatTime) || 0,
+      Number(st?.lastIncomingAt) || 0,
+      Number(st?.lastAiReplyAt) || 0,
+    );
     const cooldownUntil = lastChat > 0 ? lastChat + sched.cooldownMs : 0;
     let statusMode = 'active';
     if (cfg.socialV2?.proactive?.ownerPrivateEnabled !== true) statusMode = 'disabled';
@@ -621,6 +821,9 @@ export function createOwnerProactiveScheduler({
       effectiveTierKey,
       effectiveTierCfg,
       lastChat,
+      lastOwnerAt: Math.max(Number(combined.lastOwnerAt) || 0, Number(st?.lastIncomingAt) || 0),
+      lastAiAt: Math.max(Number(combined.lastAiAt) || 0, Number(st?.lastAiReplyAt) || 0),
+      recentMessages: combined.recentMessages,
       cooldownUntil,
       statusMode,
     };
@@ -629,52 +832,56 @@ export function createOwnerProactiveScheduler({
   function triggerOwnerStartupProactiveCheckV2(source = 'startup') {
     if (ownerStartupCheckDone) return;
     if (!getDshReady() || getCurrentMode() !== 'reserved2' || socialV2.paused || cfg.socialV2?.enabled === false) return;
-    if (!isOnebotOnline()) return;
-    const targetKey = getOwnerPrivateSessionKey();
-    if (!targetKey || !proactiveTargetEnabled(targetKey)) return;
+    if (!isAnyOwnerChannelOnline()) return;
+    const targetKey = resolveOwnerProactiveTargetKey();
+    if (!targetKey || !proactiveTargetEnabled(targetKey) || !isTargetKeyOnline(targetKey)) return;
 
     ownerStartupCheckDone = true;
     const timer = setTimeout(() => {
-      if (!proactiveTargetEnabled(targetKey) || socialV2.paused || getCurrentMode() !== 'reserved2') return;
-      if (!isOnebotOnline()) return;
-      const st = getSocialV2State(targetKey);
+      const deliveryKey = resolveOwnerProactiveTargetKey();
+      if (!deliveryKey || !proactiveTargetEnabled(deliveryKey) || socialV2.paused || getCurrentMode() !== 'reserved2') return;
+      if (!isTargetKeyOnline(deliveryKey)) return;
+      const { hostSt } = getCanonicalOwnerTimerHost();
+      const deliverySt = getSocialV2State(deliveryKey);
+      const logSt = hostSt || deliverySt;
       const sched = getOwnerProactiveSchedule();
       const now = Date.now();
-      const info = computeOwnerProactiveEffectiveState(st, sched, now);
+      const info = computeOwnerProactiveEffectiveState(deliverySt, sched, now);
       const { op, resolved, isTempActive, effectiveTierKey, effectiveTierCfg, lastChat, cooldownUntil } = info;
+      const chanBadge = deliveryKey.startsWith('wechat:') ? '微信' : 'QQ';
       const periodLabel = isTempActive
         ? `${resolved.slot.name}·临时活跃(${effectiveTierCfg.label})`
         : `${resolved.slot.name}·${effectiveTierCfg.label}`;
 
       if (typeof isDesktopPetFocusMode === 'function' && isDesktopPetFocusMode()) {
-        pushOwnerProactiveLog(st, `启动连上 QQ（${periodLabel}）-> 桌宠专注免打扰 (focusMode) 开启中，暂不打扰`);
+        pushOwnerProactiveLog(logSt, `启动连上${chanBadge}（${periodLabel}）-> 桌宠专注免打扰 (focusMode) 开启中，暂不打扰`);
         return;
       }
       if (op.isSleeping || effectiveTierKey === 'sleep') {
-        pushOwnerProactiveLog(st, `启动连上 QQ（${periodLabel}）-> 当前处于休眠时段/晚安休眠中，暂不打扰`);
+        pushOwnerProactiveLog(logSt, `启动连上${chanBadge}（${periodLabel}）-> 当前处于休眠时段/晚安休眠中，暂不打扰`);
         return;
       }
       if (op.unansweredProactiveCount >= sched.maxUnanswered) {
-        pushOwnerProactiveLog(st, `启动连上 QQ（${periodLabel}）-> 读空气暂停中（连续 ${op.unansweredProactiveCount} 条未回），等待主人先开口`);
+        pushOwnerProactiveLog(logSt, `启动连上${chanBadge}（${periodLabel}）-> 读空气暂停中（连续 ${op.unansweredProactiveCount} 条未回），等待主人先开口`);
         return;
       }
       const minBootQuietMs = Math.max(Number(sched.cooldownMs) || 0, Number(effectiveTierCfg?.minMs) || (75 * 60 * 1000));
       const bootQuietUntil = Math.max(cooldownUntil, lastChat > 0 ? (lastChat + minBootQuietMs) : 0);
       if (bootQuietUntil > now) {
         const remainMin = Math.max(1, Math.ceil((bootQuietUntil - now) / 60000));
-        pushOwnerProactiveLog(st, `启动连上 QQ（${periodLabel}）-> 距上次互动未满当前档位静默期（剩约 ${remainMin} 分钟），按正常排期等待不立即打扰`);
+        pushOwnerProactiveLog(logSt, `启动连上${chanBadge}（${periodLabel}）-> 距上次互动未满当前档位静默期（剩约 ${remainMin} 分钟），按正常排期等待不立即打扰`);
         return;
       }
-      if (isConversationBusyV2(targetKey, st)) {
-        pushOwnerProactiveLog(st, `启动连上 QQ（${periodLabel}）-> 当前对话繁忙，跳过本次启动检查`);
+      if (isConversationBusyV2(deliveryKey, deliverySt)) {
+        pushOwnerProactiveLog(logSt, `启动连上${chanBadge}（${periodLabel}）-> 当前对话繁忙，跳过本次启动检查`);
         return;
       }
 
-      pushOwnerProactiveLog(st, `启动连上 QQ（${periodLabel}）-> 结合当前时段与上次聊天时间，唤醒模型思考一次是否主动联系`);
-      ensureWakeableV2(st, { key: targetKey });
+      pushOwnerProactiveLog(logSt, `启动连上${chanBadge}（${periodLabel}）-> 结合当前时段与上次聊天时间，唤醒模型思考一次是否主动联系`);
+      ensureWakeableV2(deliverySt, { key: deliveryKey });
       op.pendingProactiveTurn = true;
       op.pendingProactiveTierLabel = `启动检查(${periodLabel})`;
-      void sendWakePromptV2(targetKey, 'proactiveCheck').catch((error) => {
+      void sendWakePromptV2(deliveryKey, 'proactiveCheck').catch((error) => {
         op.pendingProactiveTurn = false;
         op.pendingProactiveTierLabel = '';
         log(`[ownerProactive] 启动主动思考唤醒异常 (${source}):`, error?.message ?? error);
@@ -684,78 +891,84 @@ export function createOwnerProactiveScheduler({
   }
 
   function runOwnerProactiveCheckNowV2(key, { force = false, ignoreCooldown = false } = {}) {
-    const targetKey = key || getOwnerPrivateSessionKey();
-    if (!targetKey) return { ok: false, error: '未配置 ownerQQ' };
-    const st = getSocialV2State(targetKey);
+    const { hostKey, hostSt } = getCanonicalOwnerTimerHost();
+    const deliveryKey = resolveOwnerProactiveTargetKey(key);
+    if (!hostKey || !hostSt || !deliveryKey) return { ok: false, error: '未配置主人 QQ 或主人微信' };
+    const deliverySt = getSocialV2State(deliveryKey);
     const sched = getOwnerProactiveSchedule();
     const now = Date.now();
-    const info = computeOwnerProactiveEffectiveState(st, sched, now);
+    const info = computeOwnerProactiveEffectiveState(deliverySt, sched, now);
     const { op, resolved, isTempActive, effectiveTierKey, effectiveTierCfg, cooldownUntil } = info;
+    const chanBadge = deliveryKey.startsWith('wechat:') ? '微信' : 'QQ';
     const tierName = isTempActive ? `临时活跃(${effectiveTierCfg.label})` : `${effectiveTierCfg.label}时段`;
 
     if (!force) {
-      if (!proactiveTargetEnabled(targetKey)) return { ok: false, skipped: true, reason: '管理员私聊主动搭话未开启' };
+      if (!proactiveTargetEnabled(deliveryKey)) return { ok: false, skipped: true, reason: '管理员私聊主动搭话未开启' };
       if (typeof isDesktopPetFocusMode === 'function' && isDesktopPetFocusMode()) {
-        pushOwnerProactiveLog(st, `${tierName} -> 桌宠专注免打扰 (focusMode) 开启中，跳过主动搭话`);
-        scheduleOwnerProactiveV2(targetKey, { reschedule: true });
+        pushOwnerProactiveLog(hostSt, `${tierName} -> 桌宠专注免打扰 (focusMode) 开启中，跳过主动搭话`);
+        scheduleOwnerProactiveV2(hostKey, { reschedule: true });
         return { ok: true, triggered: false, reason: '桌宠专注免打扰中' };
       }
       if (op.isSleeping) return { ok: true, triggered: false, reason: '晚安休眠中' };
       if (op.unansweredProactiveCount >= sched.maxUnanswered) {
-        pushOwnerProactiveLog(st, `${tierName} -> 读空气暂停中（连续 ${op.unansweredProactiveCount} 条未回复）`);
+        pushOwnerProactiveLog(hostSt, `${tierName} -> 读空气暂停中（连续 ${op.unansweredProactiveCount} 条未回复）`);
         return { ok: true, triggered: false, reason: '读空气暂停中' };
       }
       if (effectiveTierKey === 'sleep') {
-        pushOwnerProactiveLog(st, `${resolved.slot.name}（休眠）-> 跳过唤醒`);
-        scheduleOwnerProactiveV2(targetKey, { reschedule: true });
+        pushOwnerProactiveLog(hostSt, `${resolved.slot.name}（休眠）-> 跳过唤醒`);
+        scheduleOwnerProactiveV2(hostKey, { reschedule: true });
         return { ok: true, triggered: false, reason: '当前为休眠时段' };
       }
       if (!ignoreCooldown && cooldownUntil > now) {
         const remainMin = Math.max(1, Math.ceil((cooldownUntil - now) / 60000));
-        pushOwnerProactiveLog(st, `${tierName} -> 距上次聊天未满冷却期，${remainMin} 分钟后再检查`);
-        scheduleOwnerProactiveV2(targetKey, { reschedule: true });
+        pushOwnerProactiveLog(hostSt, `${tierName} -> 距上次聊天未满冷却期，${remainMin} 分钟后再检查`);
+        scheduleOwnerProactiveV2(hostKey, { reschedule: true });
         return { ok: true, triggered: false, reason: `冷却期剩余约 ${remainMin} 分钟` };
       }
-      if (isConversationBusyV2(targetKey, st)) {
-        pushOwnerProactiveLog(st, `${tierName} -> 当前对话正在处理中，顺延至下一轮`);
-        scheduleOwnerProactiveV2(targetKey, { reschedule: true });
+      if (!isTargetKeyOnline(deliveryKey)) {
+        pushOwnerProactiveLog(hostSt, `${tierName} -> 首选${chanBadge}通道当前离线，顺延至下一轮检查`);
+        scheduleOwnerProactiveV2(hostKey, { reschedule: true });
+        return { ok: true, triggered: false, reason: `${chanBadge}通道离线` };
+      }
+      if (isConversationBusyV2(deliveryKey, deliverySt)) {
+        pushOwnerProactiveLog(hostSt, `${tierName} -> 当前对话正在处理中，顺延至下一轮`);
+        scheduleOwnerProactiveV2(hostKey, { reschedule: true });
         return { ok: true, triggered: false, reason: '对话繁忙' };
       }
-      pushOwnerProactiveLog(st, `${tierName} -> 到达检查时间，唤醒模型自主思考是否搭话`);
+      pushOwnerProactiveLog(hostSt, `${tierName} -> 到达检查时间，唤醒模型在${chanBadge}思考是否搭话`);
     } else {
       op.forceTestWake = true;
-      pushOwnerProactiveLog(st, `${tierName} -> 手动立即唤醒模型思考是否搭话`);
+      pushOwnerProactiveLog(hostSt, `${tierName} -> 手动立即唤醒模型在${chanBadge}思考是否搭话`);
     }
 
-    ensureWakeableV2(st, { key: targetKey });
+    ensureWakeableV2(deliverySt, { key: deliveryKey });
     op.pendingProactiveTurn = true;
     op.pendingProactiveTierLabel = tierName;
-    void sendWakePromptV2(targetKey, 'proactiveCheck').catch((error) => {
+    void sendWakePromptV2(deliveryKey, 'proactiveCheck').catch((error) => {
       op.forceTestWake = false;
       op.pendingProactiveTurn = false;
       op.pendingProactiveTierLabel = '';
-      log(`[ownerProactive] proactive 唤醒异常 ${targetKey}:`, error?.message ?? error);
+      log(`[ownerProactive] proactive 唤醒异常 ${deliveryKey}:`, error?.message ?? error);
     });
-    scheduleOwnerProactiveV2(targetKey, { reschedule: true, silent: true });
-    return { ok: true, triggered: true };
+    scheduleOwnerProactiveV2(hostKey, { reschedule: true, silent: true });
+    return { ok: true, triggered: true, targetKey: deliveryKey, platform: chanBadge === '微信' ? 'wechat' : 'qq' };
   }
 
-  function scheduleOwnerProactiveV2(key, { reschedule = false, silent = false } = {}) {
-    const targetKey = key || getOwnerPrivateSessionKey();
-    if (!targetKey) return 0;
-    const st = getSocialV2State(targetKey);
-    const op = ensureOwnerProactiveState(st);
-    if (!proactiveTargetEnabled(targetKey) || cfg.socialV2?.enabled === false) {
-      clearOwnerProactiveTimerOnly(st);
-      clearOwnerWakeUpTimer(st);
-      clearOwnerAlarmTimers(st);
+  function scheduleOwnerProactiveV2(_key, { reschedule = false, silent = false } = {}) {
+    const { hostKey, hostSt } = getCanonicalOwnerTimerHost();
+    if (!hostKey || !hostSt) return 0;
+    const op = ensureOwnerProactiveState(hostSt);
+    if (!isOwnerProactiveAnyTargetEnabled() || cfg.socialV2?.enabled === false) {
+      clearOwnerProactiveTimerOnly(hostSt);
+      clearOwnerWakeUpTimer(hostSt);
+      clearOwnerAlarmTimers(hostSt);
       return 0;
     }
     if (socialV2.paused || getCurrentMode() !== 'reserved2') return 0;
-    syncOwnerEventAlarmsV2(targetKey);
+    syncOwnerEventAlarmsV2(hostKey);
 
-    if (st.proactiveTimer && !reschedule) return Math.max(0, (op.proactiveNextAt || 0) - Date.now());
-    clearOwnerProactiveTimerOnly(st);
+    if (hostSt.proactiveTimer && !reschedule) return Math.max(0, (op.proactiveNextAt || 0) - Date.now());
+    clearOwnerProactiveTimerOnly(hostSt);
 
     const sched = getOwnerProactiveSchedule();
     const now = Date.now();
@@ -763,22 +976,22 @@ export function createOwnerProactiveScheduler({
       return 0;
     }
 
-    const info = computeOwnerProactiveEffectiveState(st, sched, now);
+    const info = computeOwnerProactiveEffectiveState(hostSt, sched, now);
     let delay = 0;
     if (info.effectiveTierKey === 'sleep') {
       const wakeTs = computeNextNonSleepStartAt(sched, now);
       delay = Math.max(60 * 1000, wakeTs - now);
       op.proactiveNextAt = now + delay;
-      st.proactiveTimer = setTimeout(() => {
-        st.proactiveTimer = null;
+      hostSt.proactiveTimer = setTimeout(() => {
+        hostSt.proactiveTimer = null;
         op.proactiveNextAt = 0;
-        if (!proactiveTargetEnabled(targetKey)) return;
-        scheduleOwnerProactiveV2(targetKey, { reschedule: true });
+        if (!isOwnerProactiveAnyTargetEnabled()) return;
+        scheduleOwnerProactiveV2(hostKey, { reschedule: true });
       }, Math.min(delay, 2147483647));
-      st.proactiveTimer.unref?.();
+      hostSt.proactiveTimer.unref?.();
       if (!silent) {
         const wakeBj = getBeijingTimeParts(op.proactiveNextAt);
-        pushOwnerProactiveLog(st, `${info.resolved.slot.name}（休眠）-> 暂不唤醒，将于 ${wakeBj.hhmm} 恢复作息循环`);
+        pushOwnerProactiveLog(hostSt, `${info.resolved.slot.name}（休眠）-> 暂不唤醒，将于 ${wakeBj.hhmm} 恢复作息循环`);
       }
       saveSocialV2State();
       return delay;
@@ -795,34 +1008,44 @@ export function createOwnerProactiveScheduler({
       delay = (info.cooldownUntil - now) + 5000;
     }
     op.proactiveNextAt = now + delay;
-    st.proactiveTimer = setTimeout(() => {
-      st.proactiveTimer = null;
+    hostSt.proactiveTimer = setTimeout(() => {
+      hostSt.proactiveTimer = null;
       op.proactiveNextAt = 0;
-      if (!proactiveTargetEnabled(targetKey)) return;
-      runOwnerProactiveCheckNowV2(targetKey);
+      if (!isOwnerProactiveAnyTargetEnabled()) return;
+      runOwnerProactiveCheckNowV2('');
     }, Math.min(delay, 2147483647));
-    st.proactiveTimer.unref?.();
+    hostSt.proactiveTimer.unref?.();
     if (!silent) {
       const nextMin = Math.max(1, Math.round(delay / 60000));
       const nextBj = getBeijingTimeParts(op.proactiveNextAt);
       const tierLabel = info.isTempActive ? `临时活跃(${info.effectiveTierCfg.label})` : `${info.effectiveTierCfg.label}时段`;
-      pushOwnerProactiveLog(st, `${tierLabel} -> 已安排下次唤醒思考：约 ${nextMin} 分钟后（${nextBj.hhmm}）`);
+      pushOwnerProactiveLog(hostSt, `${tierLabel} -> 已安排下次唤醒思考：约 ${nextMin} 分钟后（${nextBj.hhmm}）`);
     }
     saveSocialV2State();
     return delay;
   }
 
   function getOwnerProactiveStatusV2() {
-    const key = getOwnerPrivateSessionKey();
+    const { ownerQq, ownerWx } = getOwnerCandidates();
+    const deliveryKey = resolveOwnerProactiveTargetKey();
+    const { hostKey, hostSt } = getCanonicalOwnerTimerHost();
     const sched = getOwnerProactiveSchedule();
     const now = Date.now();
     const bj = getBeijingTimeParts(now);
-    if (!key) {
+    if (!hostKey || !hostSt || !deliveryKey) {
       return {
         ok: true,
         configured: false,
         enabled: cfg.socialV2?.proactive?.ownerPrivateEnabled === true,
-        ownerQQ: '',
+        ownerQQ: ownerQq,
+        ownerWechatId: ownerWx,
+        ownerWechatRaw: String(cfg.wechat?.ownerWechatId || ''),
+        resolvedOwnerWechatUid: ownerWx,
+        qqOnline: Boolean(isOnebotOnline()),
+        wechatOnline: Boolean(checkWechatOnline()),
+        preferredPlatform: sched.preferredPlatform,
+        activePlatform: '',
+        activeTargetKey: '',
         sessionKey: '',
         nowTs: now,
         nowBj: bj.full,
@@ -831,8 +1054,7 @@ export function createOwnerProactiveScheduler({
         logs: [],
       };
     }
-    const st = getSocialV2State(key);
-    const info = computeOwnerProactiveEffectiveState(st, sched, now);
+    const info = computeOwnerProactiveEffectiveState(hostSt, sched, now);
     const activeAlarms = (info.op.eventAlarms || []).filter((a) => a.status === 'active');
     const circCtx = {
       sleepWindow: deriveOwnerSleepWindow(sched),
@@ -851,8 +1073,8 @@ export function createOwnerProactiveScheduler({
       schedule: sched,
       op: info.op,
       lastChatTime: info.lastChat,
-      lastOwnerAt: Number(st.lastIncomingAt) || 0,
-      recentMessages: st.recentMessages,
+      lastOwnerAt: info.lastOwnerAt,
+      recentMessages: info.recentMessages,
       circadian,
       companionSnapshot,
       dailyScheduleSlot,
@@ -861,8 +1083,16 @@ export function createOwnerProactiveScheduler({
       ok: true,
       configured: true,
       enabled: cfg.socialV2?.proactive?.ownerPrivateEnabled === true,
-      ownerQQ: String(cfg.ownerQQ || ''),
-      sessionKey: key,
+      ownerQQ: ownerQq,
+      ownerWechatId: ownerWx,
+      ownerWechatRaw: String(cfg.wechat?.ownerWechatId || ''),
+      resolvedOwnerWechatUid: ownerWx,
+      qqOnline: Boolean(isOnebotOnline()),
+      wechatOnline: Boolean(checkWechatOnline()),
+      preferredPlatform: sched.preferredPlatform,
+      activePlatform: deliveryKey.startsWith('wechat:') ? 'wechat' : 'qq',
+      activeTargetKey: deliveryKey,
+      sessionKey: deliveryKey,
       nowTs: now,
       nowBj: bj.full,
       statusMode: info.statusMode,
@@ -874,8 +1104,8 @@ export function createOwnerProactiveScheduler({
       isTempActive: info.isTempActive,
       nextCheckAt: info.op.proactiveNextAt || 0,
       lastChatTime: info.lastChat,
-      lastOwnerAt: Number(st.lastIncomingAt) || 0,
-      lastAiAt: Number(st.lastAiReplyAt) || 0,
+      lastOwnerAt: info.lastOwnerAt,
+      lastAiAt: info.lastAiAt,
       cooldownUntil: info.cooldownUntil,
       isSleeping: info.op.isSleeping === true,
       sleepEnteredAt: Number(info.op.sleepEnteredAt) || 0,
@@ -904,7 +1134,7 @@ export function createOwnerProactiveScheduler({
   }
 
   function scheduleProactiveCheckV2(key) {
-    if (isOwnerQqSessionKey(key)) {
+    if (checkOwnerChat(key)) {
       scheduleOwnerProactiveV2(key);
       return;
     }
@@ -953,11 +1183,13 @@ export function createOwnerProactiveScheduler({
   return {
     getOwnerProactiveSchedule,
     ensureOwnerProactiveState,
+    getCombinedOwnerContextV2,
     pushOwnerProactiveLog,
     clearOwnerWakeUpTimer,
     clearOwnerAlarmTimers,
     clearOwnerProactiveTimerOnly,
     getOwnerPrivateSessionKey,
+    resolveOwnerProactiveTargetKey,
     parseBeijingTargetTime,
     scheduleSingleOwnerAlarmTimerV2,
     syncOwnerEventAlarmsV2,

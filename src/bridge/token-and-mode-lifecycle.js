@@ -58,6 +58,8 @@ export function createTokenAndModeLifecycle({
   normalizeModeInput,
   normalizeOwnerQQ,
   isOwnerQqSessionKey,
+  isOwnerChatSessionKey = isOwnerQqSessionKey,
+  resolveOwnerWechatUid = () => '',
   allowed,
   readJsonSafe,
   withTimeout,
@@ -351,7 +353,8 @@ export function createTokenAndModeLifecycle({
 
   function modeAllowed(key, kind, id, cfg, mode, platform = '') {
     if (mode === 'closed-agent') {
-      return isOwnerQqSessionKey(key);
+      const checkFn = typeof isOwnerChatSessionKey === 'function' ? isOwnerChatSessionKey : isOwnerQqSessionKey;
+      return Boolean(checkFn?.(key));
     }
     const parsed = parsePlatformKey(key);
     const effPlat = platform || parsed?.platform || '';
@@ -406,7 +409,10 @@ export function createTokenAndModeLifecycle({
   function sessionPolicy(key) {
     const cfg = getCfg();
     const currentMode = getCurrentMode();
-    return JSON.stringify([currentMode, modePreset(key, currentMode, cfg) ?? '', currentMode === 'closed-agent' ? cfg.ownerQQ : null]);
+    const ownerSig = currentMode === 'closed-agent'
+      ? `${cfg.ownerQQ ?? ''}|${(typeof resolveOwnerWechatUid === 'function' ? resolveOwnerWechatUid() : '') || cfg.wechat?.ownerWechatId || ''}`
+      : null;
+    return JSON.stringify([currentMode, modePreset(key, currentMode, cfg) ?? '', ownerSig]);
   }
 
   function isCurrentSession(key, sessionId) {

@@ -4,6 +4,12 @@
 import path from 'node:path';
 import { normalizeAffectionConfig } from '../affection-system.js';
 import { isVirtualSystemFriend } from '../contacts-filter.js';
+import {
+  cleanQqAccountRef,
+  cleanWechatAccountRef,
+  normalizeIdentityLinkItem,
+  normalizeIdentityLinks,
+} from '../identity-links.js';
 
 /**
  * 创建权限矩阵 / 沉默判官 / SQLite 记忆路由处理器。
@@ -171,6 +177,113 @@ export function createMemoryV2Routes(ctx) {
     if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
       sendJson({ ok: false, error: '该接口仅控制台可用' }, 403);
       return true;
+    }
+
+    if (url.pathname === '/api/memory-v2/identity-links') {
+      const ownerQqSet = new Set(
+        [
+          cfg.ownerQq,
+          cfg.ownerQQ,
+          cfg.allow?.owner,
+          ...(Array.isArray(cfg.allow?.owners) ? cfg.allow.owners : []),
+        ]
+          .flatMap((v) => String(v ?? '').split(/[,\s]+/))
+          .map((s) => cleanQqAccountRef(s))
+          .filter(Boolean),
+      );
+      const ownerQQ = [...ownerQqSet][0] || '';
+      const rawOwnerWechat = String(cfg.wechat?.ownerWechatId || '').trim();
+      const resolvedOwnerWechatUid = (typeof ctx.resolveOwnerWechatUid === 'function' ? String(ctx.resolveOwnerWechatUid() || '').trim() : '')
+        || cleanWechatAccountRef(rawOwnerWechat);
+      const ownerPair = {
+        ownerQQ,
+        ownerWechatId: rawOwnerWechat,
+        resolvedOwnerWechatUid,
+        dualConfigured: Boolean(ownerQQ && rawOwnerWechat),
+      };
+      if (req.method === 'GET') {
+        const links = normalizeIdentityLinks(cfg.socialV2?.identityLinks);
+        const resolvedLinks = typeof ctx.getResolvedIdentityLinks === 'function'
+          ? ctx.getResolvedIdentityLinks()
+          : [];
+        sendJson({ ok: true, ownerPair, links, resolvedLinks });
+        return true;
+      }
+      if (req.method === 'POST') {
+        const body = await readBody();
+        const action = String(body?.action || '').trim().toLowerCase();
+        const curLinks = normalizeIdentityLinks(cfg.socialV2?.identityLinks);
+        let candidateLinks = curLinks;
+        const checkOwnerCollision = (item) => {
+          if (!item) return '';
+          const qqClean = cleanQqAccountRef(item.qq);
+          const wxClean = cleanWechatAccountRef(item.wechat);
+          if (qqClean && ownerQqSet.has(qqClean)) {
+            return '主人双端身份已通过「管理员 QQ + 主人微信 ID」自动互通，普通绑定不可占用主人 QQ';
+          }
+          const lowerWx = wxClean.toLowerCase();
+          if (
+            wxClean
+            && (
+              (rawOwnerWechat && lowerWx === cleanWechatAccountRef(rawOwnerWechat).toLowerCase())
+              || (resolvedOwnerWechatUid && wxClean === resolvedOwnerWechatUid)
+            )
+          ) {
+            return '主人双端身份已通过「管理员 QQ + 主人微信 ID」自动互通，普通绑定不可占用主人微信 ID';
+          }
+          return '';
+        };
+        if (action === 'delete') {
+          const targetId = String(body?.id || '').trim();
+          if (!targetId) {
+            sendJson({ ok: false, error: '请指定待删除的绑定 ID' }, 400);
+            return true;
+          }
+          candidateLinks = curLinks.filter((x) => x.id !== targetId);
+        } else if (action === 'upsert') {
+          const normItem = normalizeIdentityLinkItem(body?.item || body, curLinks.length);
+          if (!normItem) {
+            sendJson({ ok: false, error: '请填写有效的数字 QQ 号与微信会话 ID / wxid / 备注' }, 400);
+            return true;
+          }
+          const errMsg = checkOwnerCollision(normItem);
+          if (errMsg) {
+            sendJson({ ok: false, error: errMsg }, 400);
+            return true;
+          }
+          const filtered = curLinks.filter(
+            (x) => x.id !== normItem.id && x.qq !== normItem.qq && x.wechat.toLowerCase() !== normItem.wechat.toLowerCase(),
+          );
+          candidateLinks = [...filtered, normItem];
+        } else if (Array.isArray(body?.links)) {
+          for (const raw of body.links) {
+            const errMsg = checkOwnerCollision(raw);
+            if (errMsg) {
+              sendJson({ ok: false, error: errMsg }, 400);
+              return true;
+            }
+          }
+          candidateLinks = normalizeIdentityLinks(body.links);
+        } else {
+          sendJson({ ok: false, error: '无效的身份绑定请求参数' }, 400);
+          return true;
+        }
+        const nextLinks = normalizeIdentityLinks(candidateLinks.filter((x) => !checkOwnerCollision(x)));
+        const configFile = path.join(ROOT, 'config.json');
+        const file = readConfigObject(configFile);
+        file.socialV2 = { ...(file.socialV2 ?? {}), identityLinks: nextLinks };
+        atomicWriteJson(configFile, file);
+        if (!cfg.socialV2 || typeof cfg.socialV2 !== 'object') cfg.socialV2 = {};
+        cfg.socialV2.identityLinks = nextLinks;
+        let merged = null;
+        try { merged = sqliteMemory?.mergeAllUsersAffectionNow?.() || null; } catch {}
+        const resolvedLinks = typeof ctx.getResolvedIdentityLinks === 'function'
+          ? ctx.getResolvedIdentityLinks()
+          : [];
+        log(`控制台：跨平台同人身份绑定已更新（共 ${nextLinks.length} 组）`);
+        sendJson({ ok: true, ownerPair, links: nextLinks, resolvedLinks, merged });
+        return true;
+      }
     }
 
     if (req.method === 'GET' && url.pathname === '/api/memory-v2/overview') {
@@ -769,13 +882,32 @@ export function createMemoryV2Routes(ctx) {
           privContactMap.set(u, lbl);
         }
       }
-      const privTargetMatch = /^(?:(?:qq|wechat):)?private:([^:\s]+)$/i.exec(scope || groupId);
-      const privTargetUid = privTargetMatch?.[1] ? String(privTargetMatch[1]).trim() : '';
+      const resolvedOwnerWx = (typeof ctx.resolveOwnerWechatUid === 'function' ? String(ctx.resolveOwnerWechatUid() || '').trim() : '')
+        || cleanWechatAccountRef(cfg.wechat?.ownerWechatId);
+      const wxPrivContactMap = new Map();
+      if (typeof sqliteMemory.listProfiles === 'function') {
+        for (const p of sqliteMemory.listProfiles({ groupId: 'wechat:private', limit: 60 })) {
+          const u = String(p?.userId || '').trim();
+          if (!u || u.startsWith('name:')) continue;
+          const lbl = cleanNameFn(p.nickname || p.dmNickname || u, 28) || u;
+          wxPrivContactMap.set(u, lbl);
+        }
+      }
+      if (/^\d{5,24}$/.test(resolvedOwnerWx) && !wxPrivContactMap.has(resolvedOwnerWx)) {
+        wxPrivContactMap.set(resolvedOwnerWx, `主人微信 (${resolvedOwnerWx})`);
+      }
+      const privTargetMatch = /^(?:(qq|wechat):)?private:([^:\s]+)$/i.exec(scope || groupId);
+      const privTargetIsWc = privTargetMatch?.[1]?.toLowerCase() === 'wechat';
+      const privTargetUid = privTargetMatch?.[2] ? String(privTargetMatch[2]).trim() : '';
       const enrichedNodes = (Array.isArray(graph?.nodes) ? graph.nodes : []).map((n) => {
         if (n.type === 'group') {
           if (n.groupId === 'private' || n.groupId === 'wechat:private') {
-            const pName = privTargetUid ? (privContactMap.get(privTargetUid) || privTargetUid) : '';
-            return { ...n, label: pName ? `🔒 私聊猫窝 · ${pName}` : '🔒 私聊猫窝' };
+            const isNodeWc = n.groupId === 'wechat:private';
+            const pName = privTargetUid
+              ? ((isNodeWc || privTargetIsWc ? wxPrivContactMap.get(privTargetUid) : privContactMap.get(privTargetUid)) || privContactMap.get(privTargetUid) || wxPrivContactMap.get(privTargetUid) || privTargetUid)
+              : '';
+            const prefix = isNodeWc ? '🔒 微信私聊猫窝' : '🔒 私聊猫窝';
+            return { ...n, label: pName ? `${prefix} · ${pName}` : prefix };
           }
           if (n.groupId && n.groupId !== 'global') {
             const gName = groupMap.get(String(n.groupId)) || '';
@@ -785,21 +917,36 @@ export function createMemoryV2Routes(ctx) {
         }
         if (n.type === 'member' && n.userId) {
           const uidStr = String(n.userId);
-          const fInfo = friendMap.get(uidStr);
+          const isNodeWc = String(n.groupId || '').toLowerCase().startsWith('wechat:');
+          const fInfo = !isNodeWc ? friendMap.get(uidStr) : null;
           const display = cleanNameFn(fInfo?.remark || n.label || fInfo?.nickname || uidStr, 32);
+          const isNodeOwner = isNodeWc
+            ? Boolean(resolvedOwnerWx && uidStr === resolvedOwnerWx)
+            : ownerSet.has(uidStr);
           return {
             ...n,
             label: display || uidStr,
-            isOwner: ownerSet.has(uidStr),
+            isOwner: isNodeOwner || Boolean(n.linkedIdentity?.isOwner),
           };
         }
         return n;
       });
-      const privateContacts = [...privContactMap.entries()].slice(0, 50).map(([uid, label]) => ({
-        uid,
-        label,
-        isOwner: ownerSet.has(uid),
-      }));
+      const privateContacts = [
+        ...[...privContactMap.entries()].slice(0, 40).map(([uid, label]) => ({
+          uid,
+          scope: `private:${uid}`,
+          platform: 'qq',
+          label,
+          isOwner: ownerSet.has(uid),
+        })),
+        ...[...wxPrivContactMap.entries()].slice(0, 20).map(([uid, label]) => ({
+          uid,
+          scope: `wechat:private:${uid}`,
+          platform: 'wechat',
+          label: `[微信] ${label}`,
+          isOwner: Boolean(resolvedOwnerWx && uid === resolvedOwnerWx),
+        })),
+      ];
       sendJson({
         ...graph,
         nodes: enrichedNodes,

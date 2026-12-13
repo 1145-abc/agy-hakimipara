@@ -77,12 +77,13 @@ function stripOuterMarkdownFence(text) {
  */
 function finalizeParsedReplyEnvelope(tagName, attrs, rawBodyText, extra = {}) {
   const cleanedBody = decodeXmlEntities(rawBodyText)
-    .replace(/<\/?(?:cat-reply|cat-silent|cat-lookup)\b[^>]*>/gi, '')
+    .replace(/<\/?(?:cat-reply|cat-silent|cat-poke|cat-lookup)\b[^>]*>/gi, '')
     .replace(/<\/[a-z-]*\s*$/i, '');
   const throughSeq = parseOptionalSeq(attrs.seq ?? attrs.throughSeq ?? attrs['through-seq']);
   const replyToMessageId = attrs.reply ?? attrs.replyTo ?? attrs.replyToMessageId ?? '';
   const stickerId = String(attrs.sticker ?? attrs.stickerId ?? '').trim();
   const kaomoji = String(attrs.kaomoji ?? '').trim();
+  const pokeTarget = String(attrs.poke ?? attrs.pokeUserId ?? attrs['poke-user'] ?? '').trim();
   const affectionDelta = parseOptionalNumber(attrs.affection ?? attrs.affectionDelta);
   const affectionTrustDelta = parseOptionalNumber(attrs.trust ?? attrs.affectionTrustDelta);
   const affectionIntimacyDelta = parseOptionalNumber(attrs.intimacy ?? attrs.affectionIntimacyDelta);
@@ -100,6 +101,7 @@ function finalizeParsedReplyEnvelope(tagName, attrs, rawBodyText, extra = {}) {
       kind: 'silent',
       tagName: String(tagName || 'cat-reply').toLowerCase(),
       throughSeq,
+      ...(pokeTarget ? { pokeTarget } : {}),
       attrs,
       downgradedFromEmptyReply: true,
       ...extra,
@@ -115,6 +117,7 @@ function finalizeParsedReplyEnvelope(tagName, attrs, rawBodyText, extra = {}) {
     replyToMessageId: String(replyToMessageId).trim() || null,
     stickerId: stickerId || '',
     kaomoji,
+    ...(pokeTarget ? { pokeTarget } : {}),
     affectionDelta,
     affectionTrustDelta,
     affectionIntimacyDelta,
@@ -136,19 +139,24 @@ export function parseV2FastEnvelope(rawText) {
 
   const attrPat = '(?:\\s+[a-zA-Z_][\\w-]*\\s*=\\s*(?:"[^"]*"|\'[^\']*\'|[^\\s"\'=<>`/]+))*';
 
-  // 1. 严格整段静默标签：<cat-silent .../> 或 <silent .../>（允许前后仅有空白或单个句号）
-  const silentSelfClosing = new RegExp(`^(?:[。\\s]*)<(cat-silent|silent)(${attrPat})\\s*\\/\\s*>(?:[。\\s]*)$`, 'i').exec(cleaned);
+  // 1. 严格整段静默或单拍标签：<cat-silent .../> / <silent .../> / <cat-poke .../>（允许前后仅有空白或单个句号）
+  const silentSelfClosing = new RegExp(`^(?:[。\\s]*)<(cat-silent|silent|cat-poke)(${attrPat})\\s*\\/\\s*>(?:[。\\s]*)$`, 'i').exec(cleaned);
   const silentPaired = !silentSelfClosing
-    ? new RegExp(`^(?:[。\\s]*)<(cat-silent|silent)(${attrPat})\\s*>\\s*<\\/\\1\\s*>(?:[。\\s]*)$`, 'i').exec(cleaned)
+    ? new RegExp(`^(?:[。\\s]*)<(cat-silent|silent|cat-poke)(${attrPat})\\s*>\\s*<\\/\\1\\s*>(?:[。\\s]*)$`, 'i').exec(cleaned)
     : null;
   const silentMatch = silentSelfClosing || silentPaired;
   if (silentMatch) {
+    const tagLower = silentMatch[1].toLowerCase();
     const attrs = parseXmlAttrs(silentMatch[2]);
     const throughSeq = parseOptionalSeq(attrs.seq ?? attrs.throughSeq ?? attrs['through-seq']);
+    const pokeTarget = tagLower === 'cat-poke'
+      ? (String(attrs.poke ?? attrs.target ?? attrs.qq ?? attrs.userId ?? attrs.uid ?? attrs.to ?? 'auto').trim() || 'auto')
+      : String(attrs.poke ?? attrs.pokeUserId ?? attrs['poke-user'] ?? '').trim();
     return {
       kind: 'silent',
-      tagName: silentMatch[1].toLowerCase(),
+      tagName: tagLower,
       throughSeq,
+      ...(pokeTarget ? { pokeTarget } : {}),
       attrs,
     };
   }
@@ -228,16 +236,21 @@ export function parseV2FastEnvelope(rawText) {
     };
   }
 
-  // 4d. 内嵌 <cat-silent .../>（仅在无任何回复标签时生效）
-  const embeddedSilent = new RegExp(`<(cat-silent)(${attrPat})\\s*(?:\\/\\s*>|>\\s*<\\/cat-silent\\s*>)`, 'i').exec(unquoted)
+  // 4d. 内嵌 <cat-silent .../> 或 <cat-poke .../>（仅在无任何回复标签时生效）
+  const embeddedSilent = new RegExp(`<(cat-silent|cat-poke)(${attrPat})\\s*(?:\\/\\s*>|>\\s*<\\/(?:cat-silent|cat-poke)\\s*>)`, 'i').exec(unquoted)
     || new RegExp(`(?:^|\\r?\\n)\\s*<(silent)(${attrPat})\\s*(?:\\/\\s*>|>\\s*<\\/silent\\s*>)\\s*(?:\\r?\\n|$|[。])`, 'i').exec(unquoted);
   if (embeddedSilent) {
+    const tagLower = embeddedSilent[1].toLowerCase();
     const attrs = parseXmlAttrs(embeddedSilent[2]);
     const throughSeq = parseOptionalSeq(attrs.seq ?? attrs.throughSeq ?? attrs['through-seq']);
+    const pokeTarget = tagLower === 'cat-poke'
+      ? (String(attrs.poke ?? attrs.target ?? attrs.qq ?? attrs.userId ?? attrs.uid ?? attrs.to ?? 'auto').trim() || 'auto')
+      : String(attrs.poke ?? attrs.pokeUserId ?? attrs['poke-user'] ?? '').trim();
     return {
       kind: 'silent',
-      tagName: embeddedSilent[1].toLowerCase(),
+      tagName: tagLower,
       throughSeq,
+      ...(pokeTarget ? { pokeTarget } : {}),
       attrs,
       recoveredLenient: true,
     };
@@ -503,7 +516,7 @@ const SYSTEM_PROMPT_LEAK_RE = new RegExp(
     '\\bagy-hakimipara_onebot\\b',
     '\\bcat-workspace[\\\\/]AGENTS\\.md\\b',
     '\\.gemini[\\\\/]antigravity(?:-cli|-ide)?[\\\\/]',
-    '<(?:cat-reply|cat-silent|lookup|lookup-result)\\b[^>]*>',
+    '<(?:cat-reply|cat-silent|cat-poke|lookup|lookup-result)\\b[^>]*>',
   ].join('|'),
   'i',
 );
@@ -582,7 +595,7 @@ export function sanitizeInterceptPreview(rawText, {
     safe = safe.replace(new RegExp(SENSITIVE_RE.source, flags), '***');
   } catch {}
   safe = safe
-    .replace(/<\/?(cat-reply|cat-silent|cat-lookup|lookup-result|lookup)\b[^>]*>/gi, (_m, tag) => `[协议标签:${String(tag).toLowerCase()}]`)
+    .replace(/<\/?(cat-reply|cat-silent|cat-poke|cat-lookup|lookup-result|lookup)\b[^>]*>/gi, (_m, tag) => `[协议标签:${String(tag).toLowerCase()}]`)
     .replace(/【会话令牌】\s*[A-Za-z0-9._-]+/g, '【会话令牌】***')
     .replace(/\b(?:x-agent-token|x-desktop-token|qq-cat-runtime_onebot|agy-hakimipara_onebot)\b/gi, '[内部标识]')
     .replace(/cat-workspace[\\/]+AGENTS\.md/gi, '[沙箱提示词路径]')
@@ -795,14 +808,18 @@ export function resolveTurnReadOnlyPolicy({
     };
   }
 
-  // 'auto' 默认智能模式：群聊日常闲聊锁死文本写工具，仅在异步生图/合并转发需要时放宽文本过渡通知
+  // 'auto' 默认智能模式：群聊日常闲聊锁死文本写工具，仅在异步生图/合并转发需要时放宽文本过渡通知；
+  // 拍一拍（sendPoke）本身受群成员校验 + 60 秒群冷却 + 权限矩阵硬门控，在 auto 模式下默认放行以便自然回应或随手拍人。
   if (isGroup) {
     const allowTextForAsyncMedia = Boolean(sniff.needsImageGen || sniff.needsForward);
+    const autoAllowedCategories = allowedCategories.includes('poke')
+      ? allowedCategories
+      : [...allowedCategories, 'poke'];
     return {
       mode: 'dynamic_group_readonly',
       enforceTextReadOnly: !allowTextForAsyncMedia,
       enforceActionGate: true,
-      allowedCategories,
+      allowedCategories: autoAllowedCategories,
     };
   }
 
@@ -1019,7 +1036,7 @@ const MUSIC_INTENT_RE = /点歌|推歌|听歌|唱歌|来首歌|放首歌|music\.
 const REMINDER_INTENT_RE = /提醒我|叫我起床|设个?闹钟|定个?闹钟|定时提醒|每天\s*\d{1,2}\s*[点:：]|工作日.*[点:：]|明早.*叫我|几点叫/i;
 const TRPG_INTENT_RE = /(?:^|\s)[.。]r[a-z0-9]*\b|骰子|跑团|检定|暗骰|先攻|\b(?:COC|DND|d20|d100)\b|投个骰/i;
 const VOICE_INTENT_RE = /发(?:个|条)?语音|说句话|念一下|讲句|语音条|听你(?:的)?声音|开口说/i;
-const POKE_INTENT_RE = /拍一?拍|戳一?戳|戳我|摸摸头|\[拍一拍\]/i;
+const POKE_INTENT_RE = /(?:拍|戳)(?:一?(?:拍|戳|下)|拍|戳|我|你|他|她|它|群主|管理员|一下|回去?)|被(?:拍|戳)|回(?:拍|戳)|摸摸?头|摸摸|揉揉?头|揉揉|蹭蹭|\[拍一拍\]|\bpoke\b/i;
 const STICKER_OP_INTENT_RE = /偷图|收(?:下|藏)?这(?:张|个)?表情|存表情|表情备注/i;
 const REACTION_RECALL_INTENT_RE = /撤回|删掉刚才|贴个?表情|点个?赞/i;
 const FORWARD_INTENT_RE = /合并转发|打包转发|长文整理/i;

@@ -832,6 +832,20 @@ function Send-ToFocusedInput([IntPtr]$expectHwnd, $winEl, $editEl, [string]$expe
     return $false
   }
 
+  $readEditValueFocused = {
+    if ($null -eq $editEl) { return '' }
+    $val = $null
+    try { $val = $editEl.TryGetValue() } catch { $val = $null }
+    if ($null -eq $val -and (Get-WxForegroundHwnd -Ops $Ops) -eq $expectHwnd) {
+      try {
+        $editEl.Focus()
+        Invoke-WxSleep -Ms 30 -Ops $Ops
+        $val = $editEl.TryGetValue()
+      } catch { $val = $null }
+    }
+    return $val
+  }
+
   $submitWxInput = {
     param([bool]$CheckAttach = $false)
     $submitted = $false
@@ -841,38 +855,36 @@ function Send-ToFocusedInput([IntPtr]$expectHwnd, $winEl, $editEl, [string]$expe
         for ($bi = $btns.Count - 1; $bi -ge 0; $bi--) {
           $bn = ($btns[$bi].Name + '').Trim()
           if ($bn -eq '发送(S)' -or $bn -eq '发送' -or $bn -match '^发送\(\d+\)$') {
-            if ($btns[$bi].InvokeOrSelect()) {
-              $submitted = $true
-              break
-            }
+            if ($btns[$bi].InvokeOrSelect()) { $submitted = $true; break }
           }
         }
       } catch {}
     }
     if (-not $submitted) {
       Assert-TargetContext -expectHwnd $expectHwnd -editEl $editEl -expectChat $expectChat -isDetached $isDetached -Ops $Ops
+      try { $editEl.Focus() } catch {}
+      Invoke-WxSleep -Ms 30 -Ops $Ops
       Invoke-WxSendKeys -keys '{ENTER}' -Ops $Ops
       Invoke-WxSleep -Ms 120 -Ops $Ops
     } else {
       Invoke-WxSleep -Ms 120 -Ops $Ops
-      $needsEnterFallback = ($CheckAttach -and (& $hasRemainingAttach))
-      if (-not $needsEnterFallback -and $null -ne $editEl) {
-        $leftVal = $null
-        try { $leftVal = $editEl.TryGetValue() } catch {}
-        if (-not [string]::IsNullOrWhiteSpace($leftVal)) { $needsEnterFallback = $true }
+      $needsEnter = ($CheckAttach -and (& $hasRemainingAttach))
+      if (-not $needsEnter -and $null -ne $editEl) {
+        $lv = & $readEditValueFocused
+        if ($null -eq $lv) { try { $lv = $editEl.TryGetValue() } catch {} }
+        if ($null -eq $lv -or (-not [string]::IsNullOrWhiteSpace($lv))) { $needsEnter = $true }
       }
-      if ($needsEnterFallback) {
+      if ($needsEnter) {
         Assert-TargetContext -expectHwnd $expectHwnd -editEl $editEl -expectChat $expectChat -isDetached $isDetached -Ops $Ops
         try { $editEl.Focus() } catch {}
-        Invoke-WxSleep -Ms 40 -Ops $Ops
         Invoke-WxSendKeys -keys '{ENTER}' -Ops $Ops
         Invoke-WxSleep -Ms 120 -Ops $Ops
       }
     }
     if ($null -ne $editEl) {
-      $stillLeft = $null
-      try { $stillLeft = $editEl.TryGetValue() } catch {}
-      if (-not [string]::IsNullOrWhiteSpace($stillLeft)) {
+      $stillLeft = & $readEditValueFocused
+      $attachStillLeft = ($CheckAttach -and (& $hasRemainingAttach))
+      if ((-not [string]::IsNullOrWhiteSpace($stillLeft)) -or $attachStillLeft) {
         # 若 SendKeys('{ENTER}') 被输入法或 DirectUI 吞键，复核前台窗口后用原生 keybd_event(VK_RETURN) 再兜底一次
         if ((Get-WxForegroundHwnd -Ops $Ops) -eq $expectHwnd) {
           try {
@@ -880,11 +892,12 @@ function Send-ToFocusedInput([IntPtr]$expectHwnd, $winEl, $editEl, [string]$expe
             Invoke-WxSleep -Ms 30 -Ops $Ops
             Invoke-WxNativeEnter -Ops $Ops
             Invoke-WxSleep -Ms 120 -Ops $Ops
-            $stillLeft = $editEl.TryGetValue()
+            $stillLeft = & $readEditValueFocused
+            $attachStillLeft = ($CheckAttach -and (& $hasRemainingAttach))
           } catch {}
         }
       }
-      if (-not [string]::IsNullOrWhiteSpace($stillLeft)) {
+      if ((-not [string]::IsNullOrWhiteSpace($stillLeft)) -or $attachStillLeft) {
         try {
           if ((Get-WxForegroundHwnd -Ops $Ops) -eq $expectHwnd) {
             $editEl.Focus()

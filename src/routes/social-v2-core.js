@@ -53,6 +53,8 @@ import {
   DEFAULT_MUSIC_CONFIG,
   normalizeMusicConfig,
 } from '../music-client.js';
+import { normalizeIdentityLinks } from '../identity-links.js';
+import { executeOneBotPoke, resolveGroupPokeTargetUid } from '../onebot-client.js';
 
 const VALID_SOCIAL_V2_PRESETS = new Set(['eco', 'balanced', 'lively', 'full', 'custom']);
 const MAX_CUSTOM_PRESETS = 12;
@@ -354,9 +356,10 @@ export function createSocialV2CoreRoutes(ctx) {
       ? allIncoming.filter((m) => !(Number.isSafeInteger(m.seq) && m.seq > maxVisibleSeq))
       : allIncoming;
 
-    const ownerUidStr = (ctx.cfg?.ownerQQ != null && String(ctx.cfg.ownerQQ).trim() !== '')
-      ? String(ctx.cfg.ownerQQ).trim()
-      : '';
+    const curPlat = parsedKey?.platform || 'qq';
+    const ownerUidStr = curPlat === 'wechat'
+      ? (typeof ctx.resolveOwnerWechatUid === 'function' ? String(ctx.resolveOwnerWechatUid() || '').trim() : '')
+      : ((ctx.cfg?.ownerQQ != null && String(ctx.cfg.ownerQQ).trim() !== '') ? String(ctx.cfg.ownerQQ).trim() : '');
     const speakerKeyOf = (m) => {
       const uid = m?.userId != null ? String(m.userId).trim() : '';
       const nick = String(m?.sender || '').trim();
@@ -371,7 +374,7 @@ export function createSocialV2CoreRoutes(ctx) {
         if (!sk) continue;
         const uid = m.userId != null ? String(m.userId).trim() : '';
         const nick = String(m.sender || '').trim();
-        const isOwner = Boolean(m.isOwner || (ownerUidStr && uid === ownerUidStr));
+        const isOwner = Boolean(m.isOwner || (ownerUidStr && uid === ownerUidStr) || (typeof ctx.isOwnerUser === 'function' && ctx.isOwnerUser(uid, curPlat)));
         if (!map.has(sk)) {
           map.set(sk, { key: sk, userId: uid, nickname: nick, isOwner });
         } else {
@@ -848,6 +851,14 @@ export function createSocialV2CoreRoutes(ctx) {
       if (body.customPresets === undefined) {
         merged.customPresets = resolveNormalizedCustomPresets(current, ctx.cfg.socialV2);
       }
+      merged.identityLinks = normalizeIdentityLinks(
+        body.identityLinks !== undefined
+          ? body.identityLinks
+          : (current.identityLinks ?? ctx.cfg.socialV2?.identityLinks),
+      );
+      if (body.identityLinks !== undefined) {
+        ctx.sqliteMemory?.mergeAllUsersAffectionNow?.();
+      }
       if (isPlainObj(body.fastPath)) {
         const prevFp = isPlainObj(current.fastPath) ? current.fastPath : {};
         merged.fastPath = { ...prevFp, ...body.fastPath };
@@ -975,9 +986,11 @@ export function createSocialV2CoreRoutes(ctx) {
         sendJson({ ok: false, error: 'agent token 无效' }, 403);
         return true;
       }
-      const parsed = parsePlatformKey(key);
-      if (!parsed || parsed.kind !== 'private' || parsed.platform !== 'qq' || String(parsed.id) !== String(ctx.cfg.ownerQQ || '')) {
-        sendJson({ ok: false, error: '该工具仅限管理员 QQ 私聊会话调用' }, 403);
+      const isOwnerChat = typeof ctx.isOwnerChatSessionKey === 'function'
+        ? Boolean(ctx.isOwnerChatSessionKey(key))
+        : Boolean(typeof ctx.isOwnerQqSessionKey === 'function' ? ctx.isOwnerQqSessionKey(key) : false);
+      if (!isOwnerChat) {
+        sendJson({ ok: false, error: '该工具仅限管理员私聊会话调用' }, 403);
         return true;
       }
       const action = String(body?.action || '').trim();
@@ -3023,7 +3036,7 @@ export function createSocialV2CoreRoutes(ctx) {
     if (req.method === 'POST' && url.pathname === '/api/socialV2/send-poke') {
       const body = await readBody();
       const key = String(body.key ?? '').trim();
-      const targetUserId = String(body.targetUserId ?? body.userId ?? '').trim();
+      const rawTargetInput = String(body.targetUserId ?? body.userId ?? body.qq ?? body.uid ?? body.to ?? '').trim();
       if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return true; }
       if (ctx.currentMode !== 'reserved2') { sendJson({ ok: false, error: '该接口仅 reserved2 模式可用' }, 403); return true; }
       if (!req.headers['x-agent-token']) { sendJson({ ok: false, error: 'reserved2 模式发送拍一拍必须携带 agent token' }, 403); return true; }
@@ -3034,30 +3047,53 @@ export function createSocialV2CoreRoutes(ctx) {
       const target = validateRouteSessionTarget(key, body.platform ?? body.channel, ctx);
       if (!target.ok) { sendJson({ ok: false, error: target.error }, target.status); return true; }
       const { kind, id, platform } = target;
+      if (platform === 'wechat') {
+        sendJson({ ok: false, error: '当前 PC 微信通道暂不支持发送拍一拍，请改用文字或表情互动' }, 400);
+        return true;
+      }
       if (!ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode, platform)) {
         sendJson({ ok: false, error: '当前模式不允许操作该会话' }, 403);
         return true;
       }
       if (ctx.shouldBlockSilentReply(key)) { sendJson({ ok: false, error: '静默模式已开启，当前不允许拍一拍' }, 403); return true; }
-      if (kind === 'group' && !targetUserId) {
-        sendJson({ ok: false, error: '群聊拍一拍必须指定 targetUserId（要拍的群友 QQ 号）' }, 400);
-        return true;
-      }
-      if (targetUserId && !/^[1-9]\d*$/.test(targetUserId)) {
-        sendJson({ ok: false, error: 'targetUserId 必须是正整数 QQ 号' }, 400);
-        return true;
+      const st = ctx.getSocialV2State(key);
+      const targetBot = ctx.getBotForKey ? ctx.getBotForKey(key) : ctx.bot;
+      let resolvedTargetUid = '';
+      let resolvedDisplayName = '';
+      if (kind === 'group') {
+        const resolved = await resolveGroupPokeTargetUid(st, rawTargetInput, {
+          ownerQq: ctx.cfg?.ownerQQ,
+          targetBot,
+          groupId: id,
+        });
+        if (!resolved.userId) {
+          sendJson({ ok: false, error: resolved.error || 'targetUserId 必须是正整数 QQ 号或群内成员昵称' }, 400);
+          return true;
+        }
+        resolvedTargetUid = resolved.userId;
+        resolvedDisplayName = resolved.displayName || '';
+      } else {
+        const cleanPrivTarget = rawTargetInput.replace(/^@+/, '').trim();
+        if (cleanPrivTarget && !/^[1-9]\d*$/.test(cleanPrivTarget)) {
+          const peerMatched = /^(?:你|对方|auto|back|回拍|拍回去|主人|老大|管理员)$/i.test(cleanPrivTarget)
+            || [...(st.recentMessages || [])].some((m) => m && !m.isSelf && String(m.sender || '').trim() === cleanPrivTarget);
+          if (!peerMatched) {
+            sendJson({ ok: false, error: 'targetUserId 必须是正整数 QQ 号' }, 400);
+            return true;
+          }
+        }
+        resolvedTargetUid = String(id);
       }
       const sendGuard = ctx.captureSendGuard(key, { ai: true });
       // 群聊必须确认目标确实是本群成员（私聊天然只有双方，无需校验）。
       if (kind === 'group') {
-        const memberError = await ctx.assertGroupMember(id, targetUserId, platform);
+        const memberError = await ctx.assertGroupMember(id, resolvedTargetUid, platform);
         if (memberError) { sendJson({ ok: false, error: memberError }, 403); return true; }
       }
       if (kind === 'group') {
         const pPoke = ctx.botPermissions.evaluate({ action: 'sendPoke', actorRole: 'autonomous', groupId: String(id), sessionKey: key, commit: true });
         if (!pPoke.allowed) { sendJson({ ok: false, error: pPoke.reason }, 403); return true; }
       }
-      const st = ctx.getSocialV2State(key);
       const sendCfg = ctx.cfg.socialV2?.send ?? {};
       const now = Date.now();
       const maxPerMinute = Number(sendCfg.maxSendPerMinute) || 0;
@@ -3070,8 +3106,6 @@ export function createSocialV2CoreRoutes(ctx) {
       }
       st.sendTimes.push(now);
       if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
-      // 成员校验是异步的（要问 OneBot）；期间操作者可能切模式/改白名单/开静默。
-      // 拍一拍此前完全没有发送守卫，这里补上：真正发之前再确认一次。
       try {
         sendGuard();
         if (ctx.shouldBlockSilentReply(key)) {
@@ -3079,18 +3113,20 @@ export function createSocialV2CoreRoutes(ctx) {
           blocked.statusCode = 403;
           throw blocked;
         }
-        const targetBot = ctx.getBotForKey ? ctx.getBotForKey(key) : ctx.bot;
-        if (kind === 'group') {
-          await targetBot.raw('group_poke', { group_id: id, user_id: Number(targetUserId) });
-        } else {
-          // 私聊拍一拍：send_poke 自动路由到当前私聊对象
-          await targetBot.raw('send_poke', { user_id: id });
-        }
+        const pokeRes = await executeOneBotPoke(targetBot, {
+          kind,
+          groupId: id,
+          userId: resolvedTargetUid,
+        });
         st.lastActionAt = now;
         st.lastAiReplyAt = now;
         st.wakeConfig.noActionCount = 0;
+        const canonKey = typeof ctx.canonicalV2Key === 'function' ? (ctx.canonicalV2Key(key) || key) : key;
+        const sid = ctx.state?.sessions?.[canonKey] || ctx.state?.sessions?.[key];
+        if (sid) ctx.sendToolSucceededSessions?.add(sid);
+        const targetLabel = resolvedDisplayName ? `${resolvedDisplayName}(${resolvedTargetUid})` : resolvedTargetUid;
         const pokeText = kind === 'group'
-          ? `[拍一拍] 我拍了拍 ${targetUserId}`
+          ? `[拍一拍] 我拍了拍 ${targetLabel}`
           : '[拍一拍] 我拍了拍你';
         st.recentMessages.push({
           messageId: null,
@@ -3107,18 +3143,62 @@ export function createSocialV2CoreRoutes(ctx) {
           hasMedia: false,
           forwardIds: [],
           hasForward: false,
-          poke: { targetId: targetUserId || String(id), targetIsSelf: false, groupId: kind === 'group' ? String(id) : null },
-          time: Date.now()
+          poke: { targetId: resolvedTargetUid, targetIsSelf: false, groupId: kind === 'group' ? String(id) : null },
+          time: Date.now(),
         });
         const recentLimit = Number(ctx.cfg.socialV2?.context?.recentLimit) || 100;
         if (st.recentMessages.length > recentLimit) st.recentMessages.splice(0, st.recentMessages.length - recentLimit);
-        st.preSleepWaitSatisfiedAt = 0;
-        st.preSleepWaitObservedAt = 0;
-        st.preSleepWaitAccumMs = 0;
+        let autoMarkedRead = false;
+        let markedCount = 0;
+        let markReadNote = '';
+        if (body.throughSeq !== undefined && body.throughSeq !== null && String(body.throughSeq).trim() !== '') {
+          try {
+            const reqSeq = ctx.requestedReadThroughSeqV2(st, body, !!req.headers['x-agent-token']);
+            markedCount = ctx.acknowledgeMessagesV2(st, reqSeq);
+            const canAutoFinish = !(ctx.isSleepingConfigV2(st.wakeConfig) && ctx.preSleepWaitBlockedV2(st, key));
+            if (canAutoFinish) {
+              if (!st.wakeConfig.infinite && !st.wakeConfig.sleepUntil) st.wakeConfig.infinite = true;
+              ctx.ensureWakeableV2(st, { key });
+              st.wakeConfig.confirmedAt = Date.now();
+              st.wakeConfig.confirmedBy = 'send_poke_through_seq';
+              ctx.cancelReplyCheckV2(key);
+              ctx.markReadCalledKeys.add(key);
+              autoMarkedRead = true;
+            } else {
+              markReadNote = '已推进已读水位，但群聊尚在沉睡前观察窗口内，暂未自动进入沉睡';
+            }
+          } catch (markErr) {
+            markReadNote = String(markErr?.message ?? markErr);
+          }
+        }
+        if (!autoMarkedRead) {
+          st.preSleepWaitSatisfiedAt = 0;
+          st.preSleepWaitObservedAt = 0;
+          st.preSleepWaitAccumMs = 0;
+          ctx.scheduleReplyCheckV2?.(key);
+        }
         ctx.saveSocialV2State();
-        ctx.log(`[reserved2] 工具拍一拍 ${key}${kind === 'group' ? ' -> ' + targetUserId : ''}`);
-        ctx.appendActivity(`${key} [reserved2] 工具拍一拍${kind === 'group' ? ' -> ' + targetUserId : ''}`);
-        sendJson({ ok: true, key, kind, targetUserId: targetUserId || String(id) });
+        ctx.log(`[reserved2] 工具拍一拍 ${key}${kind === 'group' ? ' -> ' + targetLabel : ''} (${pokeRes.actionUsed})${autoMarkedRead ? ` (一步标已读 ${markedCount} 条)` : ''}`);
+        ctx.appendActivity(`${key} [reserved2] 工具拍一拍${kind === 'group' ? ' -> ' + targetLabel : ''}`);
+        sendJson({
+          ok: true,
+          key,
+          kind,
+          targetUserId: resolvedTargetUid,
+          actionUsed: pokeRes.actionUsed,
+          ...(autoMarkedRead ? {
+            markedRead: true,
+            markedCount,
+            unreadCount: st.unread.length,
+            turnCompleted: true,
+            nextAction: '拍一拍已发出且本轮已读收尾已一步完成，无需再调用 qq_mark_read，请仅输出单个句号「。」结束本轮。',
+          } : (markedCount > 0 ? {
+            waterMarkAdvanced: true,
+            markedCount,
+            unreadCount: st.unread.length,
+          } : {})),
+          ...(markReadNote ? { markReadSkipped: markReadNote } : {}),
+        });
       } catch (error) {
         const idx = st.sendTimes.indexOf(now);
         if (idx >= 0) st.sendTimes.splice(idx, 1);
