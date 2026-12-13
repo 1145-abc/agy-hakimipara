@@ -1430,6 +1430,9 @@ window.addEventListener('beforeunload', () => {
           }
           return;
         }
+        if (window.__catWallpaperStage && typeof window.__catWallpaperStage.onStaticUploadApplied === 'function') {
+          window.__catWallpaperStage.onStaticUploadApplied();
+        }
         if (typeof showConsoleToast === 'function') {
           var tip = getCurrentStyleMode() === 'frosted'
             ? '背景图片已更新，已与清透磨砂融合'
@@ -1549,6 +1552,9 @@ window.addEventListener('beforeunload', () => {
       saveBgPrefs();
       applyCustomBgUrl(null, '');
       clearPersistedBgData();
+      if (window.__catWallpaperStage && typeof window.__catWallpaperStage.onResetToDefault === 'function') {
+        window.__catWallpaperStage.onResetToDefault();
+      }
       if (typeof api === 'function') {
         api('/api/ui-prefs/bg/clear', 'POST', {}).catch(function () {});
       }
@@ -1689,7 +1695,9 @@ window.addEventListener('beforeunload', () => {
   var initialBgGen = uiBgEditGen;
   var localBgBootPromise = loadPersistedBgData();
   localBgBootPromise.then(function (stored) {
-    if (!stored || uiBgEditGen !== initialBgGen || hasCustomBg) return;
+    var wpCachedActive = false;
+    try { wpCachedActive = localStorage.getItem('agy-hakimipara-wp-active') === '1'; } catch (e) {}
+    if (wpCachedActive || !stored || uiBgEditGen !== initialBgGen || hasCustomBg) return;
     if (typeof stored === 'string' || (typeof Blob !== 'undefined' && stored instanceof Blob)) {
       applyCustomBgUrl(stored, bgPrefs.fileName);
     }
@@ -1701,9 +1709,16 @@ window.addEventListener('beforeunload', () => {
     var bootBgGen = uiBgEditGen;
     api('/api/ui-prefs').then(function (r) {
       if (!r || !r.ok) return;
-      if (r.persisted || r.hasCustomBg) {
+      var dynamicWpActive = Boolean(r.wallpaper && (r.wallpaper.mode === 'item' || r.wallpaper.mode === 'prism_sync'));
+      if (r.persisted || r.hasCustomBg || dynamicWpActive) {
         if (uiPrefsEditGen === bootPrefsGen && (r.prefs || r.optics)) {
           applyHydratedPrefsFromBackend(r.prefs, r.optics);
+        }
+        if (dynamicWpActive) {
+          if (window.__catWallpaperStage && typeof window.__catWallpaperStage.hydrateFromBoot === 'function') {
+            window.__catWallpaperStage.hydrateFromBoot(r.wallpaper);
+          }
+          return;
         }
         if (r.hasCustomBg) {
           var fetchBgFn = typeof window.__catFetchChunkedImageDataUrl === 'function'

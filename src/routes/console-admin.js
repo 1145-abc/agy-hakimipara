@@ -25,6 +25,11 @@ import {
   validateRouteSessionTarget,
 } from '../platform-key.js';
 import {
+  DEFAULT_WALLPAPER_PREFS,
+  normalizeWallpaperPrefs,
+} from '../wallpaper-engine.js';
+import { createWallpaperRoutes } from './wallpaper-routes.js';
+import {
   buildIsolatedAgyLoginCommand,
   buildWindowsDetachedLoginSpawnSpec,
   DEFAULT_AGY_MODEL,
@@ -278,6 +283,11 @@ function resolveWindowsDefaultBrowserExe() {
 }
 
 export function createConsoleAdminRoutes(ctx) {
+  let wallpaperHandler = null;
+  const getWallpaperHandler = () => {
+    if (!wallpaperHandler) wallpaperHandler = createWallpaperRoutes(ctx);
+    return wallpaperHandler;
+  };
   return async function handleConsoleAdminRoutes(req, _res, url, { readBody, sendJson }) {
     const cfg = ctx.cfg;
     const ROOT = ctx.ROOT;
@@ -2625,6 +2635,9 @@ export function createConsoleAdminRoutes(ctx) {
         sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
         return true;
       }
+      if (url.pathname.startsWith('/api/ui-prefs/wallpaper')) {
+        return await getWallpaperHandler()(req, _res, url, { readBody, sendJson });
+      }
       const uiPrefsPath = path.join(STATE_DIR, 'ui-prefs.json');
 
       if (req.method === 'GET' && url.pathname === '/api/ui-prefs') {
@@ -2633,6 +2646,7 @@ export function createConsoleAdminRoutes(ctx) {
         const persisted = Boolean(fileExists && raw && typeof raw === 'object' && !Array.isArray(raw));
         const prefs = normalizeUiPrefs(persisted ? raw : {}, DEFAULT_UI_PREFS);
         const optics = normalizeUiOptics(persisted ? raw?.optics : {}, DEFAULT_UI_OPTICS);
+        const wallpaper = normalizeWallpaperPrefs(persisted ? raw?.wallpaper : {}, DEFAULT_WALLPAPER_PREFS);
         const bgInfo = findPersistedUiBgFile(STATE_DIR);
         sendJson({
           ok: true,
@@ -2645,6 +2659,7 @@ export function createConsoleAdminRoutes(ctx) {
           bgUpdatedAt: bgInfo?.mtimeMs || 0,
           prefs,
           optics,
+          wallpaper,
         });
         return true;
       }
@@ -2660,10 +2675,14 @@ export function createConsoleAdminRoutes(ctx) {
         const prevRaw = fs.existsSync(uiPrefsPath) ? readJsonSafe(uiPrefsPath, null) : null;
         const prevPrefs = normalizeUiPrefs(prevRaw || {}, DEFAULT_UI_PREFS);
         const prevOptics = normalizeUiOptics(prevRaw?.optics || {}, DEFAULT_UI_OPTICS);
+        const prevWallpaper = normalizeWallpaperPrefs(prevRaw?.wallpaper || {}, DEFAULT_WALLPAPER_PREFS);
         const nextPrefs = normalizeUiPrefs(incomingPrefs, prevPrefs);
         const nextOptics = normalizeUiOptics(incomingOptics, prevOptics);
+        const nextWallpaper = (body && typeof body.wallpaper === 'object' && !Array.isArray(body.wallpaper))
+          ? normalizeWallpaperPrefs(body.wallpaper, prevWallpaper)
+          : prevWallpaper;
         const updatedAt = Date.now();
-        atomicWriteJson(uiPrefsPath, { ...nextPrefs, optics: nextOptics, updatedAt });
+        atomicWriteJson(uiPrefsPath, { ...nextPrefs, optics: nextOptics, wallpaper: nextWallpaper, updatedAt });
         const bgInfo = findPersistedUiBgFile(STATE_DIR);
         sendJson({
           ok: true,
@@ -2672,6 +2691,7 @@ export function createConsoleAdminRoutes(ctx) {
           hasCustomBg: Boolean(bgInfo),
           prefs: nextPrefs,
           optics: nextOptics,
+          wallpaper: nextWallpaper,
         });
         return true;
       }
@@ -2761,6 +2781,7 @@ export function createConsoleAdminRoutes(ctx) {
         const prevRaw = fs.existsSync(uiPrefsPath) ? readJsonSafe(uiPrefsPath, null) : null;
         const prevPrefs = normalizeUiPrefs(prevRaw || {}, DEFAULT_UI_PREFS);
         const prevOptics = normalizeUiOptics(prevRaw?.optics || {}, DEFAULT_UI_OPTICS);
+        const prevWallpaper = normalizeWallpaperPrefs(prevRaw?.wallpaper || {}, DEFAULT_WALLPAPER_PREFS);
         const incomingPrefs = (body && typeof body.prefs === 'object' && !Array.isArray(body.prefs)) ? body.prefs : {};
         const incomingOptics = (body && typeof body.optics === 'object' && !Array.isArray(body.optics))
           ? body.optics
@@ -2770,8 +2791,9 @@ export function createConsoleAdminRoutes(ctx) {
           : (typeof incomingPrefs.fileName === 'string' ? incomingPrefs.fileName : (prevPrefs.fileName || `ui-custom-bg.${sniff.ext}`));
         const nextPrefs = normalizeUiPrefs({ ...incomingPrefs, fileName: nextFileName }, prevPrefs);
         const nextOptics = normalizeUiOptics(incomingOptics, prevOptics);
+        const nextWallpaper = normalizeWallpaperPrefs({ ...prevWallpaper, mode: 'upload', itemId: '' }, prevWallpaper);
         const updatedAt = Date.now();
-        atomicWriteJson(uiPrefsPath, { ...nextPrefs, optics: nextOptics, updatedAt });
+        atomicWriteJson(uiPrefsPath, { ...nextPrefs, optics: nextOptics, wallpaper: nextWallpaper, updatedAt });
         log?.(`控制台：已保存自定义背景图片 (${sniff.ext}, ${Math.round(buf.length / 1024)} KB)`);
         sendJson({
           ok: true,
@@ -2784,6 +2806,7 @@ export function createConsoleAdminRoutes(ctx) {
           updatedAt,
           prefs: nextPrefs,
           optics: nextOptics,
+          wallpaper: nextWallpaper,
         });
         return true;
       }
@@ -2802,15 +2825,19 @@ export function createConsoleAdminRoutes(ctx) {
             }
           } catch {}
         }
+        let nextWallpaper = normalizeWallpaperPrefs({ mode: 'none', itemId: '' }, DEFAULT_WALLPAPER_PREFS);
         if (fs.existsSync(uiPrefsPath)) {
           const prevRaw = readJsonSafe(uiPrefsPath, null);
           const nextPrefs = normalizeUiPrefs({ ...(prevRaw || {}), fileName: '' }, DEFAULT_UI_PREFS);
-          atomicWriteJson(uiPrefsPath, { ...nextPrefs, updatedAt: Date.now() });
+          const prevOptics = normalizeUiOptics(prevRaw?.optics || {}, DEFAULT_UI_OPTICS);
+          const prevWallpaper = normalizeWallpaperPrefs(prevRaw?.wallpaper || {}, DEFAULT_WALLPAPER_PREFS);
+          nextWallpaper = normalizeWallpaperPrefs({ ...prevWallpaper, mode: 'none', itemId: '' }, prevWallpaper);
+          atomicWriteJson(uiPrefsPath, { ...nextPrefs, optics: prevOptics, wallpaper: nextWallpaper, updatedAt: Date.now() });
         }
         if (removedCount > 0) {
           log?.('控制台：已清除自定义背景图片并恢复默认背景');
         }
-        sendJson({ ok: true, cleared: removedCount > 0, hasCustomBg: false });
+        sendJson({ ok: true, cleared: removedCount > 0, hasCustomBg: false, wallpaper: nextWallpaper });
         return true;
       }
 

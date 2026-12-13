@@ -56,6 +56,7 @@ Required Notice:
 | Bilibili 扫码连接与 WBI 接口协议参考 | MIT | 参考致谢 `dsh-bili-whale` (<https://github.com/Alterssss/dsh-bili-whale>) 社区公开接口实践 |
 | 猫的记忆清晰度降级、初遇保留、TTS 短句直出与宿主专注联动理念参考 | MIT | 思路致谢 `SurfCore` (<https://github.com/Mieksido/surfcore>) 记忆保留档位、角色声线保护与桌宠握手理念（独立重写） |
 | GEMINI 桌宠帧动画商店协议与物理交互灵感参考 | MIT / CC BY-NC-SA 4.0（仅在线按需拉取资源时适用） | 帧动画协议致谢 `aboutme-pets` (<https://github.com/hunmer/aboutme-pets>) 与 `dsh-pamper` (<https://github.com/Ai-nice/dsh-pamper/>) 双源降级思路；60fps 拖拽倾角解耦与四档情绪标签灵感致谢 `hagemi-pet-agy` (<https://github.com/KCFindstr/hagemi-pet-agy>) 与 `DesktopGeminiGirl` (<https://github.com/LYW199911/DesktopGeminiGirl>)；仓库默认仅内置自研 Q 版矢量骨骼，第三方 `pets/gemini` 序列帧仅在用户切换外观时按需从上游开源仓库获取（立绘美术原作者归属 `lokicorvus/crosspet`，遵循 CC BY-NC-SA 4.0 非商用署名规范） |
+| Wallpaper Engine (`431960`) 动态壁纸库与 Prism 联动协议参考 | MIT | 动态壁纸 `PKGV` / `TEXB` 容器格式兼容与跨插件联动灵感致谢 `agy-wallpaper-prism` (© `azwosile`, <https://github.com/azwosile/agy-wallpaper-prism>)，由本软件基于零依赖纯 Node.js 独立实现并与控制台液态玻璃主题深度融合 |
 
 ### 2.2 已彻底移除的组件声明
 

@@ -155,8 +155,10 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
     ['src', 'douyin-im-dom.js'],
     ['src', 'load-monitor.js'],
     ['src', 'mux-queue.js'],
+    ['src', 'wallpaper-engine.js'],
     ['src', 'routes', 'desktop-pet.js'],
     ['src', 'routes', 'image-response.js'],
+    ['src', 'routes', 'wallpaper-routes.js'],
     ['desktop', 'main.mjs'],
     ['sidecars', 'cat_studio', 'main.mjs'],
     ['sidecars', 'pet', 'main.mjs'],
@@ -167,6 +169,7 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
     ['public', 'views', 'memory.js'],
     ['public', 'views', 'liquid-glass.js'],
     ['public', 'views', 'pet-stage.js'],
+    ['public', 'views', 'wallpaper-prism.js'],
     ['node_modules', '@modelcontextprotocol', 'sdk', 'package.json'],
     ['node_modules', 'zod', 'package.json'],
   ];
