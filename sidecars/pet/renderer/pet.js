@@ -40,7 +40,9 @@ HAGEMI.boot = async function boot(send, options = {}) {
   };
   const stage = make('div', 'stage');
   const backCanvas = make('canvas', 'layer', stage);
-  const glCanvas = make('canvas', 'layer', stage);
+  const bodyCanvas = make('canvas', 'layer', stage);
+  const bodyCtx = bodyCanvas.getContext('2d');
+  const glCanvas = document.createElement('canvas');
   const frontCanvas = make('canvas', 'layer', stage);
   const hit = make('div', 'hit', stage);
   // Nothing to catch until her first pose brings its outline.
@@ -185,6 +187,10 @@ HAGEMI.boot = async function boot(send, options = {}) {
     hit.style.top = `${MARGIN * scale}px`;
     hit.style.width = `${STAGE.w * scale}px`;
     hit.style.height = `${spriteH}px`;
+    if (bodyCanvas.width !== pixelW || bodyCanvas.height !== pixelH) {
+      bodyCanvas.width = pixelW;
+      bodyCanvas.height = pixelH;
+    }
     rig.resize(pixelW, pixelH);
     fx.resize(pixelW, pixelH);
     keepInBounds();
@@ -1248,6 +1254,10 @@ HAGEMI.boot = async function boot(send, options = {}) {
       if (fade >= 1) previous = null;
     }
     rig.draw(current, previous, fade, P, clock, frameData.blink, pixelRatio, scale);
+    if (bodyCtx && bodyCanvas.width > 0 && bodyCanvas.height > 0) {
+      bodyCtx.clearRect(0, 0, bodyCanvas.width, bodyCanvas.height);
+      bodyCtx.drawImage(glCanvas, 0, 0);
+    }
     fx.draw(dt, clock, scale * pixelRatio, MARGIN * scale * pixelRatio, { shiftX: P.shiftX, shiftY: P.shiftY, bob: P.bob, sleeping: frameData.sleeping });
 
     stepSpeech(dt, now);

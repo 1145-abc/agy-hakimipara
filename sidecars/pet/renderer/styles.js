@@ -44,17 +44,18 @@ HAGEMI.css = `
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
-:host([data-dragging="1"]) :is(.bubble:not(.show), .hud:not(.show)) {
-  transition: none !important;
-  opacity: 0 !important;
-  visibility: hidden !important;
+:is(.bubble:not(.show), .hud:not(.show), .menu:not(.show), .panel:not(.show), .chat:not(.show)) {
   box-shadow: none !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
-.stage { position: fixed; left: 0; top: 0; pointer-events: none; backface-visibility: hidden; }
-:host([data-dragging="1"]) .stage { will-change: transform; }
-.layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; backface-visibility: hidden; }
+:host([data-dragging="1"]) :is(.bubble:not(.show), .hud:not(.show)) {
+  transition: none !important;
+  opacity: 0 !important;
+  visibility: hidden !important;
+}
+.stage { position: fixed; left: 0; top: 0; pointer-events: none; }
+.layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 /* Clipped to her outline (rig.js), so clicks anywhere else pass straight through to the app. */
 .hit { position: absolute; pointer-events: auto; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; clip-path: polygon(0 0, 0 0, 0 0); }
 .hit:active { cursor: grabbing; }

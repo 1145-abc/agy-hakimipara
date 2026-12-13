@@ -2308,8 +2308,14 @@ function isOvReplyTool(toolName) {
 function cleanOvLiveSnippet(raw, maxLen = 60) {
   let text = String(raw ?? '');
   if (!text) return '';
-  // 1) 移除完整或未闭合思考块
-  text = text.replace(/<think>[\s\S]*?<\/think>/gi, ' ').replace(/<think>[\s\S]*$/gi, ' ');
+  // 1) 移除完整或未闭合思考块与内部猫猫协议标签（<cat-reply> / <cat-silent> / || 分段符等）
+  text = text
+    .replace(/<think>[\s\S]*?<\/think>/gi, ' ')
+    .replace(/<think>[\s\S]*$/gi, ' ')
+    .replace(/<cat-(?:silent|meta|thought|debug)(?:\s[^>]*)?>[\s\S]*?<\/cat-(?:silent|meta|thought|debug)>/gi, ' ')
+    .replace(/<\/?cat-[a-z0-9_-]+(?:\s[^>]*)?>/gi, ' ')
+    .replace(/<cat-[a-z0-9_-]+(?:\s[^>]*)?$/gi, ' ')
+    .replace(/\s*\|\|\s*/g, ' ');
   // 2) CQ 码转可读标识
   text = text
     .replace(/\[CQ:image(?:,[^\]]*)?\]/gi, '[图片]')

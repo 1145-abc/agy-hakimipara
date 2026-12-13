@@ -129,7 +129,7 @@ export class RendererBridge {
     session.contextId = world.executionContextId;
     session.ready = false;
     await session.command('Runtime.addBinding', { name: BINDING, executionContextName: WORLD });
-    const result = await session.command('Runtime.evaluate', { expression: this.source, contextId: session.contextId, awaitPromise: false }, 20000);
+    const result = await session.command('Runtime.evaluate', { expression: rendererSource().source, contextId: session.contextId, awaitPromise: false }, 20000);
     if (result.exceptionDetails) throw new Error(`pet failed to start: ${result.exceptionDetails.text}`);
     session.mounted = true;
   }

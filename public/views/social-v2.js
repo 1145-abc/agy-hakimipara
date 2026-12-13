@@ -2913,11 +2913,13 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
     return cachedItems;
   };
   const resolveCapRadius = (hPx) => (
-    track.classList?.contains?.('v2-main-tabs')
-      ? 14
-      : (track.classList?.contains?.('sess-filter-tabs')
-        ? 11
-        : (track.classList?.contains?.('v2-op-tabs') ? 9 : Math.min(16, hPx * 0.5)))
+    (track.classList?.contains?.('lg-bottom-dock') || track.id === 'memoryJumpNav')
+      ? hPx * 0.5
+      : (track.classList?.contains?.('v2-main-tabs')
+        ? 14
+        : (track.classList?.contains?.('sess-filter-tabs')
+          ? 11
+          : (track.classList?.contains?.('v2-op-tabs') ? 9 : Math.min(16, hPx * 0.5))))
   );
 
   // v3.5.0-beta.40: 飞行/拖拽途中将 thumb.style.width/height 锁定为恒定基准尺寸，通过 GPU compositor scale 承载变宽插值，实现动画帧内 0 次 DOM Layout Reflow

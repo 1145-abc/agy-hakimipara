@@ -37,7 +37,7 @@
     if (!src || typeof src !== 'object') return;
     if (src.refract !== undefined) opts.refract = clampOptFloat(src.refract, 0, 2.2, 2, opts.refract);
     if (src.disp !== undefined) opts.disp = clampOptFloat(src.disp, 0, 1.0, 2, opts.disp);
-    if (src.rim !== undefined) opts.rim = clampOptFloat(src.rim, 0.2, 1.5, 2, opts.rim);
+    if (src.rim !== undefined) opts.rim = clampOptFloat(src.rim, 0.0, 1.5, 2, opts.rim);
     if (src.svgScale !== undefined && Number.isFinite(Number(src.svgScale))) {
       opts.svgScale = Math.max(0, Math.min(48, Math.round(Number(src.svgScale))));
     }
@@ -441,7 +441,7 @@
           cachedSdfMaps.snellDock = generateCapsuleSnellMapUrl(160, 44, opts.curvature);
           setFeImageHref('lgDispImgSnellDock', cachedSdfMaps.snellDock);
         }
-        setChromaticTripletScale('lgDispSnellDockR', 'lgDispSnellDockG', 'lgDispSnellDockB', (effScale * edgeBoost) / 360, Math.min(0.72, chroma * 1.12));
+        setChromaticTripletScale('lgDispSnellDockR', 'lgDispSnellDockG', 'lgDispSnellDockB', (effScale * edgeBoost) / 360, 0);
       }
       if (cachedBackdropSvgSupport === null) {
         cachedBackdropSvgSupport = Boolean(window.CSS && CSS.supports && CSS.supports('backdrop-filter', 'url(#lg-disp-capsule) blur(4px)'));
@@ -486,8 +486,8 @@
       }
       setChromaticTripletScale('lgDispThumbR', 'lgDispThumbG', 'lgDispThumbB', (effScale * 0.72) / 32, Math.min(0.72, chroma * 1.15));
       setChromaticTripletScale('lgDispNodeR', 'lgDispNode', 'lgDispNodeB', (effScale * 0.96) / 118, Math.min(0.72, chroma * 1.12));
-      setChromaticTripletScale('lgDispBarR', 'lgDispBarG', 'lgDispBarB', (effScale * edgeBoost) / 560, chroma);
-      setChromaticTripletScale('lgDispCardR', 'lgDispCardG', 'lgDispCardB', (effScale * 0.92 * edgeBoost) / 420, chroma);
+      setChromaticTripletScale('lgDispBarR', 'lgDispBarG', 'lgDispBarB', (effScale * edgeBoost) / 560, 0);
+      setChromaticTripletScale('lgDispCardR', 'lgDispCardG', 'lgDispCardB', (effScale * 0.92 * edgeBoost) / 420, 0);
       if (cachedBackdropSvgSupport) {
         var rootStyle = document.documentElement.style;
         var active = baseScale > 0;
@@ -2591,8 +2591,8 @@
     '  float botW = smoothstep(0.25, 0.95, q.y);',
     '  float ptrDist = distance(px, uPtr);',
     '  float ptrGlow = 1.0 - smoothstep(0.0, 320.0, ptrDist);',
-    '  vec3 rimCol = vec3(1.0) * (bevelDecay * (0.26 + 0.68 * dirSpec) + rimBand * R * 0.45) * uRim * mix(0.86, 0.24, uDark);',
-    '  rimCol += mix(vec3(1.0), vec3(0.42, 0.68, 0.96), uDark) * botW * bevelDecay * 0.44 * uRim * mix(1.0, 0.58, uDark);',
+    '  vec3 rimCol = vec3(1.0) * (bevelDecay * (0.26 + 0.68 * dirSpec) + rimBand * R * 0.45) * uRim * mix(0.18, 0.24, uDark);',
+    '  rimCol += mix(vec3(1.0), vec3(0.42, 0.68, 0.96), uDark) * botW * bevelDecay * 0.12 * uRim * mix(0.30, 0.58, uDark);',
     '  vec3 gcol = bg + rimCol + vec3(1.0) * ptrGlow * (bevelDecay * 0.30 + rimBand * 0.14) * uRim * mix(1.0, 0.52, uDark);',
     '  gl_FragColor = vec4(gcol, 1.0 - aa);',
     '}'
@@ -2818,7 +2818,7 @@
     gl.uniform2f(uLnRes, fboW, fboH);
     gl.uniform2f(uLnPtr, ptrClient.x * dpr, ptrClient.y * dpr);
     gl.uniform1f(uLnRefract, opts.refract);
-    gl.uniform1f(uLnDisp, opts.disp);
+    gl.uniform1f(uLnDisp, 0.0);
     gl.uniform1f(uLnRim, opts.rim);
     gl.uniform1f(uLnDark, isDark);
     gl.uniform1f(uLnCurv, opts.curvature);
@@ -2828,20 +2828,6 @@
     // 仅对 position: fixed 且不随页面滚动的面板（侧边坞与显式标记 .lg-fixed-lens 的固定浮层，上限 4 块）在底层 WebGL 画布绘制 7 波长光谱折射透镜；
     // sticky 顶栏/底栏与滚动卡片走 Chromium SVG RGB 色散 backdrop-filter，保证滚动零拖影。
     var sb = document.querySelector('.sidebar');
-    if (sb && window.getComputedStyle(sb).position === 'fixed' && sb.getClientRects().length > 0) {
-      panels.push({ el: sb, rad: 28, mag: 0.26, refractGain: 1.38, dispGain: 1.58 });
-    }
-    var tb = document.querySelector('.topbar');
-    if (tb && !tb.hidden && tb.getClientRects().length > 0) {
-      panels.push({ el: tb, rad: 26, mag: 0.32, refractGain: 1.75, dispGain: 1.90 });
-    }
-    var dockHost = document.getElementById('lgBottomDockHost');
-    if (dockHost && !dockHost.hidden) {
-      var activeDock = dockHost.querySelector('.lg-bottom-dock');
-      if (activeDock && !activeDock.hidden && activeDock.getClientRects().length > 0) {
-        panels.push({ el: activeDock, rad: 22, mag: 0.34, refractGain: 1.85, dispGain: 1.95 });
-      }
-    }
     var extraFixed = document.querySelectorAll ? document.querySelectorAll('.lg-fixed-lens') : [];
     for (var fi = 0; fi < extraFixed.length && panels.length < 4; fi++) {
       var fxEl = extraFixed[fi];
@@ -2860,7 +2846,7 @@
       var hx = rect.width * 0.5 * dpr;
       var hy = rect.height * 0.5 * dpr;
       gl.uniform1f(uLnRefract, opts.refract * (item.refractGain || 1.0));
-      gl.uniform1f(uLnDisp, opts.disp * (item.dispGain || 1.0));
+      gl.uniform1f(uLnDisp, 0.0);
       gl.uniform2f(uLnC, cx, cy);
       gl.uniform2f(uLnH, hx, hy);
       gl.uniform1f(uLnRad, item.rad * dpr);
