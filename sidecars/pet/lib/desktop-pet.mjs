@@ -44,11 +44,13 @@ export class DesktopPet {
   executable() { return this.find({ runtimeDir: this.runtimeDir, legacyRuntimeDir: this.legacyRuntimeDir, appDir: this.appDir, env: this.env, platform: this.platform }); }
   artReady() { return isCrossPetArtInstalled({ env: this.env }); }
   get supported() { return !!this.port && ['win32', 'darwin', 'linux'].includes(this.platform); }
-  get wanted() { return this.supported && !!this.getSettings().desktopFloat && this.artReady() && !this.installing && !this.gaveUp; }
+  get wanted() { return this.supported && this.getSettings().masterEnabled !== false && !!this.getSettings().desktopFloat && this.artReady() && !this.installing && !this.gaveUp; }
 
   status() {
     return {
-      supported: this.supported, installed: !!this.executable(), artInstalled: this.artReady(), enabled: !!this.getSettings().desktopFloat,
+      supported: this.supported, installed: !!this.executable(), artInstalled: this.artReady(),
+      masterEnabled: this.getSettings().masterEnabled !== false,
+      enabled: this.getSettings().masterEnabled !== false && !!this.getSettings().desktopFloat,
       running: !!this.child, connected: this.connected, installing: !!this.installing, progress: this.progress,
       error: this.error, setupCommand: setupCommand(this.scriptPath, this.runtimeDir, this.platform),
     };

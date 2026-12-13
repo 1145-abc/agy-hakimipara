@@ -247,3 +247,24 @@ export async function recordPetTurnToCatMemory({ bridgeStateDirs = [], userText 
   }, 900);
   return Boolean(res?.ok);
 }
+
+export function readBridgePetMasterEnabled(bridgeStateDirs = []) {
+  for (const stateDir of bridgeStateDirs) {
+    if (!stateDir) continue;
+    try {
+      const hostFile = join(stateDir, PET_BRIDGE_MANIFEST);
+      if (existsSync(hostFile)) {
+        const hostMeta = JSON.parse(stripBom(readFileSync(hostFile, 'utf8')));
+        if (typeof hostMeta?.enabled === 'boolean') return hostMeta.enabled;
+      }
+    } catch {}
+    try {
+      const cfgFile = join(dirname(stateDir), 'config.json');
+      if (existsSync(cfgFile)) {
+        const cfg = JSON.parse(stripBom(readFileSync(cfgFile, 'utf8')));
+        if (typeof cfg?.desktopPet?.enabled === 'boolean') return cfg.desktopPet.enabled;
+      }
+    } catch {}
+  }
+  return null;
+}

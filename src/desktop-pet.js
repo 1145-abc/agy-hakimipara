@@ -274,13 +274,17 @@ export function createDesktopPetRuntime({
       moodKey: compCtx?.moodKey || '',
       focusMode: petCfg.focusMode,
     });
-    const effectiveWorkStatus = petCfg.focusMode && workStatus === 'idle'
-      ? 'focus'
-      : (circadianPhase === 'sleeping' && workStatus === 'idle' ? 'sleeping' : workStatus);
-    const effectiveEmotion = workStatus === 'idle' ? idleEmotion : currentEmotion;
+    const isEnabled = petCfg.enabled !== false;
+    const effectiveWorkStatus = !isEnabled
+      ? 'disabled'
+      : (petCfg.focusMode && workStatus === 'idle'
+        ? 'focus'
+        : (circadianPhase === 'sleeping' && workStatus === 'idle' ? 'sleeping' : workStatus));
+    const effectiveEmotion = !isEnabled ? 'sleepy' : (workStatus === 'idle' ? idleEmotion : currentEmotion);
 
     return {
       ok: true,
+      enabled: isEnabled,
       sessionKey: DESKTOP_PET_SESSION_KEY,
       displayName,
       roleName: activeRole || '哈基米',
@@ -320,6 +324,7 @@ export function createDesktopPetRuntime({
         ? getLaunchUrlFn(boundPort)
         : `http://127.0.0.1:${boundPort}/pet`;
       return writePetHostManifest(stateDir, {
+        enabled: snap.config.enabled !== false,
         port: boundPort,
         apiBase: `http://127.0.0.1:${boundPort}`,
         petUrl,
@@ -507,7 +512,7 @@ export function createDesktopPetRuntime({
   }
 
   function forwardBubbleToFloatingSidecar(bubbleText, emo) {
-    if (!stateDir) return;
+    if (!stateDir || !readPetCfg().enabled) return;
     const sidecarFile = path.join(stateDir, 'pet-sidecar.json');
     if (!fs.existsSync(sidecarFile)) return;
     try {

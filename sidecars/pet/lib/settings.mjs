@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 export const DEFAULTS = Object.freeze({
+  masterEnabled: true,
   language: 'auto',
   size: 'm',
   animation: 'balanced',
@@ -89,6 +90,7 @@ function changedFrom(defaults, value) {
 export function sanitize(input = {}, base = DEFAULTS) {
   const quota = input.quota || {}, ai = input.ai || {};
   return {
+    masterEnabled: bool(input.masterEnabled, base.masterEnabled),
     language: oneOf(input.language, ['auto', 'en', 'zhs'], base.language),
     size: oneOf(input.size, ['xs', 's', 'm', 'l', 'xl'], base.size),
     animation: oneOf(input.animation, ['smooth', 'balanced', 'saver'], base.animation),

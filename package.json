@@ -1,6 +1,6 @@
 {
   "name": "agy-hakimipara",
-  "version": "3.4.25",
+  "version": "3.4.26",
   "author": "Bilibili 陆嘉静",
   "private": false,
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -60,5 +60,8 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "js-yaml": "^4.3.2",
     "zod": "^4.6.7"
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.0"
   }
 }

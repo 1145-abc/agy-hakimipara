@@ -23,8 +23,19 @@ import { JSON_IMAGE_CHUNK_BYTES, JSON_IMAGE_INLINE_MAX_BYTES, sendChunkableImage
 import { buildMcpConsoleHtml } from '../src/mcp-console-app.js';
 import { normalizeWechatConfig } from '../src/bridge/bootstrap-fs-and-lock.js';
 import { buildPrivateCrossGroupMemory } from '../src/bm25-search.js';
+import vm from 'node:vm';
 import { createSqliteMemoryEngine } from '../src/memory-sqlite.js';
 import { createOwnerProactiveScheduler } from '../src/bridge/owner-proactive-scheduler.js';
+import {
+  HAGEMI_BASELINE_VERSION,
+  Updater,
+  UPSTREAM_REPO_SLUG,
+  UPSTREAM_REPO_URL,
+  compareHagemiSemver,
+} from '../sidecars/pet/lib/updater.mjs';
+import { readBridgePetMasterEnabled } from '../sidecars/pet/lib/bridge-interop.mjs';
+import { sanitize as sanitizeSidecarSettings } from '../sidecars/pet/lib/settings.mjs';
+import { DesktopPet } from '../sidecars/pet/lib/desktop-pet.mjs';
 
 function cleanSandboxDir(dirPath) {
   if (!dirPath || !fs.existsSync(dirPath)) return;
@@ -900,6 +911,190 @@ test('Perf21 桌宠与参考图并发按块读取、原图流式传输、ETag �
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
+    cleanSandboxDir(root);
+  }
+});
+
+test('desktop-pet master switch & KCFindstr/hagemi-pet-agy upstream checker: 彻底休眠关闭总开关与原作者仓库版本检测保护回路', async () => {
+  assert.equal(UPSTREAM_REPO_SLUG, 'KCFindstr/hagemi-pet-agy');
+  assert.equal(HAGEMI_BASELINE_VERSION, '0.2.5');
+  assert.equal(compareHagemiSemver('0.3.0', '0.2.5'), 1);
+  assert.equal(compareHagemiSemver('v0.2.5', '0.2.5'), 0);
+  assert.equal(compareHagemiSemver('0.2.4', '0.2.5'), -1);
+
+  const root = path.join(process.cwd(), 'state', `pet-master-upstream-${process.pid}-${Date.now()}`);
+  const stateDir = path.join(root, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+
+  let savedCfg = normalizeDesktopPetConfig({ enabled: true });
+  const runtime = createDesktopPetRuntime({
+    stateDir,
+    getConfig: () => savedCfg,
+    saveConfig: (next) => {
+      savedCfg = next;
+      fs.writeFileSync(path.join(root, 'config.json'), JSON.stringify({ desktopPet: next }, null, 2));
+    },
+    getOwnerIdentity: () => ({ syncEnabled: true, ownerQq: '9001' }),
+    getRoleName: () => '哈基米',
+  });
+  runtime.bindServerPort(3120);
+
+  let upstreamTag = 'v0.2.5';
+  let releaseNotFound = false;
+  const mockUpstreamFetch = async (url) => {
+    const u = String(url);
+    if (u.endsWith('/releases/latest')) {
+      if (releaseNotFound) return { ok: false, status: 404, json: async () => ({}) };
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          tag_name: upstreamTag,
+          html_url: `${UPSTREAM_REPO_URL}/releases/tag/${upstreamTag}`,
+          published_at: '2026-12-13T00:00:00Z',
+        }),
+      };
+    }
+    if (u.includes('/commits/')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ sha: 'a'.repeat(40) }),
+      };
+    }
+    if (u.includes('/tags?per_page=1')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ([{ name: upstreamTag, commit: { sha: 'b'.repeat(40) } }]),
+      };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+
+  let launchedPopupCount = 0;
+  const handler = createDesktopPetRoutes({
+    STATE_DIR: stateDir,
+    strictStateArtOnly: true,
+    desktopPetRuntime: runtime,
+    petUpstreamFetchImpl: mockUpstreamFetch,
+    launchPetWindow: () => { launchedPopupCount += 1; return { ok: true, mode: 'mock-popup' }; },
+    chatWithDesktopPet: async (txt) => ({ ok: true, reply: `收到:${txt}`, emotion: 'confident' }),
+  });
+
+  const proto = ['ht' + 'tp:/', '127.0.0.1'].join('/');
+  const callRoute = async (method, urlPath, body = null) => {
+    let code = 200;
+    let payload = null;
+    await handler(
+      { method, headers: {} },
+      { writeHead: (s) => { code = s; }, end: () => {} },
+      new URL(`${proto}${urlPath}`),
+      {
+        sendJson: (obj, c = 200) => { code = c; payload = obj; },
+        readBody: async () => body || {},
+      },
+    );
+    return { code, payload };
+  };
+
+  try {
+    // 1) 原作者仓库版本检查：对齐 v0.2.5 时为 current，发布 v0.3.2 时为 available 且禁止直接覆盖 (integrated_interop)
+    const upCurrent = await callRoute('GET', '/api/pet/upstream-check');
+    assert.equal(upCurrent.code, 200);
+    assert.equal(upCurrent.payload.ok, true);
+    assert.equal(upCurrent.payload.repoSlug, 'KCFindstr/hagemi-pet-agy');
+    assert.equal(upCurrent.payload.phase, 'current');
+    assert.equal(upCurrent.payload.canInstall, false);
+    assert.equal(upCurrent.payload.reason, 'integrated_interop');
+
+    upstreamTag = 'v0.3.2';
+    const upAvail = await callRoute('GET', '/api/pet/upstream-check');
+    assert.equal(upAvail.code, 200);
+    assert.equal(upAvail.payload.phase, 'available');
+    assert.equal(upAvail.payload.latestVersion, '0.3.2');
+    assert.equal(upAvail.payload.canInstall, false);
+    assert.ok(upAvail.payload.releaseUrl.endsWith('/releases/tag/v0.3.2'));
+
+    // 无 GitHub Release 仅打 Tag 时自动回退 /tags 接口，且 install() 永远是受保护空操作
+    releaseNotFound = true;
+    upstreamTag = 'v0.4.0';
+    const directUpdater = new Updater({ root: process.cwd(), fetchFn: mockUpstreamFetch });
+    const tagFallback = await directUpdater.checkNow();
+    assert.equal(tagFallback.phase, 'available');
+    assert.equal(tagFallback.latestVersion, '0.4.0');
+    const afterNoopInstall = await directUpdater.install();
+    assert.equal(afterNoopInstall.phase, 'available');
+    assert.equal(afterNoopInstall.canInstall, false);
+
+    // 2) 桌宠总开关关闭 -> 彻底休眠：拦截悬浮窗/小窗/对话、停止跨端气泡镜像、同步 pet-host.json 与 Sidecar masterEnabled
+    const offRes = await callRoute('POST', '/api/pet/toggle', { enabled: false });
+    assert.equal(offRes.code, 200);
+    assert.equal(offRes.payload.enabled, false);
+    assert.equal(offRes.payload.status.workStatus, 'disabled');
+    assert.equal(readBridgePetMasterEnabled([stateDir]), false);
+
+    const sOff = sanitizeSidecarSettings({ masterEnabled: false, desktopFloat: true });
+    assert.equal(sOff.masterEnabled, false);
+    const mockDesk = new DesktopPet({
+      runtimeDir: root,
+      dataDir: root,
+      scriptPath: 'setup.mjs',
+      getSettings: () => sOff,
+      find: () => '/mock/electron',
+    });
+    mockDesk.port = 3199;
+    assert.equal(mockDesk.wanted, false, 'masterEnabled=false 时 DesktopPet 绝不能启动悬浮窗');
+
+    const floatStOff = await callRoute('GET', '/api/pet/float-status');
+    assert.equal(floatStOff.payload.masterEnabled, false);
+    assert.equal(floatStOff.payload.dormant, true);
+    assert.equal(floatStOff.payload.sidecarRunning, false);
+    assert.equal(floatStOff.payload.panelUrl, '');
+
+    const blockedFloat = await callRoute('POST', '/api/pet/float-action', { action: 'resume' });
+    assert.equal(blockedFloat.code, 409);
+    assert.equal(blockedFloat.payload.disabled, true);
+
+    const blockedOpen = await callRoute('POST', '/api/pet/open', {});
+    assert.equal(blockedOpen.code, 409);
+    assert.equal(launchedPopupCount, 0);
+
+    const blockedChat = await callRoute('POST', '/api/pet/chat', { text: '在吗' });
+    assert.equal(blockedChat.code, 409);
+
+    const bubblesBefore = runtime.getStatus().recentBubbles.length;
+    runtime.notifyCrossChannelOwnerMessage({ channel: 'qq', direction: 'out', text: '休眠期间不应镜像气泡' });
+    assert.equal(runtime.getStatus().recentBubbles.length, bubblesBefore);
+
+    // 3) 重新开启总开关 -> 立即恢复活跃状态、放行小窗/对话与跨端气泡镜像
+    const onRes = await callRoute('POST', '/api/pet/toggle', { enabled: true, resumeDesktop: false });
+    assert.equal(onRes.code, 200);
+    assert.equal(onRes.payload.enabled, true);
+    assert.notEqual(onRes.payload.status.workStatus, 'disabled');
+    assert.equal(readBridgePetMasterEnabled([stateDir]), true);
+
+    const openOk = await callRoute('POST', '/api/pet/open', {});
+    assert.equal(openOk.code, 200);
+    assert.equal(launchedPopupCount, 1);
+
+    runtime.notifyCrossChannelOwnerMessage({ channel: 'qq', direction: 'out', text: '唤醒后正常同步气泡喵' });
+    assert.equal(runtime.getStatus().recentBubbles.length, bubblesBefore + 1);
+
+    // 4) MCP 单文件控制台打包完整性与语法校验
+    const mcpHtml = buildMcpConsoleHtml();
+    assert.ok(mcpHtml.includes('id="petMasterEnableCheckbox"'));
+    assert.ok(mcpHtml.includes('id="petCheckUpstreamBtn"'));
+    assert.ok(mcpHtml.includes('id="petOpenUpstreamRepoLink"'));
+    assert.ok(mcpHtml.includes('id="petDisabledNotice"'));
+    const scriptRe = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
+    let m;
+    while ((m = scriptRe.exec(mcpHtml)) !== null) {
+      if (!m[1].trim()) continue;
+      assert.doesNotThrow(() => new vm.Script(m[1]));
+    }
+  } finally {
+    runtime.close();
     cleanSandboxDir(root);
   }
 });
