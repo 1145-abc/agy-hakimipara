@@ -77,6 +77,52 @@ function runUnitTests() {
   assert.equal(blockedCooldown.triggered, false);
   assert.equal(blockedCooldown.reason, 'cooldown');
 
+  // 3.5 仅 @ 唤醒 (at_only) 群聊防穿透：未显式 @ 机器人时拦截「真的假的」等日常口头禅与自动嗅探，仅放行显式 @ 或「基米求真」前缀
+  for (const catchphrase of ['真的假的', '这是真的吗', '求真 谁说的', '帮查真假']) {
+    const blockedAtOnly = detectFactCheckTrigger({
+      plainContent: catchphrase,
+      textContent: `[引用: 群友甲: 听说下周放假] ${catchphrase}`,
+      sessionKey: 'group:10001',
+      config: cfg,
+      atOnly: true,
+      explicitAtBot: false,
+    });
+    assert.equal(blockedAtOnly.triggered, false, `at_only 未 @ 应拦截口头禅: ${catchphrase}`);
+    assert.equal(blockedAtOnly.reason, 'at_only_requires_at');
+  }
+  const allowedWithExplicitAt = detectFactCheckTrigger({
+    plainContent: '真的假的',
+    textContent: '[引用: 群友甲: 明天全城停水] [@猫猫] 真的假的',
+    sessionKey: 'group:10001',
+    config: cfg,
+    atOnly: true,
+    explicitAtBot: true,
+  });
+  assert.equal(allowedWithExplicitAt.triggered, true);
+  assert.equal(allowedWithExplicitAt.mode, 'manual');
+
+  const allowedWithExplicitPrefix = detectFactCheckTrigger({
+    plainContent: '基米求真 明天起微信要全面收费是真的吗',
+    textContent: '基米求真 明天起微信要全面收费是真的吗',
+    sessionKey: 'group:10001',
+    config: cfg,
+    atOnly: true,
+    explicitAtBot: false,
+  });
+  assert.equal(allowedWithExplicitPrefix.triggered, true);
+  assert.equal(allowedWithExplicitPrefix.keyword, '基米求真');
+
+  const blockedAtOnlyChatWithoutKw = detectFactCheckTrigger({
+    plainContent: '紧急通知！内部消息刚刚证实微信明天起全面收费，快转给身边的家人！',
+    textContent: '[@猫猫] 紧急通知！内部消息刚刚证实微信明天起全面收费，快转给身边的家人！',
+    hasForward: true,
+    sessionKey: 'group:10001',
+    config: cfg,
+    atOnly: true,
+    explicitAtBot: true,
+  });
+  assert.equal(blockedAtOnlyChatWithoutKw.triggered, false);
+
   // 4. 指令与定级解析
   const dirAuto = buildFactCheckDirective({ mode: 'auto', sender: '张三', hasForward: true, forwardIds: ['fwd-1'], hasMedia: true });
   assert.ok(dirAuto.includes('qq_get_forward_msg'));

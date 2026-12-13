@@ -959,6 +959,67 @@ test('快照预算与逐条完整序列化一致，跳过已淘汰的超长前�
 });
 
 // 首句是否及时到达用回调顺序判定，避免把 CI 调度抖动当成功能退化。
+test('Perf25 多会话首句按轨迹时间合并状态查询，慢轨迹返回后不重叠请求', async () => {
+  const run = async (i) => {
+    const homeDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'hakimi-sprint-'));
+    const conversationId = 'sprint-merge-' + i;
+    const daemonDir = path.join(homeDir, DOT_ROOT, APP_DIR, DAEMON_DIR);
+    const logsDir = path.join(homeDir, DOT_ROOT, APP_DIR, 'brain', conversationId, SYS_GEN_DIR, 'logs');
+    const slow = i % 2 === 1;
+    const reply = '<cat-reply seq="1">hello ' + i + '</cat-reply>';
+    const previous = { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'DONE', plannerResponse: { response: 'old' } };
+    const ok = (obj = {}) => ({ ok: true, status: 200, text: async () => JSON.stringify(obj) });
+    const deltas = [];
+    let sent = 0, captured = 0, statusCalls = 0, probes = 0, active = 0, peak = 0;
+    const fetchImpl = async url => {
+      const rpc = String(url).split('/').pop();
+      if (rpc === 'GetWorkspaceInfos') return ok({ workspaceInfos: [] });
+      if (rpc === 'SendUserCascadeMessage') sent = Date.now();
+      if (rpc === 'GetConversation') {
+        if (sent && !captured) {
+          statusCalls++;
+          if (i === 3 && statusCalls === 1) await sleep(250);
+        }
+        return ok({ state: { runState: captured || probes >= 8 ? 'RUN_STATE_IDLE' : 'RUN_STATE_RUNNING' } });
+      }
+      if (rpc !== 'GetCascadeTrajectory') return ok();
+      const steps = [previous];
+      if (sent) {
+        peak = Math.max(peak, ++active);
+        probes++;
+        if (slow && probes === 1) await sleep(85);
+        if (probes >= (slow ? 2 : 4)) {
+          steps.push({ ...previous, plannerResponse: { response: reply } });
+        }
+        active--;
+      }
+      return ok({ status: 'CASCADE_RUN_STATUS_RUNNING', trajectory: { steps } });
+    };
+    try {
+      await fs.promises.mkdir(daemonDir, { recursive: true });
+      await fs.promises.mkdir(logsDir, { recursive: true });
+      await fs.promises.writeFile(path.join(daemonDir, 'ls_perf.json'),
+        JSON.stringify({ pid: process.pid, httpPort: 57900 + i, [TOK_FIELD]: 'test' }));
+      await fs.promises.writeFile(path.join(logsDir, 'transcript_full.jsonl'),
+        JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 0, content: 'old' }) + '\n');
+      await executeClientLsTurn({
+        homeDir, workspaceDir: homeDir, stateDir: path.join(homeDir, 'state'), conversationId,
+        sessionKey: 'qq:group:' + (9000 + i), model: 'gemini-4-hydrogen-low', promptText: 'hello', fetchImpl,
+        onTextDelta(delta) { captured ||= Date.now(); deltas.push(delta); },
+      });
+      assert.deepEqual(deltas, [reply]);
+      assert.equal(peak, 1);
+      if (i === 3) assert.equal(statusCalls, 1, '慢状态在途时应独立读到第二次轨迹');
+      return { slow, ms: captured - sent, statusCalls, probes };
+    } finally {
+      await fs.promises.rm(homeDir, { recursive: true, force: true, maxRetries: 3 });
+    }
+  };
+  const results = await Promise.all([0, 1, 2, 3].map(run));
+  console.log('[Perf25]', JSON.stringify(results));
+  for (const row of results) assert.ok(row.statusCalls <= (row.slow ? 2 : 4));
+});
+
 test('首句读取不被慢状态或慢轨迹阻塞，两路均单飞，取消后不再推送正文', async () => {
   const captures = {};
   const failures = [];
@@ -1083,7 +1144,7 @@ test('合并窗口提前准备记忆和图片，正常唤醒各一次，插件�
     st.wakeTimes = [];
     if (mode === 'limited') {
       cfg.socialV2.wake.maxWakePerMinute = 1;
-      st.wakeTimes = [Date.now(), Date.now()];
+      st.wakeTimes = Array.from({ length: 5 }, () => Date.now());
     }
     if (mode === 'unfinished') st.unread[0].plain = st.unread[0].text = '我想说';
     scheduler.scheduleWakeV2(key, 'atMention');

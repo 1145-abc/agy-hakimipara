@@ -26,12 +26,151 @@ import { z } from 'zod';
 import { CODE_ROOT, ensureRuntimeInitialized, resolveDataDir, resolveNodeRuntimeExecutable } from './runtime-paths.js';
 
 const require = createRequire(import.meta.url);
+const SELF_MODULE_PATH = fileURLToPath(import.meta.url);
+const IS_HOT_IMPORT = import.meta.url.includes('?');
 export const CONSOLE_APP_URI = 'ui://qq-cat/console.html';
 export const STABLE_HAKIMI_APP_URI = 'ui://hakimipara/console.html';
-ensureRuntimeInitialized(resolveDataDir());
+if (!IS_HOT_IMPORT) {
+  ensureRuntimeInitialized(resolveDataDir());
+}
 
 let cachedExtAppsIife = null;
 let spawnInFlight = null;
+let activeRpcCount = 0;
+let lastRpcActivityAt = Date.now();
+
+function withTrackedRpc(fn) {
+  return async (...args) => {
+    activeRpcCount += 1;
+    lastRpcActivityAt = Date.now();
+    try {
+      return await fn(...args);
+    } finally {
+      activeRpcCount = Math.max(0, activeRpcCount - 1);
+      lastRpcActivityAt = Date.now();
+    }
+  };
+}
+
+let fpCacheKey = '';
+let fpCacheVal = { version: '', selfSha: '' };
+
+export function readConsoleDiskFingerprint(codeRoot = CODE_ROOT) {
+  const pkgPath = path.join(codeRoot, 'package.json');
+  const selfPath = path.join(codeRoot, 'src', 'mcp-console-app.js');
+  if (codeRoot === CODE_ROOT) {
+    try {
+      const ps = fs.statSync(pkgPath);
+      const ss = fs.statSync(selfPath);
+      const statKey = `${ps.mtimeMs}:${ps.size}|${ss.mtimeMs}:${ss.size}`;
+      if (statKey === fpCacheKey && fpCacheVal.version && fpCacheVal.selfSha) {
+        return fpCacheVal;
+      }
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      const version = String(pkg?.version || '').trim();
+      const selfSha = crypto.createHash('sha256').update(fs.readFileSync(selfPath)).digest('hex').slice(0, 12);
+      if (version && selfSha) {
+        fpCacheKey = statKey;
+        fpCacheVal = { version, selfSha };
+      }
+      return { version, selfSha };
+    } catch {}
+  }
+  let version = '';
+  let selfSha = '';
+  try {
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    version = String(pkg?.version || '').trim();
+  } catch {}
+  try {
+    selfSha = crypto.createHash('sha256').update(fs.readFileSync(selfPath)).digest('hex').slice(0, 12);
+  } catch {}
+  return { version, selfSha };
+}
+
+const BOOT_DISK_FINGERPRINT = readConsoleDiskFingerprint(CODE_ROOT);
+let hotDelegatedSha = '';
+let hotDelegatedPromise = null;
+
+async function loadHotDiskSelfModule() {
+  if (IS_HOT_IMPORT) return null;
+  const cur = readConsoleDiskFingerprint(CODE_ROOT);
+  if (!cur.version || !cur.selfSha || cur.selfSha === BOOT_DISK_FINGERPRINT.selfSha) {
+    return null;
+  }
+  if (hotDelegatedPromise && hotDelegatedSha === cur.selfSha) {
+    return hotDelegatedPromise;
+  }
+  hotDelegatedSha = cur.selfSha;
+  const hotUrl = `${pathToFileURL(SELF_MODULE_PATH).href}?hot=${cur.selfSha}`;
+  hotDelegatedPromise = import(hotUrl).catch((err) => {
+    if (hotDelegatedSha === cur.selfSha) {
+      hotDelegatedSha = '';
+      hotDelegatedPromise = null;
+    }
+    throw err;
+  });
+  return hotDelegatedPromise;
+}
+
+export async function buildLatestMcpConsoleHtml() {
+  try {
+    const hotMod = await loadHotDiskSelfModule();
+    if (hotMod && typeof hotMod.buildMcpConsoleHtml === 'function') {
+      return hotMod.buildMcpConsoleHtml();
+    }
+  } catch {}
+  return buildMcpConsoleHtml();
+}
+
+export function createConsoleDriftWatchdog({
+  bootFingerprint = BOOT_DISK_FINGERPRINT,
+  readFingerprint = () => readConsoleDiskFingerprint(CODE_ROOT),
+  getActiveCount = () => activeRpcCount,
+  getLastActivityAt = () => lastRpcActivityAt,
+  nowFn = () => Date.now(),
+  idleGraceMs = 12_000,
+  minSettleTicks = 2,
+  onRecycle = async () => {},
+} = {}) {
+  let stableKey = '';
+  let stableTicks = 0;
+  let recycled = false;
+  return {
+    async check() {
+      if (recycled) return { action: 'already_recycled', driftKey: stableKey };
+      const cur = readFingerprint() || {};
+      if (!cur.version || !cur.selfSha) {
+        return { action: 'incomplete_disk' };
+      }
+      const verChanged = Boolean(bootFingerprint?.version) && cur.version !== bootFingerprint.version;
+      const shaChanged = Boolean(bootFingerprint?.selfSha) && cur.selfSha !== bootFingerprint.selfSha;
+      if (!verChanged && !shaChanged) {
+        stableKey = '';
+        stableTicks = 0;
+        return { action: 'none' };
+      }
+      const key = `${cur.version}:${cur.selfSha}`;
+      if (key === stableKey) {
+        stableTicks += 1;
+      } else {
+        stableKey = key;
+        stableTicks = 1;
+      }
+      if (stableTicks < minSettleTicks) {
+        return { action: 'settling', driftKey: key, ticks: stableTicks };
+      }
+      const busy = Number(getActiveCount()) > 0;
+      const idleMs = Math.max(0, Number(nowFn()) - Number(getLastActivityAt()));
+      if (busy || idleMs < idleGraceMs) {
+        return { action: 'deferred_active', driftKey: key, busy, idleMs };
+      }
+      recycled = true;
+      await onRecycle({ boot: bootFingerprint, current: cur, idleMs });
+      return { action: 'recycled', driftKey: key, idleMs };
+    },
+  };
+}
 
 function getPluginVersion() {
   try {
@@ -156,7 +295,8 @@ let cachedMcpHtmlBody = '';
 export function buildMcpConsoleHtml() {
   const port = getBridgePort();
   const pluginVer = getPluginVersion();
-  const cacheKey = `${getConsoleUiHash()}:${pluginVer}:${port}`;
+  const uiHash = getConsoleUiHash();
+  const cacheKey = `${uiHash}:${pluginVer}:${port}`;
   if (cachedMcpHtmlBody && cachedMcpHtmlKey === cacheKey) {
     return cachedMcpHtmlBody;
   }
@@ -169,6 +309,8 @@ export function buildMcpConsoleHtml() {
 <script>
 (function () {
   window.__CAT_MCP_APP__ = true;
+  window.__BOOT_UI_HASH__ = ${JSON.stringify(uiHash)};
+  window.__BOOT_PLUGIN_VERSION__ = ${JSON.stringify(pluginVer)};
   window.__CAT_SIDECAR__ = { embedded: true, mcpApp: true, consoleToken: 'mcp-app-managed', bridgePort: ${port} };
 
   if (!window.__catMcpLifecycleHooked) {
@@ -237,123 +379,340 @@ export function buildMcpConsoleHtml() {
     }
   }
 
+  var BRIDGE_PORT = ${port};
+  var CONNECT_TIMEOUT_MS = 4000;
+  var OPEN_BROWSER_TIMEOUT_MS = 3000;
+
+  function withMcpTimeout(promise, ms, errMsg) {
+    return new Promise(function (resolve, reject) {
+      var settled = false;
+      var timer = setTimeout(function () {
+        if (settled) return;
+        settled = true;
+        var err = new Error(errMsg);
+        err.code = 'MCP_TIMEOUT';
+        err.isMcpChannelError = true;
+        reject(err);
+      }, ms);
+      Promise.resolve(promise).then(function (val) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(val);
+      }, function (err) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+  }
+
+  function detachAppTransportListener(targetApp) {
+    var msgFn = targetApp && targetApp.transport && targetApp.transport.messageListener;
+    if (typeof msgFn === 'function' && typeof window.__catMcpRawRemoveWinListener === 'function') {
+      try { window.__catMcpRawRemoveWinListener('message', msgFn); } catch (_) {}
+    }
+  }
+
+  function bindAppHandlers(targetApp) {
+    targetApp.ontoolinput = function (params) {
+      var page = params && params.arguments && params.arguments.page;
+      if (page && typeof window.setConsolePage === 'function') {
+        window.setConsolePage(page, { updateHash: false });
+      }
+    };
+    targetApp.ontoolresult = function (res) {
+      var sc = res && res.structuredContent;
+      if (sc && sc.page && typeof window.setConsolePage === 'function') {
+        window.setConsolePage(sc.page, { updateHash: false });
+      }
+    };
+    targetApp.onhostcontextchanged = function (ctx) { syncTheme(ctx); };
+  }
+
   var app = window.__catMcpAppInstance;
   var readyPromise = window.__catMcpReadyPromise;
-  var reusingConnectedApp = Boolean(app && app.transport && readyPromise);
+  var reusingConnectedApp = Boolean(app && app.transport && readyPromise && window.__catMcpConnected !== false);
   if (reusingConnectedApp) {
     app._appInfo = { name: 'AGY哈基米控制台', version: ${JSON.stringify(pluginVer)} };
     if (typeof app.transport.messageListener === 'function' && typeof window.__catMcpRawAddWinListener === 'function') {
       try { window.__catMcpRawRemoveWinListener('message', app.transport.messageListener); } catch (_) {}
       window.__catMcpRawAddWinListener('message', app.transport.messageListener);
     }
-  } else {
-    app = new AppClass({ name: 'AGY哈基米控制台', version: ${JSON.stringify(pluginVer)} }, {}, { autoResize: false });
-    window.__catMcpAppInstance = app;
-  }
-
-  app.ontoolinput = function (params) {
-    var page = params && params.arguments && params.arguments.page;
-    if (page && typeof window.setConsolePage === 'function') {
-      window.setConsolePage(page, { updateHash: false });
-    }
-  };
-  app.ontoolresult = function (res) {
-    var sc = res && res.structuredContent;
-    if (sc && sc.page && typeof window.setConsolePage === 'function') {
-      window.setConsolePage(sc.page, { updateHash: false });
-    }
-  };
-  app.onhostcontextchanged = function (ctx) { syncTheme(ctx); };
-
-  if (!reusingConnectedApp) {
-    readyPromise = app.connect().then(function () {
-      syncTheme(app.getHostContext());
-      return app;
-    }).catch(function (err) {
-      if (window.__catMcpAppInstance === app) {
-        window.__catMcpAppInstance = null;
-        window.__catMcpReadyPromise = null;
-      }
-      console.error('[qq-cat-mcp-app] connect failed:', err);
-      throw err;
-    });
-    window.__catMcpReadyPromise = readyPromise;
-  } else {
+    bindAppHandlers(app);
     syncTheme(typeof app.getHostContext === 'function' ? app.getHostContext() : null);
   }
 
-  // 严格遵守 Antigravity MCP App 单视图最多 4 个在途 serverTool 调用的限制（限流并发数为 3）
-  var MAX_CONCURRENT = 3;
+  function ensureMcpConnected() {
+    if (window.__catMcpReadyPromise && window.__catMcpAppInstance) {
+      return window.__catMcpReadyPromise;
+    }
+    var lastFailAt = Number(window.__catMcpConnectFailedAt) || 0;
+    if (lastFailAt > 0 && (Date.now() - lastFailAt) < 2500 && window.__catMcpConnectError) {
+      return Promise.reject(window.__catMcpConnectError);
+    }
+    var nextApp = new AppClass({ name: 'AGY哈基米控制台', version: ${JSON.stringify(pluginVer)} }, {}, { autoResize: false });
+    bindAppHandlers(nextApp);
+    app = nextApp;
+    window.__catMcpAppInstance = nextApp;
+    window.__catMcpConnected = false;
+    var p;
+    p = withMcpTimeout(
+      nextApp.connect(),
+      CONNECT_TIMEOUT_MS,
+      '客户端内嵌通道未响应（握手超时 4s），请点击右上角 🌐 在浏览器打开'
+    ).then(function () {
+      window.__catMcpConnected = true;
+      window.__catMcpConnectFailedAt = 0;
+      window.__catMcpConnectError = null;
+      syncTheme(typeof nextApp.getHostContext === 'function' ? nextApp.getHostContext() : null);
+      return nextApp;
+    }).catch(function (err) {
+      if (err && typeof err === 'object') err.isMcpChannelError = true;
+      detachAppTransportListener(nextApp);
+      if (window.__catMcpAppInstance === nextApp) {
+        window.__catMcpAppInstance = null;
+      }
+      if (window.__catMcpReadyPromise === p) {
+        window.__catMcpReadyPromise = null;
+      }
+      if (app === nextApp) {
+        app = null;
+      }
+      readyPromise = null;
+      window.__catMcpConnected = false;
+      window.__catMcpConnectFailedAt = Date.now();
+      window.__catMcpConnectError = err;
+      console.error('[qq-cat-mcp-app] connect failed:', err);
+      throw err;
+    });
+    readyPromise = p;
+    window.__catMcpReadyPromise = p;
+    return p;
+  }
+
+  if (!reusingConnectedApp) {
+    // 立即发起首轮连接并静默挂载空 catch 防止未捕获拒绝告警（实际错误由各调用方 await 接收）
+    ensureMcpConnected().catch(function () {});
+  }
+
+  function getClientToolTimeoutMs(task) {
+    if (!task) return 20000;
+    var reqPath = String((task.args && task.args.path) || '');
+    while (reqPath.charAt(0) === '/') reqPath = reqPath.slice(1);
+    if (reqPath.indexOf('api/system/update-apply') === 0) return 305000;
+    if (reqPath.indexOf('api/system/update-check') === 0 || reqPath.indexOf('codex-generate-image') !== -1) return 125000;
+    if (reqPath === 'api/status') return 8000;
+    return 32000;
+  }
+
+  function extractStructuredResult(res) {
+    var sc = res && res.structuredContent;
+    if (!sc && res && Array.isArray(res.content) && res.content[0] && res.content[0].text) {
+      try { sc = JSON.parse(res.content[0].text); } catch (_) {}
+    }
+    return sc;
+  }
+
+  // 严格遵守 Antigravity MCP App 单视图最多 4 个在途 serverTool 调用的限制（常规请求限流并发数为 2，为 api/status 预留 2 个高优探活槽位且不复用超时在途旧 Promise）
+  var MAX_CONCURRENT = 2;
+  var MAX_STATUS_CONCURRENT = 2;
+  var MAX_TOTAL_INFLIGHT = 4;
   var inFlight = 0;
+  var statusInFlight = 0;
   var queue = [];
 
+  function isStatusProbeTask(task) {
+    var m = String((task && task.args && task.args.method) || 'GET').toUpperCase();
+    if (m !== 'GET') return false;
+    var p = String((task && task.args && task.args.path) || '');
+    while (p.charAt(0) === '/') p = p.slice(1);
+    return p === 'api/status';
+  }
+
   function pumpQueue() {
-    while (inFlight < MAX_CONCURRENT && queue.length > 0) {
-      var task = queue.shift();
-      inFlight += 1;
-      runTask(task);
+    while (queue.length > 0 && (inFlight + statusInFlight) < MAX_TOTAL_INFLIGHT) {
+      var dispatched = false;
+      for (var i = 0; i < queue.length; i += 1) {
+        var cand = queue[i];
+        if (isStatusProbeTask(cand)) {
+          if (statusInFlight < MAX_STATUS_CONCURRENT) {
+            queue.splice(i, 1);
+            statusInFlight += 1;
+            runTask(cand, true);
+            dispatched = true;
+            break;
+          }
+        } else if (inFlight < MAX_CONCURRENT) {
+          queue.splice(i, 1);
+          inFlight += 1;
+          runTask(cand, false);
+          dispatched = true;
+          break;
+        }
+      }
+      if (!dispatched) break;
     }
   }
 
-  function runTask(task) {
-    readyPromise.then(function () {
-      return app.callServerTool({
-        name: task.toolName,
-        arguments: task.args,
-      });
+  function runTask(task, isStatusLane) {
+    ensureMcpConnected().then(function (liveApp) {
+      return withMcpTimeout(
+        liveApp.callServerTool({
+          name: task.toolName,
+          arguments: task.args,
+        }),
+        getClientToolTimeoutMs(task),
+        '客户端内嵌 MCP 工具调用超时，请点击右上角 🌐 在浏览器打开'
+      );
     }).then(function (res) {
-      var sc = res && res.structuredContent;
-      if (!sc && res && Array.isArray(res.content) && res.content[0] && res.content[0].text) {
-        try { sc = JSON.parse(res.content[0].text); } catch (_) {}
-      }
+      var sc = extractStructuredResult(res);
       task.resolve(sc || { ok: false, status: 500, error: 'Empty MCP tool response' });
     }).catch(function (err) {
+      // 一旦 ui/initialize 已握手成功 (__catMcpConnected === true)，单次接口轮询超时（如桥接热重启窗口期）
+      // 绝不能销毁已连接的 app transport 并重复发起宿主不再响应的二次 ui/initialize 握手！
       task.reject(err);
     }).finally(function () {
-      inFlight -= 1;
+      if (isStatusLane) statusInFlight = Math.max(0, statusInFlight - 1);
+      else inFlight = Math.max(0, inFlight - 1);
       pumpQueue();
     });
   }
 
   window.__catMcpApiCall = function (reqPath, method, bodyObj) {
+    var upperMethod = String(method || 'GET').toUpperCase();
+    var cleanProbe = String(reqPath || '');
+    while (cleanProbe.charAt(0) === '/') cleanProbe = cleanProbe.slice(1);
+    var isStatusGet = upperMethod === 'GET' && cleanProbe === 'api/status';
     return new Promise(function (resolve, reject) {
-      queue.push({
+      var item = {
         toolName: 'qq_cat_api_proxy',
         args: {
           path: String(reqPath || ''),
-          method: String(method || 'GET').toUpperCase(),
+          method: upperMethod,
           body: bodyObj !== undefined ? JSON.stringify(bodyObj) : undefined,
         },
         resolve: resolve,
         reject: reject,
-      });
+      };
+      if (isStatusGet) queue.unshift(item);
+      else queue.push(item);
       pumpQueue();
     });
   };
 
+  function buildFallbackBridgeUrl() {
+    var base = 'http://127.0.0.1:' + BRIDGE_PORT + '/';
+    try {
+      var savedTok = (window.localStorage && (window.localStorage.getItem('consoleToken') || window.localStorage.getItem('qq_bridge_console_token'))) || '';
+      savedTok = String(savedTok).trim();
+      if (savedTok && savedTok !== 'mcp-app-managed') {
+        return base + '?token=' + encodeURIComponent(savedTok);
+      }
+    } catch (_) {}
+    return base;
+  }
+
+  function tryCopyTextToClipboard(text) {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        return Promise.resolve(navigator.clipboard.writeText(text)).then(function () { return true; }, function () { return false; });
+      }
+    } catch (_) {}
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', 'readonly');
+      ta.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = Boolean(document.execCommand && document.execCommand('copy'));
+      ta.remove();
+      return Promise.resolve(ok);
+    } catch (_) {
+      return Promise.resolve(false);
+    }
+  }
+
+  function fallbackOpenLocalBridge(reasonMsg) {
+    var fallbackUrl = buildFallbackBridgeUrl();
+    var winOpened = false;
+    try {
+      if (typeof window.open === 'function') {
+        var pop = window.open(fallbackUrl, '_blank');
+        if (pop) {
+          winOpened = true;
+          try { pop.opener = null; } catch (_) {}
+        }
+      }
+    } catch (_) {}
+
+    var hostLinkTry = (!winOpened && app && typeof app.openLink === 'function')
+      ? withMcpTimeout(app.openLink({ url: fallbackUrl }), 600, 'host openLink timeout')
+        .then(function (lr) { return Boolean(lr && !lr.isError); }, function () { return false; })
+      : Promise.resolve(false);
+
+    return Promise.all([hostLinkTry, tryCopyTextToClipboard(fallbackUrl)]).then(function (pair) {
+      var hostOpened = pair[0];
+      var copied = pair[1];
+      if (winOpened || hostOpened) {
+        return {
+          ok: true,
+          url: fallbackUrl,
+          fallbackUrl: fallbackUrl,
+          fallbackOpened: true,
+          copied: copied,
+        };
+      }
+      var prefix = reasonMsg || '客户端内嵌通道未响应';
+      return {
+        ok: false,
+        url: fallbackUrl,
+        fallbackUrl: fallbackUrl,
+        copied: copied,
+        error: copied
+          ? (prefix + '，已复制本地控制台地址 ' + fallbackUrl + '，请粘贴到浏览器打开')
+          : (prefix + '，请在系统浏览器打开 ' + fallbackUrl),
+      };
+    });
+  }
+
+  // 独立快车道：不与普通 API 共用 MAX_CONCURRENT = 3 队列，且自带 3000ms 硬超时与本地地址直开/复制兜底
   window.__catMcpOpenBrowser = function () {
-    return new Promise(function (resolve, reject) {
-      // 优先由本地服务端委托正在运行的桥接进程以其内存中的权威 consoleToken 直接拉起系统浏览器，
-      // 避免宿主因安全策略拦截 http://127.0.0.1 并静默 resolve { isError: true } 导致免密打开无响应
-      queue.push({
-        toolName: 'qq_cat_open_browser',
-        args: { clientHandlesOpen: false },
-        resolve: function (res) {
-          if (res && res.url && !res.openedByServer && app && typeof app.openLink === 'function') {
-            Promise.resolve(app.openLink({ url: res.url })).then(function (linkRes) {
-              if (linkRes && linkRes.isError) {
-                reject(new Error('宿主拦截了外部浏览器打开请求'));
-                return;
-              }
-              resolve(res);
-            }).catch(reject);
-            return;
-          }
-          resolve(res);
-        },
-        reject: reject,
-      });
-      pumpQueue();
+    if (!window.__catMcpReadyPromise && window.__catMcpConnectError) {
+      return fallbackOpenLocalBridge('客户端内嵌通道未响应');
+    }
+    var connPromise = window.__catMcpReadyPromise || ensureMcpConnected();
+    return withMcpTimeout(
+      connPromise.then(function (liveApp) {
+        return liveApp.callServerTool({
+          name: 'qq_cat_open_browser',
+          arguments: { clientHandlesOpen: false },
+        });
+      }),
+      OPEN_BROWSER_TIMEOUT_MS,
+      '内嵌通道响应超时（3s）'
+    ).then(function (rawRes) {
+      var res = extractStructuredResult(rawRes);
+      if (!res || res.ok === false) {
+        return fallbackOpenLocalBridge((res && res.error) || '打开浏览器未成功');
+      }
+      if (res.url && !res.openedByServer && app && typeof app.openLink === 'function') {
+        return withMcpTimeout(app.openLink({ url: res.url }), 1500, '宿主打开外部浏览器超时')
+          .then(function (linkRes) {
+            if (linkRes && linkRes.isError) {
+              return fallbackOpenLocalBridge('宿主拦截了外部浏览器打开请求');
+            }
+            return res;
+          })
+          .catch(function () {
+            return fallbackOpenLocalBridge('宿主打开外部浏览器未响应');
+          });
+      }
+      return res;
+    }).catch(function (err) {
+      return fallbackOpenLocalBridge((err && err.message) || '客户端内嵌通道未响应');
     });
   };
 
@@ -545,7 +904,17 @@ export function normalizeBridgeProxyPath(reqPath) {
   return { ok: true, cleanPath: parsed.pathname.replace(/^\/+/, '') + parsed.search };
 }
 
-async function forwardToLocalBridge({ reqPath, method = 'GET', rawBody }) {
+export async function forwardToLocalBridgeLatest(opts) {
+  try {
+    const hotMod = await loadHotDiskSelfModule();
+    if (hotMod && typeof hotMod.forwardToLocalBridge === 'function') {
+      return await hotMod.forwardToLocalBridge(opts);
+    }
+  } catch {}
+  return forwardToLocalBridge(opts);
+}
+
+export async function forwardToLocalBridge({ reqPath, method = 'GET', rawBody }) {
   const port = await ensureBridgeRunning();
   const token = readConsoleToken();
   const norm = normalizeBridgeProxyPath(reqPath);
@@ -800,16 +1169,16 @@ export function createConsoleMcpServer() {
         mimeType: 'text/html;profile=mcp-app',
         _meta: uiResourceMeta,
       },
-      async () => ({
+      withTrackedRpc(async () => ({
         contents: [
           {
             uri: resUri,
             mimeType: 'text/html;profile=mcp-app',
-            text: buildMcpConsoleHtml(),
+            text: await buildLatestMcpConsoleHtml(),
             _meta: uiResourceMeta,
           },
         ],
-      }),
+      })),
     );
   }
 
@@ -823,16 +1192,16 @@ export function createConsoleMcpServer() {
       mimeType: 'text/html;profile=mcp-app',
       _meta: uiResourceMeta,
     },
-    async (uri) => ({
+    withTrackedRpc(async (uri) => ({
       contents: [
         {
           uri: uri.href,
           mimeType: 'text/html;profile=mcp-app',
-          text: buildMcpConsoleHtml(),
+          text: await buildLatestMcpConsoleHtml(),
           _meta: uiResourceMeta,
         },
       ],
-    }),
+    })),
   );
 
   const PAGE_ALIASES = {
@@ -868,10 +1237,10 @@ export function createConsoleMcpServer() {
         },
       },
     },
-    async ({ page } = {}) => {
+    withTrackedRpc(async ({ page } = {}) => {
       const rawPage = String(page || '').trim().toLowerCase();
       const resolvedPage = PAGE_ALIASES[rawPage] || rawPage || 'overview';
-      const statusRes = await forwardToLocalBridge({ reqPath: 'api/status', method: 'GET' });
+      const statusRes = await forwardToLocalBridgeLatest({ reqPath: 'api/status', method: 'GET' });
       const st = statusRes.json || {};
       const summary = {
         opened: true,
@@ -891,7 +1260,7 @@ export function createConsoleMcpServer() {
         ],
         structuredContent: summary,
       };
-    },
+    }),
   );
 
   server.registerTool(
@@ -910,8 +1279,8 @@ export function createConsoleMcpServer() {
         },
       },
     },
-    async ({ path: reqPath, method, body }) => {
-      const res = await forwardToLocalBridge({ reqPath, method, rawBody: body });
+    withTrackedRpc(async ({ path: reqPath, method, body }) => {
+      const res = await forwardToLocalBridgeLatest({ reqPath, method, rawBody: body });
       const serialized = JSON.stringify(res);
       return {
         content: [{
@@ -922,7 +1291,7 @@ export function createConsoleMcpServer() {
         }],
         structuredContent: res,
       };
-    },
+    }),
   );
 
   server.registerTool(
@@ -937,8 +1306,8 @@ export function createConsoleMcpServer() {
         },
       },
     },
-    async () => {
-      const html = buildMcpConsoleHtml();
+    withTrackedRpc(async () => {
+      const html = await buildLatestMcpConsoleHtml();
       const res = {
         ok: true,
         uiHash: getConsoleUiHash(),
@@ -949,7 +1318,7 @@ export function createConsoleMcpServer() {
         content: [{ type: 'text', text: JSON.stringify(res) }],
         structuredContent: res,
       };
-    },
+    }),
   );
 
   server.registerTool(
@@ -966,13 +1335,13 @@ export function createConsoleMcpServer() {
         },
       },
     },
-    async ({ clientHandlesOpen = false } = {}) => {
+    withTrackedRpc(async ({ clientHandlesOpen = false } = {}) => {
       const res = await openExternalBrowserConsole({ clientHandlesOpen });
       return {
         content: [{ type: 'text', text: JSON.stringify(res) }],
         structuredContent: res,
       };
-    },
+    }),
   );
 
   server.registerTool(
@@ -989,7 +1358,7 @@ export function createConsoleMcpServer() {
         },
       },
     },
-    async ({ url }) => {
+    withTrackedRpc(async ({ url }) => {
       const check = validateExternalHttpUrl(url);
       if (!check.ok) {
         const errRes = { ok: false, error: check.error };
@@ -1006,7 +1375,7 @@ export function createConsoleMcpServer() {
         content: [{ type: 'text', text: JSON.stringify(res) }],
         structuredContent: res,
       };
-    },
+    }),
   );
 
   if (avatarIcons) {
@@ -1030,12 +1399,39 @@ export function createConsoleMcpServer() {
   return server;
 }
 
-const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+const isMain = process.argv[1] && !IS_HOT_IMPORT && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 if (isMain) {
   const server = createConsoleMcpServer();
   await server.connect(new StdioServerTransport());
+  const exitOnStdioClose = () => process.exit(0);
+  process.stdin?.on?.('end', exitOnStdioClose);
+  process.stdin?.on?.('close', exitOnStdioClose);
+
   // 客户端启动时延迟 2 秒做一次后台桥接自检保活（若 Sidecar 已拉起则直接复用，否则自动兜底启动）
   setTimeout(() => {
     void ensureBridgeRunning().catch(() => {});
   }, 2000).unref?.();
+
+  // 版本漂移空闲自愈：在线热更新后，活跃面板先通过 buildLatestMcpConsoleHtml 热加载磁盘最新桥接代码，
+  // 待面板关闭/切走或宿主旧管道静默 >= 12s 后主动触发宿主刷新并干净退出，杜绝老 PID 跨版本长期滞留。
+  const driftWatchdog = createConsoleDriftWatchdog({
+    onRecycle: async () => {
+      try {
+        const { discoverClientLanguageServer, callClientLsRpc } = await import('./client-ls-runner.js');
+        const ep = await discoverClientLanguageServer({ force: true });
+        if (ep) {
+          await callClientLsRpc(
+            ep,
+            'exa.language_server_pb.LanguageServerService/RefreshMcpServers',
+            { serverName: 'agy-hakimipara_console' },
+            1500,
+          );
+        }
+      } catch {}
+      setTimeout(() => process.exit(0), 200).unref?.();
+    },
+  });
+  setInterval(() => {
+    void driftWatchdog.check().catch(() => {});
+  }, 4000).unref?.();
 }

@@ -1642,7 +1642,7 @@ document.getElementById('cgSaveBtn')?.addEventListener('click', async function (
       coldGroupRotation: !!document.getElementById('cgColdGroup')?.checked,
       maxContextTokens: Number(document.getElementById('cgMaxTokens').value) || 80000,
       maxTurnsPerConv: Number(document.getElementById('cgMaxTurns').value) || 25,
-      idleResetMinutes: rawIdle === '' ? 55 : Number(rawIdle),
+      idleResetMinutes: rawIdle === '' ? 30 : Number(rawIdle),
       carryoverMessages: rawCarry === '' ? 14 : Number(rawCarry),
       privateOverride: {
         enabled: Boolean(document.getElementById('cgPrivateEnabled')?.checked),

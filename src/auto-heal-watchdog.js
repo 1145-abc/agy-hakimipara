@@ -77,20 +77,29 @@ export function createAutoHealWatchdog({
               );
               const toolCnt = Array.isArray(onebotMcp?.tools) ? onebotMcp.tools.length : 0;
               const isReady = Boolean(onebotMcp && onebotMcp.status === 'MCP_SERVER_STATUS_READY' && toolCnt > 0);
-              if (!isReady) {
+              const consoleMcp = list.find(
+                (s) => String(s?.spec?.originalServerName || '').toLowerCase() === 'console'
+                  || /(?:^|[_:/-])console$/i.test(String(s?.spec?.serverName || '')),
+              );
+              const consoleDead = Boolean(consoleMcp && consoleMcp.status && consoleMcp.status !== 'MCP_SERVER_STATUS_READY');
+              if (!isReady || consoleDead) {
                 stats.lastMcpRefreshAt = nowMs;
-                await Promise.allSettled([
-                  'agy-hakimipara_onebot',
-                  'agy-hakimipara_onebot-host',
-                  'agy-hakimipara_web-search-safe',
-                ].map((serverName) => callLsRpcFn(
+                const toRefresh = [];
+                if (!isReady) {
+                  toRefresh.push('agy-hakimipara_onebot', 'agy-hakimipara_onebot-host', 'agy-hakimipara_web-search-safe');
+                }
+                if (consoleDead) {
+                  toRefresh.push(String(consoleMcp?.spec?.serverName || 'agy-hakimipara_console'));
+                }
+                await Promise.allSettled(toRefresh.map((serverName) => callLsRpcFn(
                   ep,
                   'exa.language_server_pb.LanguageServerService/RefreshMcpServers',
                   { serverName },
                   3500,
                 )));
                 stats.healedCounts.mcpRefreshes += 1;
-                healed.push(`检测到 OneBot MCP 未就绪(${onebotMcp?.status || 'missing'})，已自动热刷新`);
+                if (!isReady) healed.push(`检测到 OneBot MCP 未就绪(${onebotMcp?.status || 'missing'})，已自动热刷新`);
+                if (consoleDead) healed.push(`检测到 Console MCP 掉线(${consoleMcp?.status})，已自动拉起`);
               }
             }
           } catch {}

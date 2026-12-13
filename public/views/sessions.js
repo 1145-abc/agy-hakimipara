@@ -30,7 +30,7 @@ let allRoleNamesCache = [];
 let globalRoleNameCache = '';
 let globalPromptHintsCache = { participationHintEnabled: true, proactiveHintEnabled: true };
 let sessionHintOverridesCache = {};
-let lastContextGuardCache = { maxContextTokens: 80000, maxTurnsPerConv: 25, idleResetMinutes: 55, carryoverMessages: 14, enabled: true };
+let lastContextGuardCache = { maxContextTokens: 80000, maxTurnsPerConv: 25, idleResetMinutes: 30, carryoverMessages: 14, enabled: true };
 let activeSessionDrawerKey = '';
 let sessUiFilter = 'enabled';
 let sessFilterUserTouched = false;
@@ -381,7 +381,7 @@ function updateContextGuardSummary(cg) {
     el.textContent = '已关闭（持久会话将持续累积历史上下文）';
     return;
   }
-  const idleMin = Number(cg.idleResetMinutes ?? 55);
+  const idleMin = Number(cg.idleResetMinutes ?? 30);
   const idleText = idleMin > 0 ? ` · 空闲 ${idleMin} 分钟换新` : '';
   const priv = cg.privateOverride;
   const privText = (priv && priv.enabled)
@@ -521,7 +521,7 @@ function fillContextGuardForm(cg) {
   };
   setNum('cgMaxTokens', cg.maxContextTokens || 80000);
   setNum('cgMaxTurns', cg.maxTurnsPerConv || 25);
-  setNum('cgIdleMinutes', cg.idleResetMinutes ?? 55);
+  setNum('cgIdleMinutes', cg.idleResetMinutes ?? 30);
   setNum('cgCarryover', cg.carryoverMessages ?? 14);
   const priv = (cg.privateOverride && typeof cg.privateOverride === 'object') ? cg.privateOverride : {};
   const privEn = document.getElementById('cgPrivateEnabled');
