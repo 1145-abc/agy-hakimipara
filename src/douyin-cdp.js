@@ -1086,8 +1086,9 @@ export function createDouyinCdpController({
 
     if (mediaSess) {
       await mediaSess.evalJs(`(() => {
-        const entry = document.querySelector('[data-e2e="im-entry"], [aria-label*="私信"], [class*="im-entry"], [class*="ImEntry"]');
-        if (entry && typeof entry.click === 'function') { entry.click(); return true; }
+        ${IM_DOM_HELPERS_JS}
+        const entry = queryAllNodes(DY_IM_SEL.imEntry)[0];
+        if (entry) { activateImElement(entry, { scroll: false }); return true; }
         return false;
       })()`, { awaitPromise: false, userGesture: true, timeoutMs: 3000 }).catch(() => false);
       await sleep(900);
@@ -1625,7 +1626,7 @@ export function createDouyinCdpController({
       for (let attempt = 0; attempt < 3; attempt += 1) {
         await sleep(220);
         picked = await s.evalJs(`(() => {
-          ${IM_FIBER_HELPERS_JS}
+          ${IM_DOM_HELPERS_JS}
           const wantName = ${JSON.stringify(seg.name)};
           const wantUid = ${JSON.stringify(seg.secUid || '')};
           const sels = [
@@ -1652,7 +1653,7 @@ export function createDouyinCdpController({
             }
           }
           if (exactHits.length === 1) {
-            exactHits[0].click();
+            activateImElement(exactHits[0], { scroll: true });
             return { popupOpen: true, matched: 1, clicked: true };
           }
           return { popupOpen: true, matched: exactHits.length, clicked: false };
@@ -1770,6 +1771,37 @@ export function createDouyinCdpController({
     return { ok: true, recipient: targetName, state: afterState };
   }
 
+  async function dispatchTrustedCdpClick(s, x, y) {
+    const px = Math.round(Number(x) || 0);
+    const py = Math.round(Number(y) || 0);
+    if (px <= 0 || py <= 0) return false;
+    await s.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x: px,
+      y: py,
+      button: 'none',
+      buttons: 0,
+    }, 3000).catch(() => {});
+    await s.send('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x: px,
+      y: py,
+      button: 'left',
+      buttons: 1,
+      clickCount: 1,
+    }, 3000);
+    await sleep(35);
+    await s.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x: px,
+      y: py,
+      button: 'left',
+      buttons: 0,
+      clickCount: 1,
+    }, 3000);
+    return true;
+  }
+
   async function sendDirectMessage(recipientName = '', messageText = '', opts = {}) {
     const targetName = String(recipientName || '').trim();
     const targetSecUid = extractDouyinSecUid(opts?.targetSecUid || '');
@@ -1783,7 +1815,7 @@ export function createDouyinCdpController({
     if (state?.captchaDetected || state?.loginRequired) {
       return { ok: false, blocked: true, uncertain: true, state, error: '当前页面触发登录或安全验证，已取消发送私信' };
     }
-    const prep = await s.evalJs(`(async () => {
+    let prep = await s.evalJs(`(async () => {
       ${IM_DOM_HELPERS_JS}
       const target = ${JSON.stringify(targetName)};
       const wantUid = ${JSON.stringify(targetSecUid)};
@@ -1803,21 +1835,29 @@ export function createDouyinCdpController({
       }
       const hit = rows[0];
       const sidebarRight = Math.max(0, Math.round(hit.rect?.right || 0));
-      hit.el.click();
-      await new Promise((r) => setTimeout(r, 520));
       const expectedTitle = hit.name || target;
+      const sw = await openConversationRow(hit, { expectedName: expectedTitle, sidebarRight });
       let headerConvType = hit.convType || '';
-      const headerInfo = readActiveChatHeader(sidebarRight);
-      if (headerInfo.text) {
-        if (!headerConvType && /[（(]\\d{1,5}[)）]\\s*$/.test(headerInfo.text)) headerConvType = 'group';
-        if (expectedTitle && headerInfo.text.length <= 55 && !isChatHeaderMatching(headerInfo, expectedTitle)) {
-          return {
-            ok: false,
-            uncertain: true,
-            reason: 'header_mismatch',
-            error: '打开后会话标题核验不一致（当前：' + headerInfo.text + '，预期：' + expectedTitle + '），已熔断防发错人',
-          };
-        }
+      const headerInfo = sw.headerInfo || readActiveChatHeader(sidebarRight);
+      if (headerInfo.text && !headerConvType && /[（(]\\d{1,5}[)）]\\s*$/.test(headerInfo.text)) {
+        headerConvType = 'group';
+      }
+      if (!sw.headerMatched) {
+        return {
+          ok: false,
+          uncertain: true,
+          reason: 'header_mismatch',
+          needCdpClick: Boolean(sw.canCdpClick),
+          clickX: sw.clickX || 0,
+          clickY: sw.clickY || 0,
+          sidebarRight,
+          expectedTitle,
+          actualName: hit.name || target,
+          secUid: hit.secUid || '',
+          conversationId: hit.conversationId || '',
+          convType: headerConvType,
+          error: '打开后会话标题核验不一致（当前：' + headerInfo.text + '，预期：' + expectedTitle + '），已熔断防发错人',
+        };
       }
       let input = resolveEditableInput(sidebarRight);
       if (!input) {
@@ -1836,7 +1876,55 @@ export function createDouyinCdpController({
         convType: headerConvType,
         sidebarRight,
       };
-    })()`, { timeoutMs: 14000 });
+    })()`, { userGesture: true, timeoutMs: 15000 });
+
+    if (!prep?.ok && prep?.needCdpClick && prep.clickX > 0 && prep.clickY > 0) {
+      const cdpClicked = await dispatchTrustedCdpClick(s, prep.clickX, prep.clickY).catch(() => false);
+      if (cdpClicked) {
+        await sleep(320);
+        prep = await s.evalJs(`(async () => {
+          ${IM_DOM_HELPERS_JS}
+          const sidebarRight = ${Number(prep.sidebarRight) || 0};
+          const expectedTitle = ${JSON.stringify(prep.expectedTitle || targetName)};
+          let headerInfo = readActiveChatHeader(sidebarRight);
+          const deadline = Date.now() + 720;
+          while (Date.now() < deadline && headerInfo.text && expectedTitle && !isChatHeaderMatching(headerInfo, expectedTitle)) {
+            await new Promise((r) => setTimeout(r, 120));
+            headerInfo = readActiveChatHeader(sidebarRight);
+          }
+          let headerConvType = ${JSON.stringify(prep.convType || '')};
+          if (headerInfo.text) {
+            if (!headerConvType && /[（(]\\d{1,5}[)）]\\s*$/.test(headerInfo.text)) headerConvType = 'group';
+            if (expectedTitle && headerInfo.text.length <= 55 && !isChatHeaderMatching(headerInfo, expectedTitle)) {
+              return {
+                ok: false,
+                uncertain: true,
+                reason: 'header_mismatch',
+                error: '打开后会话标题核验不一致（当前：' + headerInfo.text + '，预期：' + expectedTitle + '），已熔断防发错人',
+              };
+            }
+          }
+          let input = resolveEditableInput(sidebarRight);
+          if (!input) {
+            await new Promise((r) => setTimeout(r, 320));
+            input = resolveEditableInput(sidebarRight);
+          }
+          if (!input) {
+            return { ok: false, uncertain: true, reason: 'input_not_found', error: '未定位到私信输入框' };
+          }
+          focusEditableInput(input);
+          return {
+            ok: true,
+            actualName: ${JSON.stringify(prep.actualName || targetName)},
+            secUid: ${JSON.stringify(prep.secUid || '')},
+            conversationId: ${JSON.stringify(prep.conversationId || '')},
+            convType: headerConvType,
+            sidebarRight,
+          };
+        })()`, { userGesture: true, timeoutMs: 8000 }).catch(() => prep);
+      }
+    }
+
     if (!prep?.ok) {
       return { ok: false, uncertain: true, reason: prep?.reason || 'dm_prep_failed', error: prep?.error || '打开私信会话失败', state };
     }
@@ -1966,7 +2054,7 @@ export function createDouyinCdpController({
 
     const safeMaxOpen = Math.min(5, Math.max(1, Math.round(Number(maxOpen) || 2)));
     const safeSelfName = String(selfName || '').trim().slice(0, 40);
-    const rawItems = await s.evalJs(`(async () => {
+    const unreadTargets = await s.evalJs(`(async () => {
       ${IM_DOM_HELPERS_JS}
       const allowedList = ${JSON.stringify(cleanAllowed)};
       const allowedSet = new Set(allowedList);
@@ -1991,57 +2079,115 @@ export function createDouyinCdpController({
         const timeNode = rowInfo.el.querySelector('[class*="time"], [class*="Time"], [data-e2e*="time"]');
         const timeText = timeNode ? String(timeNode.innerText || timeNode.textContent || '').trim().slice(0, 30) : '';
         targets.push({
-          row: rowInfo.el,
-          rect: rowInfo.rect,
           name: name || rowInfo.secUid,
+          rawName: name || '',
           secUid: rowInfo.secUid || '',
           conversationId: rowInfo.conversationId || '',
           convType: rowInfo.convType || '',
           previewMentionsSelf,
           unreadCount,
           timeText,
+          sidebarRight: Math.max(0, Math.round(rowInfo.rect?.right || 0)),
         });
         if (targets.length >= ${safeMaxOpen}) break;
       }
+      return targets;
+    })()`, { timeoutMs: 10000 }).catch(() => []);
 
-      const out = [];
-      for (const t of targets) {
-        const sidebarRight = Math.max(0, Math.round(t.rect?.right || 0));
-        t.row.click();
-        await new Promise((r) => setTimeout(r, 580));
-        let convType = t.convType;
-        if (!convType) {
-          const headerInfo = readActiveChatHeader(sidebarRight);
-          if (/[（(]\\d{1,5}[)）]\\s*$/.test(headerInfo.text)) convType = 'group';
+    const rawItems = [];
+    for (const t of (Array.isArray(unreadTargets) ? unreadTargets : [])) {
+      let stepRes = await s.evalJs(`(async () => {
+        ${IM_DOM_HELPERS_JS}
+        const targetSpec = ${JSON.stringify(t)};
+        const selfNick = ${JSON.stringify(safeSelfName)};
+        const rows = scanConversationRows({ includeContactExtras: false, minSize: 10, selfNick });
+        let hit = targetSpec.conversationId ? rows.find((r) => r.conversationId === targetSpec.conversationId) : null;
+        if (!hit && targetSpec.secUid) hit = rows.find((r) => r.secUid === targetSpec.secUid);
+        if (!hit && targetSpec.rawName) {
+          hit = rows.find((r) => r.name === targetSpec.rawName) || rows.find((r) => matchConversationName(r, targetSpec.rawName));
         }
+        if (!hit) return { ok: false, reason: 'row_disappeared' };
+        const sidebarRight = Math.max(0, Math.round(hit.rect?.right || targetSpec.sidebarRight || 0));
+        const expectedTitle = hit.name || targetSpec.rawName || '';
+        const sw = await openConversationRow(hit, { expectedName: expectedTitle, sidebarRight });
+        if (!sw.headerMatched) {
+          return {
+            ok: false,
+            headerMismatch: true,
+            needCdpClick: Boolean(sw.canCdpClick),
+            clickX: sw.clickX || 0,
+            clickY: sw.clickY || 0,
+            sidebarRight,
+            expectedTitle,
+            currentHeader: sw.headerInfo?.text || '',
+          };
+        }
+        let convType = targetSpec.convType || hit.convType || '';
+        const headerInfo = sw.headerInfo || readActiveChatHeader(sidebarRight);
+        if (!convType && /[（(]\\d{1,5}[)）]\\s*$/.test(headerInfo.text)) convType = 'group';
         const msgs = scanActiveChatMessages({ sidebarRight, selfNick });
-        const recent = msgs.slice(-6);
-        const lastMsg = recent[recent.length - 1];
-        if (!lastMsg || lastMsg.fromMe) continue;
-        let incomingMentionsSelf = Boolean(t.previewMentionsSelf || lastMsg.mentionsSelf);
-        let latestSharedVideoId = lastMsg.sharedVideoId || '';
-        for (let i = recent.length - 1; i >= 0; i -= 1) {
-          if (recent[i].fromMe) break;
-          if (recent[i].mentionsSelf) incomingMentionsSelf = true;
-          if (!latestSharedVideoId && recent[i].sharedVideoId) latestSharedVideoId = recent[i].sharedVideoId;
+        return { ok: true, convType, msgs };
+      })()`, { userGesture: true, timeoutMs: 8000 }).catch(() => null);
+
+      if (!stepRes?.ok && stepRes?.headerMismatch && stepRes.needCdpClick && stepRes.clickX > 0 && stepRes.clickY > 0) {
+        const cdpClicked = await dispatchTrustedCdpClick(s, stepRes.clickX, stepRes.clickY).catch(() => false);
+        if (cdpClicked) {
+          await sleep(320);
+          stepRes = await s.evalJs(`(async () => {
+            ${IM_DOM_HELPERS_JS}
+            const sidebarRight = ${Number(stepRes.sidebarRight) || 0};
+            const expectedTitle = ${JSON.stringify(stepRes.expectedTitle || t.rawName || '')};
+            const selfNick = ${JSON.stringify(safeSelfName)};
+            let headerInfo = readActiveChatHeader(sidebarRight);
+            const deadline = Date.now() + 720;
+            while (Date.now() < deadline && headerInfo.text && expectedTitle && !isChatHeaderMatching(headerInfo, expectedTitle)) {
+              await new Promise((r) => setTimeout(r, 120));
+              headerInfo = readActiveChatHeader(sidebarRight);
+            }
+            if (expectedTitle && headerInfo.text && headerInfo.text.length <= 55 && !isChatHeaderMatching(headerInfo, expectedTitle)) {
+              return { ok: false, headerMismatch: true, currentHeader: headerInfo.text };
+            }
+            let convType = ${JSON.stringify(t.convType || '')};
+            if (!convType && /[（(]\\d{1,5}[)）]\\s*$/.test(headerInfo.text)) convType = 'group';
+            const msgs = scanActiveChatMessages({ sidebarRight, selfNick });
+            return { ok: true, convType, msgs };
+          })()`, { userGesture: true, timeoutMs: 6000 }).catch(() => stepRes);
         }
-        out.push({
-          recipientName: t.name,
-          secUid: t.secUid,
-          conversationId: t.conversationId,
-          convType: convType || (t.conversationId.startsWith('0:2:') ? 'group' : (t.conversationId.startsWith('0:1:') ? 'private' : '')),
-          senderName: lastMsg.senderName || (convType === 'group' ? '' : t.name),
-          senderSecUid: lastMsg.secUid || (convType === 'group' ? '' : t.secUid),
-          mentionsSelf: incomingMentionsSelf,
-          sharedVideoId: latestSharedVideoId,
-          unreadCount: t.unreadCount,
-          timeText: t.timeText,
-          latestMessage: lastMsg.text,
-          recentMessages: recent,
-        });
       }
-      return out;
-    })()`, { timeoutMs: 14000 }).catch(() => []);
+
+      if (!stepRes?.ok) {
+        if (stepRes?.headerMismatch) {
+          log(`[douyin-cdp] 巡检私信切换会话标题不一致（当前: ${stepRes.currentHeader || '未知'}, 目标: ${t.name}），已跳过防止串读`);
+        }
+        continue;
+      }
+      const msgs = Array.isArray(stepRes.msgs) ? stepRes.msgs : [];
+      const recent = msgs.slice(-6);
+      const lastMsg = recent[recent.length - 1];
+      if (!lastMsg || lastMsg.fromMe) continue;
+      let incomingMentionsSelf = Boolean(t.previewMentionsSelf || lastMsg.mentionsSelf);
+      let latestSharedVideoId = lastMsg.sharedVideoId || '';
+      for (let i = recent.length - 1; i >= 0; i -= 1) {
+        if (recent[i].fromMe) break;
+        if (recent[i].mentionsSelf) incomingMentionsSelf = true;
+        if (!latestSharedVideoId && recent[i].sharedVideoId) latestSharedVideoId = recent[i].sharedVideoId;
+      }
+      const convType = stepRes.convType || (t.conversationId.startsWith('0:2:') ? 'group' : (t.conversationId.startsWith('0:1:') ? 'private' : ''));
+      rawItems.push({
+        recipientName: t.name,
+        secUid: t.secUid,
+        conversationId: t.conversationId,
+        convType,
+        senderName: lastMsg.senderName || (convType === 'group' ? '' : t.name),
+        senderSecUid: lastMsg.secUid || (convType === 'group' ? '' : t.secUid),
+        mentionsSelf: incomingMentionsSelf,
+        sharedVideoId: latestSharedVideoId,
+        unreadCount: t.unreadCount,
+        timeText: t.timeText,
+        latestMessage: lastMsg.text,
+        recentMessages: recent,
+      });
+    }
 
     const items = (Array.isArray(rawItems) ? rawItems : []).map((it) => {
       const idAnchor = it.conversationId || it.secUid || it.recipientName;

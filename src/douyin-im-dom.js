@@ -359,13 +359,104 @@ export function buildDouyinImDomHelpersJs() {
       });
     };
 
+    const activateImElement = (el, { scroll = true } = {}) => {
+      if (!el) return { ok: false, x: 0, y: 0 };
+      if (scroll && typeof el.scrollIntoView === 'function') {
+        try { el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch {}
+      }
+      const r = typeof el.getBoundingClientRect === 'function'
+        ? el.getBoundingClientRect()
+        : { left: 0, top: 0, width: 0, height: 0 };
+      const cx = Math.round((Number(r.left) || 0) + Math.max(2, Number(r.width) || 0) / 2);
+      const cy = Math.round((Number(r.top) || 0) + Math.max(2, Number(r.height) || 0) / 2);
+      const doc = el.ownerDocument || (typeof document !== 'undefined' ? document : null);
+      const win = doc?.defaultView || (typeof window !== 'undefined' ? window : null);
+      const viewObj = (win && typeof win.Window === 'function' && win instanceof win.Window) ? win : undefined;
+      const PtrCtor = (win && typeof win.PointerEvent === 'function')
+        ? win.PointerEvent
+        : (typeof PointerEvent === 'function' ? PointerEvent : null);
+      const MouseCtor = (win && typeof win.MouseEvent === 'function')
+        ? win.MouseEvent
+        : (typeof MouseEvent === 'function' ? MouseEvent : null);
+
+      const emitPtr = (type, buttons, detail = 1) => {
+        if (typeof el.dispatchEvent !== 'function') return;
+        const init = {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          ...(viewObj ? { view: viewObj } : {}),
+          pointerId: 1,
+          pointerType: 'mouse',
+          isPrimary: true,
+          button: 0,
+          buttons,
+          detail,
+          clientX: cx,
+          clientY: cy,
+          screenX: cx,
+          screenY: cy,
+        };
+        try {
+          if (PtrCtor) {
+            el.dispatchEvent(new PtrCtor(type, init));
+            return;
+          }
+        } catch {}
+        try {
+          if (MouseCtor) {
+            el.dispatchEvent(new MouseCtor(type, init));
+            return;
+          }
+        } catch {}
+        try { el.dispatchEvent({ type, ...init }); } catch {}
+      };
+
+      const emitMouse = (type, buttons, detail = 1) => {
+        if (typeof el.dispatchEvent !== 'function') return;
+        const init = {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          ...(viewObj ? { view: viewObj } : {}),
+          button: 0,
+          buttons,
+          detail,
+          clientX: cx,
+          clientY: cy,
+          screenX: cx,
+          screenY: cy,
+        };
+        try {
+          if (MouseCtor) {
+            el.dispatchEvent(new MouseCtor(type, init));
+            return;
+          }
+        } catch {}
+        try { el.dispatchEvent({ type, ...init }); } catch {}
+      };
+
+      emitPtr('pointerover', 0, 0);
+      emitMouse('mouseover', 0, 0);
+      emitPtr('pointerdown', 1, 1);
+      emitMouse('mousedown', 1, 1);
+      emitPtr('pointerup', 0, 1);
+      emitMouse('mouseup', 0, 1);
+      if (typeof el.click === 'function') {
+        try { el.click(); } catch {}
+      } else {
+        emitMouse('click', 0, 1);
+      }
+      return { ok: true, x: cx, y: cy };
+    };
+
     const waitForConversationRows = async ({ includeContactExtras = false, minSize = 4, selfNick = '', maxWaitMs = 2000 } = {}) => {
       let rows = scanConversationRows({ includeContactExtras, minSize, selfNick });
       if (rows.length) return rows;
       const entry = queryAllNodes(DY_IM_SEL.imEntry)[0];
       const onChatRoute = /^\\/chat(?:\\/|$)/i.test(String(typeof location !== 'undefined' ? location.pathname || '' : ''));
-      if (entry && typeof entry.click === 'function' && !onChatRoute) {
-        entry.click();
+      if (entry && !onChatRoute) {
+        activateImElement(entry, { scroll: false });
       }
       const waitBudget = Math.max(0, Number(maxWaitMs) || 0);
       if (waitBudget <= 0) return rows;
@@ -453,6 +544,89 @@ export function buildDouyinImDomHelpersJs() {
       const hBase = cleanConversationBaseName(hTxt);
       const eBase = cleanConversationBaseName(exp);
       return Boolean(hBase && eBase && (hBase === eBase || hBase.includes(eBase) || eBase.includes(hBase)));
+    };
+
+    const openConversationRow = async (
+      rowInfo,
+      { expectedName = '', sidebarRight = 0, settleMs = 300, maxWaitMs = 1100 } = {},
+    ) => {
+      const el = rowInfo?.el || rowInfo;
+      if (!el) {
+        return { headerInfo: { text: '', baseText: '' }, headerMatched: false, clickX: 0, clickY: 0, canCdpClick: false };
+      }
+      const want = String(expectedName || rowInfo?.name || '').trim();
+      const prevHeader = readActiveChatHeader(sidebarRight);
+      const alreadyMatched = Boolean(prevHeader.text && want && isChatHeaderMatching(prevHeader, want));
+      const pt = activateImElement(el, { scroll: true });
+      let canCdpClick = pt.x > 0 && pt.y > 0;
+      try {
+        const doc = el.ownerDocument || (typeof document !== 'undefined' ? document : null);
+        if (canCdpClick && doc && typeof doc.elementFromPoint === 'function') {
+          const topEl = doc.elementFromPoint(pt.x, pt.y);
+          if (topEl && topEl !== el && !(typeof el.contains === 'function' && el.contains(topEl))) {
+            canCdpClick = false;
+          }
+        }
+      } catch {}
+
+      if (!want || alreadyMatched) {
+        await new Promise((r) => setTimeout(r, Math.max(120, Number(settleMs) || 300)));
+        const curHeader = readActiveChatHeader(sidebarRight);
+        const okMatch = !(want && curHeader.text && curHeader.text.length <= 55 && !isChatHeaderMatching(curHeader, want));
+        return {
+          headerInfo: curHeader,
+          headerMatched: okMatch,
+          clickX: pt.x,
+          clickY: pt.y,
+          canCdpClick,
+        };
+      }
+
+      const startAt = Date.now();
+      const deadline = startAt + Math.max(360, Number(maxWaitMs) || 1100);
+      let retriedTitleNode = false;
+      let curHeader = readActiveChatHeader(sidebarRight);
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 110));
+        curHeader = readActiveChatHeader(sidebarRight);
+        if (curHeader.text && isChatHeaderMatching(curHeader, want)) {
+          await new Promise((r) => setTimeout(r, 200));
+          curHeader = readActiveChatHeader(sidebarRight);
+          return {
+            headerInfo: curHeader,
+            headerMatched: true,
+            clickX: pt.x,
+            clickY: pt.y,
+            canCdpClick,
+          };
+        }
+        if (!curHeader.text && Date.now() - startAt >= 520) {
+          return {
+            headerInfo: curHeader,
+            headerMatched: true,
+            clickX: pt.x,
+            clickY: pt.y,
+            canCdpClick,
+          };
+        }
+        if (!retriedTitleNode && Date.now() - startAt >= 420 && typeof el.querySelector === 'function') {
+          retriedTitleNode = true;
+          try {
+            const titleNode = el.querySelector(DY_IM_SEL.conversationTitle.join(', '));
+            if (titleNode && titleNode !== el && isVisibleRect(titleNode, 4, 4)) {
+              activateImElement(titleNode, { scroll: false });
+            }
+          } catch {}
+        }
+      }
+      const finalMatched = !(curHeader.text && curHeader.text.length <= 55 && !isChatHeaderMatching(curHeader, want));
+      return {
+        headerInfo: curHeader,
+        headerMatched: finalMatched,
+        clickX: pt.x,
+        clickY: pt.y,
+        canCdpClick,
+      };
     };
 
     const classifyMessageFromMe = (mn, mfm, paneLeft, paneRight, selfNick = '') => {
@@ -576,7 +750,7 @@ export function buildDouyinImDomHelpersJs() {
 
     const focusEditableInput = (el) => {
       if (!el) return false;
-      try { if (typeof el.click === 'function') el.click(); } catch {}
+      try { activateImElement(el, { scroll: false }); } catch {}
       try { if (typeof el.focus === 'function') el.focus(); } catch {}
       try {
         const doc = el.ownerDocument || document;
@@ -627,7 +801,7 @@ export function buildDouyinImDomHelpersJs() {
       for (const btn of primaryBtns) {
         if (sidebarRight > 0 && btn.getBoundingClientRect().right <= sidebarRight + 20) continue;
         if (btn.disabled || btn.getAttribute?.('aria-disabled') === 'true') continue;
-        btn.click();
+        activateImElement(btn, { scroll: false });
         return true;
       }
       const allBtns = queryAllNodes('button, [role="button"]').filter((b) => isVisibleRect(b, 16, 14));
@@ -636,7 +810,7 @@ export function buildDouyinImDomHelpersJs() {
         if (btn.disabled || btn.getAttribute?.('aria-disabled') === 'true') continue;
         const label = String(btn.innerText || btn.textContent || '').replace(/\\s+/g, ' ').trim();
         if (/^发送(?:\\s*\\([sS]\\))?$/.test(label)) {
-          btn.click();
+          activateImElement(btn, { scroll: false });
           return true;
         }
       }
