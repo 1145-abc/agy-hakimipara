@@ -367,15 +367,35 @@
       var satCard = (1.75 * vibRatio).toFixed(2);
       var satFallback = Math.round(192 * vibRatio) + '%';
 
-      // v3.5.0-beta.34: 按四档材质动态解耦中心柔焦半径（Crystal 0px 零雾全透水晶 / Clear 3px 清透 / Prism 5px 棱镜 / Regular 8px 标准）
+      // v3.5.0-beta.68: 四档低雾度透光半径（Crystal 0px / Clear 3px / Prism 5px / Regular 8px）+ 顶底胶囊 #lg-capsule-snell 零溢出真实 DOM 弯曲折射
       var cardBlurPx = presetKey === 'crystal' ? 0 : (presetKey === 'clear' ? 3 : (presetKey === 'prism' ? 5 : 8));
       var barBlurPx = presetKey === 'crystal' ? 0 : (presetKey === 'clear' ? 4 : (presetKey === 'prism' ? 6 : 9));
       var dockBlurPx = presetKey === 'crystal' ? 0 : (presetKey === 'clear' ? 1.5 : (presetKey === 'prism' ? 2.5 : 3.5));
-      var satDock = (1.92 * vibRatio).toFixed(2);
+      var satDock = (1.96 * vibRatio).toFixed(2);
       var pillBlurPx = presetKey === 'crystal' ? 2 : (presetKey === 'clear' ? 5 : (presetKey === 'prism' ? 7 : 8));
       var capBlurPx = presetKey === 'crystal' ? 4 : (presetKey === 'clear' ? 8 : (presetKey === 'prism' ? 11 : 14));
 
-      // 客户端 OOPIF 内嵌面板维持纯净双原语 GPU Dual-Kawase (blur + saturate) 保障 60/120fps，同时接入三档低雾度清透半径
+      var curvBoost = 0.72 + opts.curvature * 0.28;
+      var effScale = baseScale * curvBoost;
+      var edgeBoost = presetKey === 'crystal' ? 1.58 : (presetKey === 'clear' ? 1.46 : (presetKey === 'prism' ? 1.34 : 1.18));
+      var chroma = Math.max(0, Math.min(0.68, opts.disp * 0.78));
+      var snellDockNode = document.getElementById('lgDispImgSnellDock');
+      if (snellDockNode) {
+        if (!cachedSdfMaps || !cachedSdfMaps.snellDock || rebuildMaps) {
+          cachedSdfCurvature = opts.curvature;
+          if (!cachedSdfMaps) cachedSdfMaps = {};
+          cachedSdfMaps.snellDock = generateAnalyticalSdfMapUrl(160, 40, 0.96, 0.04, opts.curvature);
+          setFeImageHref('lgDispImgSnellDock', cachedSdfMaps.snellDock);
+        }
+        setChromaticTripletScale('lgDispSnellDockR', 'lgDispSnellDockG', 'lgDispSnellDockB', (effScale * edgeBoost) / 420, Math.min(0.74, chroma * 1.16));
+      }
+      if (cachedBackdropSvgSupport === null) {
+        cachedBackdropSvgSupport = Boolean(window.CSS && CSS.supports && CSS.supports('backdrop-filter', 'url(#lg-disp-capsule) blur(4px)'));
+      }
+      var canSnellDock = Boolean(cachedBackdropSvgSupport && snellDockNode && baseScale > 0);
+      var dockBaseChain = 'blur(' + dockBlurPx + 'px) saturate(' + (baseScale > 0 ? satDock : satFallback) + ')';
+      var dockSnellChain = canSnellDock ? 'url(#lg-capsule-snell) ' + dockBaseChain : dockBaseChain;
+
       if (embeddedPanel) {
         var embRoot = document.documentElement && document.documentElement.style;
         if (embRoot) {
@@ -385,7 +405,8 @@
           setRootOpticVar(embRoot, '--lg-capsule-filter', 'blur(' + capBlurPx + 'px) saturate(' + (embActive ? satCap : satFallback) + ')');
           setRootOpticVar(embRoot, '--lg-pill-filter', 'blur(' + pillBlurPx + 'px) saturate(' + (embActive ? satPill : satFallback) + ')');
           setRootOpticVar(embRoot, '--lg-bar-filter', 'blur(' + barBlurPx + 'px) saturate(' + (embActive ? satBar : satFallback) + ')');
-          setRootOpticVar(embRoot, '--lg-dock-filter', 'blur(' + dockBlurPx + 'px) saturate(' + (embActive ? satDock : satFallback) + ')');
+          setRootOpticVar(embRoot, '--lg-dock-filter', dockBaseChain);
+          setRootOpticVar(embRoot, '--lg-snell-dock-filter', dockSnellChain);
           setRootOpticVar(embRoot, '--lg-card-filter', 'blur(' + cardBlurPx + 'px) saturate(' + (embActive ? satCard : satFallback) + ')');
         }
         return;
@@ -394,30 +415,25 @@
       var imgEl = document.getElementById('lgDispImg');
       var dispEl = document.getElementById('lgDispNode');
       if (!imgEl || !dispEl) return;
-      if (!cachedSdfMaps || rebuildMaps) {
+      if (!cachedSdfMaps || !cachedSdfMaps.thumb || rebuildMaps) {
         cachedSdfCurvature = opts.curvature;
         cachedSdfMaps = {
           thumb: generateSliderDropletMapUrl(64, 40, opts.curvature),
           pill: generateSegmentedDropletMapUrl(96, 48, 0.82, opts.curvature),
           bar: generateAnalyticalSdfMapUrl(128, 32, 0.94, 0.06, opts.curvature),
-          card: generateAnalyticalSdfMapUrl(112, 72, 0.24, 0.08, opts.curvature)
+          card: generateAnalyticalSdfMapUrl(112, 72, 0.24, 0.08, opts.curvature),
+          snellDock: (cachedSdfMaps && cachedSdfMaps.snellDock) || generateAnalyticalSdfMapUrl(160, 40, 0.96, 0.04, opts.curvature)
         };
         setFeImageHref('lgDispImgThumb', cachedSdfMaps.thumb);
         setFeImageHref('lgDispImg', cachedSdfMaps.pill);
         setFeImageHref('lgDispImgBar', cachedSdfMaps.bar);
         setFeImageHref('lgDispImgCard', cachedSdfMaps.card);
+        setFeImageHref('lgDispImgSnellDock', cachedSdfMaps.snellDock);
       }
-      var curvBoost = 0.72 + opts.curvature * 0.28;
-      var effScale = baseScale * curvBoost;
-      var edgeBoost = presetKey === 'crystal' ? 1.52 : (presetKey === 'clear' ? 1.42 : (presetKey === 'prism' ? 1.28 : 1.12));
-      var chroma = Math.max(0, Math.min(0.68, opts.disp * 0.72));
       setChromaticTripletScale('lgDispThumbR', 'lgDispThumbG', 'lgDispThumbB', (effScale * 0.72) / 32, Math.min(0.72, chroma * 1.15));
       setChromaticTripletScale('lgDispNodeR', 'lgDispNode', 'lgDispNodeB', (effScale * 0.96) / 118, Math.min(0.72, chroma * 1.12));
       setChromaticTripletScale('lgDispBarR', 'lgDispBarG', 'lgDispBarB', (effScale * edgeBoost) / 560, chroma);
       setChromaticTripletScale('lgDispCardR', 'lgDispCardG', 'lgDispCardB', (effScale * 0.92 * edgeBoost) / 420, chroma);
-      if (cachedBackdropSvgSupport === null) {
-        cachedBackdropSvgSupport = Boolean(window.CSS && CSS.supports && CSS.supports('backdrop-filter', 'url(#lg-disp-capsule) blur(4px)'));
-      }
       if (cachedBackdropSvgSupport) {
         var rootStyle = document.documentElement.style;
         var active = baseScale > 0;
@@ -435,31 +451,12 @@
             ? 'contrast(1.09) brightness(1.06) saturate(' + satSegDrop + ')'
             : 'saturate(' + satFallback + ')'
         );
-        setRootOpticVar(
-          rootStyle,
-          '--lg-capsule-filter',
-          'blur(' + capBlurPx + 'px) saturate(' + (active ? satCap : satFallback) + ')'
-        );
-        setRootOpticVar(
-          rootStyle,
-          '--lg-pill-filter',
-          'blur(' + pillBlurPx + 'px) saturate(' + (active ? satPill : satFallback) + ')'
-        );
-        setRootOpticVar(
-          rootStyle,
-          '--lg-bar-filter',
-          'blur(' + barBlurPx + 'px) saturate(' + (active ? satBar : satFallback) + ')'
-        );
-        setRootOpticVar(
-          rootStyle,
-          '--lg-dock-filter',
-          'blur(' + dockBlurPx + 'px) saturate(' + (active ? satDock : satFallback) + ')'
-        );
-        setRootOpticVar(
-          rootStyle,
-          '--lg-card-filter',
-          'blur(' + cardBlurPx + 'px) saturate(' + (active ? satCard : satFallback) + ')'
-        );
+        setRootOpticVar(rootStyle, '--lg-capsule-filter', 'blur(' + capBlurPx + 'px) saturate(' + (active ? satCap : satFallback) + ')');
+        setRootOpticVar(rootStyle, '--lg-pill-filter', 'blur(' + pillBlurPx + 'px) saturate(' + (active ? satPill : satFallback) + ')');
+        setRootOpticVar(rootStyle, '--lg-bar-filter', 'blur(' + barBlurPx + 'px) saturate(' + (active ? satBar : satFallback) + ')');
+        setRootOpticVar(rootStyle, '--lg-dock-filter', dockBaseChain);
+        setRootOpticVar(rootStyle, '--lg-snell-dock-filter', dockSnellChain);
+        setRootOpticVar(rootStyle, '--lg-card-filter', 'blur(' + cardBlurPx + 'px) saturate(' + (active ? satCard : satFallback) + ')');
       }
     } catch (e) {}
   }
@@ -2401,24 +2398,28 @@
     '  float frost  = smoothstep(-0.20, 0.90, cos(p.x*2.9 - p.y*4.4 + w2*0.8 + t*1.1));',
     '  float causticA = pow(max(0.0, 1.0 - abs(sin(p.x*5.2 - p.y*3.7 + w1*0.85 - t*1.15))), 4.8);',
     '  float causticB = pow(max(0.0, 1.0 - abs(cos(p.x*3.6 + p.y*4.9 + w2*0.80 + t*0.95))), 5.4);',
-    // Light (v3.5.0-beta.49: Pastel Porcelain Aurora — 抬升浅色极光暗谷底线 >=83% 并柔化高饱和蓝紫焦散，杜绝深色文字撞暗斑)
-    '  float lCausticA = pow(max(0.0, 1.0 - abs(sin(p.x*5.2 - p.y*3.7 + w1*0.85 - t*1.15))), 2.5);',
-    '  float lCausticB = pow(max(0.0, 1.0 - abs(cos(p.x*3.6 + p.y*4.9 + w2*0.80 + t*0.95))), 2.7);',
-    '  vec3 lBase = mix(vec3(0.955, 0.968, 0.998), vec3(0.994, 0.948, 0.974), uv.x*0.6 + uv.y*0.4);',
-    '  lBase = mix(lBase, vec3(0.790, 0.902, 1.000), ribbon * 0.44);',
-    '  lBase = mix(lBase, vec3(0.902, 0.842, 0.996), frost * 0.36);',
-    '  lBase = mix(lBase, vec3(0.996, 0.835, 0.912), smoothstep(0.32, 0.96, w1*w2) * 0.28);',
-    '  lBase += vec3(0.16, 0.36, 0.72) * lCausticA * 0.09 + vec3(0.46, 0.24, 0.68) * lCausticB * 0.07;',
-    '  lBase = clamp(max(lBase, vec3(0.83, 0.86, 0.93)), 0.0, 1.0);',
-    // Dark (v3.5.0-beta.39): Apple macOS Tahoe Midnight Velvet Aurora — 柔化尖锐焦散激光线并封顶峰值亮度 (<=25%)，消除贯穿小字的刺眼电光亮带
+    // Light (v3.5.0-beta.68: Apple Tahoe High-Chroma Silk Ribbons — 四色丝绸光带贯穿卡片与三坞折射，同时守住 >=66% 明度保底维持 >8.8:1 AAA 深色墨字对比度)
+    '  float silkWave = smoothstep(-0.18, 0.88, sin(p.x*3.1 - p.y*2.7 - w1*0.65 + w2*0.75 + t*0.95));',
+    '  float aquaFold = smoothstep(0.04, 0.92, cos(p.x*4.1 + p.y*1.9 - w2*0.70 - t*0.85));',
+    '  float lCausticA = pow(max(0.0, 1.0 - abs(sin(p.x*5.2 - p.y*3.7 + w1*0.85 - t*1.15))), 2.4);',
+    '  float lCausticB = pow(max(0.0, 1.0 - abs(cos(p.x*3.6 + p.y*4.9 + w2*0.80 + t*0.95))), 2.6);',
+    '  vec3 lBase = mix(vec3(0.895, 0.935, 0.996), vec3(0.985, 0.915, 0.955), uv.x*0.58 + uv.y*0.42);',
+    '  lBase = mix(lBase, vec3(0.455, 0.735, 0.995), ribbon * 0.68);',
+    '  lBase = mix(lBase, vec3(0.655, 0.635, 0.988), frost * 0.58);',
+    '  lBase = mix(lBase, vec3(0.992, 0.665, 0.805), silkWave * 0.52);',
+    '  lBase = mix(lBase, vec3(0.495, 0.885, 0.865), aquaFold * 0.44);',
+    '  lBase += vec3(0.14, 0.34, 0.68) * lCausticA * 0.11 + vec3(0.42, 0.22, 0.66) * lCausticB * 0.09;',
+    '  lBase = clamp(max(lBase, vec3(0.66, 0.72, 0.84)), 0.0, 1.0);',
+    // Dark (v3.5.0-beta.68: Apple macOS Tahoe Midnight Silk Aurora — 高色度深蓝宝石/紫罗兰/青碧丝带并封顶峰值亮度保障冷银白字高对比)
     '  float dCausticA = pow(max(0.0, 1.0 - abs(sin(p.x*5.2 - p.y*3.7 + w1*0.85 - t*1.15))), 2.2);',
     '  float dCausticB = pow(max(0.0, 1.0 - abs(cos(p.x*3.6 + p.y*4.9 + w2*0.80 + t*0.95))), 2.4);',
-    '  vec3 dBase = mix(vec3(0.018, 0.026, 0.058), vec3(0.036, 0.024, 0.082), uv.y);',
-    '  dBase = mix(dBase, vec3(0.045, 0.175, 0.360), ribbon * 0.48);',
-    '  dBase = mix(dBase, vec3(0.175, 0.082, 0.310), frost * 0.42);',
-    '  dBase = mix(dBase, vec3(0.280, 0.082, 0.220), smoothstep(0.34, 0.96, w1*w2) * 0.24);',
-    '  dBase += vec3(0.06, 0.20, 0.34) * dCausticA * 0.14 + vec3(0.22, 0.10, 0.34) * dCausticB * 0.12;',
-    '  dBase = clamp(min(dBase, vec3(0.21, 0.25, 0.40)), 0.0, 1.0);',
+    '  vec3 dBase = mix(vec3(0.016, 0.024, 0.056), vec3(0.038, 0.026, 0.088), uv.y);',
+    '  dBase = mix(dBase, vec3(0.055, 0.235, 0.500), ribbon * 0.60);',
+    '  dBase = mix(dBase, vec3(0.225, 0.105, 0.425), frost * 0.52);',
+    '  dBase = mix(dBase, vec3(0.350, 0.095, 0.285), silkWave * 0.36);',
+    '  dBase = mix(dBase, vec3(0.045, 0.280, 0.360), aquaFold * 0.34);',
+    '  dBase += vec3(0.06, 0.22, 0.38) * dCausticA * 0.15 + vec3(0.24, 0.11, 0.38) * dCausticB * 0.13;',
+    '  dBase = clamp(min(dBase, vec3(0.26, 0.31, 0.48)), 0.0, 1.0);',
     '  vec3 col = mix(lBase, dBase, uDark);',
     '  gl_FragColor = vec4(col, 1.0);',
     '}'
@@ -2559,7 +2560,34 @@
     return p;
   }
 
+  var FS_WALLPAPER = [
+    'precision highp float;',
+    'varying vec2 vUv;',
+    'uniform sampler2D uWpTex;',
+    'uniform vec2 uRes, uWpSize;',
+    'uniform float uFitContain, uScrim, uDark;',
+    'void main(){',
+    '  float scrAsp = uRes.x / max(uRes.y, 1.0);',
+    '  float imgAsp = uWpSize.x / max(uWpSize.y, 1.0);',
+    '  vec2 scale = vec2(1.0);',
+    '  if (uFitContain < 0.5) {',
+    '    scale = (scrAsp > imgAsp) ? vec2(1.0, imgAsp / scrAsp) : vec2(scrAsp / imgAsp, 1.0);',
+    '  } else {',
+    '    scale = (scrAsp > imgAsp) ? vec2(scrAsp / imgAsp, 1.0) : vec2(1.0, imgAsp / scrAsp);',
+    '  }',
+    '  vec2 wUv = (vUv - 0.5) * scale + 0.5;',
+    '  vec3 baseFill = mix(vec3(0.95, 0.96, 0.98), vec3(0.03, 0.04, 0.08), uDark);',
+    '  float inside = step(0.0, wUv.x) * step(wUv.x, 1.0) * step(0.0, wUv.y) * step(wUv.y, 1.0);',
+    '  vec3 texCol = texture2D(uWpTex, clamp(wUv, 0.0, 1.0)).rgb;',
+    '  vec3 col = mix(baseFill, texCol, inside);',
+    '  vec3 scrimTint = mix(vec3(0.965, 0.976, 1.0), vec3(0.047, 0.063, 0.094), uDark);',
+    '  col = mix(col, scrimTint, clamp(uScrim, 0.0, 0.88));',
+    '  gl_FragColor = vec4(col, 1.0);',
+    '}'
+  ].join('\n');
+
   var progBg = createProg(VS_FULL, FS_AURORA);
+  var progWp = createProg(VS_FULL, FS_WALLPAPER);
   var progLens = createProg(VS_LENS, FS_LENS);
   if (!progBg || !progLens) return;
 
@@ -2570,8 +2598,56 @@
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1]), gl.STATIC_DRAW);
 
   var bgTex = gl.createTexture();
+  var wpTex = gl.createTexture();
   var bgFbo = gl.createFramebuffer();
   var fboW = 0, fboH = 0, cssW = 0, cssH = 0, dpr = 1;
+  var wpLoadedSrc = '';
+  var wpNatW = 0, wpNatH = 0, wpTexReady = false;
+  var uWpTex = progWp ? gl.getUniformLocation(progWp, 'uWpTex') : null;
+  var uWpRes = progWp ? gl.getUniformLocation(progWp, 'uRes') : null;
+  var uWpSize = progWp ? gl.getUniformLocation(progWp, 'uWpSize') : null;
+  var uWpFitContain = progWp ? gl.getUniformLocation(progWp, 'uFitContain') : null;
+  var uWpScrim = progWp ? gl.getUniformLocation(progWp, 'uScrim') : null;
+  var uWpDark = progWp ? gl.getUniformLocation(progWp, 'uDark') : null;
+
+  function syncCustomWallpaperTexture() {
+    var rootEl = document.documentElement;
+    if (!progWp || !hasCustomBgEnabled() || isGoogleDarkTheme() || isReducedTransparencyActive()) {
+      if (rootEl && rootEl.dataset && rootEl.dataset.lgWebglWp) delete rootEl.dataset.lgWebglWp;
+      return false;
+    }
+    var bgImg = document.getElementById('customBgImg');
+    var src = bgImg ? String(bgImg.currentSrc || (bgImg.getAttribute && bgImg.getAttribute('src')) || bgImg.src || '') : '';
+    if (!bgImg || !src || !bgImg.complete || !(bgImg.naturalWidth > 0) || !(bgImg.naturalHeight > 0)) {
+      if (rootEl && rootEl.dataset && rootEl.dataset.lgWebglWp) delete rootEl.dataset.lgWebglWp;
+      return false;
+    }
+    if (src !== wpLoadedSrc || !wpTexReady) {
+      try {
+        gl.bindTexture(gl.TEXTURE_2D, wpTex);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bgImg);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        wpLoadedSrc = src;
+        wpNatW = bgImg.naturalWidth;
+        wpNatH = bgImg.naturalHeight;
+        wpTexReady = true;
+      } catch (_wpErr) {
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        wpTexReady = false;
+        if (rootEl && rootEl.dataset && rootEl.dataset.lgWebglWp) delete rootEl.dataset.lgWebglWp;
+        return false;
+      }
+    }
+    if (rootEl && rootEl.dataset && rootEl.dataset.lgWebglWp !== '1') {
+      rootEl.dataset.lgWebglWp = '1';
+    }
+    return true;
+  }
 
   var GL_FRAME_INTERVAL_MS = 42;
   var GL_IDLE_FREEZE_MS = 12000;
@@ -2631,20 +2707,45 @@
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
 
-    // Pass 1: 渲染极光流体至离屏纹理 bgFbo 并同步画到主屏幕底板
+    var useCustomWp = syncCustomWallpaperTexture();
+    // Pass 1: 默认渲染 Tahoe 高色度丝绸极光至 bgFbo 与屏幕；自定义壁纸模式下将 #customBgImg 按 cover/contain + scrim 采样进 bgFbo，主屏清空为全透明透出底层高清壁纸
     gl.disable(gl.BLEND);
-    gl.useProgram(progBg);
-    gl.uniform1f(uBgTime, elapsed);
-    gl.uniform1f(uBgDark, isDark);
-    gl.uniform2f(uBgRes, fboW, fboH);
-
-    gl.bindFramebuffer(gl.FRAMEBUFFER, bgFbo);
-    gl.viewport(0, 0, fboW, fboH);
-    gl.drawArrays(gl.TRIANGLES, 0, 6);
-
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, fboW, fboH);
-    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    if (useCustomWp) {
+      var rootDs = document.documentElement.dataset || {};
+      var fitContain = rootDs.customBgFit === 'contain' ? 1.0 : 0.0;
+      var rawScrim = parseFloat(
+        (document.documentElement.style && document.documentElement.style.getPropertyValue('--custom-bg-scrim-alpha')) ||
+        (window.getComputedStyle ? window.getComputedStyle(document.documentElement).getPropertyValue('--custom-bg-scrim-alpha') : '')
+      );
+      var scrimVal = Number.isFinite(rawScrim) ? rawScrim : 0.28;
+      gl.useProgram(progWp);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, wpTex);
+      gl.uniform1i(uWpTex, 0);
+      gl.uniform2f(uWpRes, fboW, fboH);
+      gl.uniform2f(uWpSize, wpNatW, wpNatH);
+      gl.uniform1f(uWpFitContain, fitContain);
+      gl.uniform1f(uWpScrim, scrimVal);
+      gl.uniform1f(uWpDark, isDark);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, bgFbo);
+      gl.viewport(0, 0, fboW, fboH);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, fboW, fboH);
+      gl.clearColor(0.0, 0.0, 0.0, 0.0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    } else {
+      gl.useProgram(progBg);
+      gl.uniform1f(uBgTime, elapsed);
+      gl.uniform1f(uBgDark, isDark);
+      gl.uniform2f(uBgRes, fboW, fboH);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, bgFbo);
+      gl.viewport(0, 0, fboW, fboH);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, fboW, fboH);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+    }
 
     // Pass 2: 采集关键导航与指标透镜面板（最多 8 块，严格守住 60fps 预算），逐块执行 Snell 折射 + BK7 色散绘制
     gl.enable(gl.BLEND);
@@ -2739,15 +2840,38 @@
   }
 
   function isWebglSurfaceHidden() {
-    return Boolean(isGoogleDarkTheme() || document.hidden || hasCustomBgEnabled() || isReducedTransparencyActive() || isContentSkipped);
+    if (isGoogleDarkTheme() || document.hidden || isReducedTransparencyActive() || isContentSkipped) return true;
+    if (hasCustomBgEnabled()) {
+      return !syncCustomWallpaperTexture();
+    }
+    if (document.documentElement.dataset && document.documentElement.dataset.lgWebglWp) {
+      delete document.documentElement.dataset.lgWebglWp;
+    }
+    return false;
   }
 
   function shouldPauseWebglLoop() {
-    return Boolean(isWebglSurfaceHidden() || !isWindowFocused || isIdleFrozen || reducedMotion);
+    // 自定义静态壁纸无需 24fps 持续时间循环（空闲 rAF 严格为 0），仅在图片加载/窗口缩放/指针掠过玻璃坞/参数变更时单帧同步重绘
+    return Boolean(isWebglSurfaceHidden() || hasCustomBgEnabled() || !isWindowFocused || isIdleFrozen || reducedMotion);
+  }
+
+  var lastCustomWpDrawTs = 0;
+  function drawCustomWpLensNow(force) {
+    if (!hasCustomBgEnabled() || isWebglSurfaceHidden()) return;
+    var nowTs = performance.now();
+    if (!force && lastCustomWpDrawTs > 0 && (nowTs - lastCustomWpDrawTs) < 28) return;
+    lastCustomWpDrawTs = nowTs;
+    drawWebglFrame(nowTs);
+    hasStaticFrameDrawn = true;
+    lastStaticTheme = String(document.documentElement.dataset.theme || 'dark') + '|wp:' + wpLoadedSrc;
   }
 
   function ensureStaticFrameIfNeeded() {
     if (isWebglSurfaceHidden()) return;
+    if (hasCustomBgEnabled()) {
+      drawCustomWpLensNow(true);
+      return;
+    }
     var curTheme = String(document.documentElement.dataset.theme || 'dark');
     if (!hasStaticFrameDrawn || lastStaticTheme !== curTheme) {
       drawWebglFrame(performance.now());
@@ -2789,6 +2913,10 @@
   };
   window.__lgWakeWebglOnce = function () {
     if (isWebglSurfaceHidden() || isGoogleDarkTheme() || document.hidden) return;
+    if (hasCustomBgEnabled()) {
+      drawCustomWpLensNow(true);
+      return;
+    }
     lastGlDraw = 0;
     if (!glRaf) glRaf = requestAnimationFrame(renderFrame);
   };
@@ -2828,6 +2956,9 @@
     var wasFrozen = isIdleFrozen;
     isIdleFrozen = false;
     armIdleFreezeTimer();
+    if (hasCustomBgEnabled() && evtType === 'pointermove') {
+      drawCustomWpLensNow(false);
+    }
     if (wasFrozen) {
       syncEngineWithThemeVariant();
     }
@@ -2889,10 +3020,21 @@
     }
     syncEngineWithThemeVariant();
   });
+  var customBgImgNode = document.getElementById('customBgImg');
+  if (customBgImgNode && typeof customBgImgNode.addEventListener === 'function') {
+    customBgImgNode.addEventListener('load', function () {
+      wpLoadedSrc = '';
+      syncEngineWithThemeVariant();
+      drawCustomWpLensNow(true);
+    });
+  }
+  window.addEventListener('resize', function () {
+    if (hasCustomBgEnabled()) drawCustomWpLensNow(true);
+  }, { passive: true });
   if (typeof MutationObserver === 'function') {
     new MutationObserver(syncEngineWithThemeVariant).observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ['data-theme-variant', 'data-no-magnetic', 'data-has-custom-bg', 'data-reduced-transparency', 'data-theme'],
+      attributeFilter: ['data-theme-variant', 'data-no-magnetic', 'data-has-custom-bg', 'data-custom-bg-fit', 'data-reduced-transparency', 'data-theme'],
     });
   }
 })();

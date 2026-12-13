@@ -2612,8 +2612,8 @@ test('Liquid Glass v3.5.0-beta.39: 深色模式四项高可读性升级 — 丝�
 
   assert.match(
     lgJs,
-    /dBase\s*=\s*clamp\(min\(dBase,\s*vec3\(0\.21,\s*0\.25,\s*0\.40\)\),\s*0\.0,\s*1\.0\);/,
-    '深色 WebGL 极光必须柔化焦散斜线并将峰值亮度封顶，防止刺眼电光亮带吞没小字'
+    /dBase\s*=\s*clamp\(min\(dBase,\s*vec3\(0\.26,\s*0\.31,\s*0\.48\)\),\s*0\.0,\s*1\.0\);/,
+    '深色 WebGL 丝绸极光必须柔化焦散斜线并将峰值亮度封顶，防止刺眼电光亮带吞没小字'
   );
   assert.match(
     lgCss,
@@ -3567,23 +3567,23 @@ test('Liquid Glass v3.5.0-beta.49: 浅色模式五维高可读性光学与排版
   }
   assert.equal(depth, 0, 'liquid-glass.css 花括号必须严格配平');
 
-  // 1) 浅色背景动态范围匀光托底 + WebGL 浅色粉彩极光 83% 亮度保底
+  // 1) v3.5.0-beta.68 浅色去灰雾高透活力滤镜 + WebGL 浅色 Tahoe 丝绸极光 >=66% 明度保底（维持 >8.8:1 AAA 深色字对比度）
   assert.match(
     liquidCss,
-    /backdrop-filter:\s*var\(--lg-card-filter,[\s\S]*?\)\s+brightness\(1\.09\)\s+contrast\(0\.92\);/,
-    '浅色玻璃主容器必须接入 brightness(1.09) contrast(0.92) 动态范围匀光托底'
+    /backdrop-filter:\s*var\(--lg-card-filter,[\s\S]*?\)\s+contrast\(1\.04\)\s+brightness\(1\.03\);/,
+    '浅色玻璃主容器必须剥离发灰雾化的 contrast(0.92)，改为 contrast(1.04) brightness(1.03) 透光提鲜'
   );
   assert.match(
     liquidJs,
-    /lBase = clamp\(max\(lBase, vec3\(0\.83, 0\.86, 0\.93\)\), 0\.0, 1\.0\);/,
-    '浅色 WebGL 极光必须设置 >=83% 粉彩高明度保底防止深色文字撞暗斑'
+    /lBase = clamp\(max\(lBase, vec3\(0\.66, 0\.72, 0\.84\)\), 0\.0, 1\.0\);/,
+    '浅色 WebGL 极光必须兼具高色度丝绸彩带与 >=66% 明度保底以维持深色文字 AAA 对比度'
   );
 
-  // 2) 去蓝深石板墨色令牌、460 字重补偿、0.48~0.52 冰瓷焦平面底衬、双层微米白芯护栏与 0.62/0.78 正负空间分层
+  // 2) 去蓝深石板墨色令牌、0.22 高透主卡基底、双层微米白芯字影护栏、0.038 负空间微凹暗槽与 0.44/0.76 输入框分层
   assert.match(liquidCss, /--muted:\s*#334155;/, '浅色辅助文字必须去蓝收敛为高对比深石板墨色 #334155');
-  assert.match(liquidCss, /--card:\s*rgba\(255,\s*255,\s*255,\s*0\.48\);/, '浅色默认 Regular 档必须提供 0.48 冰瓷可读焦平面');
-  assert.match(liquidCss, /0 0\.75px 1\.5px rgba\(255,\s*255,\s*255,\s*0\.86\)/, '浅色模式必须开启紧贴笔画的 0.86 微米白芯双层字影护栏');
-  assert.match(liquidCss, /background:\s*rgba\(255,\s*255,\s*255,\s*0\.78\)\s*!important;/, '浅色输入框必须具备 0.78 高衬内凹槽清晰边界');
+  assert.match(liquidCss, /--card:\s*rgba\(255,\s*255,\s*255,\s*0\.22\);/, '浅色默认 Regular 档主卡必须降雾至 0.22 高透基底');
+  assert.match(liquidCss, /0 0\.75px 1\.5px rgba\(255,\s*255,\s*255,\s*0\.88\)/, '浅色模式必须开启紧贴笔画的 0.88 微米白芯双层字影护栏');
+  assert.match(liquidCss, /background:\s*rgba\(255,\s*255,\s*255,\s*0\.44\)\s*!important;/, '浅色输入框静态下应保持 0.44 半透微凹边界且聚焦升至 0.76');
   assert.match(petHtml, /--text-main:\s*#090d16;/, '内嵌桌宠舞台 pet.html 浅色字色必须同步提亮对比度');
 });
 
@@ -4628,5 +4628,60 @@ test('49. v3.5.0-beta.67: Left sidebar (.sidebar), Topbar (.topbar) & Bottom cap
   assert.ok(
     lgJs.includes('rad: 28, mag: 0.26, refractGain: 1.38, dispGain: 1.58'),
     'WebGL progLens must apply harmonized refractGain/dispGain on .sidebar rounded corners while keeping mag: 0.26'
+  );
+});
+
+test('50. v3.5.0-beta.68: Four Apple Tahoe true-translucency breakthroughs — 22% de-fogged cards with negative-space recessed wells, zero-overflow #lg-capsule-snell SVG DOM scrolling refraction, High-Chroma Tahoe Silk Aurora & Custom Wallpaper WebGL 7-wavelength BK7 refraction (0 idle rAF)', () => {
+  const html = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const lgJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
+
+  // 0) CSS line budget <= 9000 & balanced braces
+  const cssLineCount = lgCss.split('\n').length;
+  assert.ok(cssLineCount <= 9000, `liquid-glass.css must stay <= 9000 lines, got ${cssLineCount}`);
+
+  // 1) Pillar 1: De-fogged 22%/24% cards + Apple negative-space cool recessed sub-wells (0.038) eliminating triple-white stacking
+  assert.ok(
+    lgCss.includes('--card: rgba(255, 255, 255, 0.22);') &&
+    lgCss.includes('--card: rgba(255, 255, 255, 0.24);') &&
+    lgCss.includes('--card: rgba(8, 12, 26, 0.22);') &&
+    lgCss.includes('background: rgba(15, 23, 42, 0.038) !important;') &&
+    !lgCss.includes('contrast(0.92)'),
+    'Cards must drop milky 0.48+0.62 triple-white stacking & contrast(0.92) haze in favor of 0.22 glass + 0.038 negative-space recessed wells'
+  );
+
+  // 2) Pillar 2: Zero-drift, zero-corner-overflow #lg-capsule-snell SVG filter with feComponentTransfer (-0.0019608) & clip-path: inset(0 round 999px)
+  assert.ok(
+    html.includes('id="lg-capsule-snell"') &&
+    html.includes('id="lgDispImgSnellDock"') &&
+    html.includes('intercept="-0.0019608"') &&
+    html.includes('class="lg-topbar-lens"'),
+    'console.html must declare #lg-capsule-snell with 8-bit 128/255 zero-bias feComponentTransfer (-0.0019608) and .lg-topbar-lens'
+  );
+  assert.ok(
+    lgCss.includes('.topbar > .lg-topbar-lens') &&
+    lgCss.includes('clip-path: inset(0 round 999px);') &&
+    lgCss.includes('var(--lg-snell-dock-filter,') &&
+    lgJs.includes("'url(#lg-capsule-snell) ' + dockBaseChain"),
+    'Topbar lens and bottom capsule dock must clip #lg-capsule-snell via clip-path: inset(0 round 999px) with zero 90-degree corner overflow'
+  );
+
+  // 3) Pillar 3: High-Chroma Tahoe Silk Ribbons in FS_AURORA (cerulean, periwinkle, apricot-rose, mint-aqua)
+  assert.ok(
+    lgJs.includes('float silkWave = smoothstep(') &&
+    lgJs.includes('float aquaFold = smoothstep(') &&
+    lgJs.includes('vec3(0.455, 0.735, 0.995)') &&
+    lgJs.includes('vec3(0.992, 0.665, 0.805)'),
+    'FS_AURORA must render multi-band High-Chroma Tahoe Silk color waves'
+  );
+
+  // 4) Pillar 4: Custom wallpaper (#customBgImg) uploaded into WebGL wpTex -> FS_WALLPAPER -> bgFbo -> 7-wavelength BK7 progLens while keeping idle rAF = 0
+  assert.ok(
+    lgJs.includes('var FS_WALLPAPER = [') &&
+    lgJs.includes('function syncCustomWallpaperTexture()') &&
+    lgJs.includes("rootEl.dataset.lgWebglWp = '1'") &&
+    lgCss.includes('html[data-has-custom-bg="1"]:not([data-lg-webgl-wp="1"]) #lgWebglCanvas') &&
+    lgCss.includes('html[data-has-custom-bg="1"][data-lg-webgl-wp="1"] #lgWebglCanvas { background: transparent !important; }'),
+    'Custom wallpaper must feed #customBgImg into WebGL 7-wavelength BK7 Snell lens with transparent canvas backdrop and 0 idle rAF'
   );
 });
