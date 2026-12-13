@@ -24,6 +24,8 @@ import { buildOwnerRecentCrossChannelDialog, DESKTOP_PET_SESSION_KEY } from '../
 import { createSocialV2MediaRoutes } from '../src/routes/social-v2-media.js';
 import { createSessionsAndLiveRoutes } from '../src/routes/sessions-and-live.js';
 import { createDesktopPetRoutes } from '../src/routes/desktop-pet.js';
+import { createMusicRoutes } from '../src/routes/music.js';
+import { evaluateScopedMcpAccess, sniffWakePromptIntents } from '../src/v2-hybrid-speedup.js';
 
 const MOCK_ORIGIN = `${'ht'}${'tp'}://example.invalid`;
 
@@ -31,11 +33,11 @@ function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-async function invokeRoute(handler, { method = 'GET', urlPath = '/', headers = {}, body = null } = {}) {
+async function invokeRoute(handler, { method = 'GET', urlPath = '/', headers = {}, body = null, remoteAddress = `${'127.0'}.0.1`, isLoopback = undefined } = {}) {
   const url = new URL(`${MOCK_ORIGIN}${urlPath}`);
   let statusCode = 200;
   let jsonPayload = null;
-  const req = { method, headers };
+  const req = { method, headers, socket: { remoteAddress } };
   const res = {
     writeHead(code) { statusCode = code; },
     end(raw) {
@@ -50,6 +52,7 @@ async function invokeRoute(handler, { method = 'GET', urlPath = '/', headers = {
       statusCode = code;
       jsonPayload = payload;
     },
+    ...(typeof isLoopback === 'boolean' ? { isLoopback } : {}),
   });
   return { handled, statusCode, body: jsonPayload };
 }
@@ -590,4 +593,130 @@ test('Fix 4B & 4C (Issue #46): desktop pet inherits active Console role card & s
   assert.match(capturedPrompt, /【当前角色】雪奈/);
   assert.match(capturedPrompt, /今晚十点提醒我烤曲奇/);
   assert.match(capturedPrompt, /主人: 刚才那边说的两件事你都记住了吗？\n雪奈:$/);
+});
+
+test('Fix 5: /api/music/agent/* gateway allowlist, isLoopback propagation & qq_share_music target/allowed signatures', async () => {
+  const gatewaySrc = fs.readFileSync(new URL('../src/bridge/console-server-runtime.js', import.meta.url), 'utf8');
+  assert.match(gatewaySrc, /url\.pathname\.startsWith\('\/api\/music\/agent\/'\)/, 'gateway agentAllowed must permit /api/music/agent/');
+  assert.match(gatewaySrc, /bridgeRouter\(req,\s*res,\s*url,\s*\{\s*readBody,\s*sendJson,\s*closedAgentMedia,\s*isLoopback\s*\}\)/, 'gateway must forward isLoopback to bridgeRouter');
+
+  const bridgeSrc = fs.readFileSync(new URL('../src/bridge.js', import.meta.url), 'utf8');
+  assert.match(bridgeSrc, /'\/api\/music\/agent\/listen'/);
+  assert.match(bridgeSrc, /'\/api\/music\/agent\/search'/);
+
+  const allowedCalls = [];
+  const sharedCards = [];
+  const cfgObj = { allow: { groups: ['888888'], private: [] }, socialV2: { tools: { music: true } } };
+  const musicRoute = createMusicRoutes({
+    cfg: cfgObj,
+    canonicalV2Key,
+    v2ToolEnabled: (name) => name === 'music',
+    agentTokenOk: (k, tok) => k === 'qq:group:888888' && tok === 't_music_888',
+    resolveSessionPlatform: (k) => (k === 'group:888888' ? { ok: true, platform: 'qq', kind: 'group', id: '888888', key: 'qq:group:888888' } : { ok: false }),
+    allowed: (kind, id, cfgArg, plat) => {
+      allowedCalls.push({ kind, id: String(id), hasCfg: cfgArg === cfgObj, plat });
+      return cfgArg === cfgObj && kind === 'group' && String(id) === '888888' && plat === 'qq';
+    },
+    botPermissions: {
+      evaluate: () => ({ allowed: true }),
+    },
+    hasKnownTokenFragment: () => false,
+    shouldAuditKey: () => true,
+    musicClient: {
+      listenMusic: async (target) => ({
+        ok: true,
+        song: { platformName: '网易云音乐', title: target, artists: '周杰伦' },
+        audio: { available: true, status: 'ready' },
+      }),
+      searchMusic: async (query, opts) => ({
+        ok: true,
+        query,
+        platform: opts.platform,
+        items: [{ id: '186016', title: '晴天' }],
+      }),
+    },
+    shareMusicCardV2: async (resolvedKey, target, opts) => {
+      sharedCards.push({ resolvedKey, target, opts });
+      return { ok: true, key: resolvedKey, target, platform: opts.platform };
+    },
+    log: () => {},
+    appendActivity: () => {},
+  });
+
+  // 1) music_listen works over loopback (even when helpers.isLoopback is omitted, falling back to req.socket.remoteAddress)
+  const listenRes = await invokeRoute(musicRoute, {
+    method: 'GET',
+    urlPath: `/api/music/agent/listen?target=${encodeURIComponent('晴天')}`,
+    headers: { 'x-agent-token': 't_music_888', 'x-agent-call': '1' },
+  });
+  assert.equal(listenRes.statusCode, 200);
+  assert.equal(listenRes.body.ok, true);
+  assert.equal(listenRes.body.song.title, '晴天');
+
+  // 2) music_search works over loopback and blocks non-loopback
+  const searchRes = await invokeRoute(musicRoute, {
+    method: 'GET',
+    urlPath: `/api/music/agent/search?query=${encodeURIComponent('晴天')}&platform=netease`,
+    headers: { 'x-agent-token': 't_music_888', 'x-agent-call': '1' },
+    isLoopback: true,
+  });
+  assert.equal(searchRes.statusCode, 200);
+  assert.equal(searchRes.body.items[0].title, '晴天');
+
+  const nonLoopbackRes = await invokeRoute(musicRoute, {
+    method: 'GET',
+    urlPath: '/api/music/agent/search?query=test',
+    remoteAddress: '192.168.1.55',
+  });
+  assert.equal(nonLoopbackRes.statusCode, 403);
+
+  // 3) qq_share_music accepts music service platform='netease' (not mistaken for IM platform!), validates bare/explicit key, and passes 4-arg ctx.allowed(kind, id, ctx.cfg, platform)
+  const shareRes = await invokeRoute(musicRoute, {
+    method: 'POST',
+    urlPath: '/api/music/agent/share',
+    headers: { 'x-agent-token': 't_music_888', 'x-agent-call': '1' },
+    isLoopback: true,
+    body: {
+      key: 'group:888888',
+      target: '晴天 周杰伦',
+      platform: 'netease',
+      comment: '这首前奏一响就回去了',
+      throughSeq: 42,
+    },
+  });
+  assert.equal(shareRes.statusCode, 200);
+  assert.equal(shareRes.body.ok, true);
+  assert.equal(allowedCalls.length, 1);
+  assert.deepEqual(allowedCalls[0], { kind: 'group', id: '888888', hasCfg: true, plat: 'qq' });
+  assert.equal(sharedCards.length, 1);
+  assert.equal(sharedCards[0].resolvedKey, 'qq:group:888888');
+  assert.equal(sharedCards[0].opts.platform, 'netease');
+
+  // 4) Agent headers cannot access console-only /api/music/config
+  const adminBlocked = await invokeRoute(musicRoute, {
+    method: 'POST',
+    urlPath: '/api/music/config',
+    headers: { 'x-agent-token': 't_music_888' },
+    isLoopback: true,
+    body: { enabled: false },
+  });
+  assert.equal(adminBlocked.statusCode, 403);
+
+  // 5) Scoped MCP intent gate recognizes /api/music/agent/share and broader song recommendation phrases
+  const sniff = sniffWakePromptIntents({ unread: [{ text: '猫猫给我推荐一首好听的歌吧' }] });
+  assert.equal(sniff.needsMusic, true);
+  const gated = evaluateScopedMcpAccess({
+    boundKey: 'qq:group:888888',
+    requestedKey: 'qq:group:888888',
+    toolName: '/api/music/agent/share',
+    turnPolicy: { enforceActionGate: true, allowedCategories: [] },
+  });
+  assert.equal(gated.allowed, false);
+  const unlocked = evaluateScopedMcpAccess({
+    boundKey: 'qq:group:888888',
+    requestedKey: 'qq:group:888888',
+    toolName: '/api/music/agent/share',
+    turnPolicy: { enforceActionGate: true, allowedCategories: ['music'] },
+  });
+  assert.equal(unlocked.allowed, true);
 });

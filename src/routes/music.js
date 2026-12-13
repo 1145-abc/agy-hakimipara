@@ -13,9 +13,21 @@ function isPlainObj(v) {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 }
 
+function checkLoopbackRequest(req, isLoopback) {
+  if (typeof isLoopback === 'boolean') return isLoopback;
+  const addr = String(req?.socket?.remoteAddress || '').trim().toLowerCase();
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+}
+
 export function createMusicRoutes(ctx) {
   return async function handleMusicRoutes(req, res, url, { sendJson, readBody, isLoopback } = {}) {
     if (!url.pathname.startsWith('/api/music/')) return false;
+
+    const isAgentRequest = Boolean(req?.headers?.['x-agent-token'] || req?.headers?.['x-agent-call'] !== undefined);
+    if (isAgentRequest && !url.pathname.startsWith('/api/music/agent/')) {
+      sendJson({ ok: false, error: '该接口仅控制台可用' }, 403);
+      return true;
+    }
 
     const musicClient = ctx.musicClient;
     if (!musicClient) {
@@ -23,9 +35,11 @@ export function createMusicRoutes(ctx) {
       return true;
     }
 
+    const loopbackOk = checkLoopbackRequest(req, isLoopback);
+
     // ── Agent 内部只读/交互端点（由 mcp-onebot-safe.js 调用） ─────────────────
     if (req.method === 'GET' && url.pathname === '/api/music/agent/listen') {
-      if (!isLoopback) {
+      if (!loopbackOk) {
         sendJson({ ok: false, error: '仅限本机内部调用' }, 403);
         return true;
       }
@@ -63,7 +77,7 @@ export function createMusicRoutes(ctx) {
     }
 
     if (req.method === 'GET' && url.pathname === '/api/music/agent/search') {
-      if (!isLoopback) {
+      if (!loopbackOk) {
         sendJson({ ok: false, error: '仅限本机内部调用' }, 403);
         return true;
       }
@@ -85,7 +99,7 @@ export function createMusicRoutes(ctx) {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/music/agent/share') {
-      if (!isLoopback) {
+      if (!loopbackOk) {
         sendJson({ ok: false, error: '仅限本机内部调用' }, 403);
         return true;
       }
@@ -96,9 +110,8 @@ export function createMusicRoutes(ctx) {
       const body = await readBody();
       const rawKey = String(body?.key ?? '').trim();
       const key = typeof ctx.canonicalV2Key === 'function' ? (ctx.canonicalV2Key(rawKey) || rawKey) : rawKey;
-      const targetCheck = validateRouteSessionTarget({ key }, {
-        resolveLegacyKey: (bare) => ctx.resolveSessionPlatform?.(bare),
-      });
+      // Note: body.platform is the music service ('auto' | 'netease' | 'qq'), not the IM channel namespace.
+      const targetCheck = validateRouteSessionTarget(key, undefined, ctx);
       if (!targetCheck.ok) {
         sendJson({ ok: false, error: targetCheck.error }, targetCheck.status || 400);
         return true;
@@ -109,7 +122,7 @@ export function createMusicRoutes(ctx) {
         return true;
       }
       const parsed = parsePlatformKey(resolvedKey);
-      if (!parsed || !ctx.allowed(parsed.kind, parsed.id, parsed.platform)) {
+      if (!parsed || !ctx.allowed(parsed.kind, parsed.id, ctx.cfg, parsed.platform)) {
         sendJson({ ok: false, error: '目标会话不在白名单允许范围内' }, 403);
         return true;
       }

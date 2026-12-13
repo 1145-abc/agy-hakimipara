@@ -964,6 +964,8 @@ export function startConsoleServerRuntime(deps) {
       return;
     }
     const isSidecarReq = Boolean(req.__isSidecarPort);
+    const remoteAddr = String(req.socket?.remoteAddress || '').trim().toLowerCase();
+    const isLoopback = isSidecarReq || remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1';
     const SECURITY_HEADERS = isSidecarReq
       ? {
           'Cache-Control': 'no-store',
@@ -1327,11 +1329,11 @@ export function startConsoleServerRuntime(deps) {
         sendJson({ ok: false, error: 'agent token 不能为空' }, 403);
         return;
       }
-      if (!closedAgentMedia && !biliSharedMemPass && socialV2.paused && req.headers['x-agent-token'] && (url.pathname.startsWith('/api/socialV2/') || url.pathname.startsWith('/api/send/') || url.pathname.startsWith('/api/images/'))) {
+      if (!closedAgentMedia && !biliSharedMemPass && socialV2.paused && req.headers['x-agent-token'] && (url.pathname.startsWith('/api/socialV2/') || url.pathname.startsWith('/api/send/') || url.pathname.startsWith('/api/images/') || url.pathname === '/api/music/agent/share')) {
         sendJson({ ok: false, error: 'AI 已暂停，当前不允许执行 v2 工具' }, 403);
         return;
       }
-      if (!closedAgentMedia && !biliSharedMemPass && cfg.socialV2?.enabled === false && req.headers['x-agent-token'] && (url.pathname.startsWith('/api/socialV2/') || url.pathname.startsWith('/api/send/') || url.pathname.startsWith('/api/images/'))) {
+      if (!closedAgentMedia && !biliSharedMemPass && cfg.socialV2?.enabled === false && req.headers['x-agent-token'] && (url.pathname.startsWith('/api/socialV2/') || url.pathname.startsWith('/api/send/') || url.pathname.startsWith('/api/images/') || url.pathname === '/api/music/agent/share')) {
         sendJson({ ok: false, error: '二代模式已关闭，当前不允许执行 v2 工具' }, 403);
         return;
       }
@@ -1378,6 +1380,8 @@ export function startConsoleServerRuntime(deps) {
           || url.pathname.startsWith('/api/douyin/agent/')
           || url.pathname.startsWith('/api/qzone/agent/')
           || url.pathname.startsWith('/api/ncm/agent/')
+          || url.pathname.startsWith('/api/music/agent/')
+          || url.pathname.startsWith('/api/remote-task/agent/')
           || url.pathname.startsWith('/api/group-admin/agent/')
           || url.pathname === '/api/authorize/read';
         if (!agentAllowed) {
@@ -1557,7 +1561,7 @@ export function startConsoleServerRuntime(deps) {
       })) {
         return;
       }
-      if (await bridgeRouter(req, res, url, { readBody, sendJson, closedAgentMedia })) {
+      if (await bridgeRouter(req, res, url, { readBody, sendJson, closedAgentMedia, isLoopback })) {
         return;
       }
       sendJson({ ok: false, error: 'not found' }, 404);
