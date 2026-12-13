@@ -3549,3 +3549,40 @@ test('Liquid Glass v3.5.0-beta.48: 五项苹果流体动效收官 — <details> 
   advance(160);
   assert.equal(personaCard.classList.contains('is-lg-page-entering'), false, '动画结束后必须卸除 is-lg-page-entering 保持静止态零 transform');
 });
+
+test('Liquid Glass v3.5.0-beta.49: 浅色模式五维高可读性光学与排版升级 — brightness(1.09) contrast(0.92) 匀光托底、冰瓷底衬、微米白芯双层字影、去蓝深石板墨色与内嵌分层', () => {
+  const repoDir = fs.existsSync(path.join(process.cwd(), 'public', 'console.html'))
+    ? process.cwd()
+    : path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const liquidCss = fs.readFileSync(path.join(repoDir, 'public', 'styles', 'liquid-glass.css'), 'utf8');
+  const liquidJs = fs.readFileSync(path.join(repoDir, 'public', 'views', 'liquid-glass.js'), 'utf8');
+  const petHtml = fs.readFileSync(path.join(repoDir, 'public', 'pet.html'), 'utf8');
+
+  const stripped = liquidCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  let depth = 0;
+  for (const ch of stripped) {
+    if (ch === '{') depth += 1;
+    else if (ch === '}') depth -= 1;
+    assert.ok(depth >= 0);
+  }
+  assert.equal(depth, 0, 'liquid-glass.css 花括号必须严格配平');
+
+  // 1) 浅色背景动态范围匀光托底 + WebGL 浅色粉彩极光 83% 亮度保底
+  assert.match(
+    liquidCss,
+    /backdrop-filter:\s*var\(--lg-card-filter,[\s\S]*?\)\s+brightness\(1\.09\)\s+contrast\(0\.92\);/,
+    '浅色玻璃主容器必须接入 brightness(1.09) contrast(0.92) 动态范围匀光托底'
+  );
+  assert.match(
+    liquidJs,
+    /lBase = clamp\(max\(lBase, vec3\(0\.83, 0\.86, 0\.93\)\), 0\.0, 1\.0\);/,
+    '浅色 WebGL 极光必须设置 >=83% 粉彩高明度保底防止深色文字撞暗斑'
+  );
+
+  // 2) 去蓝深石板墨色令牌、460 字重补偿、0.48~0.52 冰瓷焦平面底衬、双层微米白芯护栏与 0.62/0.78 正负空间分层
+  assert.match(liquidCss, /--muted:\s*#334155;/, '浅色辅助文字必须去蓝收敛为高对比深石板墨色 #334155');
+  assert.match(liquidCss, /--card:\s*rgba\(255,\s*255,\s*255,\s*0\.48\);/, '浅色默认 Regular 档必须提供 0.48 冰瓷可读焦平面');
+  assert.match(liquidCss, /0 0\.75px 1\.5px rgba\(255,\s*255,\s*255,\s*0\.86\)/, '浅色模式必须开启紧贴笔画的 0.86 微米白芯双层字影护栏');
+  assert.match(liquidCss, /background:\s*rgba\(255,\s*255,\s*255,\s*0\.78\)\s*!important;/, '浅色输入框必须具备 0.78 高衬内凹槽清晰边界');
+  assert.match(petHtml, /--text-main:\s*#090d16;/, '内嵌桌宠舞台 pet.html 浅色字色必须同步提亮对比度');
+});

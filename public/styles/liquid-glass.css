@@ -10450,3 +10450,208 @@
   html:not(.spring-reduced-motion):not([data-theme-variant^="google-"]) .is-lg-page-entering {
     animation: lgPrimaryPageFocalIn 0.135s cubic-bezier(0.22, 1, 0.36, 1);
   }
+
+  /* ═══════════════════════════════════════════════════════════════════════════
+     v3.5.0-beta.49 — Apple HIG 浅色模式五维高可读性光学与排版重构（与 beta.39 深色护栏完全对称）：
+     1. 浅色背景动态范围匀光托底 brightness(1.09) contrast(0.92)
+     2. 苹果冰瓷微渐变焦平面底衬（Regular 0.48~0.54 / 壁纸 0.52 / Clear 0.24 保留档差）
+     3. 双层紧贴笔画微米白芯字影护栏（0.86 白芯 + 6px 柔衬）
+     4. 去蓝高纯度深石板墨色（#090d16 / #1e293b / #334155）+ 460 防吃字字重补偿
+     5. macOS 系统设置浅色正负空间分层（0.62 内嵌分组卡 + 0.76 输入凹槽 + 0.135 折射灰内环）
+     ═══════════════════════════════════════════════════════════════════════════ */
+
+  /* 1) 去蓝高纯度深石板墨色与语义胶囊深色字（消除靛蓝灰字与浅蓝紫背景同色相糊字） */
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) {
+    --text-strong: #050811;
+    --text: #090d16;
+    --text-input: #090d16;
+    --text-secondary: #1e293b;
+    --label: #1e293b;
+    --muted: #334155;
+    --muted-soft: #475569;
+    --placeholder: #64748b;
+    --icon: #334155;
+    --code-fg: #1d4ed8;
+    --code-fg-strong: #1e40af;
+    --pill-blue-fg: #1d4ed8;
+    --pill-blue-bg: rgba(37, 99, 235, 0.13);
+    --pill-green-fg: #047857;
+    --pill-green-bg: rgba(16, 185, 129, 0.14);
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(
+    .meta,
+    .setting-row-desc,
+    .bili-switch-desc,
+    .v2-feat-desc,
+    .sidebar .nav-item,
+    section.card label
+  ) {
+    font-weight: 460;
+  }
+
+  /* 2) 苹果冰瓷焦平面底衬（保留 Regular -> Clear -> Crystal 清晰通透梯度，同时稳住亮底深字阅读面） */
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]):not([data-optics-preset="clear"]):not([data-optics-preset="crystal"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) {
+    --card: rgba(255, 255, 255, 0.48);
+    --surface: rgba(255, 255, 255, 0.50);
+    --topbar-bg: rgba(255, 255, 255, 0.48);
+    --save-bar-bg: rgba(255, 255, 255, 0.58);
+    --surface-subtle: rgba(255, 255, 255, 0.42);
+    --surface-sunken: rgba(15, 23, 42, 0.052);
+    --surface-chip: rgba(255, 255, 255, 0.52);
+    --surface-chip-strong: rgba(255, 255, 255, 0.68);
+    --surface-hover: rgba(255, 255, 255, 0.64);
+  }
+  html[data-has-custom-bg="1"]:not([data-theme="dark"]):not([data-theme-variant^="google-"]):not([data-optics-preset="clear"]):not([data-optics-preset="crystal"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency),
+  html.has-custom-bg:not([data-theme="dark"]):not([data-theme-variant^="google-"]):not([data-optics-preset="clear"]):not([data-optics-preset="crystal"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) {
+    --card: rgba(255, 255, 255, 0.52);
+    --surface: rgba(255, 255, 255, 0.54);
+    --topbar-bg: rgba(255, 255, 255, 0.50);
+    --save-bar-bg: rgba(255, 255, 255, 0.60);
+  }
+  html[data-optics-preset="clear"]:not([data-theme="dark"]):not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) {
+    --card: rgba(255, 255, 255, 0.24);
+    --surface: rgba(255, 255, 255, 0.26);
+    --topbar-bg: rgba(255, 255, 255, 0.23);
+    --save-bar-bg: rgba(255, 255, 255, 0.32);
+  }
+
+  /* 3) Apple WWDC25 浅色背景动态范围匀光托底：brightness(1.09) contrast(0.92) 托亮壁纸暗斑并抚平杂色，不靠死白漆遮挡折射 */
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) :is(
+    .card,
+    section.card,
+    .overview-summary > .metric
+  ) {
+    backdrop-filter: var(--lg-card-filter, blur(10px) saturate(165%)) brightness(1.09) contrast(0.92);
+    -webkit-backdrop-filter: var(--lg-card-filter, blur(10px) saturate(165%)) brightness(1.09) contrast(0.92);
+  }
+  html:not([data-theme="dark"]):not(.lg-webgl-on):not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) .sidebar,
+  html[data-has-custom-bg="1"]:not([data-theme="dark"]):not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) .sidebar {
+    backdrop-filter: var(--lg-card-filter, blur(10px) saturate(165%)) brightness(1.09) contrast(0.92);
+    -webkit-backdrop-filter: var(--lg-card-filter, blur(10px) saturate(165%)) brightness(1.09) contrast(0.92);
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) :is(.topbar, .save-bar) {
+    backdrop-filter: var(--lg-bar-filter, blur(11px) saturate(165%)) brightness(1.09) contrast(0.92);
+    -webkit-backdrop-filter: var(--lg-bar-filter, blur(11px) saturate(165%)) brightness(1.09) contrast(0.92);
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) :is(#bgSettingsPopover, .lg-tuner-pop) {
+    background: linear-gradient(165deg, rgba(255, 255, 255, 0.72) 0%, rgba(246, 249, 255, 0.58) 100%) !important;
+    backdrop-filter: blur(24px) saturate(190%) brightness(1.07) contrast(0.93) !important;
+    -webkit-backdrop-filter: blur(24px) saturate(190%) brightness(1.07) contrast(0.93) !important;
+  }
+
+  /* 4) 浅色全档位双层紧贴笔画微米白芯护栏（压在深色壁纸线条上瞬间剥离笔画，且肉眼无发白雾圈） */
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(
+    .card,
+    .sidebar,
+    .topbar,
+    .overview-summary > .metric,
+    .page-heading,
+    #bgSettingsPopover,
+    .lg-tuner-pop
+  ) {
+    text-shadow:
+      0 0.75px 1.5px rgba(255, 255, 255, 0.86),
+      0 0 6px rgba(255, 255, 255, 0.38);
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(
+    .primary,
+    .pill,
+    .badge,
+    .status-pill,
+    .author-bili-pill,
+    .lg-autosave-whisper
+  ) {
+    text-shadow: none;
+  }
+
+  /* 5) macOS 系统设置浅色正负空间分层：消除「半透白叠半透白」糊成一团，强化内嵌分组卡、输入框与次级按钮边界 */
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) :is(
+    .bili-switch-grid,
+    .setting-list,
+    .lg-inset-group,
+    .v2-tool-list,
+    button.ov-live-item,
+    .ov-live-item,
+    button.ms-model-card:not(.is-selected),
+    .v2-feat,
+    details.settings-group,
+    #ovClientLsSpeedupDrawer,
+    .wake-slider-bar,
+    .sc-asr-card,
+    .sc-sliders-card,
+    .sc-rhythm-card,
+    .mem-topbar,
+    .mem-sidebar-pane,
+    .mem-detail-pane,
+    .mem-glass-card,
+    .ms-active-bar,
+    .ms-scope-sidebar,
+    .official-pack-card
+  ) {
+    background: rgba(255, 255, 255, 0.62) !important;
+    border-color: transparent !important;
+    box-shadow:
+      inset 0 0.75px 0.5px rgba(255, 255, 255, 0.86),
+      inset 0 0 0 0.5px rgba(15, 23, 42, 0.135),
+      0 2px 8px -4px rgba(15, 23, 42, 0.08) !important;
+  }
+  html[data-optics-preset="clear"]:not([data-theme="dark"]):not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) :is(
+    .bili-switch-grid,
+    .setting-list,
+    .lg-inset-group,
+    .v2-tool-list,
+    button.ov-live-item,
+    .ov-live-item,
+    button.ms-model-card:not(.is-selected),
+    .v2-feat,
+    details.settings-group
+  ) {
+    background: rgba(255, 255, 255, 0.40) !important;
+  }
+  html[data-optics-preset="crystal"]:not([data-theme="dark"]):not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) :is(
+    .bili-switch-grid,
+    .setting-list,
+    .lg-inset-group,
+    .v2-tool-list,
+    button.ov-live-item,
+    .ov-live-item,
+    button.ms-model-card:not(.is-selected),
+    .v2-feat,
+    details.settings-group
+  ) {
+    background: rgba(255, 255, 255, 0.26) !important;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) :is(
+    .bili-switch-grid > .bili-switch-item + .bili-switch-item,
+    .setting-list > .setting-row + .setting-row,
+    .lg-inset-group > .lg-inset-row + .lg-inset-row,
+    .v2-tool-list > .v2-tool-item + .v2-tool-item
+  ) {
+    border-top: 0.5px solid rgba(15, 23, 42, 0.115) !important;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) :is(
+    .topbar-search input,
+    .aq-select-trigger,
+    section.card input[type="text"],
+    section.card input[type="search"],
+    section.card input[type="password"],
+    section.card input[type="number"],
+    section.card select
+  ) {
+    background: rgba(255, 255, 255, 0.78) !important;
+    border-color: transparent !important;
+    box-shadow:
+      inset 0 1px 2px rgba(15, 23, 42, 0.075),
+      inset 0 0 0 0.5px rgba(15, 23, 42, 0.16) !important;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) :is(
+    .lg-capsule-group,
+    section.card button:not(.primary):not(.icon-button):not(.mem-filter-pill):not(.ms-model-card):not(.ov-live-item):not(.tab)
+  ) {
+    background: rgba(255, 255, 255, 0.66);
+    border-color: transparent !important;
+    box-shadow:
+      inset 0 0.75px 0.5px rgba(255, 255, 255, 0.88),
+      inset 0 0 0 0.5px rgba(15, 23, 42, 0.145),
+      0 1px 3px rgba(15, 23, 42, 0.06);
+  }

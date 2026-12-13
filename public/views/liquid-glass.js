@@ -2254,13 +2254,15 @@
     '  float frost  = smoothstep(-0.20, 0.90, cos(p.x*2.9 - p.y*4.4 + w2*0.8 + t*1.1));',
     '  float causticA = pow(max(0.0, 1.0 - abs(sin(p.x*5.2 - p.y*3.7 + w1*0.85 - t*1.15))), 4.8);',
     '  float causticB = pow(max(0.0, 1.0 - abs(cos(p.x*3.6 + p.y*4.9 + w2*0.80 + t*0.95))), 5.4);',
-    // Light: Auroraqua Iced Jelly + Crisp Sapphire/Violet Caustic Veins
-    '  vec3 lBase = mix(vec3(0.935, 0.954, 0.996), vec3(0.992, 0.918, 0.958), uv.x*0.6 + uv.y*0.4);',
-    '  lBase = mix(lBase, vec3(0.640, 0.835, 1.000), ribbon * 0.62);',
-    '  lBase = mix(lBase, vec3(0.835, 0.725, 0.995), frost * 0.52);',
-    '  lBase = mix(lBase, vec3(1.000, 0.680, 0.840), smoothstep(0.32, 0.96, w1*w2) * 0.42);',
-    '  lBase += vec3(0.24, 0.52, 0.96) * causticA * 0.24 + vec3(0.68, 0.34, 0.94) * causticB * 0.20;',
-    '  lBase = clamp(lBase, 0.0, 1.0);',
+    // Light (v3.5.0-beta.49: Pastel Porcelain Aurora — 抬升浅色极光暗谷底线 >=83% 并柔化高饱和蓝紫焦散，杜绝深色文字撞暗斑)
+    '  float lCausticA = pow(max(0.0, 1.0 - abs(sin(p.x*5.2 - p.y*3.7 + w1*0.85 - t*1.15))), 2.5);',
+    '  float lCausticB = pow(max(0.0, 1.0 - abs(cos(p.x*3.6 + p.y*4.9 + w2*0.80 + t*0.95))), 2.7);',
+    '  vec3 lBase = mix(vec3(0.955, 0.968, 0.998), vec3(0.994, 0.948, 0.974), uv.x*0.6 + uv.y*0.4);',
+    '  lBase = mix(lBase, vec3(0.790, 0.902, 1.000), ribbon * 0.44);',
+    '  lBase = mix(lBase, vec3(0.902, 0.842, 0.996), frost * 0.36);',
+    '  lBase = mix(lBase, vec3(0.996, 0.835, 0.912), smoothstep(0.32, 0.96, w1*w2) * 0.28);',
+    '  lBase += vec3(0.16, 0.36, 0.72) * lCausticA * 0.09 + vec3(0.46, 0.24, 0.68) * lCausticB * 0.07;',
+    '  lBase = clamp(max(lBase, vec3(0.83, 0.86, 0.93)), 0.0, 1.0);',
     // Dark (v3.5.0-beta.39): Apple macOS Tahoe Midnight Velvet Aurora — 柔化尖锐焦散激光线并封顶峰值亮度 (<=25%)，消除贯穿小字的刺眼电光亮带
     '  float dCausticA = pow(max(0.0, 1.0 - abs(sin(p.x*5.2 - p.y*3.7 + w1*0.85 - t*1.15))), 2.2);',
     '  float dCausticB = pow(max(0.0, 1.0 - abs(cos(p.x*3.6 + p.y*4.9 + w2*0.80 + t*0.95))), 2.4);',
