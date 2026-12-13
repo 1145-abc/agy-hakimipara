@@ -446,9 +446,9 @@
       if (cachedBackdropSvgSupport === null) {
         cachedBackdropSvgSupport = Boolean(window.CSS && CSS.supports && CSS.supports('backdrop-filter', 'url(#lg-disp-capsule) blur(4px)'));
       }
-      var canSnellDock = Boolean(cachedBackdropSvgSupport && snellDockNode && baseScale > 0);
+      // v3.5.0-beta.73: 严禁在顶栏/底栏大胶囊 backdrop-filter 中挂载含 <feImage> 的 url(#lg-capsule-snell)（Chromium Skia 合成线程在输入框光标闪烁或点击局部重绘时会输出全黑底纹理导致胶囊变灰黑）；统一采用 100% 纯硬件 GPU Dual-Kawase + ::after 弧面折光环 + WebGL 7 波长折射
       var dockBaseChain = 'blur(' + dockBlurPx + 'px) saturate(' + (baseScale > 0 ? satDock : satFallback) + ')';
-      var dockSnellChain = canSnellDock ? 'url(#lg-capsule-snell) ' + dockBaseChain : dockBaseChain;
+      var dockSnellChain = dockBaseChain;
 
       if (embeddedPanel) {
         var embRoot = document.documentElement && document.documentElement.style;

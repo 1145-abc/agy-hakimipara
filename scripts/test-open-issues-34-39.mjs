@@ -4570,7 +4570,7 @@ test('48. v3.5.0-beta.65: Topbar (.topbar) & Bottom floating capsule dock (.lg-b
 
   // 1) Shared Regular preset ultra-low white haze (--lg-dock-bg: 0.085 light / 0.17 dark) & dedicated 3.5px --lg-dock-filter on BOTH .topbar and .lg-bottom-dock
   assert.ok(
-    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.30)') &&
+    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.20)') &&
     lgCss.includes('--lg-dock-bg: rgba(8, 13, 28, 0.20)') &&
     lgCss.includes(':is(.sidebar, .topbar) {') &&
     lgCss.includes('var(--lg-dock-filter,'),
@@ -4611,7 +4611,7 @@ test('49. v3.5.0-beta.67: Left sidebar (.sidebar), Topbar (.topbar) & Bottom cap
   // 1) .sidebar shares :is(.sidebar, .topbar) --lg-dock-bg (8.5% Regular / 10% custom wallpaper / 17% dark) & 3.5px --lg-dock-filter, overriding 50%-54% custom-bg whitewash
   assert.ok(
     lgCss.includes(') :is(.sidebar, .topbar) {') &&
-    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.36);') &&
+    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.26);') &&
     lgCss.includes(':is(.sidebar, .topbar, .lg-bottom-dock.v2-main-tabs:not([data-lg-hscroll-mask]))::before'),
     'Left .sidebar must share --lg-dock-bg, --lg-dock-filter, bi-lateral RGB dispersion shadows, and 1.15px plus-lighter Fresnel rim with .topbar and .lg-bottom-dock'
   );
@@ -4660,9 +4660,9 @@ test('50. v3.5.0-beta.68: Four Apple Tahoe true-translucency breakthroughs — 2
   assert.ok(
     lgCss.includes('.topbar > .lg-topbar-lens') &&
     lgCss.includes('clip-path: inset(0 round 999px);') &&
-    lgCss.includes('var(--lg-snell-dock-filter,') &&
-    lgJs.includes("'url(#lg-capsule-snell) ' + dockBaseChain"),
-    'Topbar lens and bottom capsule dock must clip #lg-capsule-snell via clip-path: inset(0 round 999px) with zero 90-degree corner overflow'
+    lgCss.includes('var(--lg-dock-filter,') &&
+    lgJs.includes('var dockSnellChain = dockBaseChain;'),
+    'Topbar lens and bottom capsule dock must use pure GPU Dual-Kawase --lg-dock-filter + ::after curved meniscus ring (never SVG url(#lg-capsule-snell) which outputs black on Skia partial repaints)'
   );
 
   // 3) Pillar 3: High-Chroma Tahoe Silk Ribbons in FS_AURORA (cerulean, periwinkle, apricot-rose, mint-aqua)
@@ -4693,11 +4693,11 @@ test('51. v3.5.0-beta.70: Pure macOS Tahoe Two-Layer Architecture (Option A) —
 
   // 1) Floating navigation layer (.sidebar, .topbar, .lg-bottom-dock) keeps readable 30% / 36% / 20% Liquid Glass + #lg-capsule-snell
   assert.ok(
-    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.30);') &&
-    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.36);') &&
+    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.20);') &&
+    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.26);') &&
     lgCss.includes('--lg-dock-bg: rgba(8, 13, 28, 0.20);') &&
     lgCss.includes('.topbar > .lg-topbar-lens') &&
-    lgCss.includes('var(--lg-snell-dock-filter,'),
+    lgCss.includes('var(--lg-dock-filter,'),
     'Left sidebar, topbar & bottom capsule dock must preserve readable Liquid Glass and #lg-capsule-snell DOM bending refraction'
   );
 
@@ -4794,4 +4794,34 @@ test('52. v3.5.0-beta.72: Eliminate topbar click left-cap black cone (xChannelSe
   assert.equal(h.docEl.dataset.opticsPreset, 'custom');
   assert.equal(h.docEl.dataset.opticsBase, 'prism');
   assert.ok(h.docEl.style.getPropertyValue('--lg-card-filter').startsWith('blur(3px)'));
+});
+
+test('53. v3.5.0-beta.73: Never mount SVG url(#...) inside topbar/bottom-dock backdrop-filter (prevents Chromium Skia <feImage> black backdrop / muddy charcoal-gray topbar on input focus & click)', () => {
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const lgJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
+
+  assert.equal(lgJs.includes("'url(#lg-capsule-snell)'"), false, 'liquid-glass.js must never prepend url(#lg-capsule-snell) to dock backdrop-filter');
+  assert.equal(lgCss.includes('var(--lg-snell-dock-filter'), false, 'liquid-glass.css must use pure GPU --lg-dock-filter on .lg-topbar-lens and .lg-bottom-dock');
+
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    for (const id of [
+      'lgDispImgThumb', 'lgDispImg', 'lgDispImgBar', 'lgDispImgCard', 'lgDispImgSnellDock',
+      'lgDispThumbR', 'lgDispThumbG', 'lgDispThumbB',
+      'lgDispNodeR', 'lgDispNode', 'lgDispNodeB',
+      'lgDispBarR', 'lgDispBarG', 'lgDispBarB',
+      'lgDispCardR', 'lgDispCardG', 'lgDispCardB',
+      'lgDispSnellDockR', 'lgDispSnellDockG', 'lgDispSnellDockB',
+    ]) {
+      body.appendChild(attach(makeElement('div', { id })));
+    }
+  });
+
+  for (const k of ['regular', 'clear', 'prism', 'crystal']) {
+    h.window.__lgOptics.applyPreset(k, { skipRemote: true });
+    const dockFilter = h.docEl.style.getPropertyValue('--lg-dock-filter');
+    const snellDockFilter = h.docEl.style.getPropertyValue('--lg-snell-dock-filter');
+    assert.equal(dockFilter.includes('url('), false, `${k} --lg-dock-filter must be 100% pure GPU Kawase without SVG url(): ${dockFilter}`);
+    assert.equal(snellDockFilter.includes('url('), false, `${k} --lg-snell-dock-filter must be 100% pure GPU Kawase without SVG url(): ${snellDockFilter}`);
+  }
 });
