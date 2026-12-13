@@ -443,7 +443,7 @@
     max-width: 100%;
   }
   .brand-ver-pill {
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 680;
     padding: 1px 6px;
     border-radius: 999px;
@@ -527,7 +527,7 @@
     line-height: 1.2;
   }
   .sm-label {
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 600;
     letter-spacing: 0.06em;
     color: var(--muted);
@@ -538,7 +538,7 @@
     gap: 5px;
     padding: 2px 8px 2px 7px;
     border-radius: 999px;
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 600;
     color: var(--muted);
     background: rgba(148, 163, 184, 0.12);
@@ -635,7 +635,7 @@
     line-height: 1.2;
   }
   .author-bili-pill {
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 700;
     padding: 1.5px 7px;
     border-radius: 999px;
@@ -646,7 +646,7 @@
   }
   .author-card small {
     margin: 4px 0 0 0 !important;
-    font-size: 10.5px;
+    font-size: 11px;
     color: var(--muted);
     display: flex;
     align-items: center;
@@ -672,7 +672,7 @@
     box-shadow: var(--jelly-pill-rim);
     color: var(--accent);
     letter-spacing: 1.3px;
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 720;
   }
 
@@ -1042,7 +1042,7 @@
   }
   .ms-scope-badge {
     flex: 0 0 auto;
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 600;
     padding: 2px 7px;
     border-radius: 999px;
@@ -1259,7 +1259,7 @@
     gap: 5px;
     white-space: nowrap;
     flex-shrink: 0;
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 680;
     padding: 1.5px 7px;
     border-radius: 999px;
@@ -1293,7 +1293,7 @@
     color: #34d399;
   }
   .ms-tier-hint {
-    font-size: 10px;
+    font-size: 11px;
     color: var(--muted-soft);
     white-space: nowrap;
   }
@@ -2040,7 +2040,7 @@
     border-radius: 999px;
     background: linear-gradient(135deg, #3b82f6 0%, #8b5cf6 100%);
     color: #ffffff;
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 800;
     line-height: 1;
     box-shadow: 0 2px 8px rgba(59, 130, 246, 0.45);
@@ -3010,7 +3010,7 @@
   }
   .mem-remark-badge,
   .mem-friend-badge {
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 600;
     padding: 1px 6px;
     border-radius: 999px;
@@ -3376,7 +3376,7 @@
     align-items: center;
     padding: 1px 6px;
     border-radius: 999px;
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 560;
     background: rgba(16, 185, 129, 0.13);
     border: 1px solid rgba(16, 185, 129, 0.3);
@@ -3437,7 +3437,7 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
-    font-size: 10px;
+    font-size: 11px;
     color: var(--muted);
     text-align: center;
   }
@@ -3950,7 +3950,7 @@
     text-overflow: ellipsis;
   }
   .v2-preset-badge {
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 600;
     padding: 1px 6px;
     border-radius: 999px;
@@ -4007,7 +4007,7 @@
     border: 1px solid var(--border-subtle);
     background: var(--surface-sunken);
     color: var(--muted);
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 600;
     line-height: 1.35;
     cursor: pointer;
@@ -4196,7 +4196,7 @@
   .v2-feat-top { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
   .v2-feat-top strong { font-size: 13px; color: var(--text-strong); font-weight: 650; }
   .v2-feat-top code { font-size: 12px; color: var(--text-strong); background: none; padding: 0; }
-  .v2-feat-cost { font-size: 10px; font-weight: 600; padding: 1px 7px; border-radius: 999px; white-space: nowrap; }
+  .v2-feat-cost { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; white-space: nowrap; }
   .v2-feat-cost.high { color: #f472b6; background: rgba(236, 72, 153, 0.14); }
   .v2-feat-cost.mid { color: #fbbf24; background: rgba(245, 158, 11, 0.14); }
   .v2-feat-cost.low { color: var(--muted); background: rgba(148, 163, 184, 0.14); }
@@ -5253,7 +5253,7 @@
     }
     .nav-label {
       margin: 8px 10px 2px !important;
-      font-size: 10px;
+      font-size: 11px;
       letter-spacing: 0.05em;
     }
     #mainNav > .nav-label:first-child {
@@ -5278,7 +5278,7 @@
     .sidebar .nav-note {
       padding: 1px 6.5px;
       min-height: 18px;
-      font-size: 10.5px;
+      font-size: 11px;
     }
     .service-monitor {
       padding: 8px 4px 2px;
@@ -5301,12 +5301,12 @@
     min-width: 0;
   }
   .brand-sub-row .brand-ver-pill {
-    font-size: 9.5px;
+    font-size: 11px;
     padding: 1px 5.5px;
   }
   .brand-sub-row small {
     margin-top: 0 !important;
-    font-size: 10.5px;
+    font-size: 11px;
     flex: 1;
     min-width: 0;
   }
@@ -9406,7 +9406,7 @@
     align-items: center;
     padding: 1px 6px;
     border-radius: 999px;
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 550;
     line-height: 1.35;
     letter-spacing: 0.01em;

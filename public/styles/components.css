@@ -126,7 +126,7 @@ html.cat-window-idle .bg-decor::after {
   overflow-wrap:anywhere
 }
 .persona-badge {
-  font-size:10px;
+  font-size:11px;
   line-height:1.6;
   padding:0 7px;
   border-radius:20px;
@@ -276,7 +276,7 @@ html.cat-window-idle .bg-decor::after {
 }
 .role-filter-badge {
   flex:0 0 auto;
-  font-size:10.5px;
+  font-size:11px;
   padding:1px 6px;
   border-radius:999px;
   background:rgba(239,68,68,.24);
@@ -582,7 +582,7 @@ button:active:not(:disabled) {
 #section-usage .usage-chart .usage-bar-off { fill:var(--accent) }
 #section-usage .usage-chart .usage-bar-mixed { fill:var(--accent-hover) }
 #section-usage .usage-chart .usage-grid { stroke:var(--border-subtle); stroke-width:1 }
-#section-usage .usage-chart .usage-axis { fill:var(--muted); font-size:10px }
+#section-usage .usage-chart .usage-axis { fill:var(--muted); font-size:11px }
 #section-usage .usage-chart .usage-hit { fill:transparent; cursor:default }
 #section-usage .usage-chart .usage-hit:hover { fill:var(--surface-hover) }
 #section-usage .usage-chart .usage-col-hover { fill:var(--text-strong); opacity:.10 }
@@ -742,7 +742,7 @@ button:active:not(:disabled) {
   color:var(--accent-soft-fg-muted)
 }
 .live-chip-state {
-  font-size:10.5px;
+  font-size:11px;
   padding:1px 6px;
   border-radius:999px;
   background:var(--accent-soft-bg);

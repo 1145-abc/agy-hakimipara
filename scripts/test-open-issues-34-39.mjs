@@ -3069,7 +3069,7 @@ test('Liquid Glass v3.5.0-beta.43: 子页面内部按钮与动态状态全面单
   const optLeadEmojiRe = /^<option\b[^>]*>\s*[\u{1F300}-\u{1FAFF}\u26A1\u2728\u2699\u2705\u274C\u26A0]/u;
   assert.equal(optionBlocks.some((o) => optLeadEmojiRe.test(o)), false, '原生下拉菜单 <option> 不得残留前置彩色位图 Emoji');
   // 角色拟人情绪按钮仍保留生动情绪表情
-  assert.match(consoleHtml, /data-comp-preset="calm"[^>]*>😌/, '猫猫心情预设应保留拟人情绪表情');
+  assert.match(consoleHtml, /data-comp-preset="calm"[^>]*><svg class="lg-sf-ico"/, '猫猫心情预设按钮已统一升级为单色 .lg-sf-ico 矢量图标');
 
   // 2) macOS System Settings 内嵌分组行（Inset Grouped Form Rows）与光学导光状态珠 (.lg-status-dot)
   assert.match(liquidCss, /label\.bili-switch-item[\s\S]*?flex-direction:\s*row-reverse/, '开关表单项必须升级为左标题右拨杆的 macOS 内嵌分组行');
@@ -3289,4 +3289,115 @@ test('Liquid Glass v3.5.0-beta.45: 苹果 HIG 六项收官 — 标题去工程�
   assert.equal(saveClicks, 0, '连续拨动应重置 320ms 防抖计时器');
   advanceVirtualClock(150);
   assert.equal(saveClicks, 1, '停止拨动满 320ms 后应精确合并落盘保存 1 次');
+});
+
+test('Liquid Glass v3.5.0-beta.46: 全量清零 <11px 微字、#onebotWarn 无竖线横幅、17 处内层按钮单色 SF 图标与 18 分区精准防误触自动落盘', () => {
+  const repoDir = fs.existsSync(path.join(process.cwd(), 'public', 'console.html'))
+    ? process.cwd()
+    : path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const pubStyles = path.join(repoDir, 'public', 'styles');
+  for (const cssFile of ['base.css', 'components.css', 'liquid-glass.css']) {
+    const css = fs.readFileSync(path.join(pubStyles, cssFile), 'utf8');
+    assert.equal(
+      /font-size\s*:\s*(?:[0-9]|10)(?:\.[0-9]+)?px/.test(css),
+      false,
+      `${cssFile} 中不得再残留任何 < 11px 的写死微字号规则`
+    );
+  }
+
+  const consoleHtml = fs.readFileSync(path.join(repoDir, 'public', 'console.html'), 'utf8');
+  assert.equal(/<[^>]*border-left:[^>]*>/.test(consoleHtml), false, 'console.html 不得再残留任何内联 border-left 左粗竖线告警框');
+  assert.match(consoleHtml, /id="onebotWarn"\s+class="lg-callout-banner is-warn"/, '#onebotWarn 必须升级为 .lg-callout-banner is-warn');
+
+  const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
+  const interactiveTags = consoleHtml.match(/<(?:h1|h2|h3|summary|button)[^>]*>[\s\S]*?<\/(?:h1|h2|h3|summary|button)>/g) || [];
+  for (const tag of interactiveTags) {
+    const clean = tag.replace(/<svg[\s\S]*?<\/svg>/g, '').replace(/<[^>]+>/g, ' ').trim();
+    assert.equal(emojiRe.test(clean), false, `标题与按钮内不得残留彩色 Emoji: ${clean.slice(0, 60)}`);
+  }
+
+  // 验证 18 分区精准自动保存路由（含求真 #v2FcSaveBtn、骰娘 #v2TrpgSaveBtn、上下文护栏 #cgSaveBtn 及黑话表格复选框免误触）
+  const handlers = {};
+  const clicks = { fc: 0, trpg: 0, cg: 0, v2: 0, slang: 0 };
+  const virtualTimers = new Map();
+  let nextId = 1;
+  let nowMs = 0;
+
+  let fcChk = null;
+  let trpgSel = null;
+  let cgChk = null;
+  let v2Chk = null;
+  let slangSelectAll = null;
+  let slangEnableChk = null;
+
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    const mkSec = (id) => {
+      const s = attach(makeElement('section', { id, classes: ['card'] }));
+      const orig = s.addEventListener ? s.addEventListener.bind(s) : null;
+      s.addEventListener = (tp, fn, opts) => {
+        if (tp === 'change') handlers[id] = fn;
+        if (orig) return orig(tp, fn, opts);
+      };
+      body.appendChild(s);
+      return s;
+    };
+    const mkBtn = (sec, id, key) => {
+      const b = attach(makeElement('button', { id }));
+      b.click = () => { clicks[key] += 1; };
+      sec.appendChild(b);
+      return b;
+    };
+
+    const fcSec = mkSec('section-v2-factcheck');
+    fcChk = attach(makeElement('input', { id: 'v2FcEnabled', type: 'checkbox' }));
+    fcSec.appendChild(fcChk);
+    mkBtn(fcSec, 'v2FcSaveBtn', 'fc');
+
+    const trpgSec = mkSec('section-v2-trpg');
+    trpgSel = attach(makeElement('select', { id: 'v2TrpgRuleSet' })); trpgSel.options = [{ value: 'coc7', textContent: 'CoC 7th' }]; trpgSel.selectedIndex = 0;
+    trpgSec.appendChild(trpgSel);
+    mkBtn(trpgSec, 'v2TrpgSaveBtn', 'trpg');
+
+    const v2Sec = mkSec('section-social-v2');
+    cgChk = attach(makeElement('input', { id: 'cgEnabled', type: 'checkbox' }));
+    v2Chk = attach(makeElement('input', { id: 'v2Enabled', type: 'checkbox' }));
+    v2Sec.appendChild(cgChk);
+    v2Sec.appendChild(v2Chk);
+    mkBtn(v2Sec, 'cgSaveBtn', 'cg');
+    mkBtn(v2Sec, 'v2ConfigSaveTop', 'v2');
+
+    const slangSec = mkSec('section-slang');
+    slangSelectAll = attach(makeElement('input', { id: 'slangCandidateSelectAll', type: 'checkbox' }));
+    slangEnableChk = attach(makeElement('input', { id: 'slangEnabled', type: 'checkbox' }));
+    slangSec.appendChild(slangSelectAll);
+    slangSec.appendChild(slangEnableChk);
+    mkBtn(slangSec, 'slangConfigSave', 'slang');
+  });
+
+  h.window.__lgSetTimeout = (fn, delay) => {
+    const id = nextId++;
+    virtualTimers.set(id, { fn, due: nowMs + (Number(delay) || 0) });
+    return id;
+  };
+  h.window.__lgClearTimeout = (id) => virtualTimers.delete(id);
+  const flush = (ms) => {
+    nowMs += ms;
+    for (const [id, entry] of Array.from(virtualTimers.entries())) {
+      if (entry.due <= nowMs) { virtualTimers.delete(id); entry.fn(); }
+    }
+  };
+
+  assert.equal(h.window.__lgAppleHig.autoSaveSections.length, 18, '全站 18 个纯偏好分区必须全部接入即时防抖自动落盘');
+  handlers['section-v2-factcheck']({ type: 'change', target: fcChk });
+  handlers['section-v2-trpg']({ type: 'change', target: trpgSel });
+  handlers['section-social-v2']({ type: 'change', target: cgChk });
+  handlers['section-social-v2']({ type: 'change', target: v2Chk });
+  handlers['section-slang']({ type: 'change', target: slangSelectAll });
+  flush(340);
+  assert.deepEqual(clicks, { fc: 1, trpg: 1, cg: 1, v2: 1, slang: 0 }, '求真/骰娘/护栏/发言必须各自精准落盘，且黑话表头全选框绝不误触发配置保存');
+
+  handlers['section-slang']({ type: 'change', target: slangEnableChk });
+  flush(340);
+  assert.equal(clicks.slang, 1, '拨动黑话主开关 #slangEnabled 应正常 320ms 自动落盘');
 });

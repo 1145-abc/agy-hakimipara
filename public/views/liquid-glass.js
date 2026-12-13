@@ -2750,7 +2750,7 @@
   function syncTriggerFromSelect(selectEl, wrapper, trigger, labelEl) {
     if (!selectEl || !wrapper || !trigger || !labelEl) return;
     var idx = selectEl.selectedIndex;
-    var opt = idx >= 0 ? selectEl.options[idx] : selectEl.options[0];
+    var opts = selectEl.options || []; var opt = (idx >= 0 && opts[idx]) ? opts[idx] : (opts[0] || null);
     labelEl.textContent = opt ? opt.textContent : '请选择…';
     trigger.disabled = Boolean(selectEl.disabled);
     wrapper.hidden = Boolean(selectEl.hidden);
@@ -3444,6 +3444,22 @@
   //    将 JS 动态刷新的 🟢/🟡/🔴 状态球与 ✅/❌/⚠️/🧹/🔄/📂/💾 等功能图标自动提升为 .lg-status-dot 导光珠与 .lg-sf-ico 矢量节点，
   //    保留角色拟人情绪（😌/🤩/😪 等）、记忆清晰度徽章与省电扁平模式原始文案。
   var SF_DYNAMIC_PATHS = {
+    '✨': '<path d="m12 3 1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3Z"/><path d="M19 16v4M17 18h4"/>',
+    '🤩': '<path d="m12 3 1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3Z"/><path d="M19 16v4M17 18h4"/>',
+    '😌': '<circle cx="12" cy="12" r="4"/><path d="M12 2v2.2M12 19.8V22M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2 12h2.2M19.8 12H22M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/>',
+    '☀': '<circle cx="12" cy="12" r="4"/><path d="M12 2v2.2M12 19.8V22M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2 12h2.2M19.8 12H22M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/>',
+    '😪': '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/>',
+    '💤': '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/>',
+    '😤': '<path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/>',
+    '💢': '<path d="M12 2.5c1.8 3.2 5.5 5.4 5.5 10a5.5 5.5 0 1 1-11 0c0-2.3 1.1-4.3 2.6-5.8.2 1.6 1.1 2.6 2.2 2.8-.4-2.3.3-4.9.7-7Z"/>',
+    '🧳': '<rect x="4" y="7" width="16" height="13" rx="2.4"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M4 12h16"/>',
+    '🍌': '<path d="M12 3a9 9 0 1 0 0 18c1.5 0 2.5-1 2.5-2.2 0-.6-.2-1.1-.6-1.5-.4-.4-.6-.9-.6-1.5 0-1.2 1-2.3 2.3-2.3H17a4 4 0 0 0 4-4c0-3.6-4-6.5-9-6.5Z"/><circle cx="8" cy="10" r="1"/><circle cx="12" cy="7.5" r="1"/><circle cx="16" cy="10" r="1"/>',
+    '💭': '<path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.5c-1.5 0-2.9-.4-4.1-1L3 20.5l1.6-5.2A8.4 8.4 0 1 1 21 11.5Z"/>',
+    '💬': '<path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.5c-1.5 0-2.9-.4-4.1-1L3 20.5l1.6-5.2A8.4 8.4 0 1 1 21 11.5Z"/>',
+    '🫳': '<path d="M18 11V6a1.5 1.5 0 0 0-3 0v4M15 10V4.5a1.5 1.5 0 0 0-3 0V10M12 10V5.5a1.5 1.5 0 0 0-3 0V12l-1.9-1.9a1.5 1.5 0 0 0-2.1 2.1l4.4 4.8A6 6 0 0 0 13.8 19H15a5 5 0 0 0 5-5v-3a1.5 1.5 0 0 0-3 0"/>',
+    '➕': '<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>',
+    '✂': '<circle cx="6" cy="6" r="2.6"/><circle cx="6" cy="18" r="2.6"/><path d="M20 4 8.2 15.8M14.5 14.5 20 20M8.2 8.2 12 12"/>',
+    '♻': '<path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>',
     '✅': '<circle cx="12" cy="12" r="9"/><path d="m8.5 12.3 2.4 2.4 4.8-5"/>',
     '❌': '<circle cx="12" cy="12" r="9"/><path d="m15 9-6 6M9 9l6 6"/>',
     '⚠': '<path d="m10.3 3.9-8.1 14a2 2 0 0 0 1.7 3h16.2a2 2 0 0 0 1.7-3l-8.1-14a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4.5M12 17h.01"/>',
@@ -3641,19 +3657,51 @@
   }
   applyPlatformShortcutGlyphs();
 
-  // 普通偏好分区「拨动即自动防抖落盘（Instant Auto-Apply）」
+  // 普通偏好分区「拨动即自动防抖落盘（Instant Auto-Apply v2 · 18 分区全覆盖与精准路由）」
   var AUTO_SAVE_SECTIONS = [
-    { sectionId: "section-security", saveBtnId: "secSave" },
-    { sectionId: "section-desktop-pet", saveBtnId: "petSaveConfigBtn" },
-    { sectionId: "section-companion-state", saveBtnId: "agySchSaveCfgBtn" },
-    { sectionId: "section-social-v2", saveBtnId: "v2ConfigSave" },
-    { sectionId: "section-v2-factcheck", saveBtnId: "v2ConfigSave" },
-    { sectionId: "section-v2-trpg", saveBtnId: "v2ConfigSave" }
+    { sectionId: "section-security", saveBtnIds: ["secSave"] },
+    { sectionId: "section-desktop-pet", saveBtnIds: ["petSaveConfigBtn"] },
+    { sectionId: "section-companion-state", saveBtnIds: ["compSaveCfgBtn", "agySchSaveCfgBtn"] },
+    { sectionId: "section-group-styles", saveBtnIds: ["gsSaveCfgBtn"], allowIds: ["gsEnabled"] },
+    { sectionId: "section-sticker-ops", saveBtnIds: ["kaomojiSaveBtn"], allowPrefix: "kaomoji" },
+    { sectionId: "section-shared-memory", saveBtnIds: ["smSaveCfgBtn"], allowIds: ["smEnabled", "smInjectOwner", "smInjectGroup", "smAllowCatWrite"] },
+    { sectionId: "section-sqlite-memory", saveBtnIds: ["affCfgSaveBtn"], allowPrefix: "affCfg" },
+    { sectionId: "section-social-v2", saveBtnIds: ["v2ConfigSaveTop", "v2ConfigSave", "cgSaveBtn"] },
+    { sectionId: "section-v2-factcheck", saveBtnIds: ["v2FcSaveBtn"] },
+    { sectionId: "section-v2-trpg", saveBtnIds: ["v2TrpgSaveBtn"] },
+    { sectionId: "section-v2-qzone", saveBtnIds: ["qzSaveConfigBtn"] },
+    { sectionId: "section-slang", saveBtnIds: ["slangConfigSave"], allowIds: ["slangEnabled", "slangAutoExtract", "slangAutoResearch", "slangAutoConfirm"] },
+    { sectionId: "section-join-requests", saveBtnIds: ["jrSaveBtn"], denyPrefix: "jrFilter" },
+    { sectionId: "section-bot-permissions", saveBtnIds: ["permSaveBtn"], denyPrefix: "permGroup" },
+    { sectionId: "section-bili-config", saveBtnIds: ["biliSaveConfigBtn"] },
+    { sectionId: "section-bili-roam", saveBtnIds: ["biliSaveRoamBtn"], denyIds: ["biliRoamTargetPicker"] },
+    { sectionId: "section-douyin-config", saveBtnIds: ["dySaveCfgBtn"] },
+    { sectionId: "section-ncm-config", saveBtnIds: ["ncmSaveCfgBtn"] }
   ];
   var autoSaveTimers = new Map();
 
+  function resolveAutoSaveButtonId(spec, targetEl) {
+    var cid = String((targetEl && targetEl.id) || "");
+    if (spec.allowIds && spec.allowIds.indexOf(cid) < 0) return "";
+    if (spec.denyIds && spec.denyIds.indexOf(cid) >= 0) return "";
+    if (spec.allowPrefix && cid.indexOf(spec.allowPrefix) !== 0) return "";
+    if (spec.denyPrefix && cid.indexOf(spec.denyPrefix) === 0) return "";
+
+    if (spec.sectionId === "section-companion-state") {
+      return cid.indexOf("comp") === 0 ? "compSaveCfgBtn" : "agySchSaveCfgBtn";
+    }
+    if (spec.sectionId === "section-social-v2") {
+      if (cid.indexOf("cg") === 0) return "cgSaveBtn";
+      return document.getElementById("v2ConfigSaveTop") ? "v2ConfigSaveTop" : "v2ConfigSave";
+    }
+    for (var i = 0; i < spec.saveBtnIds.length; i++) {
+      if (document.getElementById(spec.saveBtnIds[i])) return spec.saveBtnIds[i];
+    }
+    return spec.saveBtnIds[0] || "";
+  }
+
   function scheduleSectionAutoSave(sectionId, saveBtnId, delayMs) {
-    if (isGoogleVariantMode()) return false;
+    if (isGoogleVariantMode() || !saveBtnId) return false;
     var btn = document.getElementById(saveBtnId);
     if (!btn || btn.disabled) return false;
     var setTimer = (typeof window !== "undefined" && typeof window.__lgSetTimeout === "function")
@@ -3679,8 +3727,10 @@
   for (var si = 0; si < AUTO_SAVE_SECTIONS.length; si++) {
     (function (spec) {
       var sec = document.getElementById(spec.sectionId);
-      var sBtn = document.getElementById(spec.saveBtnId);
-      if (sBtn && sBtn.classList) sBtn.classList.add("is-lg-autosave-managed");
+      for (var bi = 0; bi < spec.saveBtnIds.length; bi++) {
+        var sBtn = document.getElementById(spec.saveBtnIds[bi]);
+        if (sBtn && sBtn.classList) sBtn.classList.add("is-lg-autosave-managed");
+      }
       if (!sec || typeof sec.addEventListener !== "function") return;
       sec.addEventListener("change", function (ev) {
         if (isGoogleVariantMode()) return;
@@ -3690,7 +3740,8 @@
         var type = String(t.type || "").toLowerCase();
         if (tag === "SELECT" || (tag === "INPUT" && (type === "checkbox" || type === "range"))) {
           if (t.dataset && t.dataset.noAutosave === "1") return;
-          scheduleSectionAutoSave(spec.sectionId, spec.saveBtnId, 320);
+          var targetBtnId = resolveAutoSaveButtonId(spec, t);
+          if (targetBtnId) scheduleSectionAutoSave(spec.sectionId, targetBtnId, 320);
         }
       });
     })(AUTO_SAVE_SECTIONS[si]);
@@ -3698,6 +3749,8 @@
 
   window.__lgAppleHig = {
     applyPlatformShortcutGlyphs: applyPlatformShortcutGlyphs,
-    scheduleSectionAutoSave: scheduleSectionAutoSave
+    scheduleSectionAutoSave: scheduleSectionAutoSave,
+    resolveAutoSaveButtonId: resolveAutoSaveButtonId,
+    autoSaveSections: AUTO_SAVE_SECTIONS
   };
 })();

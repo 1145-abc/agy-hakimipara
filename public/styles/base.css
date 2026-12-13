@@ -210,7 +210,7 @@ button.planned {
 .brand small {
   display:block;
   color:var(--muted);
-  font-size:10px;
+  font-size:11px;
   font-weight:400;
   letter-spacing:.2px;
   margin-top:5px
@@ -231,7 +231,7 @@ button.planned {
   top:0
 }
 .nav-label {
-  font-size:10px;
+  font-size:11px;
   letter-spacing:1.2px;
   color:var(--muted-soft);
   margin:22px 14px 8px
@@ -302,7 +302,7 @@ button.planned {
 }
 .sidebar-bottom small {
   display:block;
-  font-size:10px;
+  font-size:11px;
   color:var(--muted-soft);
   margin:4px 0 0 14px
 }
@@ -555,7 +555,7 @@ main {
 }
 .eyebrow {
   color:var(--eyebrow);
-  font-size:10px;
+  font-size:11px;
   letter-spacing:2px;
   font-weight:600;
   margin-bottom:10px
@@ -605,7 +605,7 @@ h1 {
   transform:translateY(-50%);
   padding:2px 6px;
   border-radius:999px;
-  font-size:10.5px;
+  font-size:11px;
   font-family:inherit;
   font-weight:500;
   line-height:1.2;
@@ -1119,7 +1119,7 @@ tr:last-child td {
   white-space:nowrap;
   padding:3px 8px;
   border-radius:6px;
-  font-size:10px
+  font-size:11px
 }
 .pill.b {
   background:var(--pill-blue-bg);
@@ -1384,7 +1384,7 @@ tr:last-child td {
   display:flex;
   justify-content:space-between;
   gap:12px;
-  font-size:10px;
+  font-size:11px;
   color:var(--muted-soft);
   margin-top:38px;
   border-top:1px solid var(--card-border);
@@ -1546,7 +1546,7 @@ tr:last-child td {
     gap: 6px;
   }
   .brand-ver-pill {
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 720;
     padding: 1px 6px;
     border-radius: 999px;
@@ -1557,7 +1557,7 @@ tr:last-child td {
     flex-shrink: 0;
   }
   .brand small {
-    font-size:10px
+    font-size:11px
   }
   .brand-mark {
     font-size:30px
@@ -1598,7 +1598,7 @@ tr:last-child td {
     font-size:11px
   }
   .status-badge {
-    font-size:10px
+    font-size:11px
   }
   .topbar-actions {
     gap:8px
@@ -1621,7 +1621,7 @@ tr:last-child td {
     font-size:12px
   }
   .eyebrow {
-    font-size:9px
+    font-size:11px
   }
   .breadcrumb {
     display:none
@@ -1672,7 +1672,7 @@ tr:last-child td {
     font-size:17px
   }
   .metric small {
-    font-size:10px
+    font-size:11px
   }
   .grid {
     grid-template-columns:1fr;
@@ -1697,7 +1697,7 @@ tr:last-child td {
     font-size:13px
   }
   .mode-row small {
-    font-size:10px
+    font-size:11px
   }
   .mode-indicator {
     right:8px;
@@ -1754,7 +1754,7 @@ tr:last-child td {
   }
   .page-footer {
     margin-top:26px;
-    font-size:9px;
+    font-size:11px;
     flex-wrap:wrap
   }
   th,td {
