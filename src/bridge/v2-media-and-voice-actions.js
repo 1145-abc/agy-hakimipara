@@ -283,7 +283,7 @@ export function createMediaAndVoiceActions(deps) {
       if (liveState.sessions?.[key]) {
         sendToolSucceededSessions.add(liveState.sessions[key]);
       }
-      const spokenLabel = synth.displayText || stripTtsPerformanceMarkup(synth.cleanText) || synth.cleanText;
+      const spokenLabel = synth.displayText || cleanTextForTtsFallback(synth.cleanText) || synth.cleanText;
       recordVoiceSentV2(key, sent, `[语音] ${spokenLabel}`);
       const readRes = advanceSeqIfNeeded();
       log(`[tts] ${key} 已发送 ${synth.engineUsed}${synth.hasRoleBinding ? ` (角色声线:${synth.roleName})` : ''} 语音条 (${sent.detail}, messageId=${sent.messageId ?? '?'})`);
