@@ -4098,6 +4098,7 @@
       if (!sec || typeof sec.addEventListener !== "function") return;
       sec.addEventListener("change", function (ev) {
         if (isGoogleVariantMode()) return;
+        if (ev && ev.__v2AutoSaveHandled) return;
         var t = ev && ev.target;
         if (!t || !t.tagName) return;
         var tag = String(t.tagName).toUpperCase();

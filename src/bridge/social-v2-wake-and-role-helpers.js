@@ -199,14 +199,39 @@ export function createWakeAndRoleHelpers({
     return ov ? applySessionWakePresetToConfig(base, ov, w) : base;
   }
 
+  const RUNTIME_AUTO_CONFIRMED_BY = new Set([
+    '',
+    'default',
+    'mark_read',
+    'send_message_through_seq',
+    'send_poke_through_seq',
+    'speak_through_seq',
+    'send_message_hidden_tag_skip',
+  ]);
+
+  function isFollowingGlobalWakeDefaultV2(wc) {
+    if (!wc || typeof wc !== 'object') return true;
+    const by = String(wc.confirmedBy || 'default').trim();
+    if (RUNTIME_AUTO_CONFIRMED_BY.has(by)) return true;
+    // 无独立 sessionWakeOverrides 残留的旧锁定标记应自动回归全局默认
+    if (by === 'session_preset_admin') return true;
+    // 开启「锁定档位」时，AI 回合末调用的 set_wake_config 同样应跟随控制台全局唤醒参数同步
+    if (by === 'set_wake_config' && getCfg().socialV2?.wake?.lockAgentWakeOverride !== false) return true;
+    return false;
+  }
+
   function refreshDefaultWakeConfigV2(st, key = '') {
     if (!st || !st.wakeConfig) return false;
+    const old = st.wakeConfig;
+    const keptMaxWakePerHour = Number(old.maxWakePerHour) > 0
+      ? Math.min(200, Math.round(Number(old.maxWakePerHour)))
+      : 0;
     const ov = key ? resolveSessionWakeOverrideV2(key) : null;
     if (ov) {
       const defOv = defaultWakeConfigV2(key);
-      const old = st.wakeConfig;
       st.wakeConfig = {
         ...defOv,
+        ...(keptMaxWakePerHour > 0 ? { maxWakePerHour: keptMaxWakePerHour } : {}),
         lastWakeAt: old.lastWakeAt || 0,
         wakeCount: old.wakeCount || 0,
         noActionCount: old.noActionCount || 0,
@@ -214,11 +239,16 @@ export function createWakeAndRoleHelpers({
       };
       return true;
     }
-    if (st.wakeConfig.confirmedBy !== 'default') return false;
+    if (!isFollowingGlobalWakeDefaultV2(old)) {
+      const w = getCfg().socialV2?.wake ?? {};
+      old.batchWindowMs = Math.max(1000, Number(w.batchWindowMs) || 8000);
+      old.directBatchWindowMs = Math.max(300, Math.min(8000, Number(w.directBatchWindowMs) || 1500));
+      return false;
+    }
     const def = defaultWakeConfigV2();
-    const old = st.wakeConfig;
     st.wakeConfig = {
       ...def,
+      ...(keptMaxWakePerHour > 0 ? { maxWakePerHour: keptMaxWakePerHour } : {}),
       lastWakeAt: old.lastWakeAt || 0,
       wakeCount: old.wakeCount || 0,
       noActionCount: old.noActionCount || 0,
@@ -244,8 +274,12 @@ export function createWakeAndRoleHelpers({
     if (!st) return false;
     const ov = resolveSessionWakeOverrideV2(canonical);
     const old = st.wakeConfig || {};
+    const keptMaxWakePerHour = ov && Number(old.maxWakePerHour) > 0
+      ? Math.min(200, Math.round(Number(old.maxWakePerHour)))
+      : 0;
     st.wakeConfig = {
       ...defaultWakeConfigV2(canonical),
+      ...(keptMaxWakePerHour > 0 ? { maxWakePerHour: keptMaxWakePerHour } : {}),
       lastWakeAt: old.lastWakeAt || 0,
       wakeCount: old.wakeCount || 0,
       noActionCount: 0,

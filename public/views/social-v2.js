@@ -1,8 +1,14 @@
 // ── 发言模式（reserved2）配置 ─────────────────────────────────────────
+if (typeof window !== 'undefined') {
+  window.__v2UnifiedAutoSaveActive = true;
+}
 let v2MeasuredInitTokens = null;
 let v2CustomPresetCache = null;
 let v2CustomPresetsCache = [];
 let v2ConfigLoadedOnce = false;
+let v2LastActiveCustomPresetId = '';
+let v2AutoSaveInFlight = false;
+let v2AutoSaveFailed = false;
 
 function formatCustomPresetSavedAt(ts) {
   const n = Number(ts);
@@ -132,6 +138,21 @@ function matchesV2CustomPreset(c, customPreset) {
   if (Math.abs(Number(stk.sendProbability ?? 1) - Number(cpStk.sendProbability ?? 1)) > 0.001) return false;
   if ((w.participationHintEnabled !== false) !== (cpW.participationHintEnabled !== false)) return false;
   if ((w.proactiveHintEnabled !== false) !== (cpW.proactiveHintEnabled !== false)) return false;
+  if (cpV2.smartChime && typeof cpV2.smartChime === 'object' && cpV2.smartChime.chimeProbability !== undefined) {
+    if (Math.abs(Number(c.smartChime?.chimeProbability ?? 0.2) - Number(cpV2.smartChime.chimeProbability)) > 0.001) return false;
+  }
+  if (cpV2.kaomoji && typeof cpV2.kaomoji === 'object' && cpV2.kaomoji.enabled !== undefined) {
+    if ((c.kaomoji?.enabled === true) !== (cpV2.kaomoji.enabled === true)) return false;
+  }
+  if (cpV2.repeatChain && typeof cpV2.repeatChain === 'object' && cpV2.repeatChain.enabled !== undefined) {
+    if ((c.repeatChain?.enabled !== false) !== (cpV2.repeatChain.enabled !== false)) return false;
+  }
+  if (cpV2.longForward && typeof cpV2.longForward === 'object' && cpV2.longForward.enabled !== undefined) {
+    if ((c.longForward?.enabled !== false) !== (cpV2.longForward.enabled !== false)) return false;
+  }
+  if (cpV2.groupWelcome && typeof cpV2.groupWelcome === 'object' && cpV2.groupWelcome.enabled !== undefined) {
+    if ((c.groupWelcome?.enabled === true) !== (cpV2.groupWelcome.enabled === true)) return false;
+  }
   return true;
 }
 
@@ -144,6 +165,11 @@ function syncV2PresetCards(activeId) {
     activeCustomId = normActive.slice(7);
   } else if (normActive === 'custom' && v2CustomPresetsCache.length > 0) {
     activeCustomId = (v2CustomPresetsCache.find((p) => p.id === 'default') || v2CustomPresetsCache[0]).id;
+  }
+  if (activeCustomId) {
+    v2LastActiveCustomPresetId = activeCustomId;
+  } else if (['eco', 'balanced', 'lively', 'full'].includes(normActive)) {
+    v2LastActiveCustomPresetId = '';
   }
 
   document.querySelectorAll('[data-v2-eco-preset]').forEach((btn) => {
@@ -177,14 +203,38 @@ function syncV2PresetCards(activeId) {
 
   const noteEl = document.getElementById('v2ActivePresetNote');
   if (noteEl) {
-    noteEl.textContent = activeDetail
-      ? `当前档位（${activeTitle}）：${activeDetail}`
-      : '当前为手动微调状态（不会覆盖任何已存预设；如需存档可点「+ 另存当前为预设」或预设卡上的「更新」）。';
+    if (activeDetail) {
+      noteEl.textContent = `当前档位（${activeTitle}）：${activeDetail}`;
+    } else {
+      const lastCustom = v2LastActiveCustomPresetId
+        ? (Array.isArray(v2CustomPresetsCache) ? v2CustomPresetsCache : []).find((p) => p.id === v2LastActiveCustomPresetId)
+        : null;
+      if (lastCustom) {
+        noteEl.innerHTML = `当前为手动微调状态（已自动保存并热生效，未改动原预设「${esc(lastCustom.name)}」）。`
+          + `<button type="button" class="small" data-v2-overwrite-last-custom="${esc(lastCustom.id)}" style="margin-left:8px;padding:2px 8px;font-size:11.5px">将当前修改同步到「${esc(lastCustom.name)}」</button>`;
+      } else {
+        noteEl.textContent = '当前为手动微调状态（所有修改已自动保存并热生效，不会覆盖已存预设；如需存档可点「+ 另存当前为预设」或预设卡上的「更新」）。';
+      }
+    }
   }
   if (typeof syncOverviewPresetFromV2 === 'function') {
     syncOverviewPresetFromV2(activeCustomId ? `custom:${activeCustomId}` : normActive);
   }
 }
+
+function markV2ManualPresetState() {
+  syncV2PresetCards('');
+}
+
+document.getElementById('v2ActivePresetNote')?.addEventListener('click', (ev) => {
+  const btn = ev.target?.closest?.('[data-v2-overwrite-last-custom]');
+  if (!btn) return;
+  const id = btn.dataset.v2OverwriteLastCustom || '';
+  const found = (Array.isArray(v2CustomPresetsCache) ? v2CustomPresetsCache : []).find((p) => p.id === id);
+  if (found && typeof saveV2CustomPreset === 'function') {
+    void saveV2CustomPreset({ silent: false, id: found.id, name: found.name, createNew: false, setActive: true });
+  }
+});
 
 function updateV2PromptOverheadCard() {
   const tokEl = document.getElementById('v2OhTokens');
@@ -258,9 +308,16 @@ function updateV2PromptOverheadCard() {
 
   const liveEl = document.getElementById('v2OhLiveState');
   if (liveEl) {
-    const dirty = typeof v2Dirty !== 'undefined' && v2Dirty.size > 0;
-    liveEl.textContent = dirty ? '有未保存修改' : '已热生效';
-    liveEl.classList.toggle('is-dirty', dirty);
+    if (v2AutoSaveInFlight) {
+      liveEl.textContent = '自动保存中…';
+      liveEl.classList.remove('is-dirty');
+    } else if (v2AutoSaveFailed) {
+      liveEl.textContent = '自动保存失败';
+      liveEl.classList.add('is-dirty');
+    } else {
+      liveEl.textContent = '自动保存 · 已热生效';
+      liveEl.classList.remove('is-dirty');
+    }
   }
 }
 
@@ -275,12 +332,17 @@ async function fetchV2MeasuredPromptAudit() {
   } catch {}
 }
 
-async function loadV2Config() {
+async function loadV2Config(options = {}) {
+  const preserveFocused = options?.preserveFocused === true;
+  const isFocusedInV2 = (el) => Boolean(preserveFocused && el && document.activeElement === el);
   try {
     const r = await api('/api/socialV2/config');
     const c = r.config || {};
+    if (typeof window !== 'undefined') window.__v2HydratingForm = true;
+    try {
     document.getElementById('v2Enabled').checked = c.enabled !== false;
-    document.getElementById('v2AgentPreset').value = c.agentPreset || '';
+    const presetInp = document.getElementById('v2AgentPreset');
+    if (presetInp && !isFocusedInV2(presetInp)) presetInp.value = c.agentPreset || '';
     document.getElementById('v2ProvideRecommendations').checked = c.provideRecommendations !== false;
     document.querySelectorAll('[data-v2-tool]').forEach(el => {
       el.checked = (c.tools && c.tools[el.dataset.v2Tool] !== false);
@@ -385,12 +447,12 @@ async function loadV2Config() {
     let activeEcoPreset = '';
     if (hasExplicitPreset) {
       activeEcoPreset = savedPreset;
+    } else if (c.activePreset === '') {
+      activeEcoPreset = '';
     } else {
       const matchedNamed = v2CustomPresetsCache.find((p) => matchesV2CustomPreset(c, p));
       if (matchedNamed) {
         activeEcoPreset = `custom:${matchedNamed.id}`;
-      } else if (c.activePreset === '' && v2CustomPresetsCache.length > 0) {
-        activeEcoPreset = '';
       } else {
         activeEcoPreset = curProb <= 0.001
           ? 'eco'
@@ -466,17 +528,23 @@ async function loadV2Config() {
     if (gwEl) gwEl.checked = gw.enabled === true;
     if (gwModeEl) gwModeEl.value = gw.mode === 'ai' ? 'ai' : 'template';
     if (gwTplEl) gwTplEl.value = gw.template || '欢迎 {name} 进群玩呀~';
+    } finally {
+      if (typeof window !== 'undefined') window.__v2HydratingForm = false;
+    }
     updateV2PromptOverheadCard();
     void fetchV2MeasuredPromptAudit();
     renderV2FeatureHub();
     void refreshV2HubSlangCfg();
     if (typeof refreshReminders === 'function') void refreshReminders();
     v2ConfigLoadedOnce = true;
-  } catch {}
+  } catch {
+    if (typeof window !== 'undefined') window.__v2HydratingForm = false;
+  }
 }
 
 async function saveV2Config(options = {}) {
   const preserveActivePreset = options?.preserveActivePreset === true;
+  const silentAutoSave = options?.silentAutoSave === true;
   const tools = {};
   document.querySelectorAll('[data-v2-tool]').forEach(el => { tools[el.dataset.v2Tool] = el.checked; });
   const remEl = document.getElementById('v2RemindersEnabled');
@@ -608,18 +676,43 @@ async function saveV2Config(options = {}) {
     ...(preserveActivePreset ? {} : { activePreset: '' }),
     ...(typeof collectSmartChimeFormPayload === 'function' ? { smartChime: collectSmartChimeFormPayload() } : {})
   };
-  const r = await api('/api/socialV2/config', 'POST', body);
-  const msg = document.getElementById('v2ConfigMsg');
-  msg.textContent = r.ok
-    ? '✅ 已保存当前设置（未覆盖已存预设）'
-    : ('❌ ' + (r.error || '失败'));
-  msg.className = r.ok ? 'meta ok' : 'meta err';
-  if (r.ok) {
-    await loadV2Config();
-    if (!preserveActivePreset) {
-      syncV2PresetCards('');
-    }
+  v2AutoSaveInFlight = true;
+  updateV2PromptOverheadCard();
+  let r;
+  try {
+    r = await api('/api/socialV2/config', 'POST', body);
+  } catch (err) {
+    r = { ok: false, error: err?.message ?? String(err) };
+  } finally {
+    v2AutoSaveInFlight = false;
   }
+  const msg = document.getElementById('v2ConfigMsg');
+  if (msg) {
+    msg.textContent = r && r.ok
+      ? '✅ 已自动保存当前设置（未覆盖已存预设）'
+      : ('❌ ' + (r?.error || '保存失败'));
+    msg.className = r && r.ok ? 'meta ok' : 'meta err';
+  }
+  if (r && r.ok) {
+    v2AutoSaveFailed = false;
+    if (silentAutoSave) {
+      if (!preserveActivePreset) syncV2PresetCards('');
+      updateV2PromptOverheadCard();
+      renderV2FeatureHub();
+      if (typeof syncWakeSliderLabels === 'function') syncWakeSliderLabels();
+      if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
+      if (typeof window !== 'undefined' && window.__lgAppleMotion?.showAutoSaveWhisper) {
+        window.__lgAppleMotion.showAutoSaveWhisper('section-social-v2');
+      }
+    } else {
+      await loadV2Config({ preserveFocused: true });
+      if (!preserveActivePreset) syncV2PresetCards('');
+    }
+  } else {
+    v2AutoSaveFailed = true;
+    updateV2PromptOverheadCard();
+  }
+  return Boolean(r && r.ok);
 }
 
 async function viewV2State() {
@@ -1006,21 +1099,70 @@ if (typeof window !== 'undefined') {
 }
 
 const v2Dirty = new Set();
+const V2_SELF_SAVING_CONTROL_IDS = new Set([
+  'v2PreSleepWaitCardMin',
+  'v2PreSleepWaitMin',
+  'v2MessageMergeWaitSec',
+  'v2MessageMergeMaxWaitSec',
+  'v2GroupWelcomeMode',
+  'v2GroupWelcomeTemplate',
+  'v2LockAgentWakeOverride',
+]);
+let __v2ScopedAutoSaveTimer = null;
 function syncV2SaveBar() {
   const bar = document.getElementById('v2SaveBar');
   const hint = document.getElementById('v2DirtyHint');
   if (!bar) return;
-  animateSaveBarFlag(bar, 'is-dirty', v2Dirty.size > 0);
-  if (hint) hint.textContent = v2Dirty.size > 0 ? `有 ${v2Dirty.size} 项未保存的修改` : '';
+  const showFailureBar = v2AutoSaveFailed && v2Dirty.size > 0;
+  animateSaveBarFlag(bar, 'is-dirty', showFailureBar);
+  if (hint) {
+    hint.textContent = showFailureBar ? `自动保存失败（${v2Dirty.size} 项待重试）` : '';
+  }
   updateV2PromptOverheadCard();
 }
+function scheduleScopedV2AutoSave(delayMs = 300) {
+  if (__v2ScopedAutoSaveTimer) clearTimeout(__v2ScopedAutoSaveTimer);
+  __v2ScopedAutoSaveTimer = setTimeout(async () => {
+    __v2ScopedAutoSaveTimer = null;
+    const ok = await saveV2Config({ silentAutoSave: true });
+    if (ok) {
+      v2Dirty.clear();
+    }
+    syncV2SaveBar();
+  }, delayMs);
+}
 function onV2ConfigEdit(ev) {
+  if (ev && ev.type === 'change') ev.__v2AutoSaveHandled = true;
+  if (typeof window !== 'undefined' && (window.__v2HydratingForm || window.__cgHydratingForm)) return;
   const el = ev.target;
   if (!el || !el.closest || !el.closest('#section-social-v2')) return;
   if (!el.matches('input,select,textarea')) return;
+  if (el.dataset?.noAutosave === '1') return;
+  if (V2_SELF_SAVING_CONTROL_IDS.has(el.id)) {
+    updateV2PromptOverheadCard();
+    return;
+  }
+  if (el.closest('#cgEditPanel, .wake-slider-bar, #v2SmartChimeSection, #v2FeatureHub, #v2GroupProactivePage, #v2OwnerProactivePage, #v2MusicConfigPage, #v2PresetEditorBar')) {
+    updateV2PromptOverheadCard();
+    return;
+  }
   if (el.closest('[data-v2-config-scope]')) {
-    v2Dirty.add(el.id || el.dataset.v2Tool || el.name || String(Math.random()));
-    syncV2SaveBar();
+    if (el.id === 'v2RecProb') {
+      const ps = document.getElementById('v2ProbSlider');
+      if (ps) ps.value = String(Math.min(30, Math.max(0, Math.round((Number(el.value) || 0) * 100))));
+    } else if (el.id === 'v2MaxWakeHour') {
+      const hs = document.getElementById('v2HourLimitSlider');
+      if (hs) hs.value = String(Math.min(60, Math.max(5, Math.round(Number(el.value) || 12))));
+    } else if (el.id === 'v2StickerSendProb') {
+      const ss = document.getElementById('v2StickerProbSlider');
+      if (ss) ss.value = String(Math.min(100, Math.max(0, Math.round((Number(el.value) || 0) * 100))));
+    }
+    v2Dirty.add(el.id || el.dataset.v2Tool || el.name || 'v2');
+    updateV2PromptOverheadCard();
+    const type = String(el.type || '').toLowerCase();
+    const isImmediateControl = el.tagName === 'SELECT' || type === 'checkbox' || type === 'radio' || type === 'range';
+    if (ev.type === 'input' && isImmediateControl) return;
+    scheduleScopedV2AutoSave(ev.type === 'input' ? 550 : 280);
   } else {
     updateV2PromptOverheadCard();
   }
@@ -1028,27 +1170,39 @@ function onV2ConfigEdit(ev) {
 document.getElementById('section-social-v2')?.addEventListener('input', onV2ConfigEdit);
 document.getElementById('section-social-v2')?.addEventListener('change', onV2ConfigEdit);
 async function saveV2ConfigAndClear() {
-  await saveV2Config();
-  const msg = document.getElementById('v2ConfigMsg');
-  if (msg && msg.classList.contains('ok')) {
+  if (__v2ScopedAutoSaveTimer) {
+    clearTimeout(__v2ScopedAutoSaveTimer);
+    __v2ScopedAutoSaveTimer = null;
+  }
+  const ok = await saveV2Config();
+  if (ok) {
     v2Dirty.clear();
+    v2AutoSaveFailed = false;
     const bar = document.getElementById('v2SaveBar');
     animateSaveBarFlag(bar, 'is-saved', true);
     syncV2SaveBar();
     setTimeout(() => {
       animateSaveBarFlag(bar, 'is-saved', false);
+      const msg = document.getElementById('v2ConfigMsg');
       if (msg) msg.textContent = '';
     }, 1600);
+  } else {
+    syncV2SaveBar();
   }
 }
 
 document.getElementById('v2ConfigSave').addEventListener('click', saveV2ConfigAndClear);
 document.getElementById('v2ConfigSaveTop').addEventListener('click', saveV2ConfigAndClear);
 document.getElementById('v2ConfigRevert')?.addEventListener('click', async () => {
+  if (__v2ScopedAutoSaveTimer) {
+    clearTimeout(__v2ScopedAutoSaveTimer);
+    __v2ScopedAutoSaveTimer = null;
+  }
   v2Dirty.clear();
+  v2AutoSaveFailed = false;
   await loadV2Config();
   syncV2SaveBar();
-  showConsoleToast('↩ 已恢复未保存的参数修改');
+  showConsoleToast('↩ 已重新读取并恢复已保存参数');
 });
 document.getElementById('voiceRefreshBtn').addEventListener('click', () => loadVoiceLibrary(true));
 document.getElementById('voiceSendBtn').addEventListener('click', sendVoiceFromConsole);
@@ -1965,6 +2119,8 @@ function renderOwnerProactiveLiveCards(st) {
 
 function hydrateOwnerProactiveForm(sched) {
   if (!sched) return;
+  if (typeof window !== 'undefined') window.__opHydratingForm = true;
+  try {
   const tierList = document.getElementById('v2OpTierList');
   const slotList = document.getElementById('v2OpSlotList');
   if (tierList) {
@@ -2015,6 +2171,9 @@ function hydrateOwnerProactiveForm(sched) {
   setVal('v2OpDaytimeUnlockHours', sched.daytimeUnlockHours ?? 2);
   setVal('v2OpDaytimeUnlockTier', sched.daytimeUnlockTier || 'low');
   setVal('v2OpMaxUnanswered', sched.maxUnanswered ?? 2);
+  } finally {
+    if (typeof window !== 'undefined') window.__opHydratingForm = false;
+  }
 }
 
 function collectOwnerProactiveScheduleFromForm() {
@@ -2140,10 +2299,11 @@ document.getElementById('v2OpMasterSwitch')?.addEventListener('change', async (e
   const swWrap = input.closest('label.v2-switch');
   swWrap?.classList.add('is-toggle-saving');
   try {
-    const r = await api('/api/socialV2/config', 'POST', { proactive: { ownerPrivateEnabled: on } });
+    const r = await api('/api/socialV2/config', 'POST', { proactive: { ownerPrivateEnabled: on }, activePreset: '' });
     if (!r?.ok) throw new Error(r?.error || '保存失败');
     const srcEl = document.getElementById('v2ProactiveOwnerPrivate');
     if (srcEl) srcEl.checked = on;
+    markV2ManualPresetState();
     await fetchOwnerProactiveStatus({ hydrateForm: false });
     showConsoleToast(on ? '✅ 已开启管理员私聊主动搭话' : '⏸ 已关闭管理员私聊主动搭话');
   } catch (err) {
@@ -2184,21 +2344,28 @@ document.getElementById('v2OpTabs')?.addEventListener('click', (ev) => {
   setOwnerProactiveSubTab(btn.dataset.opTab);
 });
 
-async function saveOwnerProactiveScheduleFromUi() {
+let __opAutoSaveTimer = null;
+async function saveOwnerProactiveScheduleFromUi({ silentToast = false } = {}) {
   const msg1 = document.getElementById('v2OpSaveMsg');
   const msg2 = document.getElementById('v2OpAlarmSaveMsg');
-  if (msg1) msg1.textContent = '保存中…';
-  if (msg2) msg2.textContent = '保存中…';
+  const pendingTxt = silentToast ? '自动保存中…' : '保存中…';
+  if (msg1) msg1.textContent = pendingTxt;
+  if (msg2) msg2.textContent = pendingTxt;
   try {
     const ownerSchedule = collectOwnerProactiveScheduleFromForm();
     const r = await api('/api/socialV2/config', 'POST', { proactive: { ownerSchedule } });
     if (!r?.ok) throw new Error(r?.error || '保存失败');
-    const st = await fetchOwnerProactiveStatus({ hydrateForm: true });
+    const st = await fetchOwnerProactiveStatus({ hydrateForm: !silentToast });
     const covWarnTxt = st?.coverage && !st.coverage.ok ? '（注意：24小时时段存在漏配或重叠，请查看上方黄字提示）' : '';
-    const doneTxt = `✅ 已保存并立即重排${covWarnTxt}`;
+    const doneTxt = `✅ 已自动保存并立即重排${covWarnTxt}`;
     if (msg1) msg1.textContent = doneTxt;
     if (msg2) msg2.textContent = doneTxt;
-    showConsoleToast(covWarnTxt ? '⚠️ 已保存，但 6 时段存在漏配或重叠' : '✅ 配置已保存并立即生效');
+    if (typeof window !== 'undefined' && window.__lgAppleMotion?.showAutoSaveWhisper) {
+      window.__lgAppleMotion.showAutoSaveWhisper('section-social-v2');
+    }
+    if (!silentToast || covWarnTxt) {
+      showConsoleToast(covWarnTxt ? '⚠️ 已保存，但 6 时段存在漏配或重叠' : '✅ 配置已保存并立即生效');
+    }
   } catch (err) {
     const errTxt = '❌ 保存失败：' + (err?.message ?? err);
     if (msg1) msg1.textContent = errTxt;
@@ -2206,6 +2373,18 @@ async function saveOwnerProactiveScheduleFromUi() {
     showConsoleToast(errTxt);
   }
 }
+
+document.getElementById('v2OwnerProactivePage')?.addEventListener('change', (ev) => {
+  if (typeof window !== 'undefined' && (window.__opHydratingForm || window.__v2HydratingForm)) return;
+  const t = ev?.target;
+  if (!t || !t.matches || !t.matches('input,select,textarea')) return;
+  if (t.id === 'v2OpMasterSwitch' || t.id === 'v2OpPreferredPlatform') return;
+  if (__opAutoSaveTimer) clearTimeout(__opAutoSaveTimer);
+  __opAutoSaveTimer = setTimeout(() => {
+    __opAutoSaveTimer = null;
+    void saveOwnerProactiveScheduleFromUi({ silentToast: true });
+  }, 360);
+});
 
 document.getElementById('v2OpResetDefaultBtn')?.addEventListener('click', async () => {
   if (!(await uiConfirm('确定恢复默认 6 时段作息权重与三档闹钟设置？'))) return;
@@ -2307,14 +2486,17 @@ document.getElementById('v2RemindersDetails')?.addEventListener('toggle', functi
 // 新人欢迎的模式与模板已移入功能卡片：修改后单独即时保存。
 for (const id of ['v2GroupWelcomeMode', 'v2GroupWelcomeTemplate']) {
   document.getElementById(id)?.addEventListener('change', async () => {
+    if (typeof window !== 'undefined' && window.__v2HydratingForm) return;
     try {
       const r = await api('/api/socialV2/config', 'POST', {
         groupWelcome: {
           mode: document.getElementById('v2GroupWelcomeMode')?.value === 'ai' ? 'ai' : 'template',
           template: (document.getElementById('v2GroupWelcomeTemplate')?.value || '').trim() || '欢迎 {name} 进群玩呀~',
         },
+        activePreset: '',
       });
-      showConsoleToast(r?.ok ? '✅ 新人欢迎设置已保存' : ('❌ 保存失败：' + (r?.error || '未知错误')));
+      if (r?.ok) markV2ManualPresetState();
+      showConsoleToast(r?.ok ? '✅ 新人欢迎设置已自动保存' : ('❌ 保存失败：' + (r?.error || '未知错误')));
     } catch (err) {
       showConsoleToast('❌ 保存失败：' + (err?.message ?? err));
     }
@@ -2323,6 +2505,7 @@ for (const id of ['v2GroupWelcomeMode', 'v2GroupWelcomeTemplate']) {
 // 对话合并等待期与最长等待秒数：边界修正后单独即时保存。
 for (const id of ['v2MessageMergeWaitSec', 'v2MessageMergeMaxWaitSec']) {
   document.getElementById(id)?.addEventListener('change', async () => {
+    if (typeof window !== 'undefined' && window.__v2HydratingForm) return;
     const waitEl = document.getElementById('v2MessageMergeWaitSec');
     const maxEl = document.getElementById('v2MessageMergeMaxWaitSec');
     if (!waitEl || !maxEl) return;
@@ -2340,8 +2523,10 @@ for (const id of ['v2MessageMergeWaitSec', 'v2MessageMergeMaxWaitSec']) {
           messageMergeWaitMs: Math.round(waitSec * 1000),
           messageMergeMaxWaitMs: Math.round(maxSec * 1000),
         },
+        activePreset: '',
       });
-      showConsoleToast(r?.ok ? `✅ 对话合并窗口已保存（等待 ${waitSec}s / 最长 ${maxSec}s）` : ('❌ 保存失败：' + (r?.error || '未知错误')));
+      if (r?.ok) markV2ManualPresetState();
+      showConsoleToast(r?.ok ? `✅ 对话合并窗口已自动保存（等待 ${waitSec}s / 最长 ${maxSec}s）` : ('❌ 保存失败：' + (r?.error || '未知错误')));
     } catch (err) {
       showConsoleToast('❌ 保存失败：' + (err?.message ?? err));
     }
@@ -2350,6 +2535,7 @@ for (const id of ['v2MessageMergeWaitSec', 'v2MessageMergeMaxWaitSec']) {
 // 结束前蹲守观察时长：边界修正后单独即时保存，卡片框与高级设置框双向联动。
 for (const id of ['v2PreSleepWaitCardMin', 'v2PreSleepWaitMin']) {
   document.getElementById(id)?.addEventListener('change', async (ev) => {
+    if (typeof window !== 'undefined' && window.__v2HydratingForm) return;
     let minVal = Number(ev.target?.value);
     if (!Number.isFinite(minVal) || minVal <= 0) minVal = 5;
     minVal = Math.min(30, Math.max(0.5, Math.round(minVal * 10) / 10));
@@ -2357,7 +2543,9 @@ for (const id of ['v2PreSleepWaitCardMin', 'v2PreSleepWaitMin']) {
     try {
       const r = await api('/api/socialV2/config', 'POST', {
         wake: { preSleepWaitMs: Math.round(minVal * 60000) },
+        activePreset: '',
       });
+      if (r?.ok) markV2ManualPresetState();
       showConsoleToast(r?.ok ? `✅ 结束前蹲守时长已设为 ${formatPreSleepHintText(minVal)}` : ('❌ 保存失败：' + (r?.error || '未知错误')));
     } catch (err) {
       showConsoleToast('❌ 保存失败：' + (err?.message ?? err));
@@ -2368,6 +2556,8 @@ for (const id of ['v2PreSleepWaitCardMin', 'v2PreSleepWaitMin']) {
 // ── 网易云 / QQ 音乐听歌与点歌 · 独立二级设置页 ─────────────────────────────
 function renderMusicConfigStatus(data) {
   if (!data) return;
+  if (typeof window !== 'undefined') window.__musicHydratingForm = true;
+  try {
   const enabled = data.enabled !== false;
   const masterSw = document.getElementById('v2MusicMasterSwitch');
   const srcEl = document.getElementById('v2MusicEnabled');
@@ -2401,6 +2591,9 @@ function renderMusicConfigStatus(data) {
   if (qqMask) {
     qqMask.textContent = cred.hasQqMusicCookie ? `已配置 (${cred.qqMasked || '***'})` : '未配置（免登录模式）';
     qqMask.className = 'v2-op-badge' + (cred.hasQqMusicCookie ? ' is-high' : '');
+  }
+  } finally {
+    if (typeof window !== 'undefined') window.__musicHydratingForm = false;
   }
 }
 
@@ -2464,9 +2657,10 @@ document.getElementById('v2MusicMasterSwitch')?.addEventListener('change', async
     swWrap?.classList.remove('is-toggle-saving');
   }
 });
-document.getElementById('v2MusicSaveConfigBtn')?.addEventListener('click', async () => {
+let __musicCfgAutoSaveTimer = null;
+async function saveMusicConfigFromUi({ silentToast = false } = {}) {
   const msg = document.getElementById('v2MusicSaveMsg');
-  if (msg) msg.textContent = '保存中…';
+  if (msg) msg.textContent = silentToast ? '自动保存中…' : '保存中…';
   try {
     const clipVal = Math.min(120, Math.max(15, Math.round(Number(document.getElementById('v2MusicClipSec')?.value) || 60)));
     const r = await api('/api/music/config', 'POST', {
@@ -2479,13 +2673,30 @@ document.getElementById('v2MusicSaveConfigBtn')?.addEventListener('click', async
     });
     if (!r?.ok) throw new Error(r?.error || '保存失败');
     renderMusicConfigStatus(r);
-    if (msg) msg.textContent = '✅ 已保存并立即生效';
-    showConsoleToast('✅ 音乐试听与点歌参数已保存');
+    if (msg) msg.textContent = '✅ 已自动保存并立即生效';
+    if (typeof window !== 'undefined' && window.__lgAppleMotion?.showAutoSaveWhisper) {
+      window.__lgAppleMotion.showAutoSaveWhisper('section-social-v2');
+    }
+    if (!silentToast) showConsoleToast('✅ 音乐试听与点歌参数已保存');
   } catch (err) {
     if (msg) msg.textContent = '❌ ' + (err?.message ?? err);
     showConsoleToast('❌ 保存失败：' + (err?.message ?? err));
   }
+}
+document.getElementById('v2MusicSaveConfigBtn')?.addEventListener('click', () => {
+  if (__musicCfgAutoSaveTimer) { clearTimeout(__musicCfgAutoSaveTimer); __musicCfgAutoSaveTimer = null; }
+  void saveMusicConfigFromUi({ silentToast: false });
 });
+for (const id of ['v2MusicClipSec', 'v2MusicPreferPlatform', 'v2MusicIncludeCover', 'v2MusicIncludeComments']) {
+  document.getElementById(id)?.addEventListener('change', () => {
+    if (typeof window !== 'undefined' && (window.__musicHydratingForm || window.__v2HydratingForm)) return;
+    if (__musicCfgAutoSaveTimer) clearTimeout(__musicCfgAutoSaveTimer);
+    __musicCfgAutoSaveTimer = setTimeout(() => {
+      __musicCfgAutoSaveTimer = null;
+      void saveMusicConfigFromUi({ silentToast: true });
+    }, 300);
+  });
+}
 document.getElementById('v2MusicSaveNeBtn')?.addEventListener('click', async () => {
   const inp = document.getElementById('v2MusicNeCookie');
   const val = String(inp?.value || '').trim();
@@ -3838,19 +4049,24 @@ void loadTtsConfig();
 
 // ── TRPG 跑团骰娘 & AI KP 配置管理 ──────────────────────────────────────────
 function fillTrpgConfigForm(cfg = {}) {
-  const enabled = cfg.enabled === true;
-  const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
-  setChk('v2TrpgEnabled', enabled);
-  setChk('v2TrpgRoast', cfg.personaRoastOnCrit !== false);
-  setChk('v2TrpgAiTools', cfg.allowAiTools !== false);
-  const ruleEl = document.getElementById('v2TrpgRuleSet');
-  if (ruleEl) ruleEl.value = cfg.ruleSet || 'coc7';
-  const groupsEl = document.getElementById('v2TrpgAllowGroups');
-  if (groupsEl) groupsEl.value = Array.isArray(cfg.allowGroups) ? cfg.allowGroups.join(', ') : '';
-  const pill = document.getElementById('v2TrpgStatusPill');
-  if (pill) {
-    pill.textContent = enabled ? '🟢 已启用' : '⏸ 未启用';
-    pill.className = enabled ? 'pill g' : 'pill';
+  if (typeof window !== 'undefined') window.__trpgHydratingForm = true;
+  try {
+    const enabled = cfg.enabled === true;
+    const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+    setChk('v2TrpgEnabled', enabled);
+    setChk('v2TrpgRoast', cfg.personaRoastOnCrit !== false);
+    setChk('v2TrpgAiTools', cfg.allowAiTools !== false);
+    const ruleEl = document.getElementById('v2TrpgRuleSet');
+    if (ruleEl) ruleEl.value = cfg.ruleSet || 'coc7';
+    const groupsEl = document.getElementById('v2TrpgAllowGroups');
+    if (groupsEl) groupsEl.value = Array.isArray(cfg.allowGroups) ? cfg.allowGroups.join(', ') : '';
+    const pill = document.getElementById('v2TrpgStatusPill');
+    if (pill) {
+      pill.textContent = enabled ? '🟢 已启用' : '⏸ 未启用';
+      pill.className = enabled ? 'pill g' : 'pill';
+    }
+  } finally {
+    if (typeof window !== 'undefined') window.__trpgHydratingForm = false;
   }
 }
 
@@ -3905,8 +4121,10 @@ document.getElementById('v2TrpgEnabled')?.addEventListener('change', function ()
   }
 });
 
-document.getElementById('v2TrpgSaveBtn')?.addEventListener('click', async function () {
-  this.disabled = true;
+let __trpgAutoSaveTimer = null;
+async function saveTrpgConfigFromUi({ silentToast = false } = {}) {
+  const saveBtn = document.getElementById('v2TrpgSaveBtn');
+  if (saveBtn) saveBtn.disabled = true;
   const msgEl = document.getElementById('v2TrpgMsg');
   try {
     const payload = {
@@ -3920,17 +4138,35 @@ document.getElementById('v2TrpgSaveBtn')?.addEventListener('click', async functi
     if (r?.ok && r.config) {
       fillTrpgConfigForm(r.config);
       if (typeof renderV2FeatureHub === 'function') renderV2FeatureHub();
-      if (msgEl) { msgEl.textContent = '✅ 跑团骰娘设置已保存并热生效'; msgEl.className = 'meta ok'; }
-      showConsoleToast('✅ 跑团骰娘设置已保存');
+      if (msgEl) { msgEl.textContent = '✅ 跑团骰娘设置已自动保存并热生效'; msgEl.className = 'meta ok'; }
+      if (typeof window !== 'undefined' && window.__lgAppleMotion?.showAutoSaveWhisper) {
+        window.__lgAppleMotion.showAutoSaveWhisper('section-v2-trpg');
+      }
+      if (!silentToast) showConsoleToast('✅ 跑团骰娘设置已保存');
     } else {
       if (msgEl) { msgEl.textContent = '❌ ' + (r?.error || '保存失败'); msgEl.className = 'meta err'; }
     }
   } catch (err) {
     if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
   } finally {
-    this.disabled = false;
+    if (saveBtn) saveBtn.disabled = false;
   }
+}
+document.getElementById('v2TrpgSaveBtn')?.addEventListener('click', function () {
+  if (__trpgAutoSaveTimer) { clearTimeout(__trpgAutoSaveTimer); __trpgAutoSaveTimer = null; }
+  void saveTrpgConfigFromUi({ silentToast: false });
 });
+for (const id of ['v2TrpgEnabled', 'v2TrpgRoast', 'v2TrpgAiTools', 'v2TrpgRuleSet', 'v2TrpgAllowGroups']) {
+  document.getElementById(id)?.addEventListener('change', (ev) => {
+    if (ev) ev.__v2AutoSaveHandled = true;
+    if (typeof window !== 'undefined' && (window.__trpgHydratingForm || window.__v2HydratingForm)) return;
+    if (__trpgAutoSaveTimer) clearTimeout(__trpgAutoSaveTimer);
+    __trpgAutoSaveTimer = setTimeout(() => {
+      __trpgAutoSaveTimer = null;
+      void saveTrpgConfigFromUi({ silentToast: true });
+    }, 280);
+  });
+}
 
 document.getElementById('v2TrpgTestBtn')?.addEventListener('click', async function () {
   const expr = document.getElementById('v2TrpgTestInput')?.value?.trim() || '1d100';
@@ -3956,19 +4192,24 @@ void refreshTrpgSheets();
 
 // ── 🔍 基米求真（群聊辟谣检测）配置与记录管理 ─────────────────────────────
 function fillFactCheckConfigForm(cfg = {}) {
-  const enabled = cfg.enabled === true;
-  const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
-  const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = String(v); };
-  setChk('v2FcEnabled', enabled);
-  setChk('v2FcAutoSniff', cfg.autoSniff === true);
-  setVal('v2FcKeywords', Array.isArray(cfg.triggerKeywords) ? cfg.triggerKeywords.join(', ') : '基米求真, 求真, 查真假, 帮查真假, 这是真的吗, 真的假的');
-  setVal('v2FcCooldown', cfg.cooldownSeconds ?? 300);
-  setVal('v2FcCacheHours', cfg.cacheHours ?? 24);
-  setVal('v2FcAllowGroups', Array.isArray(cfg.allowGroups) ? cfg.allowGroups.join(', ') : '');
-  const pill = document.getElementById('v2FcStatusPill');
-  if (pill) {
-    pill.textContent = enabled ? (cfg.autoSniff ? '🟢 已启用 · 自动嗅探' : '🟢 已启用 · 主动召唤') : '⏸ 未启用';
-    pill.className = enabled ? 'pill g' : 'pill';
+  if (typeof window !== 'undefined') window.__fcHydratingForm = true;
+  try {
+    const enabled = cfg.enabled === true;
+    const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+    const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = String(v); };
+    setChk('v2FcEnabled', enabled);
+    setChk('v2FcAutoSniff', cfg.autoSniff === true);
+    setVal('v2FcKeywords', Array.isArray(cfg.triggerKeywords) ? cfg.triggerKeywords.join(', ') : '基米求真, 求真, 查真假, 帮查真假, 这是真的吗, 真的假的');
+    setVal('v2FcCooldown', cfg.cooldownSeconds ?? 300);
+    setVal('v2FcCacheHours', cfg.cacheHours ?? 24);
+    setVal('v2FcAllowGroups', Array.isArray(cfg.allowGroups) ? cfg.allowGroups.join(', ') : '');
+    const pill = document.getElementById('v2FcStatusPill');
+    if (pill) {
+      pill.textContent = enabled ? (cfg.autoSniff ? '🟢 已启用 · 自动嗅探' : '🟢 已启用 · 主动召唤') : '⏸ 未启用';
+      pill.className = enabled ? 'pill g' : 'pill';
+    }
+  } finally {
+    if (typeof window !== 'undefined') window.__fcHydratingForm = false;
   }
 }
 
@@ -4025,8 +4266,10 @@ function syncFcStatusPill() {
 document.getElementById('v2FcEnabled')?.addEventListener('change', syncFcStatusPill);
 document.getElementById('v2FcAutoSniff')?.addEventListener('change', syncFcStatusPill);
 
-document.getElementById('v2FcSaveBtn')?.addEventListener('click', async function () {
-  this.disabled = true;
+let __fcAutoSaveTimer = null;
+async function saveFactCheckConfigFromUi({ silentToast = false } = {}) {
+  const saveBtn = document.getElementById('v2FcSaveBtn');
+  if (saveBtn) saveBtn.disabled = true;
   const msgEl = document.getElementById('v2FcMsg');
   try {
     const payload = {
@@ -4041,17 +4284,35 @@ document.getElementById('v2FcSaveBtn')?.addEventListener('click', async function
     if (r?.ok && r.config) {
       fillFactCheckConfigForm(r.config);
       if (typeof renderV2FeatureHub === 'function') renderV2FeatureHub();
-      if (msgEl) { msgEl.textContent = '✅ 基米求真设置已保存并热生效'; msgEl.className = 'meta ok'; }
-      showConsoleToast('✅ 基米求真设置已保存');
+      if (msgEl) { msgEl.textContent = '✅ 基米求真设置已自动保存并热生效'; msgEl.className = 'meta ok'; }
+      if (typeof window !== 'undefined' && window.__lgAppleMotion?.showAutoSaveWhisper) {
+        window.__lgAppleMotion.showAutoSaveWhisper('section-v2-factcheck');
+      }
+      if (!silentToast) showConsoleToast('✅ 基米求真设置已保存');
     } else {
       if (msgEl) { msgEl.textContent = '❌ ' + (r?.error || '保存失败'); msgEl.className = 'meta err'; }
     }
   } catch (err) {
     if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
   } finally {
-    this.disabled = false;
+    if (saveBtn) saveBtn.disabled = false;
   }
+}
+document.getElementById('v2FcSaveBtn')?.addEventListener('click', function () {
+  if (__fcAutoSaveTimer) { clearTimeout(__fcAutoSaveTimer); __fcAutoSaveTimer = null; }
+  void saveFactCheckConfigFromUi({ silentToast: false });
 });
+for (const id of ['v2FcEnabled', 'v2FcAutoSniff', 'v2FcKeywords', 'v2FcCooldown', 'v2FcCacheHours', 'v2FcAllowGroups']) {
+  document.getElementById(id)?.addEventListener('change', (ev) => {
+    if (ev) ev.__v2AutoSaveHandled = true;
+    if (typeof window !== 'undefined' && (window.__fcHydratingForm || window.__v2HydratingForm)) return;
+    if (__fcAutoSaveTimer) clearTimeout(__fcAutoSaveTimer);
+    __fcAutoSaveTimer = setTimeout(() => {
+      __fcAutoSaveTimer = null;
+      void saveFactCheckConfigFromUi({ silentToast: true });
+    }, 280);
+  });
+}
 
 document.getElementById('v2FcTestBtn')?.addEventListener('click', async function () {
   const text = document.getElementById('v2FcTestInput')?.value?.trim() || '';
@@ -4158,9 +4419,10 @@ document.getElementById('v2ReplySpeedBar')?.addEventListener('click', async (ev)
     const r = await api('/api/socialV2/config', 'POST', {
       wake: preset.wake,
       send: preset.send,
+      activePreset: '',
     });
     if (!r?.ok) throw new Error(r?.error || '保存失败');
-    await loadV2Config();
+    await loadV2Config({ preserveFocused: true });
     showConsoleToast(`✅ 已切换至「${preset.label}」：${preset.summary}`);
   } catch (err) {
     showConsoleToast('❌ 切换速度档位失败：' + (err?.message ?? err));
@@ -4193,18 +4455,23 @@ function renderQzoneSnapshot(data = {}, { fillForm = false } = {}) {
     sumEl.textContent = `今日账本 (${ledger.dateStr || '-'})：说说 ${ledger.posts ?? 0}/${cfg.dailyPostLimit ?? 3} · 互动 ${ledger.interactions ?? 0}/${cfg.dailyInteractLimit ?? 20} · 日程定时已发：${ledger.autoPostedToday ? '是' : '否'}${pausePart}`;
   }
   if (fillForm) {
-    const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
-    const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = String(v); };
-    setChk('qzEnabled', cfg.enabled === true);
-    setChk('qzAllowAutoSchedulePost', cfg.allowAutoSchedulePost === true);
-    setChk('qzLinkStudioSelfie', cfg.linkStudioSelfie !== false);
-    setVal('qzCookieMode', cfg.cookieMode || 'onebot');
-    setVal('qzDailyPostLimit', cfg.dailyPostLimit ?? 3);
-    setVal('qzMinPostIntervalMin', cfg.minPostIntervalMin ?? 30);
-    setVal('qzDailyInteractLimit', cfg.dailyInteractLimit ?? 20);
-    setVal('qzAutoPostHour', cfg.autoPostHour ?? 20);
-    setVal('qzManualCookie', cfg.manualCookie || '');
-    setVal('qzWebhookUrl', cfg.webhookUrl || '');
+    if (typeof window !== 'undefined') window.__qzHydratingForm = true;
+    try {
+      const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+      const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = String(v); };
+      setChk('qzEnabled', cfg.enabled === true);
+      setChk('qzAllowAutoSchedulePost', cfg.allowAutoSchedulePost === true);
+      setChk('qzLinkStudioSelfie', cfg.linkStudioSelfie !== false);
+      setVal('qzCookieMode', cfg.cookieMode || 'onebot');
+      setVal('qzDailyPostLimit', cfg.dailyPostLimit ?? 3);
+      setVal('qzMinPostIntervalMin', cfg.minPostIntervalMin ?? 30);
+      setVal('qzDailyInteractLimit', cfg.dailyInteractLimit ?? 20);
+      setVal('qzAutoPostHour', cfg.autoPostHour ?? 20);
+      setVal('qzManualCookie', cfg.manualCookie || '');
+      setVal('qzWebhookUrl', cfg.webhookUrl || '');
+    } finally {
+      if (typeof window !== 'undefined') window.__qzHydratingForm = false;
+    }
   }
 }
 
@@ -4215,8 +4482,10 @@ async function loadQzoneStatus({ fillForm = false, verify = false } = {}) {
   } catch {}
 }
 
-document.getElementById('qzSaveConfigBtn')?.addEventListener('click', async function () {
-  this.disabled = true;
+let __qzAutoSaveTimer = null;
+async function saveQzoneConfigFromUi({ silentToast = false } = {}) {
+  const saveBtn = document.getElementById('qzSaveConfigBtn');
+  if (saveBtn) saveBtn.disabled = true;
   const msgEl = document.getElementById('qzStatusMsg');
   try {
     const payload = {
@@ -4235,14 +4504,32 @@ document.getElementById('qzSaveConfigBtn')?.addEventListener('click', async func
     if (!r?.ok) throw new Error(r?.error || '保存失败');
     renderQzoneSnapshot(r, { fillForm: true });
     const refreshNote = r.mcpRefreshed ? '（MCP 热插拔已刷新）' : '';
-    if (msgEl) { msgEl.textContent = `✅ 已保存${refreshNote}`; msgEl.className = 'meta ok'; }
-    showConsoleToast(`✅ QQ 空间配置已保存${refreshNote}`);
+    if (msgEl) { msgEl.textContent = `✅ 已自动保存${refreshNote}`; msgEl.className = 'meta ok'; }
+    if (typeof window !== 'undefined' && window.__lgAppleMotion?.showAutoSaveWhisper) {
+      window.__lgAppleMotion.showAutoSaveWhisper('section-v2-qzone');
+    }
+    if (!silentToast || r.mcpRefreshed) showConsoleToast(`✅ QQ 空间配置已保存${refreshNote}`);
   } catch (err) {
     if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
   } finally {
-    this.disabled = false;
+    if (saveBtn) saveBtn.disabled = false;
   }
+}
+document.getElementById('qzSaveConfigBtn')?.addEventListener('click', function () {
+  if (__qzAutoSaveTimer) { clearTimeout(__qzAutoSaveTimer); __qzAutoSaveTimer = null; }
+  void saveQzoneConfigFromUi({ silentToast: false });
 });
+for (const id of ['qzEnabled', 'qzAllowAutoSchedulePost', 'qzLinkStudioSelfie', 'qzCookieMode', 'qzDailyPostLimit', 'qzMinPostIntervalMin', 'qzDailyInteractLimit', 'qzAutoPostHour', 'qzManualCookie', 'qzWebhookUrl']) {
+  document.getElementById(id)?.addEventListener('change', (ev) => {
+    if (ev) ev.__v2AutoSaveHandled = true;
+    if (typeof window !== 'undefined' && (window.__qzHydratingForm || window.__v2HydratingForm)) return;
+    if (__qzAutoSaveTimer) clearTimeout(__qzAutoSaveTimer);
+    __qzAutoSaveTimer = setTimeout(() => {
+      __qzAutoSaveTimer = null;
+      void saveQzoneConfigFromUi({ silentToast: true });
+    }, 300);
+  });
+}
 
 document.getElementById('qzTestCookieBtn')?.addEventListener('click', async function () {
   this.disabled = true;

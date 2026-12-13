@@ -709,17 +709,100 @@ function fillSmartChimeForm(scRaw) {
   syncSmartChimeSliderLabels();
 }
 
+function collectWakeSlidersPayload(forceSyncMode = true) {
+  const probSlider = document.getElementById('v2ProbSlider');
+  const hourSlider = document.getElementById('v2HourLimitSlider');
+  const stickerSlider = document.getElementById('v2StickerProbSlider');
+  const concSlider = document.getElementById('v2ConcurrencySlider');
+  if (!probSlider || !hourSlider) return null;
+  const prob = Number((Number(probSlider.value) / 100).toFixed(2));
+  const hourLimit = Math.max(5, Math.min(60, Math.round(Number(hourSlider.value) || 12)));
+  const stickerProb = stickerSlider
+    ? Math.min(1, Math.max(0, Number((Number(stickerSlider.value) / 100).toFixed(2))))
+    : null;
+  const concVal = concSlider && concSlider.value !== ''
+    ? (() => {
+        const raw = Number(concSlider.value);
+        if (!Number.isFinite(raw)) return 2;
+        const r = Math.round(raw);
+        return r <= 0 ? 0 : Math.min(16, Math.max(1, r));
+      })()
+    : null;
+  return {
+    prob,
+    hourLimit,
+    stickerProb,
+    concVal,
+    body: {
+      wake: {
+        recommendedProbability: prob,
+        maxWakePerHour: hourLimit,
+      },
+      ...(stickerProb !== null ? { sticker: { sendProbability: stickerProb } } : {}),
+      ...(concVal !== null ? { maxConcurrentTurns: concVal } : {}),
+      activePreset: '',
+      forceSyncSessions: forceSyncMode,
+    },
+  };
+}
+
+let __v2WakeSlidersAutoSaveTimer = null;
+function scheduleWakeSlidersAutoSave() {
+  if (typeof window !== 'undefined' && window.__v2HydratingForm) return;
+  if (__v2WakeSlidersAutoSaveTimer) clearTimeout(__v2WakeSlidersAutoSaveTimer);
+  const msgEl = document.getElementById('v2SliderMsg');
+  if (msgEl) {
+    msgEl.textContent = '自动保存中…';
+    msgEl.className = 'meta';
+  }
+  __v2WakeSlidersAutoSaveTimer = setTimeout(async () => {
+    __v2WakeSlidersAutoSaveTimer = null;
+    const snap = collectWakeSlidersPayload(true);
+    if (!snap) return;
+    try {
+      const r = await api('/api/socialV2/config', 'POST', snap.body);
+      if (r && r.ok) {
+        if (typeof markV2ManualPresetState === 'function') markV2ManualPresetState();
+        else if (typeof syncV2PresetCards === 'function') syncV2PresetCards('');
+        if (typeof updateV2PromptOverheadCard === 'function') updateV2PromptOverheadCard();
+        if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
+        if (typeof window !== 'undefined' && window.__lgAppleMotion?.showAutoSaveWhisper) {
+          window.__lgAppleMotion.showAutoSaveWhisper('section-social-v2');
+        }
+        const stkText = snap.stickerProb !== null ? ` · 表情 ${Math.round(snap.stickerProb * 100)}%` : '';
+        const concText = snap.concVal !== null ? (snap.concVal === 0 ? ' · 并发不限' : ` · 并发 ${snap.concVal} 路`) : '';
+        if (msgEl) {
+          msgEl.textContent = `✅ 已自动保存：接话 ${Math.round(snap.prob * 100)}% · ${snap.hourLimit} 次/时${stkText}${concText}`;
+          msgEl.className = 'meta ok';
+        }
+      } else if (msgEl) {
+        msgEl.textContent = '❌ ' + (r?.error || '自动保存失败');
+        msgEl.className = 'meta err';
+      }
+    } catch (err) {
+      if (msgEl) {
+        msgEl.textContent = '❌ ' + (err?.message ?? err);
+        msgEl.className = 'meta err';
+      }
+    }
+  }, 260);
+}
+
 document.getElementById('v2ProbSlider')?.addEventListener('input', function () {
   const recInput = document.getElementById('v2RecProb');
   if (recInput) recInput.value = (Number(this.value) / 100).toFixed(2);
   syncWakeSliderLabels();
+  if (typeof updateV2PromptOverheadCard === 'function') updateV2PromptOverheadCard();
 });
+document.getElementById('v2ProbSlider')?.addEventListener('change', scheduleWakeSlidersAutoSave);
 
 document.getElementById('v2HourLimitSlider')?.addEventListener('input', function () {
   const hourInput = document.getElementById('v2MaxWakeHour');
   if (hourInput) hourInput.value = String(this.value);
   syncWakeSliderLabels();
+  if (typeof updateV2PromptOverheadCard === 'function') updateV2PromptOverheadCard();
 });
+document.getElementById('v2HourLimitSlider')?.addEventListener('change', scheduleWakeSlidersAutoSave);
 
 document.getElementById('v2StickerProbSlider')?.addEventListener('input', function () {
   const spInput = document.getElementById('v2StickerSendProb');
@@ -727,10 +810,12 @@ document.getElementById('v2StickerProbSlider')?.addEventListener('input', functi
   syncWakeSliderLabels();
   if (typeof updateV2PromptOverheadCard === 'function') updateV2PromptOverheadCard();
 });
+document.getElementById('v2StickerProbSlider')?.addEventListener('change', scheduleWakeSlidersAutoSave);
 
 document.getElementById('v2ConcurrencySlider')?.addEventListener('input', function () {
   syncWakeSliderLabels();
 });
+document.getElementById('v2ConcurrencySlider')?.addEventListener('change', scheduleWakeSlidersAutoSave);
 
 (function bindSmartChimeControls() {
   const sliderIds = [
@@ -755,13 +840,19 @@ document.getElementById('v2ConcurrencySlider')?.addEventListener('input', functi
   ];
   let saveTimer = null;
   const scheduleQuickSave = () => {
+    if (typeof window !== 'undefined' && window.__v2HydratingForm) return;
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(async () => {
       saveTimer = null;
       try {
         const scPayload = collectSmartChimeFormPayload();
-        const r = await api('/api/socialV2/config', 'POST', { smartChime: scPayload });
+        const r = await api('/api/socialV2/config', 'POST', { smartChime: scPayload, activePreset: '' });
         if (r && r.ok) {
+          if (typeof markV2ManualPresetState === 'function') markV2ManualPresetState();
+          else if (typeof syncV2PresetCards === 'function') syncV2PresetCards('');
+          if (typeof window !== 'undefined' && window.__lgAppleMotion?.showAutoSaveWhisper) {
+            window.__lgAppleMotion.showAutoSaveWhisper('section-social-v2');
+          }
           const msgEl = document.getElementById('v2SliderMsg');
           if (msgEl) {
             msgEl.textContent = '✅ 智能插话与语音设置已自动保存';
@@ -785,55 +876,37 @@ document.getElementById('v2ConcurrencySlider')?.addEventListener('input', functi
 })();
 
 document.getElementById('v2ApplyWakeSlidersBtn')?.addEventListener('click', async function () {
-  const probSlider = document.getElementById('v2ProbSlider');
-  const hourSlider = document.getElementById('v2HourLimitSlider');
-  const stickerSlider = document.getElementById('v2StickerProbSlider');
-  const concSlider = document.getElementById('v2ConcurrencySlider');
+  if (__v2WakeSlidersAutoSaveTimer) {
+    clearTimeout(__v2WakeSlidersAutoSaveTimer);
+    __v2WakeSlidersAutoSaveTimer = null;
+  }
+  const snap = collectWakeSlidersPayload('all');
   const msgEl = document.getElementById('v2SliderMsg');
-  if (!probSlider || !hourSlider) return;
-  const prob = Number((Number(probSlider.value) / 100).toFixed(2));
-  const hourLimit = Math.max(5, Math.min(60, Math.round(Number(hourSlider.value) || 12)));
-  const stickerProb = stickerSlider
-    ? Math.min(1, Math.max(0, Number((Number(stickerSlider.value) / 100).toFixed(2))))
-    : null;
-  const concVal = concSlider && concSlider.value !== ''
-    ? (() => {
-        const raw = Number(concSlider.value);
-        if (!Number.isFinite(raw)) return 2;
-        const r = Math.round(raw);
-        return r <= 0 ? 0 : Math.min(16, Math.max(1, r));
-      })()
-    : null;
+  if (!snap) return;
   this.disabled = true;
   if (msgEl) {
-    msgEl.textContent = '保存并同步中…';
+    msgEl.textContent = '重置单群微调并同步全群中…';
     msgEl.className = 'meta';
   }
   try {
     const r = await api('/api/socialV2/config', 'POST', {
-      wake: {
-        recommendedProbability: prob,
-        maxWakePerHour: hourLimit,
-      },
-      ...(stickerProb !== null ? { sticker: { sendProbability: stickerProb } } : {}),
-      ...(concVal !== null ? { maxConcurrentTurns: concVal } : {}),
-      activePreset: '',
+      ...snap.body,
       smartChime: collectSmartChimeFormPayload(),
-      forceSyncSessions: true,
     });
     if (r && r.ok) {
-      if (typeof loadV2Config === 'function') await loadV2Config();
-      if (typeof syncV2PresetCards === 'function') syncV2PresetCards('');
+      if (typeof loadV2Config === 'function') await loadV2Config({ preserveFocused: true });
+      if (typeof markV2ManualPresetState === 'function') markV2ManualPresetState();
+      else if (typeof syncV2PresetCards === 'function') syncV2PresetCards('');
       if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
-      const countText = r.forceSyncedCount ? `，已刷新 ${r.forceSyncedCount} 个存量会话` : '';
-      const stkText = stickerProb !== null ? ` · 表情 ${Math.round(stickerProb * 100)}%` : '';
-      const concText = concVal !== null ? (concVal === 0 ? ' · 并发 无限制' : ` · 并发 ${concVal} 路`) : '';
-      const riskWarn = concVal !== null && (concVal === 0 || concVal > 2) ? '（注意上游限流与额度消耗）' : '';
+      const countText = r.forceSyncedCount ? `，已统一刷新 ${r.forceSyncedCount} 个存量会话（含重置单群微调）` : '';
+      const stkText = snap.stickerProb !== null ? ` · 表情 ${Math.round(snap.stickerProb * 100)}%` : '';
+      const concText = snap.concVal !== null ? (snap.concVal === 0 ? ' · 并发 无限制' : ` · 并发 ${snap.concVal} 路`) : '';
+      const riskWarn = snap.concVal !== null && (snap.concVal === 0 || snap.concVal > 2) ? '（注意上游限流与额度消耗）' : '';
       if (msgEl) {
-        msgEl.textContent = `✅ 已设为 ${Math.round(prob * 100)}% / 每小时 ${hourLimit} 次${stkText}${concText}${countText}`;
+        msgEl.textContent = `✅ 已同步全群：${Math.round(snap.prob * 100)}% / 每小时 ${snap.hourLimit} 次${stkText}${concText}${countText}`;
         msgEl.className = 'meta ok';
       }
-      showConsoleToast(`✅ 设置已同步（${Math.round(prob * 100)}%，上限 ${hourLimit} 次/时${stkText}${concText}${countText}）${riskWarn}`);
+      showConsoleToast(`✅ 已同步到全部群会话（${Math.round(snap.prob * 100)}%，上限 ${snap.hourLimit} 次/时${stkText}${concText}）${riskWarn}`);
     } else {
       if (msgEl) {
         msgEl.textContent = '❌ ' + (r?.error || '保存失败');
@@ -2065,22 +2138,26 @@ document.getElementById('smClearBtn')?.addEventListener('click', async () => {
   }
 });
 
-document.getElementById('cgSaveBtn')?.addEventListener('click', async function () {
-  this.disabled = true;
+let __cgAutoSaveTimer = null;
+async function saveContextGuardFromUi({ silentToast = false } = {}) {
+  const saveBtn = document.getElementById('cgSaveBtn');
+  if (saveBtn) saveBtn.disabled = true;
   const msgEl = document.getElementById('cgStatusMsg');
-  msgEl.textContent = '保存中…';
-  msgEl.className = 'meta';
+  if (msgEl) {
+    msgEl.textContent = silentToast ? '自动保存中…' : '保存中…';
+    msgEl.className = 'meta';
+  }
   try {
     const rawIdle = String(document.getElementById('cgIdleMinutes')?.value ?? '').trim();
     const rawCarry = String(document.getElementById('cgCarryover')?.value ?? '').trim();
     const rawPrivCarry = String(document.getElementById('cgPrivCarryover')?.value ?? '').trim();
     const payload = {
-      enabled: document.getElementById('cgEnabled').checked,
-      qqGroupsOnly: !!document.getElementById('cgQQGroupsOnly')?.checked,
-      warmGroupGrace: !!document.getElementById('cgWarmGroup')?.checked,
-      coldGroupRotation: !!document.getElementById('cgColdGroup')?.checked,
-      maxContextTokens: Number(document.getElementById('cgMaxTokens').value) || 80000,
-      maxTurnsPerConv: Number(document.getElementById('cgMaxTurns').value) || 25,
+      enabled: Boolean(document.getElementById('cgEnabled')?.checked),
+      qqGroupsOnly: Boolean(document.getElementById('cgQQGroupsOnly')?.checked),
+      warmGroupGrace: Boolean(document.getElementById('cgWarmGroup')?.checked),
+      coldGroupRotation: Boolean(document.getElementById('cgColdGroup')?.checked),
+      maxContextTokens: Number(document.getElementById('cgMaxTokens')?.value) || 80000,
+      maxTurnsPerConv: Number(document.getElementById('cgMaxTurns')?.value) || 25,
       idleResetMinutes: rawIdle === '' ? 30 : Number(rawIdle),
       carryoverMessages: rawCarry === '' ? 14 : Number(rawCarry),
       privateOverride: {
@@ -2092,22 +2169,48 @@ document.getElementById('cgSaveBtn')?.addEventListener('click', async function (
       },
     };
     const r = await api('/api/context-guard', 'POST', { contextGuard: payload });
-    if (r.ok && r.contextGuard) {
+    if (r && r.ok && r.contextGuard) {
       fillContextGuardForm(r.contextGuard);
-      msgEl.textContent = `✅ 已生效（上限 ${fmtCtxTokens(r.contextGuard.maxContextTokens)} / ${r.contextGuard.maxTurnsPerConv} 轮 / 空闲 ${r.contextGuard.idleResetMinutes}m 防暴击）`;
-      msgEl.className = 'meta ok';
-      showConsoleToast('已保存上下文定量换新护栏');
-      await refreshSessions();
-    } else {
-      msgEl.textContent = '❌ ' + (r.error || '保存失败');
+      if (msgEl) {
+        msgEl.textContent = `✅ 已自动保存并生效（上限 ${fmtCtxTokens(r.contextGuard.maxContextTokens)} / ${r.contextGuard.maxTurnsPerConv} 轮 / 空闲 ${r.contextGuard.idleResetMinutes}m 防暴击）`;
+        msgEl.className = 'meta ok';
+      }
+      if (typeof window !== 'undefined' && window.__lgAppleMotion?.showAutoSaveWhisper) {
+        window.__lgAppleMotion.showAutoSaveWhisper('section-social-v2');
+      }
+      if (!silentToast && typeof showConsoleToast === 'function') {
+        showConsoleToast('已保存上下文定量换新护栏');
+      }
+      if (typeof refreshSessions === 'function') await refreshSessions();
+    } else if (msgEl) {
+      msgEl.textContent = '❌ ' + (r?.error || '保存失败');
       msgEl.className = 'meta err';
     }
   } catch (err) {
-    msgEl.textContent = '❌ ' + (err?.message ?? err);
-    msgEl.className = 'meta err';
+    if (msgEl) {
+      msgEl.textContent = '❌ ' + (err?.message ?? err);
+      msgEl.className = 'meta err';
+    }
   } finally {
-    this.disabled = false;
+    if (saveBtn) saveBtn.disabled = false;
   }
+}
+
+document.getElementById('cgSaveBtn')?.addEventListener('click', function () {
+  if (__cgAutoSaveTimer) { clearTimeout(__cgAutoSaveTimer); __cgAutoSaveTimer = null; }
+  void saveContextGuardFromUi({ silentToast: false });
+});
+
+document.getElementById('cgEditPanel')?.addEventListener('change', function (ev) {
+  if (typeof window !== 'undefined' && (window.__cgHydratingForm || window.__v2HydratingForm)) return;
+  const t = ev?.target;
+  if (!t || !t.matches || !t.matches('input,select,textarea')) return;
+  if (t.classList?.contains('cg-inline-num-input')) return;
+  if (__cgAutoSaveTimer) clearTimeout(__cgAutoSaveTimer);
+  __cgAutoSaveTimer = setTimeout(() => {
+    __cgAutoSaveTimer = null;
+    void saveContextGuardFromUi({ silentToast: true });
+  }, 280);
 });
 
 document.getElementById('cgCompactAllBtn')?.addEventListener('click', async function () {

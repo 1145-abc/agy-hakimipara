@@ -514,11 +514,15 @@ function bindContextGuardEditableValues() {
         if (commit) {
           const parsed = parseInputNum(input.value, allowK);
           if (Number.isFinite(parsed)) {
+            const prevVal = String(slider.value || '');
             const minV = slider.min !== '' ? Number(slider.min) : -Infinity;
             const maxV = slider.max !== '' ? Number(slider.max) : Infinity;
             const clamped = Math.round(Math.min(maxV, Math.max(minV, parsed)));
             slider.value = String(clamped);
             syncContextGuardSlidersUi();
+            if (String(clamped) !== prevVal) {
+              slider.dispatchEvent(new Event('change', { bubbles: true }));
+            }
           }
         }
         input.remove();
@@ -542,42 +546,47 @@ bindContextGuardEditableValues();
 
 function fillContextGuardForm(cg) {
   if (!cg || typeof cg !== 'object') return;
-  lastContextGuardCache = cg;
-  const cold = document.getElementById('cgColdGroup');
-  if (cold && document.activeElement !== cold) cold.checked = cg.coldGroupRotation === true;
-  const warm = document.getElementById('cgWarmGroup');
-  const groupsOnly = document.getElementById('cgQQGroupsOnly');
-  if (groupsOnly && document.activeElement !== groupsOnly) groupsOnly.checked = cg.qqGroupsOnly === true;
-  if (warm && document.activeElement !== warm) warm.checked = cg.warmGroupGrace === true;
-  const elEn = document.getElementById('cgEnabled');
-  if (elEn && document.activeElement !== elEn) elEn.checked = cg.enabled !== false;
-  const setNum = (id, val) => {
-    const el = document.getElementById(id);
-    if (!el || document.activeElement === el) return;
-    const num = Number(val);
-    if (Number.isFinite(num)) {
-      if (el.max !== '' && num > Number(el.max)) el.max = String(num);
-      if (el.min !== '' && num < Number(el.min)) el.min = String(num);
-      el.value = String(num);
+  if (typeof window !== 'undefined') window.__cgHydratingForm = true;
+  try {
+    lastContextGuardCache = cg;
+    const cold = document.getElementById('cgColdGroup');
+    if (cold && document.activeElement !== cold) cold.checked = cg.coldGroupRotation === true;
+    const warm = document.getElementById('cgWarmGroup');
+    const groupsOnly = document.getElementById('cgQQGroupsOnly');
+    if (groupsOnly && document.activeElement !== groupsOnly) groupsOnly.checked = cg.qqGroupsOnly === true;
+    if (warm && document.activeElement !== warm) warm.checked = cg.warmGroupGrace === true;
+    const elEn = document.getElementById('cgEnabled');
+    if (elEn && document.activeElement !== elEn) elEn.checked = cg.enabled !== false;
+    const setNum = (id, val) => {
+      const el = document.getElementById(id);
+      if (!el || document.activeElement === el) return;
+      const num = Number(val);
+      if (Number.isFinite(num)) {
+        if (el.max !== '' && num > Number(el.max)) el.max = String(num);
+        if (el.min !== '' && num < Number(el.min)) el.min = String(num);
+        el.value = String(num);
+      }
+    };
+    setNum('cgMaxTokens', cg.maxContextTokens || 80000);
+    setNum('cgMaxTurns', cg.maxTurnsPerConv || 25);
+    setNum('cgIdleMinutes', cg.idleResetMinutes ?? 30);
+    setNum('cgCarryover', cg.carryoverMessages ?? 14);
+    const priv = (cg.privateOverride && typeof cg.privateOverride === 'object') ? cg.privateOverride : {};
+    const privEn = document.getElementById('cgPrivateEnabled');
+    if (privEn && document.activeElement !== privEn) privEn.checked = Boolean(priv.enabled);
+    setNum('cgPrivMaxTokens', priv.maxContextTokens || 120000);
+    setNum('cgPrivMaxTurns', priv.maxTurnsPerConv || 35);
+    setNum('cgPrivCarryover', priv.carryoverMessages ?? 16);
+    const privMode = document.getElementById('cgPrivCompressMode');
+    if (privMode && document.activeElement !== privMode) {
+      privMode.value = (priv.compressMode === 'zero_token' || priv.compressMode === 'auto') ? priv.compressMode : 'auto';
     }
-  };
-  setNum('cgMaxTokens', cg.maxContextTokens || 80000);
-  setNum('cgMaxTurns', cg.maxTurnsPerConv || 25);
-  setNum('cgIdleMinutes', cg.idleResetMinutes ?? 30);
-  setNum('cgCarryover', cg.carryoverMessages ?? 14);
-  const priv = (cg.privateOverride && typeof cg.privateOverride === 'object') ? cg.privateOverride : {};
-  const privEn = document.getElementById('cgPrivateEnabled');
-  if (privEn && document.activeElement !== privEn) privEn.checked = Boolean(priv.enabled);
-  setNum('cgPrivMaxTokens', priv.maxContextTokens || 120000);
-  setNum('cgPrivMaxTurns', priv.maxTurnsPerConv || 35);
-  setNum('cgPrivCarryover', priv.carryoverMessages ?? 16);
-  const privMode = document.getElementById('cgPrivCompressMode');
-  if (privMode && document.activeElement !== privMode) {
-    privMode.value = (priv.compressMode === 'zero_token' || priv.compressMode === 'auto') ? priv.compressMode : 'auto';
+    cgFormInitialized = true;
+    updateContextGuardSummary(cg);
+    syncContextGuardSlidersUi();
+  } finally {
+    if (typeof window !== 'undefined') window.__cgHydratingForm = false;
   }
-  cgFormInitialized = true;
-  updateContextGuardSummary(cg);
-  syncContextGuardSlidersUi();
 }
 
 function fmtRelativeTs(ts) {
