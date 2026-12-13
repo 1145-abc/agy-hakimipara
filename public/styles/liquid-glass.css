@@ -10229,3 +10229,114 @@
     opacity: 0.74;
     font-weight: 540;
   }
+
+  /* ═══════════════════════════════════════════════════════════════════════════
+     v3.5.0-beta.47 — Apple HIG 终极动态闭环与原生桌面体感收官：
+     隐藏原生数字微调框 + 等宽数字 + catModal 液态玻璃弹簧 + 清空按钮微红防呆 + 滚动防穿透 + 自适应二维码框
+     ═══════════════════════════════════════════════════════════════════════════ */
+
+  /* 1) 隐藏 Chromium <input type="number"> 原生灰白双箭头微调块，并统一全局数值等宽对齐 (tabular-nums) */
+  input[type="number"] {
+    font-variant-numeric: tabular-nums;
+    -moz-appearance: textfield;
+  }
+  html:not([data-theme-variant^="google-"]) input[type="number"]::-webkit-inner-spin-button,
+  html:not([data-theme-variant^="google-"]) input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  :is(.metric, .pill, .badge, .tag, td, .lg-upd-pct, .lg-upd-speed, .brand-ver-pill) {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* 2) 全局异步确认对话框 (.cat-modal-backdrop / .cat-modal-card) 升级为零白边液态玻璃 Alert 与弹簧进退场 */
+  html:not([data-theme-variant^="google-"]) .cat-modal-backdrop {
+    background: rgba(15, 23, 42, 0.28);
+    backdrop-filter: blur(8px) saturate(140%);
+    -webkit-backdrop-filter: blur(8px) saturate(140%);
+    overscroll-behavior: contain;
+  }
+  html:not([data-theme-variant^="google-"]) .cat-modal-card {
+    position: relative;
+    border-radius: 24px;
+    border: 0 !important;
+    background: rgba(255, 255, 255, 0.78) !important;
+    backdrop-filter: blur(32px) saturate(195%) brightness(1.03);
+    -webkit-backdrop-filter: blur(32px) saturate(195%) brightness(1.03);
+    box-shadow:
+      inset 0 0.75px 0.5px rgba(255, 255, 255, 0.72),
+      inset 0 0 0 0.5px rgba(15, 23, 42, 0.09),
+      0 22px 54px -12px rgba(15, 23, 42, 0.24) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .cat-modal-card {
+    background: rgba(14, 21, 38, 0.76) !important;
+    box-shadow:
+      inset 0 0.75px 0.5px rgba(255, 255, 255, 0.16),
+      inset 0 0 0 0.5px rgba(255, 255, 255, 0.10),
+      0 26px 60px -12px rgba(0, 0, 0, 0.56) !important;
+  }
+  html:not(.spring-reduced-motion):not([data-theme-variant^="google-"]) .cat-modal-backdrop:not([hidden]):not(.is-closing) {
+    animation: lgModalBackdropIn 0.17s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  html:not(.spring-reduced-motion):not([data-theme-variant^="google-"]) .cat-modal-backdrop:not([hidden]):not(.is-closing) > .cat-modal-card {
+    animation: lgModalSpringIn 0.22s cubic-bezier(0.22, 1.11, 0.36, 1) both;
+  }
+  html:not(.spring-reduced-motion):not([data-theme-variant^="google-"]) .cat-modal-backdrop.is-closing {
+    display: grid !important;
+    pointer-events: none;
+    animation: lgModalBackdropOut 0.145s cubic-bezier(0.4, 0, 1, 1) both;
+  }
+  html:not(.spring-reduced-motion):not([data-theme-variant^="google-"]) .cat-modal-backdrop.is-closing > .cat-modal-card {
+    animation: lgModalEaseOut 0.145s cubic-bezier(0.4, 0, 1, 1) both;
+  }
+
+  /* 3) Apple Subtle Destructive 轻度破坏性清空胶囊态：常态平静克制，悬停/点按浮现珊瑚红语义警示晕 */
+  html:not([data-theme-variant^="google-"]) button.is-subtle-danger {
+    color: color-mix(in srgb, var(--text) 68%, #dc2626 32%);
+    transition: color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+  }
+  html:not([data-theme-variant^="google-"]) button.is-subtle-danger:hover,
+  html:not([data-theme-variant^="google-"]) button.is-subtle-danger:focus-visible {
+    color: #dc2626 !important;
+    background: rgba(239, 68, 68, 0.12) !important;
+    box-shadow:
+      inset 0 0.75px 0.5px rgba(255, 255, 255, 0.45),
+      inset 0 0 0 0.5px rgba(239, 68, 68, 0.32) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) button.is-subtle-danger {
+    color: color-mix(in srgb, var(--text) 70%, #f87171 30%);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) button.is-subtle-danger:hover,
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) button.is-subtle-danger:focus-visible {
+    color: #fca5a5 !important;
+    background: rgba(239, 68, 68, 0.17) !important;
+    box-shadow:
+      inset 0 0.75px 0.5px rgba(255, 255, 255, 0.14),
+      inset 0 0 0 0.5px rgba(248, 113, 113, 0.34) !important;
+  }
+
+  /* 4) macOS 触控板弹性滚动边界隔离 (overscroll-behavior: contain) 与明暗自适应二维码衬框 (.lg-qr-frame) */
+  :is(
+    .modal-overlay,
+    .modal,
+    .sess-drawer,
+    #sessionDetailDrawer,
+    .log-box,
+    .ob-log-box,
+    .aurora-select-menu,
+    .search-results,
+    .table-wrap,
+    #slangTableWrap
+  ) {
+    overscroll-behavior: contain;
+  }
+  .lg-qr-frame {
+    background: rgba(255, 255, 255, 0.74);
+    border: 0.5px solid rgba(15, 23, 42, 0.10);
+    box-shadow: inset 0 0.75px 0.5px rgba(255, 255, 255, 0.65);
+  }
+  html[data-theme="dark"] .lg-qr-frame {
+    background: rgba(15, 23, 42, 0.58);
+    border: 0.5px solid rgba(255, 255, 255, 0.10);
+    box-shadow: inset 0 0.75px 0.5px rgba(255, 255, 255, 0.12);
+  }

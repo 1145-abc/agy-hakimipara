@@ -2157,7 +2157,7 @@ function renderExtensionDetailRow(ext) {
         ? '已配置密钥（留空则保持不变）'
         : (s.placeholder || (isSecret ? '输入密钥/Token…' : ''));
       return `<div style="padding:6px 8px;border-radius:8px;background:var(--surface)">
-        <label for="${fieldId}" style="font-size:12px;font-weight:500">${esc(s.label)}${isSecret && secretMap[s.key] ? ' <span class="pill g" style="font-size:10px">已配</span>' : ''}</label>
+        <label for="${fieldId}" style="font-size:12px;font-weight:500">${esc(s.label)}${isSecret && secretMap[s.key] ? ' <span class="pill g" style="font-size:11px">已配</span>' : ''}</label>
         <input type="${isSecret ? 'password' : 'text'}" id="${fieldId}" data-ext-field="${k}" data-ext-type="${isSecret ? 'password' : 'text'}" value="${isSecret ? '' : esc(val ?? '')}" placeholder="${esc(ph)}" autocomplete="off" style="margin-top:4px;width:100%">
         ${descHtml}
       </div>`;

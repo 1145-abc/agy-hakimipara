@@ -3401,3 +3401,44 @@ test('Liquid Glass v3.5.0-beta.46: 全量清零 <11px 微字、#onebotWarn 无�
   flush(340);
   assert.equal(clicks.slang, 1, '拨动黑话主开关 #slangEnabled 应正常 320ms 自动落盘');
 });
+
+test('Liquid Glass v3.5.0-beta.47: 弹窗按钮 macOS 右主左消语序、catModal 液态玻璃与全局 Esc、隐藏数字微调箭头、JS 动态模板零微字/零虚线、清空微红防呆与滚动防穿透', () => {
+  const repoDir = fs.existsSync(path.join(process.cwd(), 'public', 'console.html'))
+    ? process.cwd()
+    : path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const consoleHtml = fs.readFileSync(path.join(repoDir, 'public', 'console.html'), 'utf8');
+  const liquidCss = fs.readFileSync(path.join(repoDir, 'public', 'styles', 'liquid-glass.css'), 'utf8');
+  const coreJs = fs.readFileSync(path.join(repoDir, 'public', 'views', 'core.js'), 'utf8');
+
+  // 1) 4 个业务弹窗均遵循 macOS 原生语序：取消/关闭位于主确认按钮左侧（主操作压轴居右）
+  const assertTrailingPrimary = (cancelId, primaryId, label) => {
+    const cIdx = consoleHtml.indexOf(`id="${cancelId}"`);
+    const pIdx = consoleHtml.indexOf(`id="${primaryId}"`);
+    assert.ok(cIdx > 0 && pIdx > cIdx, `${label} 必须遵循 macOS 左取消右确认语序 (${cancelId} -> ${primaryId})`);
+  };
+  assertTrailingPrimary('updCloseBtn', 'updApplyBtn', '在线更新弹窗');
+  assertTrailingPrimary('feedbackCloseBtn', 'copyFeedbackGroupModalBtn', '交流群弹窗');
+  assertTrailingPrimary('slangModalCancel', 'slangModalDirectConfirm', '黑话确认弹窗');
+  assertTrailingPrimary('stickerEditCancelBtn', 'stickerEditSaveBtn', '表情编辑弹窗');
+
+  // 2) catModal 全局 Esc 监听、.is-closing 退场动画与液态玻璃卡片样式
+  assert.match(coreJs, /document\.addEventListener\('keydown',\s*onDocKeyDown/, 'showCatDialog 必须绑定全局 Escape 键盘监听');
+  assert.match(liquidCss, /\.cat-modal-backdrop\.is-closing/, '.cat-modal-backdrop 必须接入液态玻璃平滑退场动画');
+
+  // 3) 隐藏 WebKit 数字微调框、开启 tabular-nums 与 overscroll-behavior: contain
+  assert.match(liquidCss, /::-webkit-inner-spin-button[\s\S]*?-webkit-appearance:\s*none/, '必须隐藏 input[type=number] 原生灰白微调箭头');
+  assert.match(liquidCss, /overscroll-behavior:\s*contain/, '浮层与滚动容器必须声明 overscroll-behavior: contain 防滚动穿透');
+
+  // 4) 15 个视图 JS 动态模板零 dashed 虚线、零 < 11px 内联微字
+  const viewDir = path.join(repoDir, 'public', 'views');
+  for (const vf of fs.readdirSync(viewDir).filter((f) => f.endsWith('.js') && f !== 'liquid-glass.js')) {
+    const src = fs.readFileSync(path.join(viewDir, vf), 'utf8');
+    assert.equal(/dashed/.test(src), false, `${vf} 动态模板不得残留 dashed 虚线`);
+    assert.equal(/font-size\s*:\s*(?:[0-9]|10)(?:\.[0-9]+)?px/.test(src), false, `${vf} 动态模板不得残留 < 11px 微字`);
+  }
+
+  // 5) 清空按钮 Subtle Destructive 语义、零 #252527 硬编码黑块与 100% 纯图标按钮 aria-label
+  assert.equal((consoleHtml.match(/is-subtle-danger/g) || []).length >= 9, true, '9 个清空类按钮必须配备 .is-subtle-danger 轻度破坏性语义');
+  assert.equal(consoleHtml.includes('#252527'), false, 'console.html 不得残留浅色模式突兀的 #252527 硬编码黑底');
+  assert.match(consoleHtml, /id="feedbackQrThumbBtn"[^>]*aria-label="/, '#feedbackQrThumbBtn 必须具备无障碍 aria-label');
+});

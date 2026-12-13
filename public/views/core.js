@@ -49,9 +49,15 @@ function ensureCatModalDom() {
   return backdrop;
 }
 
+let __catModalCloseTimer = null;
 function showCatDialog({ message, mode = 'confirm', defaultValue = '' }) {
   return new Promise((resolve) => {
     const backdrop = ensureCatModalDom();
+    if (__catModalCloseTimer) {
+      clearTimeout(__catModalCloseTimer);
+      __catModalCloseTimer = null;
+    }
+    backdrop.classList.remove('is-closing');
     const titleEl = document.getElementById('catModalTitle');
     const wrapEl = document.getElementById('catModalInputWrap');
     const inputEl = document.getElementById('catModalInput');
@@ -66,16 +72,48 @@ function showCatDialog({ message, mode = 'confirm', defaultValue = '' }) {
     }
     backdrop.hidden = false;
 
+    let settled = false;
+    const onDocKeyDown = (ev) => {
+      if (settled) return;
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (mode === 'alert') okBtn.click();
+        else cancelBtn.click();
+      } else if (ev.key === 'Enter' && mode !== 'prompt' && document.activeElement !== cancelBtn) {
+        ev.preventDefault();
+        okBtn.click();
+      }
+    };
+    document.addEventListener('keydown', onDocKeyDown, true);
+
     const cleanup = (result) => {
-      backdrop.hidden = true;
+      if (settled) return;
+      settled = true;
+      document.removeEventListener('keydown', onDocKeyDown, true);
       okBtn.onclick = null;
       cancelBtn.onclick = null;
+      backdrop.onclick = null;
       inputEl.onkeydown = null;
+      const reduced = document.documentElement?.classList?.contains('spring-reduced-motion');
+      if (reduced) {
+        backdrop.hidden = true;
+      } else {
+        backdrop.classList.add('is-closing');
+        __catModalCloseTimer = setTimeout(() => {
+          backdrop.classList.remove('is-closing');
+          backdrop.hidden = true;
+          __catModalCloseTimer = null;
+        }, 150);
+      }
       resolve(result);
     };
 
     okBtn.onclick = () => cleanup(mode === 'prompt' ? inputEl.value : true);
     cancelBtn.onclick = () => cleanup(mode === 'prompt' ? null : false);
+    backdrop.onclick = (ev) => {
+      if (ev.target === backdrop && mode !== 'alert') cancelBtn.click();
+    };
     inputEl.onkeydown = (ev) => {
       if (ev.key === 'Enter') { ev.preventDefault(); okBtn.click(); }
       else if (ev.key === 'Escape') { ev.preventDefault(); cancelBtn.click(); }

@@ -776,9 +776,9 @@ function renderAgySchedule(data, { fillForm = false } = {}) {
       <div class="row" style="justify-content:space-between;align-items:center;gap:6px">
         <strong style="font-size:12px">${escHtml(s.start)} ~ ${escHtml(s.end)}</strong>
         <div class="row" style="gap:4px">
-          ${isNow ? '<span class="pill g" style="font-size:10.5px">此刻</span>' : ''}
-          ${s.adjusted ? '<span class="pill b" style="font-size:10.5px">已微调</span>' : ''}
-          ${s.mood ? `<span class="pill" style="font-size:10.5px">${escHtml(s.mood)}</span>` : ''}
+          ${isNow ? '<span class="pill g" style="font-size:11px">此刻</span>' : ''}
+          ${s.adjusted ? '<span class="pill b" style="font-size:11px">已微调</span>' : ''}
+          ${s.mood ? `<span class="pill" style="font-size:11px">${escHtml(s.mood)}</span>` : ''}
         </div>
       </div>
       <div style="font-size:12.5px;margin-top:6px;font-weight:500">${escHtml(s.activity)}</div>

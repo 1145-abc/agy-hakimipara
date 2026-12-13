@@ -820,7 +820,7 @@ function renderRecallExplainBoxHtml(title, exp, openByDefault = true) {
     return '<span class="mem-explain-pill is-skip">⏭ 未入选</span>';
   };
   const trs = allRows.slice(0, 18).map((row) => {
-    const keyTag = row.factKey ? ` <code style="font-size:10.5px">${esc(row.factKey)}</code>` : '';
+    const keyTag = row.factKey ? ` <code style="font-size:11px">${esc(row.factKey)}</code>` : '';
     const clarityBadges = formatMemClarityBadgeHtml(row);
     const hitsNote = (Number(row.hits) || 1) > 1 ? ` <span class="meta" title="累计印证/回想升温次数">×${Number(row.hits)}</span>` : '';
     const retVal = Number(row.retentionScore ?? row.decay ?? 1);
@@ -1022,7 +1022,7 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
       ? affectionLogs.slice(0, 6).map((lg) => {
         const sign = lg.appliedDelta > 0 ? '+' : '';
         const dampBadge = lg.damped && lg.damperNote ? `<span class="mem-cat-pill" style="background:rgba(16,185,129,0.16);color:#10b981">🛡️ ${esc(lg.damperNote)}</span> ` : '';
-        return `<div style="font-size:12px;padding:4px 0;border-bottom:1px dashed rgba(148,163,184,0.16)">`
+        return `<div style="font-size:12px;padding:4px 0;border-bottom:0.5px solid rgba(148,163,184,0.18)">`
           + `<b>${lg.beforeScore} → ${lg.afterScore}</b> (${sign}${lg.appliedDelta}${lg.damped ? `，原始 ${lg.rawDelta > 0 ? '+' : ''}${lg.rawDelta}` : ''}) · `
           + `${dampBadge}${esc(lg.reason || lg.source)} <span class="meta">· ${formatMemTime(lg.createdAt)}</span></div>`;
       }).join('')
@@ -2812,7 +2812,7 @@ async function loadMemWikiTab({ rebuild = false } = {}) {
       const tStr = p.updatedAt ? new Date(p.updatedAt).toLocaleDateString('zh-CN') : '';
       return `<button type="button" class="mem-member-item${active ? ' is-active' : ''}" data-wiki-key="${esc(p.wikiKey)}" style="text-align:left;width:100%">`
         + `<div style="flex:1;min-width:0">`
-        + `<div style="display:flex;justify-content:space-between;gap:6px;align-items:center"><strong>${esc(p.title || p.wikiKey)}</strong><span class="pill" style="font-size:10.5px">${badge}</span></div>`
+        + `<div style="display:flex;justify-content:space-between;gap:6px;align-items:center"><strong>${esc(p.title || p.wikiKey)}</strong><span class="pill" style="font-size:11px">${badge}</span></div>`
         + `<div class="meta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.scope || '')} · ${Number(p.factCount) || 0} 条事实 · ${esc(tStr)}</div>`
         + `</div></button>`;
     }).join('');

@@ -856,13 +856,13 @@ function renderUnifiedSessionsTableCore() {
       : (x.kind === 'private' ? '<span class="pill b">私聊</span>' : '<span class="pill g">群</span>');
     const ownerTag = x.isOwner ? ' <span class="pill r">管理员</span>' : '';
     const customRole = sessionRoleOverridesCache[x.key] || '';
-    const roleTag = customRole ? ` <span class="pill b" style="font-size:10.5px;padding:1px 6px" title="本会话专属人设">🎭 ${esc(customRole)}</span>` : '';
+    const roleTag = customRole ? ` <span class="pill b" style="font-size:11px;padding:1px 6px" title="本会话专属人设">🎭 ${esc(customRole)}</span>` : '';
     const wakeOv = x.kind === 'group' ? resolveWakeOverrideEntry(x.key) : null;
     const wakeBadgeMap = {
-      at_only: '<span class="pill y" style="font-size:10.5px;padding:1px 6px" title="本群已锁定：仅@唤醒">🔕 仅@</span>',
-      eco: '<span class="pill" style="font-size:10.5px;padding:1px 6px" title="本群活跃度：极简省流">🌱 省流</span>',
-      balanced: '<span class="pill g" style="font-size:10.5px;padding:1px 6px" title="本群活跃度：日常均衡">⚖️ 均衡</span>',
-      lively: '<span class="pill r" style="font-size:10.5px;padding:1px 6px" title="本群活跃度：活跃群聊">🔥 活跃</span>',
+      at_only: '<span class="pill y" style="font-size:11px;padding:1px 6px" title="本群已锁定：仅@唤醒">🔕 仅@</span>',
+      eco: '<span class="pill" style="font-size:11px;padding:1px 6px" title="本群活跃度：极简省流">🌱 省流</span>',
+      balanced: '<span class="pill g" style="font-size:11px;padding:1px 6px" title="本群活跃度：日常均衡">⚖️ 均衡</span>',
+      lively: '<span class="pill r" style="font-size:11px;padding:1px 6px" title="本群活跃度：活跃群聊">🔥 活跃</span>',
     };
     const wakeOvTag = wakeOv?.preset && wakeBadgeMap[wakeOv.preset] ? ` ${wakeBadgeMap[wakeOv.preset]}` : '';
     const countNote = (x.kind === 'group' && x.memberCount > 0)
