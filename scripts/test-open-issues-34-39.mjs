@@ -3581,7 +3581,7 @@ test('Liquid Glass v3.5.0-beta.49: 浅色模式五维高可读性光学与排版
 
   // 2) 去蓝深石板墨色令牌、0.22 高透主卡基底、双层微米白芯字影护栏、0.038 负空间微凹暗槽与 0.44/0.76 输入框分层
   assert.match(liquidCss, /--muted:\s*#334155;/, '浅色辅助文字必须去蓝收敛为高对比深石板墨色 #334155');
-  assert.match(liquidCss, /--card:\s*rgba\(255,\s*255,\s*255,\s*0\.22\);/, '浅色默认 Regular 档主卡必须降雾至 0.22 高透基底');
+  assert.match(liquidCss, /--card:\s*rgba\(255,\s*255,\s*255,\s*0\.94\);/, '浅色默认 Regular 档主卡必须采用 macOS Tahoe 94% 高可读白瓷标准内容层材质');
   assert.match(liquidCss, /0 0\.75px 1\.5px rgba\(255,\s*255,\s*255,\s*0\.88\)/, '浅色模式必须开启紧贴笔画的 0.88 微米白芯双层字影护栏');
   assert.match(liquidCss, /background:\s*rgba\(255,\s*255,\s*255,\s*0\.44\)\s*!important;/, '浅色输入框静态下应保持 0.44 半透微凹边界且聚焦升至 0.76');
   assert.match(petHtml, /--text-main:\s*#090d16;/, '内嵌桌宠舞台 pet.html 浅色字色必须同步提亮对比度');
@@ -4640,14 +4640,13 @@ test('50. v3.5.0-beta.68: Four Apple Tahoe true-translucency breakthroughs — 2
   const cssLineCount = lgCss.split('\n').length;
   assert.ok(cssLineCount <= 9000, `liquid-glass.css must stay <= 9000 lines, got ${cssLineCount}`);
 
-  // 1) Pillar 1: De-fogged 22%/24% cards + Apple negative-space cool recessed sub-wells (0.038) eliminating triple-white stacking
+  // 1) Pillar 1: Eliminated milky contrast(0.92) haze; Clear/Crystal showcase presets preserve translucent cards + negative-space cool recessed sub-wells (0.028/0.020)
   assert.ok(
-    lgCss.includes('--card: rgba(255, 255, 255, 0.22);') &&
-    lgCss.includes('--card: rgba(255, 255, 255, 0.24);') &&
-    lgCss.includes('--card: rgba(8, 12, 26, 0.22);') &&
-    lgCss.includes('background: rgba(15, 23, 42, 0.038) !important;') &&
+    lgCss.includes('--card: rgba(255, 255, 255, 0.14);') &&
+    lgCss.includes('background: rgba(15, 23, 42, 0.028) !important;') &&
+    lgCss.includes('background: rgba(15, 23, 42, 0.020) !important;') &&
     !lgCss.includes('contrast(0.92)'),
-    'Cards must drop milky 0.48+0.62 triple-white stacking & contrast(0.92) haze in favor of 0.22 glass + 0.038 negative-space recessed wells'
+    'Showcase presets must drop contrast(0.92) haze and keep translucent cards + 0.028/0.020 negative-space recessed wells'
   );
 
   // 2) Pillar 2: Zero-drift, zero-corner-overflow #lg-capsule-snell SVG filter with feComponentTransfer (-0.0019608) & clip-path: inset(0 round 999px)
@@ -4683,5 +4682,54 @@ test('50. v3.5.0-beta.68: Four Apple Tahoe true-translucency breakthroughs — 2
     lgCss.includes('html[data-has-custom-bg="1"]:not([data-lg-webgl-wp="1"]) #lgWebglCanvas') &&
     lgCss.includes('html[data-has-custom-bg="1"][data-lg-webgl-wp="1"] #lgWebglCanvas { background: transparent !important; }'),
     'Custom wallpaper must feed #customBgImg into WebGL 7-wavelength BK7 Snell lens with transparent canvas backdrop and 0 idle rAF'
+  );
+});
+
+test('51. v3.5.0-beta.70: Pure macOS Tahoe Two-Layer Architecture (Option A) — 3 floating navigation docks keep true Liquid Glass + #lg-capsule-snell DOM bending while Regular content cards & inner groups adopt calm solid Apple porcelain/obsidian content material (Clear/Crystal presets preserve translucent showcase)', () => {
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+
+  assert.equal(pkg.version, '3.5.0-beta.70', 'package.json version must match 3.5.0-beta.70');
+
+  // 1) Floating navigation layer (.sidebar, .topbar, .lg-bottom-dock) keeps 8.5% / 10% / 17% true Liquid Glass + #lg-capsule-snell
+  assert.ok(
+    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.085);') &&
+    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.10);') &&
+    lgCss.includes('--lg-dock-bg: rgba(8, 13, 28, 0.17);') &&
+    lgCss.includes('.topbar > .lg-topbar-lens') &&
+    lgCss.includes('var(--lg-snell-dock-filter,'),
+    'Left sidebar, topbar & bottom capsule dock must preserve 100% high-translucency Liquid Glass and #lg-capsule-snell DOM bending refraction'
+  );
+
+  // 2) Default Regular content layer switches to high-readability Apple Standard Content Material (Light 94%, Custom-BG 90%, Dark 91%, Dark Custom-BG 89%) with backdrop-filter: none, text-shadow: none & suppressed ::before Fresnel flare
+  assert.ok(
+    lgCss.includes('--card: rgba(255, 255, 255, 0.94);') &&
+    lgCss.includes('--card: rgba(255, 255, 255, 0.90);') &&
+    lgCss.includes('--card: rgba(17, 23, 38, 0.91);') &&
+    lgCss.includes('--card: rgba(16, 22, 36, 0.89);') &&
+    lgCss.includes('backdrop-filter: none !important;') &&
+    lgCss.includes('text-shadow: none !important;'),
+    'Regular content cards must use calm opaque/near-opaque porcelain/obsidian material without backdrop-filter blur or glowing text-shadow halos'
+  );
+
+  // 3) Inner grouped rows/sub-cards & form controls adopt Apple System Settings #f4f6fb inset wells and crisp #ffffff / #0d1322 fields while .topbar-search input stays translucent
+  assert.ok(
+    lgCss.includes('background: #f4f6fb !important;') &&
+    lgCss.includes('background: #ffffff !important;') &&
+    lgCss.includes('background: #0d1322 !important;') &&
+    lgCss.includes('.topbar-search input {\n  background: rgba(255, 255, 255, 0.24) !important;'),
+    'Regular card inner groups and inputs must use #f4f6fb / #ffffff / #0d1322 Apple standard surfaces while keeping .topbar-search input translucent'
+  );
+
+  // 4) Clear & Crystal presets retain translucent showcase backdrop-filter on cards
+  assert.match(
+    lgCss,
+    /html:is\(\[data-optics-preset="clear"\],\s*\[data-optics-preset="crystal"\]\):not\(\[data-theme="dark"\]\)[\s\S]*?:is\(\s*\.card,\s*section\.card,\s*\.overview-summary > \.metric\s*\)\s*\{\s*backdrop-filter:\s*var\(--lg-card-filter,/,
+    'Clear and Crystal presets must retain translucent card backdrop-filter for optical showcase mode'
+  );
+  assert.match(
+    lgCss,
+    /html\[data-theme="dark"\]:is\(\[data-optics-preset="clear"\],\s*\[data-optics-preset="crystal"\]\)[\s\S]*?:is\(\s*\.card,\s*section\.card,\s*\.overview-summary > \.metric\s*\)\s*\{\s*backdrop-filter:\s*var\(--lg-card-filter,/,
+    'Dark Clear and Crystal presets must retain translucent card backdrop-filter with brightness(0.78)'
   );
 });
