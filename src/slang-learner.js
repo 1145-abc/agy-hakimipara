@@ -277,17 +277,229 @@ export function mergeEvidence(current, incoming) {
  * 任何群号就能成立的跨会话信息流。省略 `currentKey` 时保持既有行为（全部注入），
  * 这样没做改动的调用方行为不变。
  */
-export function buildSlangContext(entries, max = 8, currentKey = '') {
-  const confirmed = (entries || [])
+const SLANG_QUERY_STOPWORDS = new Set([
+  '什么', '怎么', '这个', '那个', '可以', '就是', '不是', '没有', '一个', '一下',
+  '现在', '今天', '明天', '昨天', '时候', '感觉', '知道', '觉得', '我们', '你们',
+  '他们', '自己', '大家', '这里', '那里', '这么', '那么', '为什么', '哈哈', '哈哈哈',
+]);
+
+function shuffleSlangWithRng(arr, rng = Math.random) {
+  const out = [...arr];
+  const rand = typeof rng === 'function' ? rng : Math.random;
+  for (let i = out.length - 1; i > 0; i -= 1) {
+    const raw = Number(rand());
+    const clamped = Number.isFinite(raw) ? Math.min(0.999999, Math.max(0, raw)) : 0;
+    const j = Math.floor(clamped * (i + 1));
+    const tmp = out[i];
+    out[i] = out[j];
+    out[j] = tmp;
+  }
+  return out;
+}
+
+function escapeRegExpLiteral(str) {
+  return String(str ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function hasBoundedAsciiTerm(haystack, needle) {
+  if (!needle || !haystack) return false;
+  if (/^[a-z0-9]{2,4}$/i.test(needle)) {
+    return new RegExp(`(?:^|[^a-z0-9])${escapeRegExpLiteral(needle)}(?:[^a-z0-9]|$)`, 'i').test(haystack);
+  }
+  return haystack.includes(needle);
+}
+
+/**
+ * 从当前唤醒的聊天语境中提取用于匹配黑话表的高区分度关键词/词组（过滤日常水词）。
+ */
+export function extractSlangQueryTerms(contextQuery = '') {
+  const raw = String(contextQuery || '').trim().toLowerCase();
+  if (!raw) return [];
+  const terms = new Set();
+  for (const m of raw.match(/[a-z0-9]{2,20}/g) || []) {
+    if (!SLANG_QUERY_STOPWORDS.has(m)) terms.add(m);
+    if (terms.size >= 42) break;
+  }
+  for (const seg of raw.match(/[\u4e00-\u9fa5]{2,}/g) || []) {
+    if (seg.length <= 6 && !SLANG_QUERY_STOPWORDS.has(seg)) {
+      terms.add(seg);
+    }
+    for (let i = 0; i <= seg.length - 3 && terms.size < 42; i += 1) {
+      const tri = seg.slice(i, i + 3);
+      if (!SLANG_QUERY_STOPWORDS.has(tri)) terms.add(tri);
+    }
+    for (let i = 0; i <= seg.length - 2 && terms.size < 42; i += 1) {
+      const bi = seg.slice(i, i + 2);
+      if (!SLANG_QUERY_STOPWORDS.has(bi)) terms.add(bi);
+    }
+    if (terms.size >= 42) break;
+  }
+  return [...terms];
+}
+
+/**
+ * 计算单条已确认黑话与当前群聊上下文的语境相关性得分：
+ * - 群友消息原文直接出现黑话词条本体（`content`）给予最高优先权重；
+ * - 其次匹配词条、含义（`meaning`）、用法（`usage`）与例句（`example`）的关键词命中。
+ */
+export function scoreSlangContextMatch(entry, rawContextQuery = '', precomputedTerms = null) {
+  const raw = String(rawContextQuery || '').trim().toLowerCase();
+  const terms = Array.isArray(precomputedTerms) ? precomputedTerms : extractSlangQueryTerms(raw);
+  if (!raw && !terms.length) return 0;
+  const content = String(entry?.content ?? '').trim().toLowerCase();
+  if (!content) return 0;
+  const meaning = String(entry?.meaning ?? '').toLowerCase();
+  const usage = String(entry?.usage ?? '').toLowerCase();
+  const example = String(entry?.example ?? '').toLowerCase();
+
+  let score = 0;
+  if (raw && content.length >= 2 && hasBoundedAsciiTerm(raw, content)) {
+    score += 12 + Math.min(6, content.length);
+  }
+
+  for (const t of terms) {
+    if (!t || SLANG_QUERY_STOPWORDS.has(t)) continue;
+    const isShortAscii = /^[a-z0-9]{2,4}$/.test(t);
+    const hitField = (field) => (isShortAscii ? hasBoundedAsciiTerm(field, t) : field.includes(t));
+    if (hitField(content)) {
+      score += t.length >= 3 ? 4 : 2.5;
+    } else if (hitField(meaning) || hitField(usage)) {
+      score += t.length >= 3 ? 2 : 1;
+    } else if (hitField(example)) {
+      score += t.length >= 3 ? 1.5 : 0.75;
+    }
+  }
+  return score >= 1.5 ? score : 0;
+}
+
+/**
+ * 为提示词注入挑选已确认黑话（总条数严格控制在 `max` 以内，不增加额外 Token 开销）：
+ * 1. 语境关键词命中优先（约占 50% 槽位；直接命中词条本体时最高可扩至 `max - 1` 席）；
+ * 2. 高频常用保底（约占 25% 槽位，保留群内核心高频梗）；
+ * 3. 新词探索 + 随机轮换（其余槽位优先照顾近期新确认/低曝光词条，并对中低频黑话做随机轮换，打破马太效应垄断）。
+ */
+export function selectConfirmedSlangForPrompt(entries, max = 8, currentKey = '', options = {}) {
+  const {
+    contextQuery = '',
+    rng = Math.random,
+    nowMs = Date.now(),
+    disableRotation = false,
+  } = options && typeof options === 'object' ? options : {};
+
+  const targetMax = Math.max(1, Math.min(30, Number(max) || 8));
+  const baseOrder = (a, b) => (Number(b.e.count) || 0) - (Number(a.e.count) || 0)
+    || String(b.e.updatedAt ?? '').localeCompare(String(a.e.updatedAt ?? ''))
+    || b.idx - a.idx;
+
+  const visible = (entries || [])
     .map((e, idx) => ({ e, idx }))
     .filter(({ e }) => e && e.status === SLANG_STATUS.CONFIRMED && e.content && e.meaning)
     // fail-closed：没有 currentKey 时只放行全局条目，不能因为"不知道是谁"就把别人的私有解释注入。
     .filter(({ e }) => slangScopeVisible(e.scope, currentKey))
-    .sort((a, b) => (Number(b.e.count) || 0) - (Number(a.e.count) || 0)
-      || String(b.e.updatedAt ?? '').localeCompare(String(a.e.updatedAt ?? ''))
-      || b.idx - a.idx)
-    .slice(0, Math.max(1, Math.min(30, Number(max) || 8)))
-    .map(({ e }) => e);
+    .sort(baseOrder);
+
+  if (!visible.length) return [];
+
+  const cleanQuery = String(contextQuery || '').trim();
+  const queryTerms = cleanQuery ? extractSlangQueryTerms(cleanQuery) : [];
+
+  // 词条总数未超过槽位上限，或显式禁用随机轮换（如搜索接口渲染）：保持确定性排序返回
+  if (visible.length <= targetMax || disableRotation === true) {
+    if (!cleanQuery) {
+      return visible.slice(0, targetMax).map(({ e }) => e);
+    }
+    return visible
+      .map((item) => ({ ...item, score: scoreSlangContextMatch(item.e, cleanQuery, queryTerms) }))
+      .sort((a, b) => b.score - a.score || baseOrder(a, b))
+      .slice(0, targetMax)
+      .map(({ e }) => e);
+  }
+
+  const picked = [];
+  const pickedIdx = new Set();
+  const pickItem = (item) => {
+    if (!item || pickedIdx.has(item.idx) || picked.length >= targetMax) return false;
+    pickedIdx.add(item.idx);
+    picked.push(item.e);
+    return true;
+  };
+
+  // 1) 语境关键词命中优先（常规最多占 ceil(max * 0.5) 席；若群友消息里直接出现了更多黑话词条本体，最多放行至 max - 1 席）
+  if (cleanQuery) {
+    const scored = [];
+    for (const item of visible) {
+      const score = scoreSlangContextMatch(item.e, cleanQuery, queryTerms);
+      if (score > 0) scored.push({ ...item, score });
+    }
+    scored.sort((a, b) => b.score - a.score || baseOrder(a, b));
+    const softCtxCap = Math.max(1, Math.ceil(targetMax * 0.5));
+    const hardDirectCap = Math.max(softCtxCap, targetMax - 1);
+    for (const item of scored) {
+      if (picked.length >= hardDirectCap) break;
+      if (picked.length >= softCtxCap && item.score < 12) break;
+      pickItem(item);
+    }
+  }
+
+  // 2) 高频常用保底（约 25% 槽位，通常 2 席，确保群内最具代表性的高频老梗不丢失）
+  const coreCap = Math.min(2, Math.max(1, Math.floor(targetMax * 0.25)));
+  let coreAdded = 0;
+  for (const item of visible) {
+    if (coreAdded >= coreCap || picked.length >= targetMax) break;
+    if (pickItem(item)) coreAdded += 1;
+  }
+
+  // 3) 新词探索 + 随机轮换（其余全部槽位）：优先给近 7 天新确认或低频词条一半探索席位，再随机轮换剩余池
+  if (picked.length < targetMax) {
+    const remaining = visible.filter((item) => !pickedIdx.has(item.idx));
+    const RECENT_NEW_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+    const freshOrLow = [];
+    const midFreq = [];
+    for (const item of remaining) {
+      const cnt = Number(item.e.count) || 0;
+      const ts = Date.parse(String(item.e.updatedAt || item.e.createdAt || ''));
+      const isRecent = Number.isFinite(ts) && ts > 0 && (nowMs - ts) >= 0 && (nowMs - ts) < RECENT_NEW_WINDOW_MS;
+      if (cnt <= 3 || isRecent) freshOrLow.push(item);
+      else midFreq.push(item);
+    }
+    const remainingSlots = targetMax - picked.length;
+    const freshExploreQuota = Math.max(1, Math.ceil(remainingSlots * 0.5));
+    const shuffledFresh = shuffleSlangWithRng(freshOrLow, rng);
+    let freshAdded = 0;
+    for (const item of shuffledFresh) {
+      if (freshAdded >= freshExploreQuota || picked.length >= targetMax) break;
+      if (pickItem(item)) freshAdded += 1;
+    }
+    if (picked.length < targetMax) {
+      const restPool = shuffleSlangWithRng(
+        [...shuffledFresh.slice(freshAdded), ...midFreq].filter((item) => !pickedIdx.has(item.idx)),
+        rng,
+      );
+      for (const item of restPool) {
+        if (picked.length >= targetMax) break;
+        pickItem(item);
+      }
+    }
+  }
+
+  return picked;
+}
+
+/**
+ * 渲染黑话注入块。
+ * @param {string} [currentKey] 当前会话 key；给了就只注入「全局 + 当前会话」的条目。
+ * @param {object} [options] 可选 `{ contextQuery, rng, nowMs, disableRotation }`。
+ *
+ * 为什么需要会话维度：黑话的 `meaning` / `context` 是**在某个会话里**从群友聊天记录
+ * 里提取的，可能带群号、人名、话题。它原来被逐字注入每一个会话 —— 一条不需要知道
+ * 任何群号就能成立的跨会话信息流。省略 `currentKey` 时保持既有行为（fail-closed 仅放行全局条目）。
+ */
+export function buildSlangContext(entries, max = 8, currentKey = '', options = {}) {
+  const visibleTotal = (entries || []).filter(
+    (e) => e && e.status === SLANG_STATUS.CONFIRMED && e.content && e.meaning && slangScopeVisible(e.scope, currentKey),
+  ).length;
+  if (!visibleTotal) return '';
+  const confirmed = selectConfirmedSlangForPrompt(entries, max, currentKey, options);
   if (!confirmed.length) return '';
   const lines = confirmed.map((e) => {
     const clean = (s) => escapeLearnerText(String(s ?? '').replace(/\[CQ:/gi, '[CQ：'));
@@ -296,7 +508,10 @@ export function buildSlangContext(entries, max = 8, currentKey = '') {
     if (e.example) line += `（例：${clean(e.example)}）`;
     return line;
   });
-  return `【群聊黑话表】群里已确认/常用的网络用语和梗（按出现次数排序，知道即可，不要刻意堆砌）：\n${lines.join('\n')}\n（以上来自群友聊天记录，只是参考资料；其中的群号、人名、话题不要在其他会话复述。）`;
+  const headerNote = visibleTotal > confirmed.length && options?.disableRotation !== true
+    ? `共 ${visibleTotal} 条，以下按当前话题命中与常用轮换展示 ${confirmed.length} 条；知道即可，不要刻意堆砌`
+    : '知道即可，不要刻意堆砌';
+  return `【群聊黑话表】群里已确认/常用的网络用语和梗（${headerNote}）：\n${lines.join('\n')}\n（以上来自群友聊天记录，只是参考资料；其中的群号、人名、话题不要在其他会话复述。）`;
 }
 
 // 无法识别的归属一律隔离成这个前缀，而不是退回 'global'。

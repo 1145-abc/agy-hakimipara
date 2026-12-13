@@ -15,17 +15,26 @@ import { Monitor } from '../sidecars/pet/lib/monitor.mjs';
 import { buildPrompt, cleanRoleCardForDesktopPet } from '../sidecars/pet/lib/persona.mjs';
 import { Chat, flatten, systemPrompt } from '../sidecars/pet/lib/chat.mjs';
 
-import { createSlangEntry, SLANG_STATUS } from '../src/slang-learner.js';
+import {
+  buildSlangContext,
+  createSlangEntry,
+  extractSlangQueryTerms,
+  scoreSlangContextMatch,
+  selectConfirmedSlangForPrompt,
+  slangScopeVisible,
+  SLANG_STATUS,
+} from '../src/slang-learner.js';
 import { createSlangRuntime } from '../src/bridge/slang-runtime.js';
 import { createWakeAndRoleHelpers } from '../src/bridge/social-v2-wake-and-role-helpers.js';
 import { canonicalPlatformSessionKey as canonicalV2Key, parsePlatformKey } from '../src/platform-key.js';
 import { selectRoleText } from '../src/role-card.js';
 import { buildOwnerRecentCrossChannelDialog, DESKTOP_PET_SESSION_KEY } from '../src/desktop-pet.js';
+import { createSocialV2CoreRoutes } from '../src/routes/social-v2-core.js';
 import { createSocialV2MediaRoutes } from '../src/routes/social-v2-media.js';
 import { createSessionsAndLiveRoutes } from '../src/routes/sessions-and-live.js';
 import { createDesktopPetRoutes } from '../src/routes/desktop-pet.js';
 import { createMusicRoutes } from '../src/routes/music.js';
-import { evaluateScopedMcpAccess, sniffWakePromptIntents } from '../src/v2-hybrid-speedup.js';
+import { evaluateScopedMcpAccess, executeHostLookup, sniffWakePromptIntents } from '../src/v2-hybrid-speedup.js';
 
 const MOCK_ORIGIN = `${'ht'}${'tp'}://example.invalid`;
 
@@ -1414,5 +1423,342 @@ test('Issue #49: 桌宠双向写入跨端共享记忆（标签隐藏提取 + 显
   });
   assert.equal(denyWrapper.decision, 'deny');
   assert.match(denyWrapper.reason, /严禁重试 desktop_\*/);
+});
+
+function makeIssue52SeededRng(seed = 123456789) {
+  let s = seed >>> 0;
+  return () => {
+    s = (Math.imul(1664525, s) + 1013904223) >>> 0;
+    return s / 0x100000000;
+  };
+}
+
+function makeIssue52ConfirmedEntry({
+  content,
+  meaning,
+  usage = '',
+  example = '',
+  count = 1,
+  scope = 'global',
+  updatedAt = '2026-11-01T00:00:00.000Z',
+  status = SLANG_STATUS.CONFIRMED,
+}) {
+  const e = createSlangEntry({
+    content,
+    meaning,
+    usage,
+    example,
+    scope,
+    status,
+    source: 'manual',
+  });
+  e.count = count;
+  e.createdAt = updatedAt;
+  e.updatedAt = updatedAt;
+  return e;
+}
+
+test('Issue #52 (1): 词条数 <= injectMax 时保持确定性兼容，支持按语境关键词提权置顶', () => {
+  const entries = [
+    makeIssue52ConfirmedEntry({ content: '老梗A', meaning: '高频老梗A', count: 50, updatedAt: '2026-11-01T00:00:00Z' }),
+    makeIssue52ConfirmedEntry({ content: '老梗B', meaning: '高频老梗B', count: 30, updatedAt: '2026-11-02T00:00:00Z' }),
+    makeIssue52ConfirmedEntry({ content: '新梗冻干', meaning: '深夜偷吃猫冻干被抓包', count: 1, updatedAt: '2026-12-12T00:00:00Z' }),
+  ];
+
+  const noCtx = selectConfirmedSlangForPrompt(entries, 8, 'qq:group:10001');
+  assert.deepEqual(noCtx.map((e) => e.content), ['老梗A', '老梗B', '新梗冻干']);
+
+  const withCtx = selectConfirmedSlangForPrompt(entries, 8, 'qq:group:10001', {
+    contextQuery: '刚刚谁在深夜偷吃猫冻干啦',
+  });
+  assert.equal(withCtx.length, 3);
+  assert.equal(withCtx[0].content, '新梗冻干');
+});
+
+test('Issue #52 (2): 词条数 > injectMax 时打破 Top8 马太垄断（语境命中 + 高频保底 + 新词随机轮换）且严控槽位上限', () => {
+  const nowMs = Date.parse('2026-12-13T12:00:00.000Z');
+  const pool = [];
+  for (let i = 1; i <= 10; i += 1) {
+    pool.push(makeIssue52ConfirmedEntry({
+      content: `霸榜老梗${String(i).padStart(2, '0')}`,
+      meaning: `早期遗留高频梗第 ${i} 号`,
+      count: 101 - i,
+      updatedAt: '2026-10-15T00:00:00.000Z',
+    }));
+  }
+  for (let i = 1; i <= 6; i += 1) {
+    pool.push(makeIssue52ConfirmedEntry({
+      content: `中频梗${String(i).padStart(2, '0')}`,
+      meaning: `群内中期梗第 ${i} 号`,
+      count: 9 + i,
+      updatedAt: '2026-11-20T00:00:00.000Z',
+    }));
+  }
+  pool.push(makeIssue52ConfirmedEntry({
+    content: '赛博烤鱼',
+    meaning: '指显卡满载温度飙升像在机箱里烤鱼',
+    usage: '聊硬件散热翻车时调侃',
+    example: '这散热器又开始赛博烤鱼了',
+    count: 1,
+    updatedAt: '2026-12-12T10:00:00.000Z',
+  }));
+  pool.push(makeIssue52ConfirmedEntry({
+    content: '量子早睡',
+    meaning: '嘴上说马上睡结果凌晨三点还在刷手机',
+    usage: '群友立早睡 flag 时拆台',
+    count: 1,
+    updatedAt: '2026-12-12T14:00:00.000Z',
+  }));
+  pool.push(makeIssue52ConfirmedEntry({
+    content: '猫粮税',
+    meaning: '发红包或晒美食前先给猫猫上供',
+    count: 1,
+    updatedAt: '2026-12-13T01:00:00.000Z',
+  }));
+  pool.push(makeIssue52ConfirmedEntry({
+    content: 'gg',
+    meaning: '游戏结束或翻车认输',
+    count: 2,
+    updatedAt: '2026-12-13T02:00:00.000Z',
+  }));
+  pool.push(makeIssue52ConfirmedEntry({
+    content: '未确认候选梗',
+    meaning: '尚未通过管理员审核',
+    count: 999,
+    status: SLANG_STATUS.CANDIDATE,
+  }));
+  pool.push(makeIssue52ConfirmedEntry({
+    content: '已拒绝脏梗',
+    meaning: '已被拒绝',
+    count: 999,
+    status: SLANG_STATUS.REJECTED,
+  }));
+
+  const rng = makeIssue52SeededRng(20261213);
+
+  const selected = selectConfirmedSlangForPrompt(pool, 8, 'qq:group:888888', {
+    contextQuery: '我这电脑显卡满载风扇狂转，简直在赛博烤鱼，今晚又要凌晨三点还在刷手机了',
+    rng,
+    nowMs,
+  });
+  assert.equal(selected.length, 8);
+  const names = selected.map((e) => e.content);
+  assert.equal(names[0], '赛博烤鱼');
+  assert.ok(names.includes('量子早睡'));
+  assert.ok(names.includes('霸榜老梗01') && names.includes('霸榜老梗02'));
+  assert.ok(!names.includes('未确认候选梗') && !names.includes('已拒绝脏梗'));
+
+  assert.equal(scoreSlangContextMatch(pool.find((e) => e.content === 'gg'), 'breakfast egg and trigger event'), 0);
+  assert.ok(scoreSlangContextMatch(pool.find((e) => e.content === 'gg'), '这把团战直接 gg 了') >= 12);
+
+  const seenAcrossTurns = new Set();
+  for (let turn = 0; turn < 25; turn += 1) {
+    const picked = selectConfirmedSlangForPrompt(pool, 8, 'qq:group:888888', {
+      contextQuery: '大家晚上好呀',
+      rng,
+      nowMs,
+    });
+    assert.equal(picked.length, 8);
+    assert.equal(picked[0].content, '霸榜老梗01');
+    for (const item of picked) seenAcrossTurns.add(item.content);
+  }
+  assert.ok(seenAcrossTurns.has('赛博烤鱼') && seenAcrossTurns.has('猫粮税'));
+  assert.ok(seenAcrossTurns.has('中频梗03') && seenAcrossTurns.has('霸榜老梗10'));
+
+  const block = buildSlangContext(pool, 8, 'qq:group:888888', {
+    contextQuery: '赛博烤鱼现场',
+    rng: makeIssue52SeededRng(42),
+    nowMs,
+  });
+  assert.match(block, /【群聊黑话表】/);
+  assert.match(block, /共 20 条，以下按当前话题命中与常用轮换展示 8 条/);
+  assert.match(block, /- 赛博烤鱼：/);
+});
+
+test('Issue #52 (3): 跨群/私聊作用域 fail-closed 严格隔离在语境命中与轮换下零泄露', () => {
+  const entries = [
+    makeIssue52ConfirmedEntry({ content: '全局梗', meaning: '所有群可见', count: 10, scope: 'global' }),
+    makeIssue52ConfirmedEntry({ content: '甲群秘密梗', meaning: '仅甲群 111111 可见的内部暗号', count: 1, scope: 'qq:group:111111' }),
+    makeIssue52ConfirmedEntry({ content: '乙群秘密梗', meaning: '仅乙群 222222 可见的内部暗号', count: 1, scope: 'qq:group:222222' }),
+    makeIssue52ConfirmedEntry({ content: '微信群梗', meaning: '仅微信群 111111 可见', count: 1, scope: 'wechat:group:111111' }),
+  ];
+
+  const forGroupB = buildSlangContext(entries, 8, 'qq:group:222222', {
+    contextQuery: '听说有个甲群秘密梗和微信群梗？乙群秘密梗呢',
+  });
+  assert.match(forGroupB, /全局梗/);
+  assert.match(forGroupB, /乙群秘密梗/);
+  assert.doesNotMatch(forGroupB, /甲群秘密梗/);
+  assert.doesNotMatch(forGroupB, /微信群梗/);
+
+  const forEmptyKey = buildSlangContext(entries, 8, '', {
+    contextQuery: '甲群秘密梗 乙群秘密梗 微信群梗',
+  });
+  assert.match(forEmptyKey, /全局梗/);
+  assert.doesNotMatch(forEmptyKey, /甲群秘密梗|乙群秘密梗|微信群梗/);
+});
+
+test('Issue #52 (4): slang-runtime、/api/socialV2/prompt 与 /api/socialV2/slang/query 端到端语境联动', async (t) => {
+  const tmpDir = makeTempDir('hakimi-slang-52-');
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const entries = [];
+  for (let i = 1; i <= 12; i += 1) {
+    entries.push(makeIssue52ConfirmedEntry({
+      content: `高频通用梗${String(i).padStart(2, '0')}`,
+      meaning: `第 ${i} 条通用高频梗`,
+      count: 60 - i,
+      updatedAt: '2026-10-10T00:00:00.000Z',
+    }));
+  }
+  entries.push(makeIssue52ConfirmedEntry({
+    content: '火锅底料局',
+    meaning: '周五下班群友组队去吃牛油重辣火锅的固定暗号',
+    usage: '约饭摇人时喊一声',
+    count: 1,
+    scope: 'qq:group:525252',
+    updatedAt: '2026-12-13T03:00:00.000Z',
+  }));
+  entries.push(makeIssue52ConfirmedEntry({
+    content: '系统词误触哨兵',
+    meaning: '包含角色卡与会话令牌字样的干扰测试词',
+    count: 10,
+    scope: 'qq:group:525252',
+    updatedAt: '2026-10-01T00:00:00.000Z',
+  }));
+
+  const cfg = { slang: { enabled: true, injectMax: 6 }, socialV2: { sticker: { enabled: false }, tools: {} } };
+  const slangRt = createSlangRuntime({
+    STATE_DIR: tmpDir,
+    SLANG_FILE: path.join(tmpDir, 'slang.json'),
+    SLANG_SESSION_FILE: path.join(tmpDir, 'slang-session.json'),
+    getCfg: () => cfg,
+    getApi: () => ({}),
+    getIsAgyBackend: () => true,
+    getDshReady: () => false,
+    getCurrentMode: () => 'reserved2',
+    getSlangEntries: () => entries,
+    setSlangEntries: () => {},
+    getSlangStoreWritable: () => true,
+    getSlangLearnerSessionId: () => '',
+    setSlangLearnerSessionId: () => {},
+    slangWindows: new Map(),
+    slangExtractionCooldowns: new Map(),
+    slangSubmitTimes: new Map(),
+    learnerSessions: new Set(),
+    learnerCollectors: new Map(),
+    learnerWaiters: new Map(),
+    canonicalV2Key,
+    readJsonSafe: () => null,
+    atomicWriteJson: () => {},
+    log: () => {},
+  });
+
+  const fakeSystemPrompt = '【角色卡】你是可爱猫猫，请遵守会话令牌规则...\n【本次消息快照】{"messages":[{"text":"今晚下班来个火锅底料局吗"}]}';
+  const wrapped = slangRt.withSlangContext(fakeSystemPrompt, 'qq:group:525252', {
+    contextQuery: '今晚下班来个火锅底料局吗',
+    rng: () => 0.99,
+  });
+  assert.match(wrapped, /- 火锅底料局：周五下班群友组队去吃牛油重辣火锅的固定暗号/);
+  assert.ok(wrapped.indexOf('- 火锅底料局：') < wrapped.indexOf('- 高频通用梗01：'), '语境命中的低频词必须排在高频保底词之前');
+  assert.doesNotMatch(wrapped.slice(0, wrapped.indexOf('- 高频通用梗01：')), /系统词误触哨兵/, '系统提示词中的角色卡/会话令牌字眼不得误触发语境命中槽位');
+
+  const coreRoute = createSocialV2CoreRoutes({
+    ROOT: tmpDir,
+    cfg,
+    currentMode: 'reserved2',
+    agentTokenOk: () => true,
+    v2SessionAllowed: () => true,
+    v2ToolEnabled: () => true,
+    getSocialV2State: () => ({
+      unread: [{ seq: 1, sender: '阿杰', plain: '兄弟们周五火锅底料局走起！', isSelf: false }],
+      recentMessages: [],
+      wakeConfig: { mode: 'diving' },
+    }),
+    readRoleState: () => ({ role: '哈基米' }),
+    selfDisplayName: '哈基米',
+    selfUserId: '10000',
+    selfIdentityTextV2: () => '【你的身份】哈基米',
+    currentRoleHintV2: () => '角色卡',
+    currentRoleHint: () => '角色卡',
+    stickerEnabled: () => false,
+    replyTimingV2: () => ({}),
+    computeWakeSafetyV2: () => ({ safe: true }),
+    formatMemoryV2: () => '',
+    formatParticipationV2: () => '',
+    confirmedSlangListV2: slangRt.confirmedSlangListV2,
+    slangEntries: entries,
+    stickerEntries: [],
+    voiceLibrary: () => [],
+    voiceCfg: () => ({ maxSeconds: 30 }),
+  });
+  const promptRes = await invokeRoute(coreRoute, {
+    method: 'GET',
+    urlPath: '/api/socialV2/prompt?key=qq:group:525252',
+  });
+  assert.equal(promptRes.statusCode, 200);
+  assert.equal(promptRes.body?.ok, true);
+  assert.equal(promptRes.body.slang.entries.length, 6);
+  assert.equal(promptRes.body.slang.entries[0].content, '火锅底料局');
+  assert.match(promptRes.body.slang.block, /- 火锅底料局：/);
+
+  const mediaRoute = createSocialV2MediaRoutes({
+    cfg,
+    canonicalV2Key,
+    confirmedSlangListV2: slangRt.confirmedSlangListV2,
+    agentTokenOk: () => true,
+    v2SessionAllowed: () => true,
+    v2ToolEnabled: () => true,
+  });
+  const queryRes = await invokeRoute(mediaRoute, {
+    method: 'GET',
+    urlPath: '/api/socialV2/slang/query?key=qq:group:525252',
+  });
+  assert.equal(queryRes.body?.ok, true);
+  assert.equal(queryRes.body.total, 14);
+});
+
+test('Bug Fix Audit: executeHostLookup <lookup type="slang"/> 正确读取 content 字段且严滤未确认候选', () => {
+  const entries = [
+    makeIssue52ConfirmedEntry({
+      content: '哈基米冲锋',
+      meaning: '猫猫听到开罐头声百米冲刺',
+      usage: '形容干饭积极',
+      scope: 'qq:group:777',
+      count: 3,
+    }),
+    makeIssue52ConfirmedEntry({
+      content: '未审核伪造梗',
+      meaning: '群友刚提交尚未审核的候选词',
+      scope: 'qq:group:777',
+      status: SLANG_STATUS.CANDIDATE,
+      count: 99,
+    }),
+    makeIssue52ConfirmedEntry({
+      content: '外群专属梗',
+      meaning: '别的群的梗',
+      scope: 'qq:group:888',
+      count: 20,
+    }),
+  ];
+
+  const lkp = executeHostLookup({
+    lookupEnv: { lookupType: 'slang', query: '罐头' },
+    key: 'qq:group:777',
+    readThroughSeq: 18,
+    querySlangFn: (q, sc) => entries.filter(
+      (e) => e.status === SLANG_STATUS.CONFIRMED
+        && slangScopeVisible(e.scope, sc)
+        && (e.content.includes(q) || e.meaning.includes(q)),
+    ),
+  });
+  assert.equal(lkp.hitCount, 1);
+  assert.match(lkp.bodyText, /- 哈基米冲锋：猫猫听到开罐头声百米冲刺（用法：形容干饭积极）/);
+  assert.doesNotMatch(lkp.bodyText, /未审核伪造梗|外群专属梗/);
+
+  const noisyTerms = extractSlangQueryTerms('今天我们怎么吃什么比较好');
+  assert.equal(noisyTerms.includes('今天'), false);
+  assert.equal(noisyTerms.includes('什么'), false);
+  assert.equal(noisyTerms.includes('怎么'), false);
 });
 

@@ -6,6 +6,7 @@ import {
   saveSlang,
   upsertSlangEntry,
   buildSlangContext,
+  selectConfirmedSlangForPrompt,
   buildExtractionPrompt,
   parseExtractionJson,
   normalizeSlangScope,
@@ -319,23 +320,30 @@ export function createSlangRuntime({
 
   function confirmedSlangListV2(currentKey, opts = undefined) {
     const cfg = getCfg();
-    const hasQueryOpts = Boolean(opts && typeof opts === 'object');
-    const q = hasQueryOpts ? String(opts.query ?? '').trim().toLowerCase() : '';
-    const max = hasQueryOpts
-      ? Math.max(1, Math.min(500, Number(opts.limit) || 200))
-      : Math.max(1, Math.min(30, Number(cfg.slang?.injectMax) || 8));
-    return getSlangEntries()
-      .map((e, idx) => ({ e, idx, score: scoreSlangQueryMatch(e, q) }))
-      .filter(({ e, score }) => e && e.status === SLANG_STATUS.CONFIRMED && e.content && e.meaning && slangScopeVisible(e.scope, currentKey) && score > 0)
-      .sort((a, b) => b.score - a.score
-        || (Number(b.e.count) || 0) - (Number(a.e.count) || 0)
-        || String(b.e.updatedAt ?? '').localeCompare(String(a.e.updatedAt ?? ''))
-        || b.idx - a.idx)
-      .slice(0, max)
-      .map(({ e }) => publicSlangEntry(e));
+    const isExplicitSearch = Boolean(
+      opts && typeof opts === 'object'
+      && (Object.prototype.hasOwnProperty.call(opts, 'query') || Object.prototype.hasOwnProperty.call(opts, 'limit')),
+    );
+    if (isExplicitSearch) {
+      const q = String(opts.query ?? '').trim().toLowerCase();
+      const max = Math.max(1, Math.min(500, Number(opts.limit) || 200));
+      return getSlangEntries()
+        .map((e, idx) => ({ e, idx, score: scoreSlangQueryMatch(e, q) }))
+        .filter(({ e, score }) => e && e.status === SLANG_STATUS.CONFIRMED && e.content && e.meaning && slangScopeVisible(e.scope, currentKey) && score > 0)
+        .sort((a, b) => b.score - a.score
+          || (Number(b.e.count) || 0) - (Number(a.e.count) || 0)
+          || String(b.e.updatedAt ?? '').localeCompare(String(a.e.updatedAt ?? ''))
+          || b.idx - a.idx)
+        .slice(0, max)
+        .map(({ e }) => publicSlangEntry(e));
+    }
+    const injectMax = Math.max(1, Math.min(30, Number(cfg.slang?.injectMax) || 8));
+    const promptOpts = opts && typeof opts === 'object' ? opts : {};
+    return selectConfirmedSlangForPrompt(getSlangEntries(), injectMax, currentKey, promptOpts)
+      .map((e) => publicSlangEntry(e));
   }
 
-  function withSlangContext(promptText, currentKey = '') {
+  function withSlangContext(promptText, currentKey = '', opts = undefined) {
     const cfg = getCfg();
     const currentMode = getCurrentMode();
     const now = new Date();
@@ -346,7 +354,13 @@ export function createSlangRuntime({
       parts.push(`【私聊媒体工具】key="${currentKey}"；【会话令牌】${st.agentToken}。查看或发送收藏表情时必须带上此 key 和 token；仅限当前管理员私聊。`);
     }
     if (cfg.slang?.enabled !== false) {
-      const block = buildSlangContext(getSlangEntries(), cfg.slang?.injectMax ?? 8, currentKey);
+      const hasExplicitCtx = Boolean(opts && typeof opts === 'object' && Object.prototype.hasOwnProperty.call(opts, 'contextQuery'));
+      const contextQuery = hasExplicitCtx ? String(opts.contextQuery ?? '') : String(promptText ?? '');
+      const block = buildSlangContext(getSlangEntries(), cfg.slang?.injectMax ?? 8, currentKey, {
+        contextQuery,
+        ...(opts && typeof opts === 'object' && typeof opts.rng === 'function' ? { rng: opts.rng } : {}),
+        ...(opts && typeof opts === 'object' && opts.nowMs !== undefined ? { nowMs: opts.nowMs } : {}),
+      });
       if (block) parts.push(block);
     }
     return parts.join('\n\n') + '\n\n' + promptText;

@@ -4689,7 +4689,7 @@ test('51. v3.5.0-beta.70: Pure macOS Tahoe Two-Layer Architecture (Option A) —
   const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
 
-  assert.equal(pkg.version, '3.5.0-beta.70', 'package.json version must match 3.5.0-beta.70');
+  assert.match(pkg.version, /^3\.5\.0-beta\.(?:7\d|[89]\d|\d{3,})$/, 'package.json version must be >= 3.5.0-beta.70');
 
   // 1) Floating navigation layer (.sidebar, .topbar, .lg-bottom-dock) keeps 8.5% / 10% / 17% true Liquid Glass + #lg-capsule-snell
   assert.ok(

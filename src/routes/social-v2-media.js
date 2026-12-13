@@ -2088,7 +2088,7 @@ export function createSocialV2MediaRoutes(ctx) {
         key,
         total: list.length,
         entries: list,
-        block: buildSlangContext(list, Math.max(1, list.length), key),
+        block: buildSlangContext(list, Math.max(1, list.length), key, { disableRotation: true }),
       });
       return true;
     }

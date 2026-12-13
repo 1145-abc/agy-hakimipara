@@ -981,9 +981,12 @@ export function executeHostLookup({
     if (typeof querySlangFn === 'function') {
       const hits = querySlangFn(query, cleanKey);
       for (const h of (Array.isArray(hits) ? hits : []).slice(0, 6)) {
-        const term = sanitize(String(h.term || h.word || '')).slice(0, 24);
-        const meaning = sanitize(String(h.meaning || h.definition || '')).slice(0, 100);
-        if (term) lines.push(`- ${term}：${meaning}`);
+        const term = sanitize(String(h?.content || h?.term || h?.word || '')).slice(0, 32);
+        const meaning = sanitize(String(h?.meaning || h?.definition || '')).slice(0, 100);
+        const usage = sanitize(String(h?.usage || '')).slice(0, 60);
+        if (term && meaning) {
+          lines.push(`- ${term}：${meaning}${usage ? `（用法：${usage}）` : ''}`);
+        }
       }
     }
   } else {
