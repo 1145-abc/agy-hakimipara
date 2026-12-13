@@ -26,7 +26,7 @@ import {
 } from '../sticker-pack-store.js';
 import {
   buildOutfitExtractionPrompt,
-  detectRefImageMime,
+  detectRefImageMime, MAX_REF_IMAGE_BYTES,
   generateImageViaComfyUi,
   generateImageViaOpenAiCompat,
   normalizeRefTags,
@@ -37,59 +37,8 @@ import {
 } from '../ref-image-lib.js';
 import { generateImageWithCodex } from '../codex-imagegen.js';
 
-export const JSON_IMAGE_INLINE_MAX_BYTES = 192 * 1024;
-export const JSON_IMAGE_CHUNK_BYTES = 255 * 1024; // 3 字节整数倍 (261120 % 3 === 0)，保证非末块 Base64 无 '=' 填充，拼接 100% 无损一致
-
-export function sendChunkableImageJson({ url, sendJson, id, buffer, mimeType, extraMeta = {} }) {
-  const totalChunks = Math.max(1, Math.ceil(buffer.length / JSON_IMAGE_CHUNK_BYTES));
-  const rawChunk = url.searchParams.get('chunk');
-  if (rawChunk !== null && rawChunk !== '') {
-    const trimmed = String(rawChunk).trim();
-    if (!/^\d+$/.test(trimmed)) {
-      sendJson({ ok: false, error: '无效的分块索引 chunk', totalChunks }, 400);
-      return;
-    }
-    const chunkIdx = Number(trimmed);
-    if (!Number.isInteger(chunkIdx) || chunkIdx < 0 || chunkIdx >= totalChunks) {
-      sendJson({ ok: false, error: `分块索引越界: ${chunkIdx} (共 ${totalChunks} 块)`, totalChunks }, 400);
-      return;
-    }
-    const start = chunkIdx * JSON_IMAGE_CHUNK_BYTES;
-    const slice = buffer.subarray(start, Math.min(buffer.length, start + JSON_IMAGE_CHUNK_BYTES));
-    sendJson({
-      ok: true,
-      ...(id !== undefined ? { id } : {}),
-      mimeType,
-      chunked: true,
-      chunk: chunkIdx,
-      totalChunks,
-      bytes: buffer.length,
-      data: slice.toString('base64'),
-    });
-    return;
-  }
-  if (buffer.length <= JSON_IMAGE_INLINE_MAX_BYTES) {
-    sendJson({
-      ok: true,
-      ...(id !== undefined ? { id } : {}),
-      mimeType,
-      bytes: buffer.length,
-      ...extraMeta,
-      dataUrl: `data:${mimeType};base64,${buffer.toString('base64')}`,
-    });
-    return;
-  }
-  sendJson({
-    ok: true,
-    ...(id !== undefined ? { id } : {}),
-    mimeType,
-    chunked: true,
-    bytes: buffer.length,
-    chunkBytes: JSON_IMAGE_CHUNK_BYTES,
-    totalChunks,
-    ...extraMeta,
-  });
-}
+import { sendImageFile, sendChunkableImageJson, JSON_IMAGE_INLINE_MAX_BYTES } from './image-response.js';
+export { sendChunkableImageJson, JSON_IMAGE_INLINE_MAX_BYTES, JSON_IMAGE_CHUNK_BYTES } from './image-response.js';
 
 function readJsonBodyWithLimit(req, maxBytes = 20 * 1024 * 1024, timeoutMs = 30_000) {
   return new Promise((resolve, reject) => {
@@ -1166,6 +1115,15 @@ export function createExtensionsAndStickersRoutes(ctx) {
           return true;
         }
         try {
+          if (refImageStore.resolveImageFile) {
+            const file = await refImageStore.resolveImageFile(id);
+            await sendImageFile({
+              req, res, url, sendJson, id, path: file.path, mimeType: file.mimeType,
+              maxBytes: MAX_REF_IMAGE_BYTES, detectMime: detectRefImageMime, cacheControl: 'private, max-age=300',
+              asJson: url.searchParams.get('format')?.toLowerCase() === 'json',
+            });
+            return true;
+          }
           const { buffer, mimeType } = refImageStore.readFileBuffer(id);
           if (String(url.searchParams.get('format') || '').toLowerCase() === 'json') {
             sendChunkableImageJson({ url, sendJson, id, buffer, mimeType });
@@ -1300,7 +1258,7 @@ export function createExtensionsAndStickersRoutes(ctx) {
           if (!tempOutFile || !fs.existsSync(tempOutFile)) {
             throw new Error('服饰提取未返回有效图片文件');
           }
-          const outBuf = fs.readFileSync(tempOutFile);
+          const outBuf = await fs.promises.readFile(tempOutFile);
           const outMime = detectRefImageMime(outBuf) || 'image/png';
           const previewDataUrl = `data:${outMime};base64,${outBuf.toString('base64')}`;
 

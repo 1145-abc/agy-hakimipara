@@ -1,3 +1,4 @@
+import { loadMonitor } from '../load-monitor.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { applyVoiceTranscripts, observeSmartChimeIncoming } from '../group-enhancements.js';
@@ -144,12 +145,14 @@ export function createIncomingCommandAndChatHandler({
   function reserve(ticket, key, event) {
     let lane = intake.get(key);
     if (!lane) {
-      lane = { tail: null, pending: new Set() };
+      lane = { tail: null, pending: new Set(), waiting: 0 };
       intake.set(key, lane);
     }
     ticket.id = String(event.message_id ?? event.msg_id ?? '');
     ticket.previous = lane.tail;
+    ticket.lane = lane;
     lane.pending.add(ticket);
+    loadMonitor.change('intake', 1);
     let resolve;
     const done = new Promise(r => { resolve = r; });
     lane.tail = ticket.previous ? Promise.all([ticket.previous, done]).then(() => {}) : done;
@@ -157,6 +160,13 @@ export function createIncomingCommandAndChatHandler({
       if (!lane.pending.has(ticket)) return;
       resolve();
       lane.pending.delete(ticket);
+      if (ticket.waiting) lane.waiting--;
+      const next = lane.pending.values().next().value;
+      if (lane.waiting && next && !next.waiting && !next.dispatching) {
+        next.textWaiting = true;
+        next.pressure?.abort();
+      }
+      loadMonitor.change('intake', -1);
       if (!lane.pending.size) intake.delete(key);
     };
   }
@@ -256,25 +266,45 @@ export function createIncomingCommandAndChatHandler({
     const autoAsr = cfg.socialV2?.smartChime?.autoAsrEnabled !== false;
     async function transcribe(mediaList, plainContent, textContent) {
       try {
-        return await transcribeIncomingVoiceSegments({
-          segments: event.message ?? [],
-          mediaList,
-          plainContent,
-          textContent,
-          messageId: event.message_id ?? event.msg_id ?? null,
-          sessionKey: key,
-          channel: incomingChannel,
-          bot: incomingChannel === 'wechat' ? getWechatBot() : getBot(),
-          config: cfg.socialV2?.smartChime,
-          resolveAudioPayload: async (media, idx) => {
-            const av = await fetchOneBotAvBuffer(media, { messageId: messageRef, sessionKey: key });
-            if (!av?.buffer?.length) return null;
-            const ext = detectAudioFormat(av.buffer) || '.mp3';
-            const mimeType = ext === '.wav' ? 'audio/wav' : (ext === '.ogg' ? 'audio/ogg' : (ext === '.m4a' ? 'audio/mp4' : 'audio/mpeg'));
-            return { buffer: av.buffer, fileName: `qq_voice_${idx}${ext}`, mimeType };
-          },
-          log,
-        });
+        const started = performance.now();
+        const bot = incomingChannel === 'wechat' ? getWechatBot() : getBot();
+        const epoch = bot?._connectionEpoch;
+        const pressure = ticket?.lane && incomingChannel === 'qq'
+          && cfg.socialV2?.fastPath?.enabled !== false
+          && cfg.socialV2?.fastPath?.voiceQueueOverlap !== false
+          && Array.isArray(rawSegments) && !rawSegments.some(seg => seg?.type === 'reply') ? new AbortController() : null;
+        if (pressure) {
+          ticket.pressure = pressure;
+          if (ticket.textWaiting) pressure.abort();
+        }
+        try {
+          return await transcribeIncomingVoiceSegments({
+            segments: event.message ?? [],
+            mediaList,
+            plainContent,
+            textContent,
+            messageId: event.message_id ?? event.msg_id ?? null,
+            sessionKey: key,
+            channel: incomingChannel,
+            bot,
+            queuePressure: pressure?.signal,
+            stillQueued: () => ticket?.lane?.waiting > 0,
+            canReadVoice: () => !ticket?.recalled && isSessionAllowedInCurrentMode(key)
+              && (incomingChannel !== 'qq' || (bot === getBot() && bot?._connectionEpoch === epoch)),
+            config: cfg.socialV2?.smartChime,
+            resolveAudioPayload: async (media, idx) => {
+              const av = await fetchOneBotAvBuffer(media, { messageId: messageRef, sessionKey: key });
+              if (!av?.buffer?.length) return null;
+              const ext = detectAudioFormat(av.buffer) || '.mp3';
+              const mimeType = ext === '.wav' ? 'audio/wav' : (ext === '.ogg' ? 'audio/ogg' : (ext === '.m4a' ? 'audio/mp4' : 'audio/mpeg'));
+              return { buffer: av.buffer, fileName: `qq_voice_${idx}${ext}`, mimeType };
+            },
+            log,
+          });
+        } finally {
+          if (ticket) ticket.pressure = null;
+          loadMonitor.sample('voiceMs', performance.now() - started);
+        }
       } catch (asrErr) {
         log(`[asr] ${key} 语音自动转文字处理异常: ${asrErr?.message ?? asrErr}`);
         return null;
@@ -335,7 +365,21 @@ export function createIncomingCommandAndChatHandler({
         }
       }
     }
-    if (ticket?.previous) await ticket.previous;
+    if (ticket?.previous) {
+      // Only the oldest pending message can unblock this lane.
+      if (!ticket.recalled && !mediaList.length && plainContent && ticket.lane) {
+        const first = ticket.lane.pending.values().next().value;
+        if (first && first !== ticket && !first.dispatching) {
+          ticket.waiting = true;
+          ticket.lane.waiting++;
+          first.textWaiting = true;
+          first.pressure?.abort();
+        }
+      }
+      const waitAt = performance.now();
+      await ticket.previous;
+      loadMonitor.sample('intakeQueueMs', performance.now() - waitAt);
+    }
     if (ticket?.recalled || !isSessionAllowedInCurrentMode(key)) return { handled: true };
     if (ticket) ticket.dispatching = true;
     const seqRef = event.message_seq != null ? String(event.message_seq) : '';

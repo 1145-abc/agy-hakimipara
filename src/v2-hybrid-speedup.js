@@ -372,6 +372,7 @@ export function extractSafeSentencePrefix(rawBodyPortion, {
 export function extractStreamableFastReplyPrefix(rawPartialText, {
   allowSentenceSplit = false,
   allowClosedShort = false,
+  canStreamReply = null,
   guidedWake = false,
   consumedPrefix = '',
 } = {}) {
@@ -456,10 +457,11 @@ export function extractStreamableFastReplyPrefix(rawPartialText, {
         };
       }
     }
-    // 完整的单条纯文字可提前发送。带引用、附加动作、模板或额外正文的回合留给最终解析。
+    // 仅允许单条纯文字及本地核验过的引用。附加动作、模板或额外正文留给最终解析。
     if (allowClosedShort && isClosed && throughSeq > 0 && bodyPortion.length <= (guidedWake ? 160 : 64)
-      && /^<cat-reply\s+seq=(?:"\d+"|'\d+')>[^<>&\x00-\x1f|{}[\]\x60]+<\/cat-reply>$/u.test(rawPartialText.trim())
-      && bodyPortion.trim()) {
+      && /^<cat-reply\s+seq=(?:"\d+"|'\d+')(?:\s+reply=(?:"-?[1-9]\d*"|'-?[1-9]\d*'))?>[^<>&\x00-\x1f|{}[\]\x60]+<\/cat-reply>$/u.test(rawPartialText.trim())
+      && bodyPortion.trim()
+      && (!replyToMessageId || canStreamReply?.(replyToMessageId, throughSeq) === true)) {
       return {
         matched: true, tagName, isClosed, splitMode: 'closed', sentencePrefix: '',
         completedBubbles: [bodyPortion.trim()], throughSeq, replyToMessageId, stickerId, kaomoji, attrs,

@@ -1,3 +1,4 @@
+import { loadMonitor } from './load-monitor.js';
 import { archiveWriter, observePendingSubmit } from './client-ls-maintenance.js';
 import { performanceOptions } from './turn-performance.js';
 /**
@@ -45,7 +46,39 @@ function isPidAlive(pid) {
   }
 }
 
+// One read-only response per polling loop. Limit raw UTF-8 payloads, not
+// process heap size (the decoded objects also occupy memory).
+let retainedTrajectoryBytes = 0;
+const TRAJECTORY_BUDGET = 16 * 1024 * 1024;
+export function createTrajectoryProbe(endpoint, convId, fetchImpl, enabled = true) {
+  const memo = {
+    last: null, hits: 0, closed: false,
+    clear() {
+      retainedTrajectoryBytes -= this.last?.bytes ?? 0;
+      this.last = null;
+    },
+  };
+  return {
+    async read() {
+      try {
+        return await requestClientLsRpc(endpoint,
+          'exa.language_server_pb.LanguageServerService/GetCascadeTrajectory',
+          { cascadeId: convId }, 6000, fetchImpl, enabled ? memo : null);
+      } catch (error) {
+        memo.clear();
+        throw error;
+      }
+    },
+    get hits() { return memo.hits; },
+    close() { memo.closed = true; memo.clear(); },
+  };
+}
+
 export async function callClientLsRpc(endpoint, serviceMethod, body = {}, timeoutMs = 15_000, fetchImpl = fetch) {
+  return requestClientLsRpc(endpoint, serviceMethod, body, timeoutMs, fetchImpl, null);
+}
+
+async function requestClientLsRpc(endpoint, serviceMethod, body, timeoutMs, fetchImpl, memo) {
   const addr = String(endpoint?.address || '').trim();
   const csrf = String(endpoint?.csrfToken || '').trim();
   if (!addr) throw new Error('未检测到运行中的 Google Antigravity 客户端 Language Server');
@@ -66,14 +99,30 @@ export async function callClientLsRpc(endpoint, serviceMethod, body = {}, timeou
   });
 
   const text = await res.text();
+  const contentType = String(res.headers?.get?.('content-type') || '').toLowerCase();
+  const trajectory = serviceMethod.endsWith('/GetCascadeTrajectory');
+  if (memo?.last && res.ok && !contentType.includes('text/html') && memo.last.text === text) {
+    memo.hits++;
+    loadMonitor.sample('trajectoryBytes', memo.last.bytes);
+    loadMonitor.trajectory(true);
+    return memo.last.parsed;
+  }
+  memo?.clear();
   const trimmed = String(text || '').trim();
+  let bytes = 0;
   let parsed = null;
   let jsonParseFailed = false;
   if (!trimmed) {
     parsed = {};
   } else {
     try {
+      const start = trajectory ? performance.now() : 0;
       parsed = JSON.parse(trimmed);
+      if (trajectory) {
+        loadMonitor.sample('trajectoryParseMs', performance.now() - start);
+        bytes = Buffer.byteLength(text);
+        loadMonitor.sample('trajectoryBytes', bytes);
+      }
     } catch {
       jsonParseFailed = true;
       parsed = { raw: trimmed };
@@ -90,7 +139,6 @@ export async function callClientLsRpc(endpoint, serviceMethod, body = {}, timeou
   }
 
   // 严格拦截动态端口被其他本地 HTTP 服务（如 SPA 静态页返回 200 HTML）复用时的非 JSON 假成功
-  const contentType = String(res.headers?.get?.('content-type') || '').toLowerCase();
   if (jsonParseFailed || contentType.includes('text/html') || !parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     const snippet = trimmed.slice(0, 120).replace(/\s+/g, ' ');
     const err = new Error(`Client LS RPC ${serviceMethod} returned non-JSON payload: ${snippet || '<invalid>'}`);
@@ -99,6 +147,12 @@ export async function callClientLsRpc(endpoint, serviceMethod, body = {}, timeou
     throw err;
   }
 
+  if (trajectory) loadMonitor.trajectory(false);
+  if (memo && !memo.closed && bytes >= 65536 && bytes <= 4 * 1024 * 1024
+    && retainedTrajectoryBytes + bytes <= TRAJECTORY_BUDGET && Array.isArray(parsed.trajectory?.steps)) {
+    memo.last = { text, bytes, parsed };
+    retainedTrajectoryBytes += bytes;
+  }
   return parsed;
 }
 
@@ -1801,6 +1855,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export async function executeClientLsTurn(options = {}) {
   const perf = performanceOptions(options.perf);
   if (perf.trialSessions && !perf.trialSessions.includes(options.sessionKey)) {
+    perf.reuseTrajectory = false;
     perf.observeSubmission = false;
     perf.backgroundArchive = false;
   }
@@ -2407,7 +2462,9 @@ async function runClientTurn({
   let mcpRefreshTriggeredInTurn = false;
 
   const basePollMs = Math.max(10, Number(pollIntervalMs) || 130);
+  let trajectoryReuseHits = 0;
   const runPollLoop = async () => {
+    const probe = createTrajectoryProbe(endpoint, convId, fetchImpl, perf.reuseTrajectory);
     const transcriptWatcher = createTranscriptFileWatcher(convId, homeDir);
     const pollLoopStartedAt = Date.now();
     let lastKnownRunState = '';
@@ -2483,13 +2540,7 @@ async function runClientTurn({
         lastApprovalProbeAt = Date.now();
         let res;
         try {
-          res = await callClientLsRpc(
-            endpoint,
-            'exa.language_server_pb.LanguageServerService/GetCascadeTrajectory',
-            { cascadeId: convId },
-            6000,
-            fetchImpl,
-          );
+          res = await probe.read();
         } catch {
           return { ok: false, res: null };
         }
@@ -2580,13 +2631,7 @@ async function runClientTurn({
         // GetConversation 瞬态失败且本拍未并行拉取 Trajectory 时兜底补拉一次
         lastApprovalProbeAt = Date.now();
         try {
-          trajRes = await callClientLsRpc(
-            endpoint,
-            'exa.language_server_pb.LanguageServerService/GetCascadeTrajectory',
-            { cascadeId: convId },
-            6000,
-            fetchImpl,
-          );
+          trajRes = await probe.read();
         } catch {}
       }
 
@@ -2729,6 +2774,8 @@ async function runClientTurn({
       } catch {}
     }
     } finally {
+      trajectoryReuseHits += probe.hits;
+      probe.close();
       transcriptWatcher.close();
     }
   };
@@ -2873,6 +2920,7 @@ async function runClientTurn({
       pollTicks,
       sprintProbes,
       lateMemoryProbes,
+      trajectoryReuseHits,
       wasCreatedFresh,
       usedStandbyCascade,
       usedCachedTrajBaseline,

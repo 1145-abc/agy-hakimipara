@@ -746,15 +746,15 @@ test('live-inject & v2 non-standard prompts: inject target key, token header and
   const liveInjectIdx = sessionsLiveSrc.indexOf("url.pathname === '/api/live/inject'");
   assert.ok(liveInjectIdx > 0);
   const liveInjectSlice = sessionsLiveSrc.slice(liveInjectIdx, liveInjectIdx + 4400);
-  assert.match(liveInjectSlice, /(?:ctx\.)?roleForWake\(key\)/);
+  assert.match(liveInjectSlice, /(?:ctx\.)?roleForWake\((?:targetKey|key)\)/);
   assert.match(liveInjectSlice, /(?:ctx\.)?selfIdentityTextV2\(\)/);
-  assert.match(liveInjectSlice, /(?:ctx\.)?buildV2TargetTokenHeader\(key, stV2\.agentToken\)/);
-  assert.match(liveInjectSlice, /let tokenLine = `【目标会话】\$\{key\}\\n\\n`/);
+  assert.match(liveInjectSlice, /(?:ctx\.)?buildV2TargetTokenHeader\((?:targetKey|key), stV2\.agentToken\)/);
+  assert.match(liveInjectSlice, /let tokenLine = `【目标会话】\$\{(?:targetKey|key)\}\\n\\n`/);
 
   const opIdx = sessionsLiveSrc.indexOf("【后台控制端提醒】");
   assert.ok(opIdx > 0);
   const opSlice = sessionsLiveSrc.slice(Math.max(0, opIdx - 900), opIdx + 100);
-  assert.match(opSlice, /(?:ctx\.)?buildV2TargetTokenHeader\(key, stV2\.agentToken\)/);
+  assert.match(opSlice, /(?:ctx\.)?buildV2TargetTokenHeader\((?:targetKey|key), stV2\.agentToken\)/);
 
   const roamIdx = bridgeSrc.indexOf('[bili-roam]');
   assert.ok(roamIdx > 0);
@@ -9808,7 +9808,8 @@ test('issue #17 热更新 MCP 刷新顺序、agentTokenOk 裸 key 解析与私�
   assert.ok(racePos > 0 && exitPos > racePos, 'process.exit(0) 必须在 await Promise.race([refreshMcp(), ...]) 之后执行');
 
   const bridgeSrc = readBridgeSourceTree(process.cwd());
-  assert.match(bridgeSrc, /const agentTokenOk = \(key, token\) => \{[\s\S]{0,400}resolveSessionPlatform\(key\)/);
+  assert.match(bridgeSrc, /const agentTokenOk = \(key, token\) => \{[\s\S]{0,400}(?:resolveSessionPlatform\(key\)|findSocialV2StateReadOnly\(key\))/);
+  assert.match(bridgeSrc, /function findSocialV2StateReadOnly\(rawKey\) \{[\s\S]{0,900}resolveSessionPlatform\(bareKey\)/);
   assert.match(bridgeSrc, /looksLikeInternalSummary[\s\S]{0,300}发送失败[\s\S]{0,200}agent\\s\*token/);
 
   const mcpSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-onebot-safe.js'), 'utf8');
@@ -10407,6 +10408,9 @@ test('console-admin 外观偏好与自定义背景持久化：/api/ui-prefs 范�
     assert.equal(getBgJson.payload?.hasBg, true);
     assert.equal(getBgJson.payload?.mimeType, 'image/webp');
     assert.equal(getBgJson.payload?.dataUrl, webpDataUrl);
+    const bgChunk = await callApi('GET', '/api/ui-prefs/bg?chunk=0');
+    assert.equal(bgChunk.payload?.data, webpBuf.toString('base64'));
+    assert.equal((await callApi('GET', '/api/ui-prefs/bg?chunk=1')).status, 400);
 
     let rawCode = 0;
     let rawHeaders = {};

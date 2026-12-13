@@ -229,6 +229,7 @@ export function createUsageAndSystemRoutes(ctx) {
           adaptiveQuestions: fp.adaptiveQuestions !== false,
           adaptiveMerge: fp.adaptiveMerge !== false,
           streamClosedShort: fp.streamClosedShort !== false,
+          voiceQueueOverlap: fp.voiceQueueOverlap !== false,
           lazyToolGuides: fp.lazyToolGuides !== false,
           asyncVisionBackfill: fp.asyncVisionBackfill !== false,
           scopedReadOnlyMcp: fp.scopedReadOnlyMcp ?? 'auto',

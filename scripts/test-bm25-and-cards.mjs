@@ -294,4 +294,45 @@ try {
   assert.ok(capped.length <= 200);
 }
 
+// Perf 24：只复用词频。改变查询、候选池或原地编辑消息均应即时生效。
+{
+  const groups = ['lemon', 'coffee', 'banana'].map((plain, i) => ({
+    key: 'group:' + (7001 + i),
+    state: { recentMessages: [{ plain, time: 100 + i, senderId: '88' }] },
+  }));
+  const summary = (contextQuery, extra = {}) => buildPrivateCrossGroupMemory({
+    privateKey: 'private:99', isOwner: true, groupEntries: groups, maxGroups: 1, nowMs: 200,
+    contextQuery, ...extra,
+  });
+  assert.match(summary('lemon'), /群 7001/);
+  assert.match(summary('coffee'), /群 7002/);
+  groups[0].state.recentMessages[0].plain = 'orange';
+  groups[1].state.recentMessages[0].plain = 'lemon';
+  assert.match(summary('lemon'), /群 7002/);
+  assert.doesNotMatch(summary('lemon', { groupEntries: groups.slice(2) }), /7002/);
+  groups[0].state.activeTopics = [{ text: 'mango' }];
+  assert.match(summary('mango'), /群 7001/);
+  groups[0].state.activeTopics[0].text = 'pear';
+  assert.match(summary('mango'), /群 7003/);
+
+  const messages = groups[0].state.recentMessages;
+  messages.unshift({ plain: 'older message', senderId: '99' }, { text: 'older reply', isSelf: true });
+  for (let i = 0; i < 7; i++) messages.push({ text: 'stranger ' + i, senderId: '88' }, null, {});
+  const owner = summary('orange', { maxMessages: 8 });
+  assert.match(owner, /orange/);
+  assert.doesNotMatch(owner, /older message/);
+  const friend = summary('orange', { isOwner: false });
+  assert.match(friend, /older message/);
+  assert.match(friend, /older reply/);
+  assert.doesNotMatch(friend, /stranger|orange/);
+  messages[0].senderId = '88';
+  assert.equal(summary('orange', { isOwner: false }), '');
+
+  const docs = [{ text: 'coffee tea coffee' }, { text: '茶叶 coffee' }, { text: 'tea' }];
+  for (const query of ['coffee', 'tea', '茶叶', 'coffee tea']) {
+    const pool = query === 'tea' ? docs.slice(1) : docs;
+    assert.deepEqual(rankByBm25(pool, query, { getDocumentKey: item => item }), rankByBm25(pool, query));
+  }
+}
+
 console.log('✅ test-bm25-and-cards: BM25 混合召回、私聊跨群记忆隔离、QQ JSON/XML 卡片解析与纯 Node UTF-8 TarGz 解包测试全部通过');

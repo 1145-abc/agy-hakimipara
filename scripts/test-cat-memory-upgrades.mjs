@@ -11,6 +11,7 @@
  * 7. v3.4.2 边界审计回归：跨前缀 qq:group/group 去重与取代、fact_key 写入 FTS 索引、explainRecall 无稀释/空查询裁决、按群检索 overview、私聊单用户星图隔离及前端 DLQ 引用回归
  */
 import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -1620,5 +1621,103 @@ test('12. Batch C 前端可视化校验：猫的记忆白盒诊断清晰度/初�
   } finally {
     mem.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Perf22 旧库迁移保留全文索引，置顶跨前缀归并先过滤再限量', () => {
+  const stateDir = makeTempDir();
+  let engine = createSqliteMemoryEngine({ stateDir });
+  const db = new DatabaseSync(path.join(stateDir, 'memory-v2.sqlite'));
+  try {
+    engine.close();
+    db.exec(`
+      DROP TRIGGER trg_facts_au;
+      CREATE TRIGGER trg_facts_au AFTER UPDATE ON memory_facts BEGIN
+        INSERT INTO memory_facts_fts(memory_facts_fts, rowid, content, scope) VALUES ('delete', old.id, old.content, old.scope);
+        INSERT INTO memory_facts_fts(rowid, content, scope) VALUES (new.id, new.content, new.scope);
+      END;
+      DROP INDEX idx_facts_recall_rank;
+      DROP INDEX idx_facts_recall_pinned;
+    `);
+    const insert = db.prepare(`INSERT INTO memory_facts
+      (scope, content, importance, created_at, updated_at, owner_uid, visibility, archived, no_inject)
+      VALUES (?, ?, 5, 1, ?, ?, ?, ?, ?)`);
+    insert.run('qq:group:42', 'oldterm', 10, '7', 'public', 0, 0);
+    insert.run('group:42', 'legacy', 12, '', 'public', 0, 0);
+    insert.run('global', 'common', 12, '', 'public', 0, 0);
+    insert.run('group:43', 'othergroup', 13, '', 'public', 0, 0);
+    insert.run('group:42', 'otherowner', 14, '8', 'public', 0, 0);
+    insert.run('global', 'secret', 15, '', 'dm', 0, 0);
+    insert.run('global', 'hidden', 16, '', 'public', 0, 1);
+    insert.run('global', 'archived', 17, '', 'public', 1, 0);
+    engine = createSqliteMemoryEngine({ stateDir });
+    const opts = { scope: 'qq:group:42', ownerUid: '7', limit: 3 };
+    const pinned = () => engine.recall({ ...opts, query: '哈哈哈' }).map(r => r.content);
+    assert.deepEqual(pinned(), ['common', 'legacy', 'oldterm']);
+    assert.deepEqual(engine.recall(opts).map(r => r.content).sort(), ['common', 'legacy', 'oldterm']);
+    const matches = term => db.prepare('SELECT rowid FROM memory_facts_fts WHERE memory_facts_fts MATCH ?').all(term).length;
+    const changes = () => db.prepare('SELECT total_changes() AS n').get().n;
+    const before = changes();
+    db.exec("UPDATE memory_facts SET hits = hits + 1, updated_at = 20 WHERE content = 'oldterm'");
+    assert.equal(changes() - before, 1);
+    assert.equal(matches('oldterm'), 1);
+    assert.equal(pinned()[0], 'oldterm');
+    db.exec("UPDATE memory_facts SET content = 'newterm' WHERE content = 'oldterm'");
+    assert.equal(matches('oldterm'), 0);
+    assert.equal(matches('newterm'), 1);
+  } finally {
+    db.close();
+    engine.close();
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('Perf23 并行启动向量请求，稀疏回退和密集排序都保留可见性与维度限制', async () => {
+  const stateDir = makeTempDir();
+  const engine = createSqliteMemoryEngine({ stateDir });
+  const db = new DatabaseSync(engine.dbPath);
+  try {
+    const scope = 'qq:group:42';
+    db.exec(`
+      WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<220)
+      INSERT INTO memory_facts(id, scope, content, importance, created_at, updated_at)
+        SELECT i, CASE WHEN i%2=0 THEN 'qq:group:42' ELSE 'group:42' END,
+          'coffee ' || i, 3, 1, 1000-i FROM n;
+      UPDATE memory_facts SET visibility='dm' WHERE id=1;
+      UPDATE memory_facts SET archived=1 WHERE id=2;
+      UPDATE memory_facts SET no_inject=1 WHERE id=3;
+      INSERT INTO memory_embeddings(fact_id,dim,vector_json,updated_at)
+        SELECT id,2,'[1,0]',1 FROM memory_facts WHERE id<=3 OR id=220;
+      INSERT INTO memory_embeddings(fact_id,dim,vector_json,updated_at) VALUES(4,3,'[1,0,0]',1);
+    `);
+    let calls = 0;
+    const embedFn = () => { calls++; return Promise.resolve([1, 0]); };
+    const timing = {};
+    const opts = { scope, query: '羽毛球比赛', embedFn, timing };
+    const sparse = engine.recallAsync(opts);
+    assert.equal(calls, 1);
+    assert.deepEqual((await sparse).map(r => r.id), [220]);
+    assert.equal(timing.vectorReads, 1);
+    db.exec(`INSERT INTO memory_embeddings(fact_id,dim,vector_json,updated_at)
+      SELECT id,2,CASE WHEN id=154 THEN '[1,0]' ELSE '[0,1]' END,1
+      FROM memory_facts WHERE id BETWEEN 5 AND 219`);
+    const dense = await engine.recallAsync(opts);
+    assert.equal(calls, 1);
+    assert.equal(timing.vectorReads, 150);
+    assert.deepEqual(dense.map(r => r.id), [154]);
+    db.exec("UPDATE memory_facts SET content='island lemon' WHERE id=42");
+    const fallback = await engine.recallAsync({ scope, query: 'island lemon', embedFn() { throw Error('offline'); } });
+    assert.ok(fallback.length > 0);
+    assert.deepEqual(fallback.map(r => r.id), [42]);
+
+    const pending = Promise.withResolvers();
+    const interrupted = engine.recallAsync({ scope, query: 'island lemon', embedFn: () => pending.promise });
+    engine.close();
+    pending.resolve([1, 0]);
+    assert.deepEqual(await interrupted, []);
+  } finally {
+    db.close();
+    engine.close();
+    fs.rmSync(stateDir, { recursive: true, force: true });
   }
 });

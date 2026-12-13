@@ -550,7 +550,52 @@ export function applyVoiceTranscripts(content, transcripts) {
   return result;
 }
 
+async function voiceCall(bot, action, params, timeout) {
+  let timer;
+  try {
+    return await Promise.race([
+      bot.call(action, params),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(action + '_timeout')), timeout);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Overlap only the existing local OneBot fallback. A file-only response
+// is kept for the normal ASR path and never displaces a native transcript.
+async function firstVoiceText(native, pressure, readRecord, canReadVoice) {
+  if (!pressure) return native;
+  const started = Date.now();
+  let timer;
+  const fallback = Promise.withResolvers();
+  const request = () => {
+    timer = setTimeout(async () => {
+      try {
+        if (!canReadVoice()) return;
+        const info = await readRecord();
+        if (cleanSenseVoiceTranscript(info?.text ?? info?.data?.text ?? '')) {
+          fallback.resolve({ fromRecord: true, info });
+        }
+      } catch { /* Native request can still succeed. */ }
+    }, Math.max(0, 300 - (Date.now() - started)));
+  };
+  if (pressure.aborted) request();
+  else pressure.addEventListener('abort', request, { once: true });
+  try {
+    return await Promise.race([native, fallback.promise]);
+  } finally {
+    clearTimeout(timer);
+    pressure.removeEventListener('abort', request);
+  }
+}
+
 export async function transcribeIncomingVoiceSegments({
+  queuePressure = null,
+  stillQueued = () => true,
+  canReadVoice = () => true,
   segments = [],
   mediaList = [],
   plainContent = '',
@@ -590,6 +635,7 @@ export async function transcribeIncomingVoiceSegments({
   const transcripts = [];
 
   for (let idx = 0; idx < targets.length; idx++) {
+    if (!canReadVoice()) break;
     const media = targets[idx];
     const segData = recordSegs[idx]?.data ?? {};
     let recognized = cleanSenseVoiceTranscript(
@@ -601,19 +647,26 @@ export async function transcribeIncomingVoiceSegments({
       if (!globalThis.__catVoicePttSkipMap) {
         globalThis.__catVoicePttSkipMap = new WeakMap();
       }
+      const hasFile = media.file && !/^base64:\/\//i.test(String(media.file));
+      let record;
+      const readRecord = () => record ??= voiceCall(bot, 'get_record', {
+        file: String(media.file), out_format: 'wav',
+      }, 2500).catch(() => null);
       const pttSkipState = globalThis.__catVoicePttSkipMap.get(bot) || { fails: 0, skipUntil: 0 };
       if (idx === 0 && messageId != null && String(messageId).trim() !== '' && pttSkipState.skipUntil <= Date.now()) {
         try {
           const numId = Number(messageId);
-          const pttRes = await Promise.race([
-            bot.call('voice_msg_to_text', { message_id: Number.isSafeInteger(numId) ? numId : String(messageId) }),
-            new Promise((_, rej) => setTimeout(() => rej(new Error('qq_ptt_timeout')), 2000)),
-          ]);
-          globalThis.__catVoicePttSkipMap.set(bot, { fails: 0, skipUntil: 0 });
-          const qqTxt = cleanSenseVoiceTranscript(pttRes?.text ?? pttRes?.data?.text ?? '');
+          const native = voiceCall(bot, 'voice_msg_to_text', {
+            message_id: Number.isSafeInteger(numId) ? numId : String(messageId),
+          }, 2000).then(info => ({ info, fromRecord: false }));
+          const { info, fromRecord } = await firstVoiceText(
+            native, hasFile ? queuePressure : null, readRecord, () => canReadVoice() && stillQueued(),
+          );
+          if (!fromRecord) globalThis.__catVoicePttSkipMap.set(bot, { fails: 0, skipUntil: 0 });
+          const qqTxt = cleanSenseVoiceTranscript(info?.text ?? info?.data?.text ?? '');
           if (qqTxt) {
             recognized = qqTxt;
-            source = 'qq-ptt';
+            source = fromRecord ? 'qq-get-record' : 'qq-ptt';
           }
         } catch (pttErr) {
           const msg = String(pttErr?.message ?? pttErr ?? '');
@@ -626,12 +679,9 @@ export async function transcribeIncomingVoiceSegments({
           }
         }
       }
-      if (!recognized && media.file && !/^base64:\/\//i.test(String(media.file))) {
+      if (!recognized && hasFile && canReadVoice()) {
         try {
-          const recInfo = await Promise.race([
-            bot.call('get_record', { file: String(media.file), out_format: 'wav' }),
-            new Promise((_, rej) => setTimeout(() => rej(new Error('get_record_timeout')), 2500)),
-          ]);
+          const recInfo = await readRecord();
           const recTxt = cleanSenseVoiceTranscript(recInfo?.text ?? recInfo?.data?.text ?? '');
           if (recTxt) {
             recognized = recTxt;
@@ -651,10 +701,11 @@ export async function transcribeIncomingVoiceSegments({
       }
     }
 
+    if (!canReadVoice()) break;
     if (!recognized && cfg.asrEndpoint && typeof resolveAudioPayload === 'function') {
       try {
         const payload = await resolveAudioPayload(media, idx);
-        if (payload && Buffer.isBuffer(payload.buffer) && payload.buffer.length > 0) {
+        if (canReadVoice() && payload && Buffer.isBuffer(payload.buffer) && payload.buffer.length > 0) {
           const asrOut = await callSenseVoiceAsr({
             audioBuffer: payload.buffer,
             fileName: payload.fileName || `qq_voice_${idx}.wav`,
@@ -674,6 +725,7 @@ export async function transcribeIncomingVoiceSegments({
       }
     }
 
+    if (!canReadVoice()) break;
     if (recognized) {
       media.transcript = recognized;
       media.asrSource = source;

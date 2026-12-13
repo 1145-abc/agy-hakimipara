@@ -5,6 +5,8 @@ export function performanceOptions(raw) {
   return {
     metrics: raw?.metrics !== false,
     adaptiveConcurrency: raw?.adaptiveConcurrency !== false,
+    costAwareScheduling: raw?.costAwareScheduling !== false,
+    reuseTrajectory: raw?.reuseTrajectory !== false,
     trialSessions: Array.isArray(raw?.trialSessions)
       ? raw.trialSessions.filter(v => typeof v === 'string' && /^(?:qq:)?(?:group|private):\d+$/.test(v))
       : raw?.trialSessions == null ? null : [],

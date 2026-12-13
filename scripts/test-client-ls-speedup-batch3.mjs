@@ -16,7 +16,7 @@ import { createMuxAndNoticeRuntime } from '../src/bridge/mux-and-notice-runtime.
 import { runSystemDoctor } from '../src/doctor.js';
 import { createUsageAndSystemRoutes } from '../src/routes/usage-and-system.js';
 import { createBurstAndV2Sender } from '../src/bridge/burst-and-v2-sender.js';
-import { createGroupMemberAndReplyResolver, rememberIncomingRef } from '../src/bridge/group-member-reply-resolver.js';
+import { canStreamIncomingReply, createGroupMemberAndReplyResolver, rememberIncomingRef } from '../src/bridge/group-member-reply-resolver.js';
 import { beginTextReceipt, captureTextReceipt, createRuntimeMetrics } from '../src/runtime-metrics.js';
 import {
   extractSafeSentencePrefix,
@@ -603,6 +603,28 @@ test('Batch3-3: createMuxAndNoticeRuntime + createRuntimeMetrics 长单句无 ||
     emitEv(shortSid, 'turn/end', { turn: 40, reason: { kind: 'completed' } });
     await waitForCond(() => acknowledgedSeq === 88);
     assert.deepEqual(sentBatches.slice(sentBefore + 1).map(row => row.bubbles), [[midText]]);
+    // 引用上一条真实来信，完整标签已到，模拟模型延后 200ms 才结束回合。
+    const prior = { seq: 87, messageId: '77001', text: '上一条' };
+    const slowState = convMap.get(slowKey);
+    slowState.recentMessages = [prior, ...slowState.unread];
+    rememberIncomingRef(slowKey, prior);
+    const quoted = short.replace('seq="88"', 'seq="88" reply="77001"');
+    acknowledgedSeq = 0;
+    emitEv(shortSid, 'turn/start', { turn: 41 });
+    const began = Date.now();
+    emitShort(41, quoted);
+    emitShort(41, quoted);
+    await sleep(200);
+    const earlyCount = sentBatches.length - sentBefore - 2;
+    assert.equal(acknowledgedSeq, 0);
+    emitEv(shortSid, 'assistant/message', { turn: 41, message: { content: [{ type: 'text', text: quoted }] } });
+    emitEv(shortSid, 'turn/end', { turn: 41, reason: { kind: 'completed' } });
+    await waitForCond(() => acknowledgedSeq === 88);
+    const quotedRows = sentBatches.slice(sentBefore + 2);
+    console.log('[quoted reply ms]', quotedRows[0]?.at - began);
+    assert.equal(earlyCount, 1);
+    assert.equal(acknowledgedSeq, 88);
+    assert.deepEqual(quotedRows.map(row => [row.bubbles, row.replyId]), [[['收到啦！'], '77001']]);
     emitShort(4); // 迟到的已结束回合
     emitEv(shortSid, 'turn/start', { turn: 5 });
     emitShort(4);
@@ -614,7 +636,7 @@ test('Batch3-3: createMuxAndNoticeRuntime + createRuntimeMetrics 长单句无 ||
     assert.equal(denied, 1);
     emitEv(shortSid, 'turn/end', { turn: 5, reason: { kind: 'aborted' } });
     await waitForCond(() => !v2TurnStartAt.has(shortSid));
-    assert.equal(sentBatches.length, sentBefore + 2);
+    assert.equal(sentBatches.length, sentBefore + 3);
   } finally {
     releaseSlow();
     stopPumpErr = true;
@@ -905,4 +927,37 @@ test('完整文字快照可提前发送至 160 字符，额外属性、模板或
     full.replace(body, '[sleep]' + body.slice(10)), full.replace(body, '{{k:笑}}' + body.slice(10)), full.replace('88"', '88" reply="7"')]) {
     assert.deepEqual(parse(value), []);
   }
+});
+
+test('本地引用快发只接受本会话真实来信，撤回、序号冲突、过期和附加动作仍等待', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const key = 'qq:group:987';
+  const msg = { seq: 7, messageId: '-456', text: '原消息' };
+  rememberIncomingRef(key, msg);
+  const st = { recentMessages: [msg] };
+  const raw = '<cat-reply seq="8" reply="-456">好的</cat-reply>';
+  const parse = (text = raw, scope = key) => extractStreamableFastReplyPrefix(text, {
+    allowClosedShort: true,
+    canStreamReply: (id, seq) => canStreamIncomingReply(scope, st, id, seq),
+  }).completedBubbles;
+  assert.deepEqual(parse(), ['好的']);
+  assert.deepEqual(parse(raw, 'qq:group:988'), []);
+  assert.deepEqual(parse(raw, 'wechat:group:987'), []);
+  for (const value of [raw.slice(0, -1), raw + '附言', raw.replace('8', '6'),
+    raw.replace('-456', '7'), raw.replace('-456', '0'), raw.replace('好的', '[sleep]'),
+    raw.replace('>', ' sticker="9">'), raw.replace('>', ' reply="9">')]) {
+    assert.deepEqual(parse(value), [], value);
+  }
+  st.recentMessages = [{ ...msg }];
+  assert.deepEqual(parse(), []);
+  st.recentMessages = [msg];
+  msg.recalled = true;
+  assert.deepEqual(parse(), []);
+  delete msg.recalled;
+  const clash = { seq: 4, messageId: '7' };
+  rememberIncomingRef(key, clash);
+  st.recentMessages.push(clash);
+  assert.deepEqual(parse(raw.replace('-456', '7')), []);
+  t.mock.timers.tick(600000);
+  assert.deepEqual(parse(), []);
 });

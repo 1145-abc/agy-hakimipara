@@ -5,6 +5,8 @@
     "performance": {
       "metrics": true,
       "adaptiveConcurrency": true,
+      "costAwareScheduling": true,
+      "reuseTrajectory": true,
       "archiveMerge": true,
       "backgroundArchive": "auto",
       "observeSubmission": false,

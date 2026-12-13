@@ -571,7 +571,56 @@ function renderObservabilityCard(obs) {
   renderClientLsSpeedupPanel(obs.clientLsSpeedup || null, __ovLastSocialV2Config);
 }
 
+function renderConcurrencyPanel(data, perf) {
+  const el = id => document.getElementById(id);
+  if (!el('ovLoadTitle')) return;
+  const { live, peak, stages, top } = data || {};
+  const loop = data?.loop == null ? '待采样' : data.loop + ' ms';
+  el('ovLoadTitle').textContent = live
+    ? '多群并发 · ' + live.lanes + ' 个活跃会话 · ' + live.mux + ' 帧排队 · 主线程延迟 P95 ' + loop
+    : '多群并发 · 暂无监控数据';
+  for (const id of ['ovLoadCards', 'ovLoadStages', 'ovLoadGroups']) el(id).replaceChildren();
+  el('ovLoadInfo').textContent = live
+    ? '本次运行累计合并 ' + data.merged + ' 帧 · 暂停读取 ' + data.pauses + ' 次 · 文字优先调度 ' + (data.promotions ?? 0) + ' 次 · 轨迹复用 '
+      + (data.trajectoryHits ?? 0) + ' / ' + (data.trajectoryReads ?? 0) + ' 次 · 并发指标各保留最近 ' + data.cap + ' 条 · 主线程按 20 ms 采样，约每分钟重置'
+    : '';
+  if (!live) return;
+  for (const [key, title] of [['intake', '处理中入站'], ['slots', '使用中槽位'], ['heavy', '图片回合'], ['lanes', '活跃会话'], ['mux', '待处理帧']]) {
+    const card = document.createElement('div');
+    card.style.cssText = 'padding:10px;border-radius:10px;background:rgba(128,128,128,.09)';
+    const number = document.createElement('strong');
+    number.style.cssText = 'display:block;font-size:1.4em;font-variant-numeric:tabular-nums';
+    number.textContent = live[key];
+    const hint = document.createElement('div');
+    hint.className = 'meta';
+    hint.textContent = '峰值 ' + peak[key];
+    card.append(title, number, hint);
+    el('ovLoadCards').append(card);
+  }
+  function row(id, values) {
+    const tr = document.createElement('tr');
+    values.forEach((value, i) => {
+      const td = document.createElement('td');
+      if (!i) td.style.textAlign = 'left';
+      td.textContent = value ?? '—';
+      tr.append(td);
+    });
+    el(id).append(tr);
+  }
+  for (const [key, title] of [['voiceMs', '语音转写'], ['intakeQueueMs', '入站保序'], ['muxQueueMs', '事件排队'],
+    ['slotWaitMs', '等待模型槽位'], ['textSlotWaitMs', '文字等槽'], ['imageSlotWaitMs', '图片等槽'],
+    ['longSlotWaitMs', '长上下文等槽'], ['backgroundSlotWaitMs', '后台等槽'], ['slotHeldMs', '槽位占用'], ['requestToReadyMs', '请求至首条就绪'],
+    ['trajectoryBytes', '轨迹大小'], ['trajectoryParseMs', '轨迹解析']]) {
+    const stats = stages[key] ?? perf?.stages?.[key];
+    const fmt = n => key === 'trajectoryBytes' ? (n / 1024).toFixed(1) + ' KiB' : n + ' ms';
+    row('ovLoadStages', [title, stats && fmt(stats.p50), stats && fmt(stats.p95), stats?.n ?? 0]);
+  }
+  if (!top.length) row('ovLoadGroups', ['等待首条回执', null, null, null, 0]);
+  for (const group of top) row('ovLoadGroups', [group.label, group.wait?.p95, group.model?.p95, group.total.p95, group.total.n]);
+}
+
 function renderClientLsSpeedupPanel(cls, socialV2Cfg) {
+  renderConcurrencyPanel(cls?.concurrency, cls?.performance);
   const badgeEl = document.getElementById('ovClsBadge');
   if (!badgeEl) return;
   const setChip = (id, val) => {
