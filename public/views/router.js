@@ -913,6 +913,31 @@ function syncLiquidBottomDock(page) {
         ev.preventDefault?.();
       }
     }, { passive: false });
+    const wakeCompactDock = () => host.classList?.remove('is-dock-compact');
+    host.addEventListener('pointerenter', wakeCompactDock, { passive: true });
+    host.addEventListener('pointerdown', wakeCompactDock, { passive: true });
+    host.addEventListener('focusin', wakeCompactDock);
+  }
+  if (!window.__lgBottomDockScrollBound && typeof window.addEventListener === 'function') {
+    window.__lgBottomDockScrollBound = true;
+    let lastScrollY = Math.max(0, Number(window.scrollY) || 0);
+    window.addEventListener('scroll', () => {
+      const hEl = document.getElementById('lgBottomDockHost');
+      if (!hEl || hEl.hidden || isStreamlinedMotionTheme()) return;
+      const reduced = Boolean((__reducedMotionQuery && __reducedMotionQuery.matches) || document.documentElement?.classList?.contains('spring-reduced-motion'));
+      if (reduced) {
+        hEl.classList?.remove('is-dock-compact');
+        return;
+      }
+      const curY = Math.max(0, Number(window.scrollY) || 0);
+      const dy = curY - lastScrollY;
+      lastScrollY = curY;
+      if (curY <= 36 || dy < -8) {
+        hEl.classList?.remove('is-dock-compact');
+      } else if (dy > 10 && curY > 56 && !window.__lgSegDragging) {
+        hEl.classList?.add('is-dock-compact');
+      }
+    }, { passive: true });
   }
   if (!window.__lgBottomDockThemeObsBound && typeof MutationObserver === 'function' && document.documentElement) {
     window.__lgBottomDockThemeObsBound = true;
@@ -930,6 +955,7 @@ function syncLiquidBottomDock(page) {
 
   const pWrap = document.getElementById('personaSubNavWrap');
   if (pWrap) pWrap.classList?.toggle('is-dock-emptied', useBottomDock);
+  host.classList?.remove('is-dock-compact');
 
   let activeDockBar = null;
   if (useBottomDock) {

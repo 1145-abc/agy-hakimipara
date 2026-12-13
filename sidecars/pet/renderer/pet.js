@@ -18,6 +18,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
   document.getElementById(HOST_ID)?.remove();
   const host = document.createElement('div');
   host.id = HOST_ID;
+  host.dataset.home = home;
   host.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;z-index:2147483000;';
   const root = host.attachShadow({ mode: 'closed' });
   const sheet = new CSSStyleSheet();
@@ -752,14 +753,15 @@ HAGEMI.boot = async function boot(send, options = {}) {
     listen(head, 'pointerdown', event => {
       if (event.button !== 0 || event.target.closest?.('button, select')) return;
       head.setPointerCapture(event.pointerId);
+      host.dataset.dragging = '1';
       drag = { id: event.pointerId, dx: event.clientX - (chatSpot?.left || 0), dy: event.clientY - (chatSpot?.top || 0) };
     });
     listen(head, 'pointermove', event => {
       if (!drag || event.pointerId !== drag.id) return;
-      chatSpot = { left: event.clientX - drag.dx, top: event.clientY - drag.dy };
+      chatSpot = { left: Math.round(event.clientX - drag.dx), top: Math.round(event.clientY - drag.dy) };
       placeChat();
     });
-    const endDrag = () => { drag = null; };
+    const endDrag = () => { drag = null; delete host.dataset.dragging; };
     listen(head, 'pointerup', endDrag);
     listen(head, 'pointercancel', endDrag);
     portrait(face, 'idle', true);
@@ -1032,6 +1034,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     event.preventDefault();
     hit.setPointerCapture(event.pointerId);
     clearTimeout(hoverTimer);
+    host.dataset.dragging = '1';
     dragging = { id: event.pointerId, startX: event.clientX, startY: event.clientY, offsetX: event.clientX - x, offsetY: event.clientY - y, moved: false, at: performance.now(), px: event.clientX, py: event.clientY };
     closeBubble();
     hideHud();
@@ -1057,6 +1060,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     if (!dragging || (event.pointerId !== undefined && event.pointerId !== dragging.id)) return;
     const now = performance.now(), wasDrag = dragging.moved, heldAt = dragging.at, startY = dragging.startY;
     dragging = null;
+    delete host.dataset.dragging;
     if (wasDrag) {
       animator.clearOverride('dragged');
       if (shakeFlips >= 4) {

@@ -42,6 +42,7 @@ import { cleanRoleCardForDesktopPet } from '../../sidecars/pet/lib/persona.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..', '..');
 const PET_SIDECAR_ENTRY = path.join(REPO_ROOT, 'sidecars', 'pet', 'main.mjs');
+const EXPECTED_PET_SIDECAR_VERSION = (() => { try { return JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).version || ''; } catch { return ''; } })();
 const LOOPBACK_ORIGIN_PREFIX = `${'ht'}${'tp'}://127.0.0.1:`;
 
 let managedPetSidecarChild = null;
@@ -174,7 +175,14 @@ async function ensureFloatingPetSidecar(ctx, { autoSpawn = false } = {}) {
   const existing = readSidecarManifest(ctx);
   if (existing) {
     const live = await callSidecarAdmin(existing, { method: 'GET', pathName: '/admin/status', timeoutMs: 1200 });
-    if (live?.ok) return { manifest: existing, status: live };
+    if (live?.ok) {
+      const versionMatches = !EXPECTED_PET_SIDECAR_VERSION || live.version === EXPECTED_PET_SIDECAR_VERSION;
+      if (versionMatches || !autoSpawn) return { manifest: existing, status: live };
+      await callSidecarAdmin(existing, { method: 'POST', pathName: '/admin/action', body: { action: 'shutdown' }, timeoutMs: 1000 }).catch(() => {});
+      try { if (Number(existing.pid) > 1) process.kill(Number(existing.pid), 'SIGTERM'); } catch {}
+      managedPetSidecarChild = null;
+      await new Promise((res) => setTimeout(res, 260));
+    }
   }
   if (!autoSpawn || !fs.existsSync(PET_SIDECAR_ENTRY)) {
     return { manifest: null, status: null };

@@ -54,9 +54,13 @@
       color: var(--text-main);
       -webkit-font-smoothing: antialiased;
     }
-    /* 内嵌于控制台 .lg-pet-stage-card 时完全透明，让底层液态极光与自定义壁纸无缝透出 */
+    /* 内嵌于控制台 .lg-pet-stage-card 时完全透明，并剥离嵌套 iframe 二次 backdrop-filter 分块边框 */
     html.is-embed, html.is-embed body {
       background: transparent !important;
+    }
+    html.is-embed :is(.pet-pill, .pet-btn, .pet-bubble, .pet-chat-form) {
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
     }
     .lg-sf-ico {
       width: 13px; height: 13px; flex-shrink: 0;
@@ -103,9 +107,10 @@
     .pet-actor {
       position: absolute; width: 200px; height: 220px;
       display: flex; flex-direction: column; align-items: center; justify-content: center;
-      cursor: grab; touch-action: none; will-change: transform;
+      cursor: grab; touch-action: none; backface-visibility: hidden;
       transform-origin: 50% 18%;
     }
+    .pet-actor.is-dragging { will-change: transform; }
     .pet-actor:active { cursor: grabbing; }
 
     /* 零白边液态玻璃对话气泡 */
@@ -136,7 +141,12 @@
     .pet-rig-wrap {
       width: 185px; height: 195px; position: relative;
       display: flex; align-items: center; justify-content: center;
-      filter: drop-shadow(0 12px 20px rgba(15, 23, 42, 0.22));
+    }
+    #petCrossPetImg, #petRigSvg, #petSpriteCanvas {
+      filter: drop-shadow(0 10px 16px rgba(15, 23, 42, 0.18));
+    }
+    .pet-actor.is-dragging :is(#petCrossPetImg, #petRigSvg, #petSpriteCanvas) {
+      filter: none;
     }
     #petCrossPetImg {
       width: 186px; height: 186px; object-fit: contain; pointer-events: none;
@@ -199,8 +209,8 @@
     /* v3.5.0-beta.48: 内嵌桌宠舞台气泡非对称弹簧 */
     @media (prefers-reduced-motion: no-preference) {
       @keyframes petStageBubbleSpring {
-        0% { opacity: 0; transform: translate3d(0, 7px, 0) scale(0.91); }
-        100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+        0% { opacity: 0; transform: translate3d(-50%, 7px, 0) scale(0.91); }
+        100% { opacity: 1; transform: translate3d(-50%, 0, 0) scale(1); }
       }
       .pet-bubble, .speech-bubble, #petBubble, #petSpeechBubble {
         transform-origin: 50% 100%;

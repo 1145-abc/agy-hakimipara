@@ -30,8 +30,31 @@ HAGEMI.css = `
     --lg-shadow: 0 16px 40px -6px rgba(0, 0, 0, 0.54);
   }
 }
-.stage { position: fixed; left: 0; top: 0; pointer-events: none; will-change: transform; }
-.layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+:host([data-home="desktop"]) {
+  --lg-surface: rgba(252, 253, 255, 0.95);
+  --lg-surface-soft: rgba(244, 247, 252, 0.92);
+}
+@media (prefers-color-scheme: dark) {
+  :host([data-home="desktop"]) {
+    --lg-surface: rgba(15, 23, 42, 0.94);
+    --lg-surface-soft: rgba(22, 32, 56, 0.90);
+  }
+}
+:host([data-home="desktop"]) :is(.bubble, .hud, .menu, .panel, .chat) {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+:host([data-dragging="1"]) :is(.bubble:not(.show), .hud:not(.show)) {
+  transition: none !important;
+  opacity: 0 !important;
+  visibility: hidden !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+.stage { position: fixed; left: 0; top: 0; pointer-events: none; backface-visibility: hidden; }
+:host([data-dragging="1"]) .stage { will-change: transform; }
+.layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; backface-visibility: hidden; }
 /* Clipped to her outline (rig.js), so clicks anywhere else pass straight through to the app. */
 .hit { position: absolute; pointer-events: auto; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; clip-path: polygon(0 0, 0 0, 0 0); }
 .hit:active { cursor: grabbing; }
@@ -249,26 +272,16 @@ HAGEMI.css = `
   .chat.show, .menu.show, .chat-empty canvas, .typing span, .look[aria-pressed="true"], .desk-progress > span, .chat-dot[data-busy="true"], .tab[data-news="true"]::after, .tab-icon { animation: none; }
 }
 
-/* v3.5.0-beta.48 — 悬浮桌宠气泡尖角锚定非对称弹簧与浮层绽放 */
+/* v3.5.0-beta.61 — 悬浮桌宠独立 scale 弹簧（零覆盖内联 translate3d 定位）与零透明瓦片残影 */
 @media (prefers-reduced-motion: no-preference) {
-  @keyframes hagemiBubbleSpringIn {
-    0% {
-      opacity: 0;
-      transform: translate3d(0, 7px, 0) scale(0.90);
-    }
-    100% {
-      opacity: 1;
-      transform: translate3d(0, 0, 0) scale(1);
-    }
-  }
   @keyframes hagemiPopoverSpringIn {
     0% {
       opacity: 0;
-      transform: translate3d(0, 6px, 0) scale(0.94);
+      scale: 0.94;
     }
     100% {
       opacity: 1;
-      transform: translate3d(0, 0, 0) scale(1);
+      scale: 1;
     }
   }
   @keyframes hagemiMsgSlideIn {
@@ -283,38 +296,38 @@ HAGEMI.css = `
   }
   .bubble {
     transform-origin: var(--tail-x, 50%) calc(100% + 5px);
-    transform: translate3d(0, 7px, 0) scale(0.90);
+    scale: 0.91;
     transition:
       opacity 0.14s ease,
-      transform 0.14s cubic-bezier(0.32, 0, 0.67, 0),
+      scale 0.14s cubic-bezier(0.32, 0, 0.67, 0),
       visibility 0s linear 0.14s;
   }
   .bubble.show {
-    transform: translate3d(0, 0, 0) scale(1);
+    scale: 1;
     transition:
       opacity 0.18s cubic-bezier(0.22, 1, 0.36, 1),
-      transform 0.24s cubic-bezier(0.22, 1.12, 0.36, 1),
+      scale 0.24s cubic-bezier(0.22, 1.12, 0.36, 1),
       visibility 0s;
   }
   .hud {
     transform-origin: 50% 100%;
-    transform: translate3d(0, 5px, 0) scale(0.95);
+    scale: 0.95;
     transition:
       opacity 0.135s ease,
-      transform 0.135s cubic-bezier(0.32, 0, 0.67, 0),
+      scale 0.135s cubic-bezier(0.32, 0, 0.67, 0),
       visibility 0s linear 0.135s;
   }
   .hud.show {
-    transform: translate3d(0, 0, 0) scale(1);
+    scale: 1;
     transition:
       opacity 0.17s cubic-bezier(0.22, 1, 0.36, 1),
-      transform 0.21s cubic-bezier(0.22, 1.09, 0.36, 1),
+      scale 0.21s cubic-bezier(0.22, 1.09, 0.36, 1),
       visibility 0s;
   }
   .menu.show,
   .panel.show,
   .chat.show {
-    animation: hagemiPopoverSpringIn 0.21s cubic-bezier(0.22, 1.09, 0.36, 1) both;
+    animation: hagemiPopoverSpringIn 0.21s cubic-bezier(0.22, 1.09, 0.36, 1) backwards;
   }
   .msg {
     animation: hagemiMsgSlideIn 0.165s cubic-bezier(0.22, 1, 0.36, 1) both;

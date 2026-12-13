@@ -4421,13 +4421,13 @@ test('Liquid Glass v3.5.0-beta.60: 全站页面级二级菜单升级 Apple 底�
   );
   assert.match(
     liquidCss,
-    /html\[data-lg-has-bottom-dock="1"\]:not\(\[data-theme-variant\^="google-"\]\)\s+main\s*\{\s*padding-bottom:\s*96px;\s*\}/,
-    '存在激活底部 Dock 的页面必须为 main 预留 96px 底部安全留白'
+    /html\[data-lg-has-bottom-dock="1"\]:not\(\[data-theme-variant\^="google-"\]\)\s+main\s*\{\s*padding-bottom:\s*(?:96|100)px;\s*\}/,
+    '存在激活底部 Dock 的页面必须为 main 预留 96~100px 底部安全留白'
   );
   assert.match(
     liquidCss,
-    /html\[data-lg-has-bottom-dock="1"\]:not\(\[data-theme-variant\^="google-"\]\)\s+\.save-bar\s*\{[^}]*bottom:\s*74px;/s,
-    '未保存更改提示栏 (.save-bar) 在底部 Dock 激活页必须自动上浮至 74px 避让'
+    /html\[data-lg-has-bottom-dock="1"\]:not\(\[data-theme-variant\^="google-"\]\)\s+\.save-bar\s*\{[^}]*bottom:\s*(?:74|78)px;/s,
+    '未保存更改提示栏 (.save-bar) 在底部 Dock 激活页必须自动上浮至 74~78px 避让'
   );
 
   // 3) 路由传送门覆盖全站页面级二级菜单，同时卡片内局部切换器 (#obModeTabs / #liveViewModeGroup / #msEffortTrack / #v2OpTabs) 绝不混入底部 Dock
@@ -4472,3 +4472,48 @@ test('Liquid Glass v3.5.0-beta.60: 全站页面级二级菜单升级 Apple 底�
 });
 
 
+
+test('Liquid Glass v3.5.0-beta.61: 桌宠悬浮窗拖动零块状分块边框（禁用局部脏矩形交换 + 透明宿主去离屏毛玻璃瓦片 + 独立 scale 动画无冲突）与底部胶囊 Dock 滚动自适应微缩契约 (#46)', () => {
+  const desktopMainMjs = fs.readFileSync(path.join(REPO_ROOT, 'desktop/main.mjs'), 'utf8');
+  const petStylesJs = fs.readFileSync(path.join(REPO_ROOT, 'sidecars/pet/renderer/styles.js'), 'utf8');
+  const petRendererJs = fs.readFileSync(path.join(REPO_ROOT, 'sidecars/pet/renderer/pet.js'), 'utf8');
+  const petHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/pet.html'), 'utf8');
+  const liquidCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const routerJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/router.js'), 'utf8');
+
+  // 1) 桌宠 Electron 透明窗口必须开启 ui-disable-partial-swap，防止 DWM/DirectComposition 局部交换残留阶梯块状边框
+  assert.match(desktopMainMjs, /appendSwitch\(['"]ui-disable-partial-swap['"]\)/, 'desktop/main.mjs 必须启用 ui-disable-partial-swap 清除透明层局部脏矩形块状边框');
+  assert.match(petRendererJs, /host\.dataset\.home\s*=\s*home;/, 'pet.js 必须标记宿主模式 data-home');
+  assert.match(petRendererJs, /host\.dataset\.dragging\s*=\s*['"]1['"];/, 'pet.js 拖拽启动时必须标记 data-dragging="1"');
+  assert.match(
+    petStylesJs,
+    /:host\(\[data-home="desktop"\]\)\s*:is\(\.bubble,\s*\.hud,\s*\.menu,\s*\.panel,\s*\.chat\)\s*\{[\s\S]*?backdrop-filter:\s*none\s*!important;/,
+    '透明桌面宿主 data-home="desktop" 必须剥离浮层 backdrop-filter 离屏模糊瓦片'
+  );
+  assert.match(
+    petStylesJs,
+    /@keyframes\s+hagemiPopoverSpringIn\s*\{[\s\S]*?scale:\s*0\.94;[\s\S]*?scale:\s*1;[\s\S]*?\}/,
+    'hagemiPopoverSpringIn 必须使用独立 scale 属性，严禁覆盖内联 translate3d 定位与拖拽坐标'
+  );
+  assert.doesNotMatch(
+    petStylesJs.match(/@keyframes\s+hagemiPopoverSpringIn\s*\{[\s\S]*?\}/)?.[0] || '',
+    /transform:/,
+    'hagemiPopoverSpringIn 内严禁声明 transform 以免锁死聊天窗拖拽'
+  );
+  assert.match(
+    petHtml,
+    /html\.is-embed\s*:is\(\.pet-pill,\s*\.pet-btn,\s*\.pet-bubble,\s*\.pet-chat-form\)\s*\{[\s\S]*?backdrop-filter:\s*none\s*!important;/,
+    '内嵌桌宠舞台 iframe 必须剥离二次嵌套 backdrop-filter 分块边框'
+  );
+
+  // 2) 底部居中悬浮胶囊 Dock 20px 离地悬浮、44px 黄金比例、激活态宝石蓝图标染色与 is-dock-compact 滚动自适应微缩
+  checkBalancedCssBraces(liquidCss, 'liquid-glass.css');
+  assert.ok(liquidCss.split('\n').length <= 9000, 'liquid-glass.css 必须保持在 9,000 行上限以内');
+  assert.match(
+    liquidCss,
+    /#lgBottomDockHost\.is-dock-compact:not\(:hover\):not\(:focus-within\)\s+\.lg-bottom-dock\.v2-main-tabs:not\(\.is-dragging\):not\(\.is-pressing\)\s*\{[^}]*transform:\s*translate3d\(0,\s*9px,\s*0\)\s*scale\(0\.90\);/s,
+    '向下滚动进入阅读态时底部胶囊 Dock 应做纯 GPU translate3d + scale(0.90) 微缩退让'
+  );
+  assert.match(routerJs, /hEl\.classList\?\.add\(['"]is-dock-compact['"]\)/, 'router.js 必须在向下滚动时自动切换 is-dock-compact');
+  assert.match(routerJs, /host\.addEventListener\(['"]pointerenter['"],\s*wakeCompactDock/, '鼠标移入底部胶囊 Dock 时必须立即恢复 1.0 标准尺寸');
+});

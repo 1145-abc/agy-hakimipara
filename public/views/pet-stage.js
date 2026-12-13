@@ -391,6 +391,7 @@
     phys.pointerId = ev.pointerId;
     phys.lastClientX = ev.clientX;
     phys.lastClientY = ev.clientY;
+    actorEl.classList.add('is-dragging');
     actorEl.setPointerCapture?.(ev.pointerId);
   });
 
@@ -427,6 +428,7 @@
   function endDrag(ev) {
     if (!phys.dragging || (ev && ev.pointerId !== phys.pointerId)) return;
     phys.dragging = false;
+    actorEl?.classList.remove('is-dragging');
     try { actorEl?.releasePointerCapture?.(phys.pointerId); } catch {}
     phys.pointerId = null;
     if (!phys.dragMoved) {

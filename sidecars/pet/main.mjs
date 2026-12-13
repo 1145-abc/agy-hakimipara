@@ -25,6 +25,7 @@ import { agentsValue, SessionStats, sessionRows } from './lib/stats.mjs';
 import { Updater, UPDATE_INTERVAL_MS } from './lib/updater.mjs';
 
 const MINUTE = 60000;
+const SIDECAR_PKG_VERSION = (() => { try { return JSON.parse(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'package.json'), 'utf8')).version || ''; } catch { return ''; } })();
 const log = message => console.log(`[hagemi] ${message}`);
 if (trustSystemCerts()) log('using the system certificate store');
 
@@ -371,6 +372,7 @@ function syncSidecarManifest() {
   if (!boundPanelPort) return;
   writePetSidecarManifest(manifestDirs, {
     pid: process.pid,
+    version: SIDECAR_PKG_VERSION,
     port: boundPanelPort,
     token: panelToken,
     where: floatingWhere() || 'pane',
@@ -453,6 +455,7 @@ async function handleAdminRequest(reqObj = {}) {
     return {
       ok: true,
       pid: process.pid,
+      version: SIDECAR_PKG_VERSION,
       port: boundPanelPort,
       where: floatingWhere() || 'pane',
       state: lastState || 'idle',
@@ -490,6 +493,10 @@ async function handleAdminRequest(reqObj = {}) {
   if (action === 'chat_send') {
     const msg = await chat.send({ text: reqObj.text || '', image: reqObj.image || null });
     return { ok: true, reply: msg, chat: chat.state() };
+  }
+  if (action === 'shutdown') {
+    setTimeout(shutdown, 40);
+    return { ok: true, shuttingDown: true };
   }
   if (action === 'chat_clear') {
     chat.clear();
