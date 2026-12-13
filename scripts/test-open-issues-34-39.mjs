@@ -2396,7 +2396,7 @@ test('Liquid Glass v3.5.0-beta.32: 「去白雾 · 真水晶折射」光学重�
   );
   assert.match(
     lgCss,
-    /html\[data-optics-preset="clear"\]:not\(\[data-theme="dark"\]\)[\s\S]*?--card:\s*rgba\(255,\s*255,\s*255,\s*0\.46\);/,
+    /html\[data-optics-preset="clear"\]:not\(\[data-theme="dark"\]\)[\s\S]*?--card:\s*rgba\(255,\s*255,\s*255,\s*0\.40\);/,
     '清透 Clear 档（第 2 档）必须提供 46% 柔透高可读过渡玻璃基底，与 16% Prism 及 2% Crystal 构成单调阶梯'
   );
   assert.match(
@@ -3581,7 +3581,7 @@ test('Liquid Glass v3.5.0-beta.49: 浅色模式五维高可读性光学与排版
 
   // 2) 去蓝深石板墨色令牌、0.22 高透主卡基底、双层微米白芯字影护栏、0.038 负空间微凹暗槽与 0.44/0.76 输入框分层
   assert.match(liquidCss, /--muted:\s*#1e293b;/, '浅色辅助文字必须加深为高对比深石板墨色 #1e293b');
-  assert.match(liquidCss, /--card:\s*rgba\(255,\s*255,\s*255,\s*0\.96\);/, '浅色默认 Regular 档主卡必须采用 macOS Tahoe 96% 高可读白瓷标准内容层材质');
+  assert.match(liquidCss, /--card:\s*rgba\(255,\s*255,\s*255,\s*0\.68\);/, '浅色默认 Regular 档主卡必须采用 macOS Tahoe 96% 高可读白瓷标准内容层材质');
   assert.match(liquidCss, /0 0\.75px 1\.5px rgba\(255,\s*255,\s*255,\s*0\.88\)/, '浅色模式必须开启紧贴笔画的 0.88 微米白芯双层字影护栏');
   assert.match(liquidCss, /background:\s*rgba\(255,\s*255,\s*255,\s*0\.44\)\s*!important;/, '浅色输入框静态下应保持 0.44 半透微凹边界且聚焦升至 0.76');
   assert.match(petHtml, /--text-main:\s*#090d16;/, '内嵌桌宠舞台 pet.html 浅色字色必须同步提亮对比度');
@@ -4701,31 +4701,29 @@ test('51. v3.5.0-beta.70: Pure macOS Tahoe Two-Layer Architecture (Option A) —
     'Left sidebar, topbar & bottom capsule dock must preserve readable Liquid Glass and #lg-capsule-snell DOM bending refraction'
   );
 
-  // 2) Default Regular content layer switches to high-readability Apple Standard Content Material (Light 96%, Custom-BG 93%, Dark 92%, Dark Custom-BG 90%) with backdrop-filter: none, text-shadow: none & suppressed ::before Fresnel flare
+  // 2) Evolved in Option B (v3.5.0-beta.76): Default Regular content layer uses High-Backing Thick-Porcelain Micro-Translucent Glass (Light 68%, Custom-BG 72%, Dark 72%, Dark Custom-BG 75%) with pure-GPU backdrop-filter & Fresnel rim
   assert.ok(
-    lgCss.includes('--card: rgba(255, 255, 255, 0.96);') &&
-    lgCss.includes('--card: rgba(255, 255, 255, 0.93);') &&
-    lgCss.includes('--card: rgba(17, 23, 38, 0.92);') &&
-    lgCss.includes('--card: rgba(16, 22, 36, 0.90);') &&
-    lgCss.includes('backdrop-filter: none !important;') &&
-    lgCss.includes('text-shadow: none !important;'),
-    'Regular content cards must use calm opaque/near-opaque porcelain/obsidian material without backdrop-filter blur or glowing text-shadow halos'
+    lgCss.includes('--card: rgba(255, 255, 255, 0.68);') &&
+    lgCss.includes('--card: rgba(255, 255, 255, 0.72);') &&
+    lgCss.includes('--card: rgba(13, 19, 36, 0.72);') &&
+    lgCss.includes('--card: rgba(12, 18, 34, 0.75);'),
+    'Regular content cards must use Option B high-backing thick-porcelain / obsidian micro-translucent glass tokens'
   );
 
-  // 3) Inner grouped rows/sub-cards & form controls adopt Apple System Settings #f3f5fa inset wells and crisp #ffffff / #0d1322 fields while .topbar-search input stays translucent
+  // 3) Inner grouped rows/sub-cards & form controls adopt layered micro-translucent frosted wells (46% / 54% / 64% light, 46% dark) while .topbar-search input stays translucent (36%)
   assert.ok(
-    lgCss.includes('background: #f3f5fa !important;') &&
-    lgCss.includes('background: #ffffff !important;') &&
-    lgCss.includes('background: #0d1322 !important;') &&
+    lgCss.includes('background: rgba(255, 255, 255, 0.46) !important;') &&
+    lgCss.includes('background: rgba(255, 255, 255, 0.64) !important;') &&
+    lgCss.includes('background: rgba(6, 10, 24, 0.46) !important;') &&
     lgCss.includes('.topbar-search input {\n  background: rgba(255, 255, 255, 0.36) !important;'),
-    'Regular card inner groups and inputs must use #f3f5fa / #ffffff / #0d1322 Apple standard surfaces while keeping .topbar-search input translucent'
+    'Regular card inner groups and inputs must use layered translucent frosted surfaces while keeping .topbar-search input translucent'
   );
 
-  // 4) Clear, Prism & Crystal presets retain translucent showcase backdrop-filter on cards
+  // 4) All 4 presets (including Regular) apply pure-GPU var(--lg-card-filter) backdrop-filter on cards
   assert.match(
     lgCss,
-    /data-optics-preset="clear"\],\s*\[data-optics-preset="prism"\],\s*\[data-optics-preset="crystal"[\s\S]*?:is\(\s*\.card,\s*section\.card,\s*\.overview-summary > \.metric\s*\)\s*\{\s*backdrop-filter:\s*var\(--lg-card-filter,/,
-    'Clear, Prism and Crystal presets must retain translucent card backdrop-filter for optical showcase modes'
+    /html:not\(\[data-theme="dark"\]\):not\(\[data-theme-variant\^="google-"\]\):not\(\[data-reduced-transparency="1"\]\):not\(\.lg-reduced-transparency\)\s*:is\(\s*\.card,\s*section\.card,\s*\.overview-summary > \.metric\s*\)\s*\{\s*backdrop-filter:\s*var\(--lg-card-filter,/,
+    'All 4 presets including Regular must apply pure-GPU var(--lg-card-filter) backdrop-filter on cards'
   );
 });
 
@@ -4824,4 +4822,40 @@ test('53. v3.5.0-beta.73: Never mount SVG url(#...) inside topbar/bottom-dock ba
     assert.equal(dockFilter.includes('url('), false, `${k} --lg-dock-filter must be 100% pure GPU Kawase without SVG url(): ${dockFilter}`);
     assert.equal(snellDockFilter.includes('url('), false, `${k} --lg-snell-dock-filter must be 100% pure GPU Kawase without SVG url(): ${snellDockFilter}`);
   }
+});
+
+test('54. v3.5.0-beta.76: Option B High-Backing Thick-Porcelain Micro-Translucent Cards (68%/72% Light & 72%/75% Dark pure-GPU frosted glass + restored Fresnel rim + strict 4-preset weak-to-strong card opacity ladder)', () => {
+  const html = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+
+  // 1) Zero dead-opaque Option A leftovers (#f3f5fa / #f5f7fb / #0d1322 card overrides or suppressed ::before Fresnel flare)
+  assert.equal(lgCss.includes('background: #f3f5fa !important;'), false, 'Option B must eliminate flat #f3f5fa inner boxes');
+  assert.equal(lgCss.includes('background: #f5f7fb !important;'), false, 'Option B must eliminate flat #f5f7fb non-card panels');
+  assert.equal(lgCss.includes('background: #0d1322 !important;'), false, 'Option B must eliminate flat #0d1322 dark card inputs');
+  assert.equal(lgCss.includes(':is(.card, section.card, .overview-summary > .metric)::before { opacity: 0 !important; }'), false, 'Option B must restore ::before Fresnel rim flare on Regular cards');
+
+  // 2) Strict weak-to-strong monotonic 4-preset card backing opacity ladder (Light: 0.68 -> 0.40 -> 0.16 -> 0.02; Dark: 0.72 -> 0.40 -> 0.18 -> 0.04)
+  assert.ok(
+    lgCss.includes('--card: rgba(255, 255, 255, 0.68);') &&
+    lgCss.includes('--card: rgba(255, 255, 255, 0.40);') &&
+    lgCss.includes('--card: rgba(255, 255, 255, 0.16);') &&
+    lgCss.includes('--card: rgba(255, 255, 255, 0.02);'),
+    'Light mode 4 presets must step card backing monotonically 0.68 -> 0.40 -> 0.16 -> 0.02'
+  );
+  assert.ok(
+    lgCss.includes('--card: rgba(13, 19, 36, 0.72);') &&
+    lgCss.includes('--card: rgba(10, 15, 32, 0.40);') &&
+    lgCss.includes('--card: rgba(8, 13, 28, 0.18);') &&
+    lgCss.includes('--card: rgba(8, 12, 26, 0.04);'),
+    'Dark mode 4 presets must step card backing monotonically 0.72 -> 0.40 -> 0.18 -> 0.04'
+  );
+
+  // 3) Specular frosted-porcelain lateral dispersion rim on Regular cards + updated Lab preset tooltips
+  assert.ok(
+    lgCss.includes('border-color: rgba(255, 255, 255, 0.62) !important;') &&
+    lgCss.includes('inset 0 1.2px 0.8px rgba(255, 255, 255, 0.94)') &&
+    html.includes('1 档（弱）：68% 高衬厚瓷微透卡 + 温润三坞液态玻璃') &&
+    html.includes('2 档（中）：40% 柔透半玻卡片 + 中等折射与色散'),
+    'Option B Regular cards must carry specular frosted-porcelain lateral dispersion rim and updated Lab preset tooltips'
+  );
 });
