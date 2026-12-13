@@ -2720,6 +2720,32 @@ document.getElementById('stickerAutoTagBtn')?.addEventListener('click', async fu
   document.getElementById('copyFeedbackGroupModalBtn')?.addEventListener('click', function () {
     void copyGroupId(this);
   });
+
+  // 未重启旧后台进程时的浅色二维码热回退：若 /feedback-qq-qr-light.jpg 返回 404，按需懒加载 /views/feedback-qr-light.js
+  let qrFallbackLoading = false;
+  const applyLightQrFallback = () => {
+    const uri = window.__FEEDBACK_QR_LIGHT_DATA_URI;
+    if (!uri) return;
+    document.querySelectorAll('img.feedback-qr-img.is-light').forEach((img) => {
+      if (img.src !== uri) img.src = uri;
+    });
+  };
+  const triggerLightQrFallback = () => {
+    if (window.__FEEDBACK_QR_LIGHT_DATA_URI) {
+      applyLightQrFallback();
+      return;
+    }
+    if (qrFallbackLoading) return;
+    qrFallbackLoading = true;
+    const s = document.createElement('script');
+    s.src = '/views/feedback-qr-light.js';
+    s.onload = applyLightQrFallback;
+    document.head.appendChild(s);
+  };
+  document.querySelectorAll('img.feedback-qr-img.is-light').forEach((img) => {
+    img.addEventListener('error', triggerLightQrFallback, { once: true });
+    if (img.complete && img.naturalWidth === 0) triggerLightQrFallback();
+  });
 })();
 
 // ── 全量表情可视化管理面板 (Issue #9) ─────────────────────────────────────────

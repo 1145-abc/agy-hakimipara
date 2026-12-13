@@ -277,9 +277,10 @@
   html[data-theme][data-theme-variant^="google-"] body {
     background: var(--bg);
     color: var(--text);
-    font-family: "Google Sans", "Noto Sans SC", "PingFang SC", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    font-family: "Google Sans", "Noto Sans SC", "PingFang SC", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
     letter-spacing: 0;
-    -webkit-font-smoothing: antialiased;
+    -webkit-font-smoothing: auto;
+    -moz-osx-font-smoothing: auto;
   }
   html[data-theme][data-theme-variant="google-dark"] *,
   html[data-theme][data-theme-variant="google-light"] * {
@@ -289,33 +290,35 @@
 
   /* 2. Google Developer Program 风格切页动效（M3 Emphasized Decelerate，纯合成层）+ 禁止按钮跟随鼠标偏移 + 65ms 状态层悬停反馈 */
   @keyframes gdTitleIn {
-    from { opacity: 0; transform: translate3d(0, 6px, 0); }
+    from { opacity: 0; transform: translate3d(0, var(--lg-page-shift-y, 12px), 0); }
     to { opacity: 1; transform: translate3d(0, 0, 0); }
   }
   @keyframes gdCardIn {
-    from { opacity: 0; transform: translate3d(0, 10px, 0); }
-    to { opacity: 1; transform: translate3d(0, 0, 0); }
+    0% { opacity: 0; transform: translate3d(0, var(--lg-page-shift-y, 20px), 0) scale(0.968); animation-timing-function: cubic-bezier(0.16, 0.88, 0.28, 1); }
+    58% { opacity: 1; transform: translate3d(0, calc(var(--lg-page-shift-y, 20px) * -0.08), 0) scale(1.008); animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1); }
+    100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
   }
   @keyframes gdPanelIn {
-    from { opacity: 0; transform: translate3d(0, 8px, 0); }
-    to { opacity: 1; transform: translate3d(0, 0, 0); }
+    0% { opacity: 0; transform: translate3d(0, 14px, 0) scale(0.972); animation-timing-function: cubic-bezier(0.16, 0.88, 0.28, 1); }
+    58% { opacity: 1; transform: translate3d(0, -1.5px, 0) scale(1.006); animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1); }
+    100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
   }
   @keyframes gdMenuIn {
-    from { opacity: 0; transform: translate3d(0, -4px, 0); }
-    to { opacity: 1; transform: translate3d(0, 0, 0); }
+    from { opacity: 0; transform: translate3d(0, -6px, 0) scale(0.95); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
   }
   html[data-theme][data-theme-variant^="google-"] [data-page]:not([hidden]),
   html[data-theme][data-theme-variant^="google-"] .overview-summary {
     animation: none !important;
   }
   html[data-theme][data-theme-variant^="google-"] .page-heading {
-    animation: gdTitleIn 220ms cubic-bezier(0.05, 0.7, 0.1, 1) both;
+    animation: gdTitleIn 280ms cubic-bezier(0.16, 0.88, 0.28, 1) both;
   }
   html[data-theme][data-theme-variant^="google-"]:not(.spring-reduced-motion) .is-stagger-pop {
-    animation: gdCardIn 260ms cubic-bezier(0.05, 0.7, 0.1, 1) var(--stagger-delay, 0ms) both !important;
+    animation: gdCardIn 340ms linear var(--stagger-delay, 0ms) both !important;
   }
   html[data-theme][data-theme-variant^="google-"]:not(.spring-reduced-motion) .is-subpanel-pop {
-    animation: gdPanelIn 200ms cubic-bezier(0.05, 0.7, 0.1, 1) both !important;
+    animation: gdPanelIn 320ms linear both !important;
   }
   html[data-theme][data-theme-variant^="google-"] .aq-select-menu:not([hidden]),
   html[data-theme][data-theme-variant^="google-"] .search-results:not([hidden]) {
@@ -1539,20 +1542,20 @@
     box-shadow: none;
   }
 
-  /* 上传自定义背景图片后增强主标题与副标题在复杂壁纸上的可读性 */
+  /* 上传自定义背景图片后保持主标题与副标题零文字阴影重影 */
   html[data-has-custom-bg="1"] .page-heading h1 {
-    text-shadow: 0 1px 10px rgba(0, 0, 0, 0.42);
+    text-shadow: none;
   }
   html[data-has-custom-bg="1"] .page-heading p {
     color: var(--text-secondary);
-    text-shadow: 0 1px 8px rgba(0, 0, 0, 0.48);
+    text-shadow: none;
   }
   html[data-has-custom-bg="1"][data-theme="light"] .page-heading h1 {
-    text-shadow: 0 1px 10px rgba(255, 255, 255, 0.85);
+    text-shadow: none;
   }
   html[data-has-custom-bg="1"][data-theme="light"] .page-heading p {
     color: var(--text-secondary);
-    text-shadow: 0 1px 8px rgba(255, 255, 255, 0.90);
+    text-shadow: none;
   }
 
   /* 简洁/清透磨砂主题屏蔽液态玻璃曲边折射色散前景层与拨杆折射镜 */

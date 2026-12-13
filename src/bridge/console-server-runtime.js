@@ -1146,9 +1146,12 @@ export function startConsoleServerRuntime(deps) {
       }
       return;
     }
-    if (req.method === 'GET' && url.pathname === '/feedback-qq-qr.jpg') {
+    if (req.method === 'GET' && (url.pathname === '/feedback-qq-qr.jpg' || url.pathname === '/feedback-qq-qr-light.jpg')) {
       try {
-        const buf = fs.readFileSync(path.join(CODE_ROOT, 'assets', 'feedback-qq-group-qr.jpg'));
+        const assetFile = url.pathname === '/feedback-qq-qr-light.jpg'
+          ? 'feedback-qq-group-qr-light.jpg'
+          : 'feedback-qq-group-qr.jpg';
+        const buf = fs.readFileSync(path.join(CODE_ROOT, 'assets', assetFile));
         res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'no-cache' });
         res.end(buf);
       } catch {

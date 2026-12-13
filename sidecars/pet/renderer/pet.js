@@ -401,13 +401,31 @@ HAGEMI.boot = async function boot(send, options = {}) {
     status.setAttribute('role', 'status');
     status.setAttribute('aria-live', 'polite');
     status.textContent = ui[`update_status_${updateState.phase}`] || ui.update_status_idle;
-    if (['available', 'manual'].includes(updateState.phase) && updateState.latestSha) status.textContent += ` (${updateState.latestVersion ? `v${updateState.latestVersion}` : updateState.latestSha.slice(0, 7)})`;
+    if (['available', 'manual'].includes(updateState.phase) && (updateState.latestVersion || updateState.latestSha)) {
+      status.textContent += ` (${updateState.latestVersion ? `v${updateState.latestVersion}` : updateState.latestSha.slice(0, 7)})`;
+    }
     if (updateState.reason) make('div', 'panel-note update-reason', updateCard).textContent = ui[`update_reason_${updateState.reason}`] || '';
     const action = button('update-button', updateCard);
     const install = updateState.phase === 'available' && updateState.canInstall;
     action.textContent = install ? ui.update_install : updateState.phase === 'checking' ? ui.update_checking : updateState.phase === 'installing' ? ui.update_installing : updateState.phase === 'installed' ? ui.update_installed : ui.update_check;
     action.disabled = ['checking', 'installing', 'installed'].includes(updateState.phase);
     action.addEventListener('click', () => send({ type: install ? 'update_install' : 'update_check' }));
+    const upstreamHref = updateState.phase === 'available'
+      ? (updateState.releaseUrl || updateState.repoUrl || '')
+      : (updateState.repoUrl || '');
+    if (upstreamHref) {
+      const repoLink = make('a', 'update-button soft', updateCard);
+      repoLink.href = upstreamHref;
+      repoLink.target = '_blank';
+      repoLink.rel = 'noopener noreferrer';
+      repoLink.style.display = 'block';
+      repoLink.style.boxSizing = 'border-box';
+      repoLink.style.textAlign = 'center';
+      repoLink.style.textDecoration = 'none';
+      repoLink.textContent = updateState.phase === 'available'
+        ? (ui.update_open_release || '↗ View Upstream Release')
+        : (ui.update_open_repo || '↗ Author Repo');
+    }
   }
   // The floating desktop window: what it is doing, and the one button that moves it along.
   function renderDesktop() {
@@ -685,10 +703,19 @@ HAGEMI.boot = async function boot(send, options = {}) {
     updateCard = make('div', 'update-card', into);
     renderUpdate();
     field(ui.autoCheckUpdates, check(s.autoCheckUpdates, value => patch({ autoCheckUpdates: value })));
-    field(ui.autoInstallUpdates, check(s.autoInstallUpdates, value => patch({ autoInstallUpdates: value })));
+    if (updateState.reason !== 'integrated_interop') {
+      field(ui.autoInstallUpdates, check(s.autoInstallUpdates, value => patch({ autoInstallUpdates: value })));
+    }
     section(ui.section_licenses || 'Credits and licenses');
     for (const key of ['license_code', 'license_art', 'license_inspired', 'license_fan']) make('div', 'panel-note', into).textContent = ui[key] || '';
     const links = make('div', 'panel-note', into);
+    if (updateState.repoUrl) {
+      const hLink = make('a', 'panel-link', links);
+      hLink.href = updateState.repoUrl;
+      hLink.target = '_blank';
+      hLink.rel = 'noopener noreferrer';
+      hLink.textContent = ui.license_link_hagemi || updateState.repoSlug || updateState.repoUrl;
+    }
     for (const [key, href] of [['license_link_crosspet', 'https://github.com/lokicorvus/crosspet'], ['license_link_art', 'https://creativecommons.org/licenses/by-nc-sa/4.0/']]) {
       const link = make('a', 'panel-link', links);
       link.href = href;

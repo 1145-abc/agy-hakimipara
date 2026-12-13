@@ -1211,9 +1211,50 @@ function renderPetFloatStatus(fl) {
   }
 }
 
-async function loadDesktopPetConsolePanel() {
+const DEFAULT_HAGEMI_UPSTREAM_URL = ['https:/', 'github.com', 'KCFindstr', 'hagemi-pet-agy'].join('/');
+
+function applyPetMasterSwitchDomState(isEnabled, snap = null, floatSnap = null) {
+  const masterChk = document.getElementById('petMasterEnableCheckbox');
+  const masterTitle = document.getElementById('petMasterEnableTitle');
+  const masterBar = document.getElementById('petMasterBar');
+  const workspace = document.getElementById('petActiveWorkspace');
+  const disabledNotice = document.getElementById('petDisabledNotice');
   const frame = document.getElementById('petPreviewFrame');
   const mcpInline = document.getElementById('petMcpInlineStage');
+  const runtimePill = document.getElementById('petFloatRuntimePill');
+  const statusPill = document.getElementById('petConsoleStatusPill');
+  const repoLink = document.getElementById('petOpenUpstreamRepoLink');
+  if (repoLink && !repoLink.getAttribute('href')) {
+    repoLink.setAttribute('href', floatSnap?.upstreamRepoUrl || DEFAULT_HAGEMI_UPSTREAM_URL);
+  }
+  if (masterChk) masterChk.checked = Boolean(isEnabled);
+  if (masterTitle) {
+    masterTitle.textContent = isEnabled
+      ? '🟢 启用哈基米悬浮桌宠（总开关）'
+      : '⏸ 哈基米悬浮桌宠已关闭（开启后立即唤醒）';
+  }
+  if (masterBar) {
+    masterBar.style.background = isEnabled ? 'rgba(16,185,129,0.07)' : 'rgba(148,163,184,0.08)';
+    masterBar.style.borderColor = isEnabled ? 'rgba(16,185,129,0.26)' : 'rgba(148,163,184,0.28)';
+  }
+  if (!isEnabled) {
+    if (petFloatPollTimer) { clearInterval(petFloatPollTimer); petFloatPollTimer = null; }
+    if (workspace) workspace.hidden = true;
+    if (disabledNotice) disabledNotice.hidden = false;
+    if (frame) {
+      if (frame.getAttribute('src') && frame.getAttribute('src') !== 'about:blank') {
+        frame.setAttribute('src', 'about:blank');
+      }
+      frame.hidden = true;
+      frame.style.display = 'none';
+    }
+    if (mcpInline) { mcpInline.hidden = true; mcpInline.style.display = 'none'; }
+    if (runtimePill) { setPetElTextKeepSvg(runtimePill, '桌宠总开关已关闭'); runtimePill.className = 'pill'; }
+    if (statusPill) { setPetElTextKeepSvg(statusPill, '已休眠关闭'); statusPill.className = 'pill'; }
+    return;
+  }
+  if (workspace) workspace.hidden = false;
+  if (disabledNotice) disabledNotice.hidden = true;
   const embedUrl = buildPetEmbedOrPopupUrl('embed');
   if (embedUrl) {
     if (mcpInline) { mcpInline.hidden = true; mcpInline.style.display = 'none'; }
@@ -1229,14 +1270,34 @@ async function loadDesktopPetConsolePanel() {
     if (mcpInline) { mcpInline.hidden = false; mcpInline.style.display = 'flex'; }
     void loadMcpCrossPetPose('idle');
   }
+  void snap;
+}
+
+async function loadDesktopPetConsolePanel() {
+  const repoLink = document.getElementById('petOpenUpstreamRepoLink');
+  if (repoLink && !repoLink.getAttribute('href')) {
+    repoLink.setAttribute('href', DEFAULT_HAGEMI_UPSTREAM_URL);
+  }
   try {
     const [snap, floatSnap] = await Promise.all([
       api('/api/pet/status'),
       api('/api/pet/float-status').catch(() => null),
     ]);
-    if (floatSnap?.ok) renderPetFloatStatus(floatSnap);
     if (!snap?.ok) return;
     const cfg = snap.config || {};
+    const isEnabled = cfg.enabled !== false;
+    if (floatSnap?.upstreamRepoUrl && repoLink) {
+      repoLink.setAttribute('href', floatSnap.upstreamRepoUrl);
+    }
+    if (floatSnap?.upstreamBaselineVersion) {
+      const upPill = document.getElementById('petUpstreamVersionPill');
+      if (upPill && !upPill.dataset.checked) {
+        upPill.textContent = `上游基线 Hagemi v${floatSnap.upstreamBaselineVersion}`;
+      }
+    }
+    applyPetMasterSwitchDomState(isEnabled, snap, floatSnap);
+    if (isEnabled && floatSnap?.ok) renderPetFloatStatus(floatSnap);
+
     const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = String(v); };
     const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
     setVal('petSkinSelect', cfg.skin || 'crosspet-hagemi');
@@ -1262,7 +1323,8 @@ async function loadDesktopPetConsolePanel() {
     }
 
     const statusPill = document.getElementById('petConsoleStatusPill');
-    if (statusPill) {
+    if (statusPill && isEnabled) {
+      statusPill.className = 'pill g';
       setPetElTextKeepSvg(
         statusPill,
         cfg.focusMode ? '专注免打扰中' : `${snap.displayName || '哈基米'} · ${snap.workStatus || 'idle'}`
@@ -1515,6 +1577,85 @@ async function loadDesktopPetConsolePanel() {
       if (msg) { msg.textContent = '终端执行：npm run pet:setup'; msg.className = 'meta'; }
     }
   });
+  document.getElementById('petMasterEnableCheckbox')?.addEventListener('change', async function () {
+    const want = this.checked;
+    this.disabled = true;
+    const msg = document.getElementById('petConsoleMsg');
+    try {
+      const r = await api('/api/pet/toggle', 'POST', { enabled: want, resumeDesktop: want });
+      if (r?.ok) {
+        applyPetMasterSwitchDomState(r.enabled, r.status, null);
+        if (typeof showConsoleToast === 'function') {
+          showConsoleToast(r.enabled ? '🟢 已开启哈基米悬浮桌宠' : '💤 已彻底关闭哈基米桌宠（悬浮窗与后台探针已休眠）');
+        }
+        if (msg && r.enabled) {
+          msg.textContent = '✅ 已唤醒哈基米桌宠';
+          msg.className = 'meta ok';
+        }
+        await loadDesktopPetConsolePanel();
+      } else {
+        this.checked = !want;
+        if (typeof showConsoleToast === 'function') {
+          showConsoleToast('❌ ' + (r?.error || '切换桌宠开关失败'));
+        }
+      }
+    } catch (err) {
+      this.checked = !want;
+      if (typeof showConsoleToast === 'function') {
+        showConsoleToast('❌ ' + (err?.message ?? err));
+      }
+    } finally {
+      this.disabled = false;
+    }
+  });
+
+  document.getElementById('petCheckUpstreamBtn')?.addEventListener('click', async function () {
+    this.disabled = true;
+    const oldText = this.textContent;
+    this.textContent = '⏳ 检查中…';
+    const upPill = document.getElementById('petUpstreamVersionPill');
+    const repoLink = document.getElementById('petOpenUpstreamRepoLink');
+    const msg = document.getElementById('petConsoleMsg');
+    try {
+      const r = await api('/api/pet/upstream-check');
+      if (r && r.phase === 'available') {
+        if (upPill) {
+          upPill.dataset.checked = '1';
+          upPill.className = 'pill y';
+          upPill.textContent = `✨ 原作者有更新 v${r.latestVersion || 'new'} (当前基线 v${r.currentVersion || '0.2.5'})`;
+        }
+        if (repoLink && (r.releaseUrl || r.repoUrl)) {
+          repoLink.setAttribute('href', r.releaseUrl || r.repoUrl);
+          repoLink.textContent = `↗ 查看原作者 v${r.latestVersion || ''} 发布页`;
+        }
+        const tip = `✨ 原作者仓库 (${r.repoSlug || 'KCFindstr/hagemi-pet-agy'}) 有新版 v${r.latestVersion || ''}！点击右上角按钮即可前往查看（本地猫的记忆三端互通已受保护不被直接覆盖）。`;
+        if (msg) { msg.textContent = tip; msg.className = 'meta ok'; }
+        if (typeof showConsoleToast === 'function') showConsoleToast(tip);
+      } else if (r && r.ok) {
+        if (upPill) {
+          upPill.dataset.checked = '1';
+          upPill.className = 'pill g';
+          upPill.textContent = `✅ 已对齐原作者最新 v${r.latestVersion || r.currentVersion || '0.2.5'}`;
+        }
+        if (repoLink && r.repoUrl) repoLink.setAttribute('href', r.repoUrl);
+        const tip = `✅ 当前桌宠内核已对齐原作者 ${r.repoSlug || 'KCFindstr/hagemi-pet-agy'} 最新发布版 (v${r.latestVersion || r.currentVersion || '0.2.5'})`;
+        if (msg) { msg.textContent = tip; msg.className = 'meta ok'; }
+        if (typeof showConsoleToast === 'function') showConsoleToast(tip);
+      } else {
+        const errTip = '⚠️ 暂时无法连接 GitHub 检查原作者仓库，可直接点击右侧链接访问';
+        if (msg) { msg.textContent = errTip; msg.className = 'meta err'; }
+        if (typeof showConsoleToast === 'function') showConsoleToast(errTip);
+      }
+    } catch (err) {
+      if (typeof showConsoleToast === 'function') {
+        showConsoleToast('❌ ' + (err?.message ?? err));
+      }
+    } finally {
+      this.disabled = false;
+      this.textContent = oldText;
+    }
+  });
+
   document.getElementById('petRefreshConsoleBtn')?.addEventListener('click', () => {
     void loadDesktopPetConsolePanel();
   });
@@ -1523,6 +1664,7 @@ async function loadDesktopPetConsolePanel() {
     const msg = document.getElementById('petConsoleMsg');
     try {
       const payload = {
+        enabled: document.getElementById('petMasterEnableCheckbox')?.checked !== false,
         skin: document.getElementById('petSkinSelect')?.value || 'crosspet-hagemi',
         petName: document.getElementById('petCustomNameInput')?.value?.trim() || '',
         fps: Number(document.getElementById('petFpsInput')?.value) || 12,

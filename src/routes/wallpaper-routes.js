@@ -380,6 +380,9 @@ export function createWallpaperRoutes(ctx) {
           mimeType: target.mime,
           mediaKind: target.mediaKind,
           title: item.title,
+          ...(totalChunks === 1 && target.mediaKind === 'image'
+            ? { inlineData: fs.readFileSync(target.filePath).toString('base64') }
+            : {}),
         });
         return true;
       }

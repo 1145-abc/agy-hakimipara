@@ -268,32 +268,16 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
   syncResolvedModelInputs();
   const curFam = msFamilies.find((f) => f.baseId === msSelectedBaseId) || null;
 
-  // 自动隐藏当前账号根本没有可用模型的厂商筛选胶囊（例如仅开放 4h 的学生账号直接隐藏 Claude / 其他胶囊）
-  const presentVendors = new Set(msFamilies.map((f) => f.vendor));
-  document.querySelectorAll('#msVendorTabs [data-ms-vendor]').forEach((tabBtn) => {
-    const v = tabBtn.dataset.msVendor || 'all';
-    if (v === 'all') {
-      tabBtn.hidden = false;
-    } else {
-      tabBtn.hidden = !presentVendors.has(v);
-    }
-  });
-  if (msVendorFilter !== 'all' && !presentVendors.has(msVendorFilter)) {
-    msVendorFilter = 'all';
-    document.querySelectorAll('#msVendorTabs [data-ms-vendor]').forEach((b) => {
-      b.classList.toggle('active', b.dataset.msVendor === 'all');
-    });
-  }
-
-  // 1. 按厂商分组分行（第一排 Gemini、第二排 Claude、若有其他则第三排）；点选模型时原地复用 DOM 保留动效
-  const vendorOrder = msVendorFilter === 'all' ? ['gemini', 'claude', 'other'] : [msVendorFilter];
+  // 全部基座模型合并为统一双排四列网格（不再显示左侧厂商筛选栏或拆成多行）
+  msVendorFilter = 'all';
+  const vendorOrder = ['gemini', 'claude', 'other'];
   const groupedRows = [];
   for (const v of vendorOrder) {
     const items = msFamilies.filter((f) => f.vendor === v);
     if (items.length > 0) groupedRows.push({ vendor: v, items });
   }
   const orderedFams = groupedRows.flatMap((g) => g.items);
-  const existingCards = Array.from(grid.querySelectorAll('button.ms-model-card'));
+  const existingCards = Array.from(grid.querySelectorAll(':scope > button.ms-model-card'));
   const sameModelLayout =
     orderedFams.length > 0 &&
     grid.dataset.vendorFilter === msVendorFilter &&
@@ -319,67 +303,61 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
   } else {
     grid.replaceChildren();
     grid.dataset.vendorFilter = msVendorFilter;
-    for (const group of groupedRows) {
-      const rowEl = document.createElement('div');
-      rowEl.className = 'ms-vendor-row';
-      rowEl.dataset.vendorRow = group.vendor;
-      for (const fam of group.items) {
-        const varCount = Object.keys(fam.variants).length;
-        const isSel = fam.baseId === msSelectedBaseId;
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.dataset.baseId = fam.baseId;
-        btn.className = 'ms-model-card' + (isSel ? ' is-selected' : '');
-        btn.setAttribute('role', 'radio');
-        btn.setAttribute('aria-checked', String(isSel));
+    for (const fam of orderedFams) {
+      const varCount = Object.keys(fam.variants).length;
+      const isSel = fam.baseId === msSelectedBaseId;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.dataset.baseId = fam.baseId;
+      btn.className = 'ms-model-card' + (isSel ? ' is-selected' : '');
+      btn.setAttribute('role', 'radio');
+      btn.setAttribute('aria-checked', String(isSel));
 
-        const top = document.createElement('div');
-        top.className = 'ms-card-top';
-        const vTag = document.createElement('span');
-        vTag.className = 'ms-vendor-tag ' + fam.vendor;
-        const logoUrl = fam.vendorIcon ? MS_VENDOR_LOGOS[fam.vendorIcon] : '';
-        if (logoUrl) {
-          const logoImg = document.createElement('img');
-          logoImg.className = 'ms-vendor-logo';
-          logoImg.src = logoUrl;
-          logoImg.alt = '';
-          logoImg.setAttribute('aria-hidden', 'true');
-          const labelSpan = document.createElement('span');
-          labelSpan.textContent = fam.vendorText || fam.vendorLabel;
-          vTag.append(logoImg, labelSpan);
-        } else {
-          vTag.textContent = fam.vendorText || fam.vendorLabel;
-        }
-        const rightWrap = document.createElement('span');
-        rightWrap.className = 'ms-card-top-right';
-        const tHint = document.createElement('span');
-        tHint.className = 'ms-tier-hint';
-        const tierCount = varCount > 0 ? varCount : getStandaloneSupportedEfforts(fam).length;
-        tHint.textContent = `${tierCount} 档思考可选`;
-        const chk = document.createElement('span');
-        chk.className = 'ms-check-dot';
-        chk.setAttribute('aria-hidden', 'true');
-        chk.textContent = '✓';
-        rightWrap.append(tHint, chk);
-        top.append(vTag, rightWrap);
-
-        const mName = document.createElement('div');
-        mName.className = 'ms-model-name';
-        mName.textContent = fam.cleanName;
-
-        const mDesc = document.createElement('div');
-        mDesc.className = 'ms-model-desc';
-        mDesc.textContent = fam.desc;
-
-        btn.append(top, mName, mDesc);
-        btn.addEventListener('click', () => {
-          const changedModel = msSelectedBaseId !== fam.baseId;
-          msSelectedBaseId = fam.baseId;
-          renderModelStudioUI({ reason: changedModel ? 'select-model' : 'reselect-model' });
-        });
-        rowEl.appendChild(btn);
+      const top = document.createElement('div');
+      top.className = 'ms-card-top';
+      const vTag = document.createElement('span');
+      vTag.className = 'ms-vendor-tag ' + fam.vendor;
+      const logoUrl = fam.vendorIcon ? MS_VENDOR_LOGOS[fam.vendorIcon] : '';
+      if (logoUrl) {
+        const logoImg = document.createElement('img');
+        logoImg.className = 'ms-vendor-logo';
+        logoImg.src = logoUrl;
+        logoImg.alt = '';
+        logoImg.setAttribute('aria-hidden', 'true');
+        const labelSpan = document.createElement('span');
+        labelSpan.textContent = fam.vendorText || fam.vendorLabel;
+        vTag.append(logoImg, labelSpan);
+      } else {
+        vTag.textContent = fam.vendorText || fam.vendorLabel;
       }
-      grid.appendChild(rowEl);
+      const rightWrap = document.createElement('span');
+      rightWrap.className = 'ms-card-top-right';
+      const tHint = document.createElement('span');
+      tHint.className = 'ms-tier-hint';
+      const tierCount = varCount > 0 ? varCount : getStandaloneSupportedEfforts(fam).length;
+      tHint.textContent = `${tierCount} 档思考可选`;
+      const chk = document.createElement('span');
+      chk.className = 'ms-check-dot';
+      chk.setAttribute('aria-hidden', 'true');
+      chk.textContent = '✓';
+      rightWrap.append(tHint, chk);
+      top.append(vTag, rightWrap);
+
+      const mName = document.createElement('div');
+      mName.className = 'ms-model-name';
+      mName.textContent = fam.cleanName;
+
+      const mDesc = document.createElement('div');
+      mDesc.className = 'ms-model-desc';
+      mDesc.textContent = fam.desc;
+
+      btn.append(top, mName, mDesc);
+      btn.addEventListener('click', () => {
+        const changedModel = msSelectedBaseId !== fam.baseId;
+        msSelectedBaseId = fam.baseId;
+        renderModelStudioUI({ reason: changedModel ? 'select-model' : 'reselect-model' });
+      });
+      grid.appendChild(btn);
     }
   }
 
@@ -1153,7 +1131,7 @@ function renderModelScopeSidebar() {
   itemsHtml.push(
     `<button type="button" class="ms-scope-item${!msSelectedScopeKey ? ' is-active' : ''}" data-ms-scope-key="" role="option" aria-selected="${!msSelectedScopeKey ? 'true' : 'false'}">`
     + `<div class="ms-scope-item-top"><span class="ms-scope-name"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"/></svg>全局默认</span><span class="ms-scope-badge is-global">默认基线</span></div>`
-    + `<div class="ms-scope-sub"><span>所有未单独指定的群聊与私聊</span><span class="ms-scope-model">${esc(globalParts.summary)}</span></div>`
+    + `<div class="ms-scope-sub"><span class="ms-scope-meta">未单独指定会话</span><span class="ms-scope-model" title="${esc(globalParts.summary)}">${esc(globalParts.summary)}</span></div>`
     + `</button>`
   );
 
@@ -1164,14 +1142,14 @@ function renderModelScopeSidebar() {
       const info = resolveChatTargetMetaInfo(t);
       const eff = getEffectiveModelForKey(info.key, t.override);
       const isActive = msSelectedScopeKey === info.key;
-      const typeLabel = info.kind === 'group' ? '群聊' : (info.owner ? '主人私聊' : '私聊');
-      const idLabel = info.kind === 'group' ? `群号 ${info.rawId}` : `QQ ${info.rawId}`;
-      const platPrefix = info.platform === 'wechat' ? '微信 · ' : '';
+      const typeLabel = info.kind === 'group' ? '群聊' : (info.owner ? '主人' : '私聊');
+      const platPrefix = info.platform === 'wechat' ? '微信' : '';
+      const scopeTypeText = platPrefix ? `${platPrefix}${typeLabel} · ${info.rawId}` : `${typeLabel} · ${info.rawId}`;
       itemsHtml.push(
         `<button type="button" class="ms-scope-item${isActive ? ' is-active' : ''}" data-ms-scope-key="${esc(info.key)}" role="option" aria-selected="${isActive ? 'true' : 'false'}">`
         + `<div class="ms-scope-item-top"><span class="ms-scope-name" title="${esc(info.displayName)}">${esc(info.displayName)}</span>`
         + `<span class="ms-scope-badge${eff.isCustom ? ' is-custom' : ''}">${eff.isCustom ? '独立模型' : '跟随全局'}</span></div>`
-        + `<div class="ms-scope-sub"><span>${esc(platPrefix + typeLabel)} · ${esc(idLabel)}</span><span class="ms-scope-model">${esc(eff.summary)}</span></div>`
+        + `<div class="ms-scope-sub"><span class="ms-scope-meta" title="${esc(scopeTypeText)}">${esc(scopeTypeText)}</span><span class="ms-scope-model" title="${esc(eff.summary)}">${esc(eff.summary)}</span></div>`
         + `</button>`
       );
     }

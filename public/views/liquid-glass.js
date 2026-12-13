@@ -1140,7 +1140,7 @@
   // 二阶欠阻尼胡克弹簧求解器：统一赋能右侧全部独立按钮、模式选择卡、基座模型卡、指标链接卡、预设卡与人格项
   // （已挂载液态玻璃滑动胶囊的 #mainNav.has-lg-nav-thumb 与 .has-lg-thumb 轨道内选项不再叠加按钮框按压底影，严格遵循 Apple 无底框水滴滑轨规范）
   var SPRING_SEL = 'button:not(:disabled):not(.ms-effort-pill):not(.live-tools-summary), .metric-link, .persona-item, .v2-preset-card, .tag';
-  var SPRING_CARD_BTN_SEL = '.mode-row > button, .ms-model-card, .metric-link, .ob-preset-card, .v2-preset-card, .ob-mode-tabs > button, .persona-item';
+  var SPRING_CARD_BTN_SEL = '.mode-row > button, .ms-model-card, .ms-scope-item, .ov-live-item, .metric-link, .ob-preset-card, .v2-preset-card, .ob-mode-tabs > button, .persona-item';
   var CARD_EASE_OUT_SEL = '.card, .ms-effort-pill, .v2-tool-item';
   function isSliderTrackManagedButton(el) {
     var p = el && el.parentElement;
@@ -1318,6 +1318,16 @@
         press: { tx: 0, ty: 1.2, sx: 0.985, sy: 0.985 },
         downVel: { vx: 0, vy: 42, vsx: -0.45, vsy: -0.45 },
         upVel: { vx: 0, vy: -88, vsx: 0.55, vsy: 0.55 }
+      };
+    }
+    if (el.classList && el.classList.contains('ov-ch-row')) {
+      return {
+        k: 495, c: 15.6,
+        hover: { tx: 0, ty: -1.8, sx: 1.024, sy: 1.034, magX: 2.6, magY: 1.8 },
+        hoverKick: { vy: -24, vsx: 0.28, vsy: 0.34 },
+        press: { tx: 0, ty: 1.6, sx: 1.032, sy: 0.928 },
+        downVel: { vx: 0, vy: 52, vsx: 0.85, vsy: -1.85 },
+        upVel: { vx: 0, vy: -112, vsx: -1.15, vsy: 2.55 }
       };
     }
     if (el.matches && el.matches(SPRING_CARD_BTN_SEL)) {
@@ -1512,6 +1522,7 @@
     st.hovered = false;
     st.magOx = 0;
     st.magOy = 0;
+    btn.style.removeProperty('--hover-lit');
     syncSpringTarget(st);
     wakeSpring(st);
   }, { passive: true });
@@ -2115,6 +2126,9 @@
           var ny = Math.max(-1, Math.min(1, ((ev.clientY - hr.top) / hr.height - 0.5) * 2));
           hst.magOx = nx * hst.prof.hover.magX;
           hst.magOy = ny * hst.prof.hover.magY;
+          hoveredSpringEl.style.setProperty('--mx', Math.round(ev.clientX - hr.left) + 'px');
+          hoveredSpringEl.style.setProperty('--my', Math.round(ev.clientY - hr.top) + 'px');
+          hoveredSpringEl.style.setProperty('--hover-lit', '1');
           syncSpringTarget(hst);
           wakeSpring(hst);
         }
@@ -3496,10 +3510,15 @@
     }
     cancelPopoverClose(popEl);
     if (!isSimpleOrReducedMode(false) && typeof window.__lgYieldWebglForTransition === 'function') {
-      window.__lgYieldWebglForTransition(195);
+      window.__lgYieldWebglForTransition(390);
     }
+    if (popEl.style) popEl.style.animationName = 'none';
     popEl.hidden = false;
     anchorPopoverOrigin(popEl, triggerEl, false);
+    if (popEl.style) {
+      void popEl.offsetWidth;
+      popEl.style.animationName = '';
+    }
   }
 
   function closePopover(popEl, triggerEl, opts) {

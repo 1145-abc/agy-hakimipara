@@ -863,6 +863,11 @@ export function buildMcpConsoleHtml() {
     outHtml = outHtml.replace(/\/author-avatar\.jpg(?:\?[^"'\s)]*)?/g, dataUri);
   } catch {}
   try {
+    const qrLightBuf = fs.readFileSync(path.join(CODE_ROOT, 'assets', 'feedback-qq-group-qr-light.jpg'));
+    const qrLightUri = `data:image/jpeg;base64,${qrLightBuf.toString('base64')}`;
+    outHtml = outHtml.replace(/\/feedback-qq-qr-light\.jpg(?:\?[^"'\s)]*)?/g, qrLightUri);
+  } catch {}
+  try {
     const qrBuf = fs.readFileSync(path.join(CODE_ROOT, 'assets', 'feedback-qq-group-qr.jpg'));
     const qrUri = `data:image/jpeg;base64,${qrBuf.toString('base64')}`;
     outHtml = outHtml.replace(/\/feedback-qq-qr\.jpg(?:\?[^"'\s)]*)?/g, qrUri);

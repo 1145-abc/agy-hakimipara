@@ -34,10 +34,18 @@ import {
   uninstallCrossPetArtPack,
 } from '../pet-art-store.js';
 import { sendImageFile } from './image-response.js';
+import { proxyAwareFetch } from '../system-proxy.js';
 import { DESKTOP_SCRIPT, setupCommand } from '../../sidecars/pet/lib/desktop-pet.mjs';
 import { DESKTOP_APP_DIR, findElectron } from '../../sidecars/pet/lib/electron-setup.mjs';
 import { hagemiPaths, resolveCrossPetArtFileAsync } from '../../sidecars/pet/lib/paths.mjs';
 import { cleanRoleCardForDesktopPet } from '../../sidecars/pet/lib/persona.mjs';
+import {
+  HAGEMI_BASELINE_VERSION,
+  Updater,
+  UPSTREAM_RELEASES_URL,
+  UPSTREAM_REPO_SLUG,
+  UPSTREAM_REPO_URL,
+} from '../../sidecars/pet/lib/updater.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..', '..');
@@ -216,6 +224,55 @@ async function ensureFloatingPetSidecar(ctx, { autoSpawn = false } = {}) {
   return { manifest: null, status: null };
 }
 
+async function syncSidecarMasterSwitch(ctx, enabled, { resumeDesktop = false } = {}) {
+  const want = Boolean(enabled);
+  const existing = readSidecarManifest(ctx);
+  if (!want) {
+    if (existing) {
+      await callSidecarAdmin(existing, {
+        method: 'POST',
+        pathName: '/admin/action',
+        body: { action: 'set_master_enabled', enabled: false },
+        timeoutMs: 2500,
+      }).catch(() => {});
+    }
+    return { dormant: true };
+  }
+  if (existing) {
+    const res = await callSidecarAdmin(existing, {
+      method: 'POST',
+      pathName: '/admin/action',
+      body: { action: 'set_master_enabled', enabled: true, resumeDesktop: Boolean(resumeDesktop) },
+      timeoutMs: 3000,
+    }).catch(() => null);
+    return { dormant: false, sidecar: res };
+  }
+  if (resumeDesktop) {
+    const hp = hagemiPaths();
+    const electronExe = findElectron({
+      runtimeDir: hp.desktopRuntimeDir,
+      legacyRuntimeDir: hp.legacyDesktopRuntimeDir,
+      appDir: DESKTOP_APP_DIR,
+    });
+    const artReady = ctx?.STATE_DIR
+      ? inspectCrossPetArtPack(ctx.STATE_DIR, { strictStateOnly: Boolean(ctx.strictStateArtOnly) }).installed
+      : false;
+    if (electronExe && artReady) {
+      const { manifest } = await ensureFloatingPetSidecar(ctx, { autoSpawn: true });
+      if (manifest) {
+        const res = await callSidecarAdmin(manifest, {
+          method: 'POST',
+          pathName: '/admin/action',
+          body: { action: 'set_master_enabled', enabled: true, resumeDesktop: true },
+          timeoutMs: 3000,
+        }).catch(() => null);
+        return { dormant: false, sidecar: res };
+      }
+    }
+  }
+  return { dormant: false };
+}
+
 async function runSharedArtPackInstall(ctx, { useMirror = false } = {}) {
   if (pendingArtInstallPromise) return pendingArtInstallPromise;
   pendingArtInstallPromise = installCrossPetArtPack({
@@ -332,7 +389,45 @@ export function createDesktopPetRoutes(ctx) {
       return true;
     }
 
+    if (req.method === 'GET' && url.pathname === '/api/pet/upstream-check') {
+      const updater = new Updater({
+        root: REPO_ROOT,
+        baselineVersion: HAGEMI_BASELINE_VERSION,
+        fetchFn: typeof ctx.petUpstreamFetchImpl === 'function' ? ctx.petUpstreamFetchImpl : proxyAwareFetch,
+      });
+      const state = await updater.checkNow();
+      sendJson({
+        ok: state.phase !== 'error',
+        repoSlug: UPSTREAM_REPO_SLUG,
+        repoUrl: UPSTREAM_REPO_URL,
+        releasesUrl: UPSTREAM_RELEASES_URL,
+        baselineVersion: HAGEMI_BASELINE_VERSION,
+        ...state,
+      });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/pet/toggle') {
+      const body = await readBody();
+      const cur = petRuntime.readConfig();
+      const nextEnabled = body?.enabled !== undefined ? Boolean(body.enabled) : !cur.enabled;
+      const updated = petRuntime.updateConfig({ enabled: nextEnabled });
+      const sidecarOut = await syncSidecarMasterSwitch(ctx, updated.enabled, {
+        resumeDesktop: updated.enabled && body?.resumeDesktop !== false,
+      });
+      ctx.appendActivity?.(`[desktop:pet] 桌宠总开关已${updated.enabled ? '开启' : '彻底关闭（悬浮窗与后台探针已休眠）'}`);
+      sendJson({
+        ok: true,
+        enabled: updated.enabled,
+        dormant: Boolean(sidecarOut?.dormant),
+        config: updated,
+        status: petRuntime.getStatus(),
+      });
+      return true;
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/pet/float-status') {
+      const masterEnabled = petRuntime.readConfig().enabled !== false;
       const hp = hagemiPaths();
       const electronExe = findElectron({
         runtimeDir: hp.desktopRuntimeDir,
@@ -341,16 +436,22 @@ export function createDesktopPetRoutes(ctx) {
       });
       const artPack = inspectCrossPetArtPack(ctx.STATE_DIR, { strictStateOnly: strictArt });
       const { manifest, status } = await ensureFloatingPetSidecar(ctx, { autoSpawn: false });
-      const panelUrl = manifest?.port
+      const panelUrl = (masterEnabled && manifest?.port && !status?.dormant)
         ? `${LOOPBACK_ORIGIN_PREFIX}${manifest.port}/?host=pane${manifest.token ? `&token=${encodeURIComponent(manifest.token)}` : ''}`
         : '';
       sendJson({
         ok: true,
-        sidecarRunning: Boolean(status?.ok),
+        masterEnabled,
+        dormant: !masterEnabled || Boolean(status?.dormant),
+        sidecarRunning: Boolean(status?.ok && !status?.dormant && masterEnabled),
         electronInstalled: Boolean(electronExe || status?.desktop?.installed),
         artInstalled: artPack.installed,
         artInstalling: Boolean(pendingArtInstallPromise),
         artPack,
+        upstreamRepoSlug: UPSTREAM_REPO_SLUG,
+        upstreamRepoUrl: UPSTREAM_REPO_URL,
+        upstreamReleasesUrl: UPSTREAM_RELEASES_URL,
+        upstreamBaselineVersion: HAGEMI_BASELINE_VERSION,
         shortcutHint: process.platform === 'darwin' ? '⌃⌥H (Control+Option+H)' : 'Ctrl+Alt+H',
         setupCommand: setupCommand(DESKTOP_SCRIPT, hp.desktopRuntimeDir),
         npmSetupCommand: 'npm run pet:setup',
@@ -363,6 +464,14 @@ export function createDesktopPetRoutes(ctx) {
     if (req.method === 'POST' && url.pathname === '/api/pet/float-action') {
       const body = await readBody();
       const action = String(body?.action || 'status').trim();
+      if (petRuntime.readConfig().enabled === false && action !== 'status' && action !== 'set_master_enabled') {
+        sendJson({
+          ok: false,
+          disabled: true,
+          error: '桌宠总开关当前已关闭，请先开启上方「启用哈基米桌宠」总开关',
+        }, 409);
+        return true;
+      }
 
       // 唤起或安装桌面悬浮窗前，若 CrossPet 立绘包尚未下载则自动按需拉取校验
       if ((action === 'setup' || action === 'resume') && ctx.STATE_DIR) {
@@ -715,6 +824,14 @@ export function createDesktopPetRoutes(ctx) {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/pet/open') {
+      if (petRuntime.readConfig().enabled === false) {
+        sendJson({
+          ok: false,
+          disabled: true,
+          error: '桌宠总开关当前已关闭，请先开启上方「启用哈基米桌宠」总开关',
+        }, 409);
+        return true;
+      }
       const hasCustomMockLauncher = typeof ctx.launchPetWindow === 'function';
       if (!hasCustomMockLauncher) {
         const hp = hagemiPaths();
@@ -758,7 +875,11 @@ export function createDesktopPetRoutes(ctx) {
     if (req.method === 'POST' && url.pathname === '/api/pet/config') {
       const body = await readBody();
       const draft = body && typeof body.config === 'object' && body.config ? body.config : body;
+      const prevEnabled = petRuntime.readConfig().enabled !== false;
       const updated = petRuntime.updateConfig(draft || {});
+      if (updated.enabled !== prevEnabled) {
+        await syncSidecarMasterSwitch(ctx, updated.enabled, { resumeDesktop: updated.enabled });
+      }
       sendJson({ ok: true, config: updated, status: petRuntime.getStatus() });
       return true;
     }
@@ -833,6 +954,14 @@ export function createDesktopPetRoutes(ctx) {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/pet/chat') {
+      if (petRuntime.readConfig().enabled === false) {
+        sendJson({
+          ok: false,
+          disabled: true,
+          error: '桌宠总开关当前已关闭，请先开启上方「启用哈基米桌宠」总开关',
+        }, 409);
+        return true;
+      }
       const body = await readBody();
       const text = String(body?.text ?? '').trim().slice(0, 800);
       if (!text) {

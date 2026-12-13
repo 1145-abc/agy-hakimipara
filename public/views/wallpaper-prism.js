@@ -45,7 +45,8 @@
   var activeObjectUrls = [];
   var thumbObjectUrlMap = new Map();
   var mcpThumbQueue = [];
-  var mcpThumbBusy = false;
+  var mcpThumbInFlight = 0;
+  var MCP_THUMB_CONCURRENCY = 3;
   var slideshowTimer = 0;
   var currentSlideIdx = 0;
   var prismPollTimer = 0;
@@ -59,23 +60,25 @@
     return Boolean(isMcpRpcEnv() || window.__CAT_SIDECAR__);
   }
 
-  function getSidecarUrlToken() {
-    try {
-      var p = new URLSearchParams(window.location.search || '');
-      return p.get('sidecarToken') || p.get('token') || '';
-    } catch (e) {
-      return '';
-    }
-  }
-
   function buildDirectMediaUrl(itemId, slot, slideIndex) {
     var qs = 'id=' + encodeURIComponent(itemId) + '&slot=' + encodeURIComponent(slot || 'primary');
     if (slideIndex !== undefined && slideIndex !== null) {
       qs += '&index=' + encodeURIComponent(String(slideIndex));
     }
-    var sideTok = getSidecarUrlToken();
-    if (sideTok) {
-      qs += '&token=' + encodeURIComponent(sideTok);
+    var sidecarBoot = window.__CAT_SIDECAR__ || null;
+    var locParams = null;
+    try { locParams = new URLSearchParams(window.location.search || ''); } catch (e) {}
+    var consoleTok = (sidecarBoot && sidecarBoot.consoleToken && sidecarBoot.consoleToken !== 'mcp-app-managed' ? sidecarBoot.consoleToken : '')
+      || (typeof safeStorageGet === 'function' ? (safeStorageGet('consoleToken') || safeStorageGet('qq_bridge_console_token')) : '')
+      || ((!sidecarBoot || !sidecarBoot.embedded) && locParams ? (locParams.get('token') || '') : '');
+    var sidecarTok = (sidecarBoot && sidecarBoot.sidecarToken)
+      || (locParams ? (locParams.get('sidecarToken') || '') : '')
+      || (sidecarBoot && sidecarBoot.embedded && locParams ? (locParams.get('token') || '') : '');
+    if (consoleTok) {
+      qs += '&token=' + encodeURIComponent(consoleTok);
+    }
+    if (sidecarTok) {
+      qs += '&sidecarToken=' + encodeURIComponent(sidecarTok);
     }
     return '/api/ui-prefs/wallpaper/media?' + qs;
   }
@@ -95,16 +98,51 @@
     return arr;
   }
 
-  async function fetchMcpChunkedBlobUrl(apiUrl, trackOnStage) {
+  function blobToDataUrl(blob) {
+    return new Promise(function (resolve, reject) {
+      if (typeof FileReader !== 'function') {
+        reject(new Error('FileReader 不可用'));
+        return;
+      }
+      var reader = new FileReader();
+      reader.onload = function () { resolve(String(reader.result || '')); };
+      reader.onerror = function () { reject(reader.error || new Error('DataURL 编码失败')); };
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  async function fetchMcpChunkedBlobUrl(apiUrl, trackOnStage, preferDataUrl) {
     var meta = await api(apiUrl + (apiUrl.indexOf('?') >= 0 ? '&' : '?') + 'chunked=1');
     if (!meta || !meta.ok) return { ok: false, meta: meta };
+    var mime = meta.mimeType || 'application/octet-stream';
+    var wantDataUrl = Boolean(preferDataUrl || meta.mediaKind === 'image');
+    if (typeof meta.inlineData === 'string' && meta.inlineData.length > 0) {
+      var cleanInline = meta.inlineData.replace(/\s+/g, '');
+      if (wantDataUrl) {
+        var inlineDataUrl = 'data:' + mime + ';base64,' + cleanInline;
+        return { ok: true, url: inlineDataUrl, dataUrl: inlineDataUrl, mimeType: mime, mediaKind: meta.mediaKind };
+      }
+      var inlineBlob = new Blob([base64ToUint8Array(cleanInline)], { type: mime });
+      var inlineObjUrl = URL.createObjectURL(inlineBlob);
+      if (trackOnStage !== false) activeObjectUrls.push(inlineObjUrl);
+      return { ok: true, objectUrl: inlineObjUrl, mimeType: mime, mediaKind: meta.mediaKind };
+    }
     var total = Number(meta.totalChunks) || 0;
     if (!meta.chunked || total <= 0) return { ok: false, meta: meta };
+    if (wantDataUrl && total === 1) {
+      var sep0 = apiUrl.indexOf('?') >= 0 ? '&' : '?';
+      var cr0 = await api(apiUrl + sep0 + 'chunked=1&chunk=0');
+      if (!cr0 || !cr0.ok || typeof cr0.data !== 'string') {
+        throw new Error((cr0 && cr0.error) || '分块预览拉取失败');
+      }
+      var singleDataUrl = 'data:' + mime + ';base64,' + cr0.data.replace(/\s+/g, '');
+      return { ok: true, url: singleDataUrl, dataUrl: singleDataUrl, mimeType: mime, mediaKind: meta.mediaKind };
+    }
     var parts = new Array(total);
     var nextIdx = 0;
     var failed = null;
     var workers = [];
-    var concurrency = Math.min(trackOnStage === false ? 1 : 2, total);
+    var concurrency = Math.min(trackOnStage === false ? 2 : 3, total);
     async function worker() {
       while (!failed) {
         var idx = nextIdx++;
@@ -121,20 +159,30 @@
     for (var w = 0; w < concurrency; w += 1) workers.push(worker());
     await Promise.all(workers);
     if (failed) throw failed;
-    var blob = new Blob(parts, { type: meta.mimeType || 'application/octet-stream' });
+    var blob = new Blob(parts, { type: mime });
+    if (wantDataUrl && total <= 24) {
+      try {
+        var multiDataUrl = await blobToDataUrl(blob);
+        if (multiDataUrl) {
+          return { ok: true, url: multiDataUrl, dataUrl: multiDataUrl, mimeType: mime, mediaKind: meta.mediaKind };
+        }
+      } catch (e) {}
+    }
     var objUrl = URL.createObjectURL(blob);
     if (trackOnStage !== false) activeObjectUrls.push(objUrl);
-    return { ok: true, objectUrl: objUrl, mimeType: meta.mimeType, mediaKind: meta.mediaKind };
+    return { ok: true, objectUrl: objUrl, mimeType: mime, mediaKind: meta.mediaKind };
   }
 
   async function resolveMediaSrcForEnv(itemId, slot, slideIndex, trackOnStage) {
     if (!isMcpRpcEnv()) {
       return { ok: true, url: buildDirectMediaUrl(itemId, slot, slideIndex) };
     }
+    var normSlot = slot || 'primary';
     var baseApi = '/api/ui-prefs/wallpaper/media?id=' + encodeURIComponent(itemId)
-      + '&slot=' + encodeURIComponent(slot || 'primary')
+      + '&slot=' + encodeURIComponent(normSlot)
       + (slideIndex !== undefined && slideIndex !== null ? '&index=' + encodeURIComponent(String(slideIndex)) : '');
-    return await fetchMcpChunkedBlobUrl(baseApi, trackOnStage);
+    var preferDataUrl = normSlot === 'preview' || normSlot === 'slide';
+    return await fetchMcpChunkedBlobUrl(baseApi, trackOnStage, preferDataUrl);
   }
 
   function ensureStageElements() {
@@ -219,10 +267,26 @@
         var prefix = wp.mode === 'prism_sync' ? 'Prism 同步 · ' : '';
         bgMetaTag.textContent = prefix + activeItem.title;
       }
-      if (activeItem.hasPreview && !isMcpRpcEnv() && bgPreviewImg && bgPreviewWrap && bgEmptyWrap) {
-        bgPreviewImg.src = buildDirectMediaUrl(activeItem.id, 'preview');
-        bgPreviewWrap.hidden = false;
-        bgEmptyWrap.hidden = true;
+      if (activeItem.hasPreview && bgPreviewImg && bgPreviewWrap && bgEmptyWrap) {
+        if (!isMcpRpcEnv()) {
+          bgPreviewImg.src = buildDirectMediaUrl(activeItem.id, 'preview');
+          bgPreviewWrap.hidden = false;
+          bgEmptyWrap.hidden = true;
+        } else if (thumbObjectUrlMap.has(activeItem.id)) {
+          bgPreviewImg.src = thumbObjectUrlMap.get(activeItem.id);
+          bgPreviewWrap.hidden = false;
+          bgEmptyWrap.hidden = true;
+        } else {
+          resolveMediaSrcForEnv(activeItem.id, 'preview', null, false).then(function (r) {
+            var u = r && r.ok ? (r.url || r.dataUrl || r.objectUrl) : '';
+            if (u) {
+              rememberThumbObjectUrl(activeItem.id, u);
+              bgPreviewImg.src = u;
+              bgPreviewWrap.hidden = false;
+              bgEmptyWrap.hidden = true;
+            }
+          }).catch(function () {});
+        }
       }
     }
   }
@@ -524,65 +588,96 @@
     });
   }
 
-  function rememberThumbObjectUrl(itemId, objUrl) {
+  function rememberThumbObjectUrl(itemId, srcUrl) {
     if (thumbObjectUrlMap.has(itemId)) {
       var prev = thumbObjectUrlMap.get(itemId);
-      if (prev && prev !== objUrl) {
+      if (prev && prev !== srcUrl && String(prev).indexOf('blob:') === 0) {
         try { URL.revokeObjectURL(prev); } catch (e) {}
       }
       thumbObjectUrlMap.delete(itemId);
     }
-    thumbObjectUrlMap.set(itemId, objUrl);
-    while (thumbObjectUrlMap.size > 80) {
+    thumbObjectUrlMap.set(itemId, srcUrl);
+    while (thumbObjectUrlMap.size > 96) {
       var oldestKey = thumbObjectUrlMap.keys().next().value;
       var oldestUrl = thumbObjectUrlMap.get(oldestKey);
       thumbObjectUrlMap.delete(oldestKey);
-      try { URL.revokeObjectURL(oldestUrl); } catch (e) {}
+      if (oldestUrl && String(oldestUrl).indexOf('blob:') === 0) {
+        try { URL.revokeObjectURL(oldestUrl); } catch (e) {}
+      }
     }
   }
 
+  function showThumbFallback(thumbEl, fallbackLabel) {
+    if (!thumbEl || thumbEl.querySelector('.wp-card-fallback')) return;
+    var fb = document.createElement('span');
+    fb.className = 'wp-card-fallback';
+    fb.textContent = fallbackLabel || 'WALLPAPER';
+    thumbEl.insertBefore(fb, thumbEl.firstChild || null);
+  }
+
   function pumpMcpThumbQueue() {
-    if (mcpThumbBusy || !mcpThumbQueue.length) return;
-    if (modal && modal.hidden) {
-      mcpThumbQueue.length = 0;
-      return;
-    }
-    var task = mcpThumbQueue.shift();
-    if (!task || !task.imgEl || !task.imgEl.isConnected) {
-      pumpMcpThumbQueue();
-      return;
-    }
-    if (thumbObjectUrlMap.has(task.itemId)) {
-      task.imgEl.src = thumbObjectUrlMap.get(task.itemId);
-      pumpMcpThumbQueue();
-      return;
-    }
-    mcpThumbBusy = true;
-    resolveMediaSrcForEnv(task.itemId, 'preview', null, false).then(function (r) {
-      if (r && r.ok) {
-        var u = r.url || r.objectUrl;
-        if (r.objectUrl) rememberThumbObjectUrl(task.itemId, r.objectUrl);
-        if (task.imgEl.isConnected) task.imgEl.src = u;
+    while (mcpThumbInFlight < MCP_THUMB_CONCURRENCY && mcpThumbQueue.length > 0) {
+      if (modal && modal.hidden) {
+        mcpThumbQueue.length = 0;
+        return;
       }
-    }).catch(function () {}).finally(function () {
-      mcpThumbBusy = false;
-      pumpMcpThumbQueue();
-    });
+      var task = mcpThumbQueue.shift();
+      if (!task || !task.imgEl || !task.imgEl.isConnected) {
+        continue;
+      }
+      if (thumbObjectUrlMap.has(task.itemId)) {
+        task.imgEl.src = thumbObjectUrlMap.get(task.itemId);
+        task.imgEl.hidden = false;
+        continue;
+      }
+      (function (curTask) {
+        mcpThumbInFlight += 1;
+        resolveMediaSrcForEnv(curTask.itemId, 'preview', null, false).then(function (r) {
+          var u = r && r.ok ? (r.url || r.dataUrl || r.objectUrl) : '';
+          if (u) {
+            rememberThumbObjectUrl(curTask.itemId, u);
+            if (curTask.imgEl.isConnected) {
+              curTask.imgEl.src = u;
+              curTask.imgEl.hidden = false;
+            }
+          } else if (curTask.imgEl.isConnected) {
+            var hostThumb = curTask.imgEl.parentNode;
+            curTask.imgEl.remove();
+            showThumbFallback(hostThumb, curTask.fallbackLabel);
+          }
+        }).catch(function () {
+          if (curTask.imgEl && curTask.imgEl.isConnected) {
+            var hostThumb = curTask.imgEl.parentNode;
+            curTask.imgEl.remove();
+            showThumbFallback(hostThumb, curTask.fallbackLabel);
+          }
+        }).finally(function () {
+          mcpThumbInFlight = Math.max(0, mcpThumbInFlight - 1);
+          pumpMcpThumbQueue();
+        });
+      })(task);
+    }
   }
 
   function attachThumbPreview(imgEl, item) {
     if (!item.hasPreview) return;
     if (!isMcpRpcEnv()) {
       imgEl.loading = 'lazy';
+      imgEl.hidden = false;
       imgEl.src = buildDirectMediaUrl(item.id, 'preview');
       return;
     }
     if (thumbObjectUrlMap.has(item.id)) {
       imgEl.src = thumbObjectUrlMap.get(item.id);
+      imgEl.hidden = false;
       return;
     }
-    mcpThumbQueue.push({ imgEl: imgEl, itemId: item.id });
-    pumpMcpThumbQueue();
+    imgEl.hidden = true;
+    mcpThumbQueue.push({
+      imgEl: imgEl,
+      itemId: item.id,
+      fallbackLabel: kindDisplayLabel(item.kind),
+    });
   }
 
   function renderGalleryGrid() {
@@ -610,17 +705,20 @@
 
       var thumb = document.createElement('div');
       thumb.className = 'wp-card-thumb';
+      var pendingImg = null;
       if (item.hasPreview) {
         var img = document.createElement('img');
-        img.alt = item.title;
-        img.onerror = function () { img.remove(); };
-        attachThumbPreview(img, item);
+        img.alt = '';
+        img.decoding = 'async';
+        img.onerror = function () {
+          var hostThumb = img.parentNode;
+          img.remove();
+          showThumbFallback(hostThumb, kindDisplayLabel(item.kind));
+        };
+        pendingImg = img;
         thumb.appendChild(img);
       } else {
-        var fb = document.createElement('span');
-        fb.className = 'wp-card-fallback';
-        fb.textContent = kindDisplayLabel(item.kind);
-        thumb.appendChild(fb);
+        showThumbFallback(thumb, kindDisplayLabel(item.kind));
       }
 
       var badges = document.createElement('div');
@@ -654,7 +752,11 @@
       card.appendChild(thumb);
       card.appendChild(info);
       galleryGrid.appendChild(card);
+      if (pendingImg) {
+        attachThumbPreview(pendingImg, item);
+      }
     });
+    pumpMcpThumbQueue();
   }
 
   async function loadLibrary(forceRefresh) {

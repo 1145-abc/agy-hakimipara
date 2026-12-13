@@ -1,6 +1,6 @@
 :root {
   /* Apple SF Pro / SF Mono / PingFang SC 统一光学字体栈 */
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", "Apple Color Emoji", sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Apple Color Emoji", sans-serif;
   --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, "PingFang SC", Consolas, "Liberation Mono", monospace;
   /* 基础面 */
   --bg:#f7f8fb;
@@ -1143,9 +1143,31 @@ tr:last-child td {
   margin-top:12px;
   max-height:500px
 }
+.tool-log-table:not(:has(> table)),.slang-scroll:not(:has(> table)) {
+  padding:12px 16px
+}
+.tool-log-table > table,.slang-scroll > table {
+  margin-top:0
+}
+.tool-log-table table th:first-child,.tool-log-table table th:last-child,
+.slang-scroll table th:first-child,.slang-scroll table th:last-child {
+  border-radius:0
+}
+.tool-log-table table th:first-child,.tool-log-table table td:first-child,
+.slang-scroll table th:first-child:not(.slang-col-sel),.slang-scroll table td:first-child:not(.slang-col-sel) {
+  padding-left:18px
+}
+.tool-log-table table th:last-child,.tool-log-table table td:last-child,
+.slang-scroll table th:last-child,.slang-scroll table td:last-child {
+  padding-right:18px
+}
 .tool-log-table table {
   min-width:1000px;
   table-layout:fixed
+}
+#usageDailyBillBox table, #usagePromptAudit table {
+  min-width:700px;
+  table-layout:auto
 }
 .slang-scroll table {
   min-width:900px
@@ -2450,9 +2472,12 @@ html.theme-switching *::after {
 /* 全站统一文字排版规范（中英文混排、等宽数字对齐、标签防拆字） */
 body {
   font-family: var(--font-sans);
-  -webkit-font-smoothing: antialiased;
+  -webkit-font-smoothing: auto;
+  -moz-osx-font-smoothing: auto;
   text-rendering: optimizeLegibility;
 }
+html:not([data-theme="dark"]) img.feedback-qr-img.is-dark { display: none !important; }
+html[data-theme="dark"] img.feedback-qr-img.is-light { display: none !important; }
 .brand-ver-pill,
 .update-pill-btn,
 .nav-count,

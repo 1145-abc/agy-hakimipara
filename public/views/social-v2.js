@@ -1322,7 +1322,7 @@ const V2_HUB_FEATURES = [
   { id: 'stickerPrompt', cat: 'media', name: '表情摘要注入提示词', cost: 'mid', short: '附带常用表情摘要提高命中率', desc: '每次唤醒附带常用表情摘要，发表情更准但会增加提示词体积。', el: 'v2StickerIncludePrompt', body: (on) => ({ sticker: { includeInPrompt: on } }) },
   { id: 'stickerCollect', cat: 'media', name: 'AI 收藏表情', cost: 'low', short: '自动收藏群友常用表情', desc: '猫猫偶尔收藏群友发的表情并写简短备注。', el: 'v2StickerCollectEnabled', body: (on) => ({ sticker: { collect: { enabled: on } } }) },
 ];
-let v2HubTab = 'all';
+let v2HubTab = 'trigger';
 let v2HubFilter = 'all';
 let v2HubQuery = '';
 let v2HubSlangCfg = null;
@@ -1355,7 +1355,7 @@ function v2HubIsOn(f) {
 }
 
 function v2HubMatches(f) {
-  if (v2HubTab !== 'all' && f.cat !== v2HubTab) return false;
+  if (!v2HubQuery && v2HubTab && v2HubTab !== 'all' && f.cat !== v2HubTab) return false;
   const on = v2HubIsOn(f);
   if (v2HubFilter === 'high' && f.cost !== 'high') return false;
   if (v2HubFilter === 'on' && !on) return false;
@@ -1533,14 +1533,39 @@ function renderV2FeatureHub({ animate = false, force = false } = {}) {
   const totalEl = document.getElementById('v2HubTotal');
   if (totalEl) totalEl.textContent = String(all.length);
 
+  if (!V2_HUB_CATS.some((c) => c.id === v2HubTab)) {
+    v2HubTab = V2_HUB_CATS[0].id;
+  }
   const tabsEl = document.getElementById('v2HubTabs');
   if (tabsEl) {
-    const tabs = [{ id: 'all', name: '全部' }, ...V2_HUB_CATS];
-    const nextTabsHtml = tabs.map((t) => `<button type="button" role="tab" data-hub-tab="${t.id}" class="${v2HubTab === t.id ? 'is-active' : ''}" aria-selected="${v2HubTab === t.id}">${esc(t.name)}</button>`).join('');
-    if (nextTabsHtml !== __v2HubLastTabsHtml) {
-      __v2HubLastTabsHtml = nextTabsHtml;
-      tabsEl.innerHTML = nextTabsHtml;
+    const catSig = V2_HUB_CATS.map((t) => t.id).join(',');
+    if (tabsEl.dataset.hubCatSig !== catSig || !tabsEl.querySelector('[data-hub-tab]')) {
+      tabsEl.dataset.hubCatSig = catSig;
+      tabsEl.innerHTML = V2_HUB_CATS.map((t) => (
+        `<button type="button" role="tab" data-hub-tab="${t.id}" class="v2-hub-tab${v2HubTab === t.id ? ' is-active' : ''}" aria-selected="${v2HubTab === t.id}">`
+        + `<svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${t.icon}</svg>`
+        + `<span>${esc(t.name)}</span></button>`
+      )).join('');
+      if (typeof mountLiquidSegmented === 'function' && !tabsEl.__lgSeg) {
+        mountLiquidSegmented(tabsEl, {
+          itemSelector: '[data-hub-tab]',
+          activeClass: 'is-active',
+          onPick: (btn) => {
+            const nextId = btn?.dataset?.hubTab;
+            if (!nextId || nextId === v2HubTab) return;
+            v2HubTab = nextId;
+            renderV2FeatureHub({ animate: true });
+          },
+        });
+      }
+    } else {
+      tabsEl.querySelectorAll('[data-hub-tab]').forEach((btn) => {
+        const active = btn.dataset.hubTab === v2HubTab;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-selected', String(active));
+      });
     }
+    tabsEl.__lgSeg?.sync?.();
   }
   const filtersEl = document.getElementById('v2HubFilters');
   if (filtersEl) {
@@ -1763,7 +1788,7 @@ async function v2HubToggle(f, input) {
 
 document.getElementById('v2HubTabs')?.addEventListener('click', (ev) => {
   const btn = ev.target.closest('[data-hub-tab]');
-  if (!btn) return;
+  if (!btn || btn.dataset.hubTab === v2HubTab) return;
   v2HubTab = btn.dataset.hubTab;
   renderV2FeatureHub({ animate: true });
 });
@@ -2846,6 +2871,9 @@ function setV2MainTab(targetTab, { animate = true } = {}) {
       } else {
         renderV2FeatureHub({ animate: false });
       }
+      requestAnimationFrame(() => {
+        document.getElementById('v2HubTabs')?.__lgSeg?.sync?.({ immediate: true });
+      });
     }
   };
 
@@ -2913,7 +2941,7 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
     return cachedItems;
   };
   const resolveCapRadius = (hPx) => (
-    (track.classList?.contains?.('lg-bottom-dock') || track.id === 'memoryJumpNav')
+    (track.classList?.contains?.('lg-bottom-dock') || track.id === 'memoryJumpNav' || track.id === 'v2HubTabs' || track.classList?.contains?.('v2-hub-tabs'))
       ? hPx * 0.5
       : (track.classList?.contains?.('v2-main-tabs')
         ? 14
@@ -3567,7 +3595,17 @@ function applyPageSubTab(page, targetId, { animate = false } = {}) {
     if (activeTab === 'section-semantic-aux' && typeof loadSemanticAuxPanel === 'function') {
       void loadSemanticAuxPanel();
     } else if (activeTab === 'section-sqlite-memory') {
-      requestAnimationFrame(() => document.getElementById('memMainTabs')?.__lgSeg?.sync?.({ immediate: true }));
+      requestAnimationFrame(() => {
+        document.getElementById('memMainTabs')?.__lgSeg?.sync?.({ immediate: true });
+        if (typeof memUiState !== 'undefined' && memUiState.topTab === 'starmap' && typeof loadMemStarmapTab === 'function') {
+          const cv = document.getElementById('memStarmapCanvas');
+          if (cv && typeof memStarmapState !== 'undefined' && !memStarmapState.nodes.length && !memStarmapState.reqSeq) {
+            void loadMemStarmapTab();
+          } else if (typeof drawMemStarmapFrame === 'function') {
+            drawMemStarmapFrame();
+          }
+        }
+      });
     }
   }
 }
@@ -4420,25 +4458,34 @@ function syncV2ReplySpeedPills(wakeCfg = {}, sendCfg = {}) {
   }
 }
 
+let v2SpeedPresetApplying = false;
 document.getElementById('v2ReplySpeedBar')?.addEventListener('click', async (ev) => {
   const btn = ev.target?.closest?.('[data-v2-speed-preset]');
-  if (!btn) return;
-  const preset = V2_REPLY_SPEED_PRESETS[btn.dataset.v2SpeedPreset];
+  if (!btn || v2SpeedPresetApplying) return;
+  const speedKey = btn.dataset.v2SpeedPreset;
+  const preset = V2_REPLY_SPEED_PRESETS[speedKey];
   if (!preset) return;
-  btn.disabled = true;
+  v2SpeedPresetApplying = true;
+  document.querySelectorAll('[data-v2-speed-preset]').forEach((el) => {
+    const on = el === btn;
+    el.classList.toggle('is-active', on);
+    el.setAttribute('aria-pressed', String(on));
+  });
+  const noteEl = document.getElementById('v2ReplySpeedNote');
+  if (noteEl) noteEl.textContent = `当前生效：${preset.summary}`;
   try {
     const r = await api('/api/socialV2/config', 'POST', {
       wake: preset.wake,
       send: preset.send,
-      activePreset: '',
     });
     if (!r?.ok) throw new Error(r?.error || '保存失败');
     await loadV2Config({ preserveFocused: true });
     showConsoleToast(`✅ 已切换至「${preset.label}」：${preset.summary}`);
   } catch (err) {
+    await loadV2Config({ preserveFocused: true });
     showConsoleToast('❌ 切换速度档位失败：' + (err?.message ?? err));
   } finally {
-    btn.disabled = false;
+    v2SpeedPresetApplying = false;
   }
 });
 

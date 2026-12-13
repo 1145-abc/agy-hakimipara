@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Brain, Budget, ModelResolver } from './lib/brain.mjs';
-import { clearPetSidecarManifest, readBridgeConversationIds, readLocalBridgePersona, recallPetBridgeContext, recordPetTurnToCatMemory, writePetSidecarManifest } from './lib/bridge-interop.mjs';
+import { clearPetSidecarManifest, readBridgeConversationIds, readBridgePetMasterEnabled, readLocalBridgePersona, recallPetBridgeContext, recordPetTurnToCatMemory, writePetSidecarManifest } from './lib/bridge-interop.mjs';
 import { RendererBridge } from './lib/cdp.mjs';
 import { Chat } from './lib/chat.mjs';
 import { promote } from './lib/fallback.mjs';
@@ -37,6 +37,11 @@ const manifestDirs = [dataDir, ...bridgeStateDirs];
 try { mkdirSync(dataDir, { recursive: true }); process.chdir(dataDir); } catch { /* Stays put; only updates are affected. */ }
 
 const settings = new SettingsStore(join(dataDir, 'settings.json'));
+const initialBridgeMaster = readBridgePetMasterEnabled(bridgeStateDirs);
+if (typeof initialBridgeMaster === 'boolean' && initialBridgeMaster !== (settings.value.masterEnabled !== false)) {
+  settings.patch({ masterEnabled: initialBridgeMaster });
+}
+let dormant = settings.value.masterEnabled === false;
 const budget = new Budget(join(dataDir, 'budget.json'));
 const ls = new LanguageServer();
 const models = new ModelResolver(ls);
@@ -281,6 +286,7 @@ monitor.onError = error => {
 };
 
 async function pollQuota() {
+  if (dormant) return;
   try {
     const response = await ls.call('RetrieveUserQuotaSummary');
     const now = Date.now();
@@ -297,6 +303,7 @@ async function pollQuota() {
 
 // Which model the user has picked: she has opinions about the competition.
 async function pollModel() {
+  if (dormant) return;
   try {
     const state = await readFile(join(appDataDir, 'antigravity_state.pbtxt'), 'utf8');
     const id = state.match(/last_selected_agent_model:\s*(\S+)/)?.[1];
@@ -329,6 +336,7 @@ function greet() {
 }
 
 function ambient() {
+  if (dormant) return;
   for (const trigger of ambientTriggers({
     now: Date.now(), active: facts.running > 0, activeSinceMs: activeSince ? Date.now() - activeSince : 0,
     lastRemarkAgoMs: Date.now() - brain.lastBubbleAt, idleMs: Math.min(facts.idleMs || 0, presence.idleMs ?? Infinity),
@@ -375,10 +383,13 @@ function syncSidecarManifest() {
     version: SIDECAR_PKG_VERSION,
     port: boundPanelPort,
     token: panelToken,
-    where: floatingWhere() || 'pane',
-    state: lastState || 'idle',
+    dormant,
+    masterEnabled: !dormant,
+    where: dormant ? 'dormant' : (floatingWhere() || 'pane'),
+    state: dormant ? 'dormant' : (lastState || 'idle'),
     desktop: desktop.status(),
     settings: {
+      masterEnabled: !dormant,
       size: settings.value.size,
       language: settings.value.language,
       muted: settings.value.muted,
@@ -449,6 +460,38 @@ function desktopAction(action, options = {}) {
   }
 }
 
+async function applyMasterEnabled(nextEnabled, { resumeDesktop = false } = {}) {
+  const want = Boolean(nextEnabled);
+  settings.patch({
+    masterEnabled: want,
+    ...(want && resumeDesktop ? { desktopFloat: true } : {}),
+  });
+  if (!want) {
+    dormant = true;
+    clearTimeout(pauseTimer);
+    pauseTimer = null;
+    waved = [];
+    monitor.stop();
+    await Promise.all([bridge.stop(), desktop.stop()]);
+    pets.broadcast({ t: 'dormant', dormant: true, settings: settings.value });
+    syncSidecarManifest();
+    return;
+  }
+  const wasDormant = dormant;
+  dormant = false;
+  if (wasDormant) {
+    monitor.start();
+    bridge.start();
+    pollModel().then(pollQuota);
+  }
+  desktop.retry();
+  desktop.sync();
+  placeHer();
+  pets.broadcast({ t: 'dormant', dormant: false, settings: settings.value });
+  pets.broadcast({ t: 'settings', settings: settings.value, ui: ui() });
+  syncSidecarManifest();
+}
+
 async function handleAdminRequest(reqObj = {}) {
   const action = String(reqObj.action || 'status').trim();
   if (action === 'status') {
@@ -457,15 +500,29 @@ async function handleAdminRequest(reqObj = {}) {
       pid: process.pid,
       version: SIDECAR_PKG_VERSION,
       port: boundPanelPort,
-      where: floatingWhere() || 'pane',
-      state: lastState || 'idle',
+      dormant,
+      masterEnabled: !dormant,
+      where: dormant ? 'dormant' : (floatingWhere() || 'pane'),
+      state: dormant ? 'dormant' : (lastState || 'idle'),
       desktop: desktop.status(),
       settings: settings.value,
+      update: updater.state,
       chat: chat.state(),
       quota: { level: quota.level, mood: quota.mood, resetInMs: quota.resetInMs },
       facts: { running: facts.running, subagents: facts.subagents, connected: facts.connected, lastTool: facts.lastTool || '' },
       hud: hudRows(),
     };
+  }
+  if (action === 'set_master_enabled') {
+    await applyMasterEnabled(reqObj.enabled !== false, { resumeDesktop: Boolean(reqObj.resumeDesktop) });
+    return { ok: true, dormant, masterEnabled: !dormant, desktop: desktop.status(), settings: settings.value };
+  }
+  if (action === 'check_upstream_update') {
+    const update = await updater.check();
+    return { ok: true, update };
+  }
+  if (dormant && action !== 'shutdown') {
+    return { ok: false, dormant: true, error: '桌宠总开关当前已关闭，处于休眠状态' };
   }
   if (['setup', 'resume', 'pause', 'chat', 'settings'].includes(action)) {
     desktopAction(action, { mirror: typeof reqObj.mirror === 'string' ? reqObj.mirror.trim() : undefined });
@@ -622,26 +679,45 @@ async function sendModelChoices(target) {
 }
 
 const timers = [setInterval(pollQuota, 60000), setInterval(pollModel, 20000), setInterval(ambient, 5 * MINUTE)];
-// Background checks install a new release by themselves unless that is turned off.
-const checkUpdates = () => { if (settings.value.autoCheckUpdates) updater.check({ auto: true }); };
+const checkUpdates = () => { if (!dormant && settings.value.autoCheckUpdates) updater.check({ auto: true }); };
 timers.push(setTimeout(checkUpdates, 15000), setInterval(checkUpdates, UPDATE_INTERVAL_MS));
 for (const timer of timers) timer.unref?.();
-pollModel().then(pollQuota);
-monitor.start();
-bridge.start();
+if (!dormant) {
+  pollModel().then(pollQuota);
+  monitor.start();
+  bridge.start();
+}
 panel?.start().then(port => {
   boundPanelPort = port;
-  log(`side pane on 127.0.0.1:${port}`);
+  log(`side pane on 127.0.0.1:${port}${dormant ? ' (dormant: master switch off)' : ''}`);
   // The desktop window reaches her through the same loopback server and token.
   desktop.port = port;
   desktop.token = panelToken;
-  desktop.sync();
-  placeHer();
+  if (!dormant) {
+    desktop.sync();
+    placeHer();
+  } else {
+    syncSidecarManifest();
+  }
 }).catch(error => log(`side pane unavailable: ${error.message}`));
-// Setup may also happen from a terminal (scripts/setup-desktop.mjs): notice when it is done.
-timers.push(setInterval(() => { const before = desktop.status().installed; desktop.sync(); if (desktop.status().installed !== before) placeHer(); else syncSidecarManifest(); }, 10000));
+// Setup may also happen from a terminal (scripts/setup-desktop.mjs) or bridge config reload: notice when it changes.
+timers.push(setInterval(() => {
+  const bridgeMaster = readBridgePetMasterEnabled(bridgeStateDirs);
+  if (typeof bridgeMaster === 'boolean' && bridgeMaster !== !dormant) {
+    applyMasterEnabled(bridgeMaster).catch(() => {});
+    return;
+  }
+  if (dormant) {
+    syncSidecarManifest();
+    return;
+  }
+  const before = desktop.status().installed;
+  desktop.sync();
+  if (desktop.status().installed !== before) placeHer();
+  else syncSidecarManifest();
+}, 10000));
 timers.at(-1).unref?.();
-log(`started, data in ${dataDir}`);
+log(`started${dormant ? ' (dormant)' : ''}, data in ${dataDir}`);
 
 // Keep the process alive even when every timer above is unreferenced.
 const keepAlive = setInterval(() => {}, 1 << 30);

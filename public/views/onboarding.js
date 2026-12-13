@@ -1191,8 +1191,9 @@ async function saveV2CustomPreset({
 async function applyV2CustomPresetById(customId = '') {
   if (v2PresetApplying) return;
   v2PresetApplying = true;
-  const presetBtns = Array.from(document.querySelectorAll('[data-v2-eco-preset], [data-v2-custom-id], #v2SaveCustomPresetBtn'));
-  presetBtns.forEach((b) => { b.disabled = true; });
+  if (typeof syncV2PresetCards === 'function') {
+    syncV2PresetCards(customId ? `custom:${customId}` : 'custom');
+  }
   try {
     const payload = { action: 'apply', forceSyncSessions: true };
     if (customId) payload.id = customId;
@@ -1204,9 +1205,9 @@ async function applyV2CustomPresetById(customId = '') {
         syncV2SaveBar();
       }
       if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
-      if (typeof refreshSlang === 'function') try { await refreshSlang(); } catch {}
-      if (typeof refreshV2HubSlangCfg === 'function') try { await refreshV2HubSlangCfg(); } catch {}
-      await refresh();
+      if (typeof refreshSlang === 'function') void Promise.resolve(refreshSlang()).catch(() => {});
+      if (typeof refreshV2HubSlangCfg === 'function') void Promise.resolve(refreshV2HubSlangCfg()).catch(() => {});
+      void Promise.resolve(refresh()).catch(() => {});
       const activeKey = r.activePreset || (customId ? `custom:${customId}` : 'custom');
       if (typeof syncV2PresetCards === 'function') syncV2PresetCards(activeKey);
       if (typeof updateV2PromptOverheadCard === 'function') updateV2PromptOverheadCard();
@@ -1219,12 +1220,13 @@ async function applyV2CustomPresetById(customId = '') {
       }
       showConsoleToast(`✅ 已切换至「${appliedName}」${syncHint}`);
     } else {
+      if (typeof loadV2Config === 'function') await loadV2Config();
       showConsoleToast('❌ 切换预设失败：' + (r?.error || '未知错误'));
     }
   } catch (err) {
+    if (typeof loadV2Config === 'function') await loadV2Config();
     showConsoleToast('❌ 切换预设失败：' + (err?.message ?? err));
   } finally {
-    presetBtns.forEach((b) => { b.disabled = false; });
     v2PresetApplying = false;
   }
 }
@@ -1453,8 +1455,9 @@ async function applyV2WakeEcoPreset(presetId) {
   const chosen = presets[presetId];
   if (!chosen) return;
   v2PresetApplying = true;
-  const presetBtns = Array.from(document.querySelectorAll('[data-v2-eco-preset], [data-v2-custom-id], #v2SaveCustomPresetBtn'));
-  presetBtns.forEach((b) => { b.disabled = true; });
+  if (typeof syncV2PresetCards === 'function') {
+    syncV2PresetCards(presetId);
+  }
   try {
     let autoBackedUp = false;
     let hasExistingCustom = (typeof v2CustomPresetsCache !== 'undefined' && Array.isArray(v2CustomPresetsCache) && v2CustomPresetsCache.length > 0)
@@ -1526,9 +1529,9 @@ async function applyV2WakeEcoPreset(presetId) {
         syncV2SaveBar();
       }
       if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
-      if (typeof refreshSlang === 'function') try { await refreshSlang(); } catch {}
-      if (typeof refreshV2HubSlangCfg === 'function') try { await refreshV2HubSlangCfg(); } catch {}
-      await refresh();
+      if (typeof refreshSlang === 'function') void Promise.resolve(refreshSlang()).catch(() => {});
+      if (typeof refreshV2HubSlangCfg === 'function') void Promise.resolve(refreshV2HubSlangCfg()).catch(() => {});
+      void Promise.resolve(refresh()).catch(() => {});
       if (typeof syncV2PresetCards === 'function') {
         syncV2PresetCards(presetId);
       } else {
@@ -1554,12 +1557,13 @@ async function applyV2WakeEcoPreset(presetId) {
       }
       showConsoleToast(`✅ 已启用 ${chosen.label}${syncHint}`);
     } else {
+      if (typeof loadV2Config === 'function') await loadV2Config();
       showConsoleToast('❌ 应用预设失败：' + (r?.error || '未知错误'));
     }
   } catch (err) {
+    if (typeof loadV2Config === 'function') await loadV2Config();
     showConsoleToast('❌ 应用预设失败：' + (err?.message ?? err));
   } finally {
-    presetBtns.forEach((b) => { b.disabled = false; });
     v2PresetApplying = false;
   }
 }

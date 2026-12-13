@@ -196,7 +196,9 @@ function renderBiliStatusCard(data) {
 
   if (diagEl) {
     const parts = [];
-    parts.push(`后台监听：${cfg.enabled ? (poller.running ? '运行中' : '待启动') : '已关闭'}`);
+    const hasInboxListen = cfg.listenDm !== false || Boolean(cfg.listenMentions);
+    parts.push(`B 站联动总开关：${cfg.enabled ? '已开启' : '已关闭（QQ 内解析 B 站视频亦不可用）'}`);
+    parts.push(`后台收件箱监听：${!cfg.enabled ? '未启用' : (hasInboxListen ? (poller.running ? '运行中' : '待启动') : '仅看片模式（未勾选私信/通知监听）')}`);
     parts.push(`自主逛片：${cfg.roamEnabled ? `已开启 (${cfg.roamWindow}, 今日 ${st.capabilities?.roamUsedToday || 0}/${cfg.roamDailyMax} 次${cfg.roamCommentEnabled ? ' · 含主动留评' : ''})` : '已关闭'}`);
     if (poller.lastPollAt) {
       parts.push(`最近巡检：${new Date(poller.lastPollAt).toLocaleTimeString('zh-CN', { hour12: false })}`);
