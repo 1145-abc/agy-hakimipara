@@ -32,6 +32,7 @@ import { detectAudioFormat } from './native-media.js';
 import { createBotPermissionsManager } from './bot-permissions.js';
 import { createSilenceJudge } from './silence-judge.js';
 import { isVirtualSystemFriend, isVirtualSystemUid } from './contacts-filter.js';
+import { loadMonitor } from './load-monitor.js';
 import { createRuntimeMetrics } from './runtime-metrics.js';
 import { createSqliteMemoryEngine, sanitizeDisplayName } from './memory-sqlite.js';
 import { createMusicClient } from './music-client.js';
@@ -586,6 +587,7 @@ async function main() {
   }
   const botPermissions = createBotPermissionsManager({ stateDir: STATE_DIR, atomicWriteJson });
   const silenceJudge = createSilenceJudge(cfg.socialV2?.silenceJudge);
+  loadMonitor.enable(cfg.agy?.performance?.metrics !== false);
   const runtimeMetrics = createRuntimeMetrics();
   const promptAudit = createPromptAuditStore({ maxEntries: 40 });
   const sqliteMemory = createSqliteMemoryEngine({

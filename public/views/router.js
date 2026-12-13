@@ -104,9 +104,9 @@ function spawnOutgoingPageGhosts(prevPage, dirY = 1, span = 1) {
   const candidates = Array.from(document.querySelectorAll(`section.card[data-page="${prevPage}"]:not([hidden])`))
     .filter((el) => {
       if (!el || el.classList?.contains('persona-tab-hidden') || el.offsetWidth <= 0 || el.offsetHeight <= 0) return false;
-      // 重型大数据量卡片（如 500 词条黑话表 / 36 缩略图表情库 / 45 功能卡中心）跳过整树克隆，保持 120fps 纯合成器切页
+      // 重型大数据量卡片（如 500 词条黑话表 / 36 缩略图表情库 / 多控件表单卡）跳过整树克隆，保持 120fps 纯合成器切页
       if (el.offsetHeight > 420) return false;
-      if (typeof el.querySelectorAll === 'function' && el.querySelectorAll('*').length > 110) return false;
+      if (typeof el.querySelectorAll === 'function' && el.querySelectorAll('*').length > 72) return false;
       return true;
     })
     .slice(0, 2);
@@ -181,7 +181,7 @@ function spawnOutgoingPageGhosts(prevPage, dirY = 1, span = 1) {
         nodes.forEach((n) => { try { n.remove(); } catch {} });
         if (addedRel) stage.classList?.remove('lg-tab-stage-rel');
         __lgPageStageGhosts.delete(stage);
-      }, 168);
+      }, 160);
       __lgPageStageGhosts.set(stage, { nodes, timer, addedRel });
     } else if (addedRel) {
       stage.classList?.remove('lg-tab-stage-rel');
@@ -207,15 +207,21 @@ function staggerRevealCards(nodeList, { baseDelay = 0, stepMs = 18, maxDelay = 9
     items = measured.map((m) => m.el);
   }
 
+  let hadActiveAnim = false;
   for (const el of items) {
     const prevTimer = __staggerTimers.get(el);
     if (prevTimer) clearTimeout(prevTimer);
-    el.classList.remove('is-stagger-pop');
+    if (el.classList.contains('is-stagger-pop')) {
+      hadActiveAnim = true;
+      el.classList.remove('is-stagger-pop');
+    }
     el.style.removeProperty('--stagger-delay');
     el.style.removeProperty('--lg-page-shift-y');
   }
-  // 强制轻量 reflow，确保连续重复点击同一导航/刷新按钮时动画从 0% 重新干脆弹出
-  void document.body.offsetWidth;
+  // 仅当打断正在播出的级联动画时才按需局部重排，常规首次切页省去全页 document.body.offsetWidth 强制同步重排
+  if (hadActiveAnim) {
+    void document.body.offsetWidth;
+  }
 
   const hasCustomY = Number.isFinite(shiftY);
   items.forEach((el, idx) => {
@@ -520,7 +526,11 @@ function transitionSubTabPanels({ prevEls = [], nextEls = [], dir = 1, span = 1,
     }
   }
 
-  // 1) 零克隆 popLayout 真实图层测量：高频连切时先瞬清上一帧未完结的脱流退场面板，再对当前真实离场面板采样一次几何尺寸（0 cloneNode，重型猫猫形象/长期记忆全量生效）
+  if (window.__allViewsBootstrapped && typeof window.__lgYieldWebglForTransition === 'function') {
+    window.__lgYieldWebglForTransition(210);
+  }
+
+  // 1) 零克隆 popLayout 真实图层测量：所有 DOM 读取集中在写操作之前一次性完成，杜绝写后读导致的强制同步重排
   flushActiveSubTabExits();
   const nextCandidateSet = new Set(Array.isArray(nextEls) ? nextEls : []);
   const snapshots = [];
@@ -535,9 +545,17 @@ function transitionSubTabPanels({ prevEls = [], nextEls = [], dir = 1, span = 1,
         if (cs && cs.display && cs.display !== 'none') disp = cs.display;
       } catch {}
     }
+    let stageNeedsRel = false;
+    if (!stage.classList?.contains('card') && !stage.classList?.contains('lg-tab-stage-rel')) {
+      try {
+        const pos = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(stage)?.position : '';
+        if (!pos || pos === 'static') stageNeedsRel = true;
+      } catch {}
+    }
     snapshots.push({
       el,
       stage,
+      stageNeedsRel,
       left: el.offsetLeft || 0,
       top: el.offsetTop || 0,
       width: el.offsetWidth,
@@ -554,22 +572,16 @@ function transitionSubTabPanels({ prevEls = [], nextEls = [], dir = 1, span = 1,
   const liveNext = Array.from(resolvedNext).filter((el) => isSubTabElVisible(el));
   const finalNextSet = new Set(liveNext);
 
-  // 3) 将真实离场面板原地脱流 (.lg-tab-pop-exit) 复用既有 GPU 纹理向行进方向平滑滑出消融（无 cloneNode 零节点暴涨）
+  // 3) 将真实离场面板原地脱流 (.lg-tab-pop-exit) 复用既有 GPU 纹理向行进方向平滑滑出消融（写后 0 次 offsetHeight/getComputedStyle 读取）
   const viewportCapH = Math.max(520, (typeof window.innerHeight === 'number' && window.innerHeight > 0) ? window.innerHeight - 96 : 760);
-  const nextLeadH = (liveNext.length === 1 && snapshots.length > 0 && snapshots[0].stage?.classList?.contains('card') && liveNext[0].offsetHeight > 80) ? liveNext[0].offsetHeight : 0;
   for (const snap of snapshots) {
     const el = snap.el;
     if (!el || finalNextSet.has(el) || !el.style) continue;
     const stage = snap.stage;
     let addedRel = false;
-    if (!stage.classList?.contains('card') && !stage.classList?.contains('lg-tab-stage-rel')) {
-      try {
-        const pos = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(stage)?.position : '';
-        if (!pos || pos === 'static') {
-          stage.classList?.add('lg-tab-stage-rel');
-          addedRel = true;
-        }
-      } catch {}
+    if (snap.stageNeedsRel && !stage.classList?.contains('lg-tab-stage-rel')) {
+      stage.classList?.add('lg-tab-stage-rel');
+      addedRel = true;
     }
     stage.classList?.add('lg-tab-stage-clip');
     const prevEnterT = __lgSubTabEnterTimers.get(el);
@@ -578,10 +590,7 @@ function transitionSubTabPanels({ prevEls = [], nextEls = [], dir = 1, span = 1,
       __lgSubTabEnterTimers.delete(el);
     }
     el.classList?.remove('is-lg-tab-enter', 'is-stagger-pop', 'is-subpanel-pop', 'is-lg-drag-tug', 'is-lg-drag-rebound');
-    let clipH = Math.min(snap.height, viewportCapH);
-    if (nextLeadH > 0 && stage.classList?.contains('card')) {
-      clipH = Math.min(clipH, Math.max(nextLeadH, 220));
-    }
+    const clipH = Math.min(snap.height, viewportCapH);
     const prevInert = el.inert;
     try { el.inert = true; } catch {}
     el.style.left = `${snap.left}px`;
@@ -592,11 +601,11 @@ function transitionSubTabPanels({ prevEls = [], nextEls = [], dir = 1, span = 1,
     el.style.setProperty('--lg-tab-exit-start', `${snap.startX.toFixed(2)}px`);
     el.style.setProperty('--lg-tab-exit-glide', `${exitGlidePx}px`);
     el.classList?.add('lg-tab-pop-exit');
-    const timer = setTimeout(() => finalizeSubTabPopExit(el), 270);
+    const timer = setTimeout(() => finalizeSubTabPopExit(el), 205);
     __lgActivePopExits.set(el, { stage, addedRel, timer, prevInert });
   }
 
-  // 4) 入场面板以与顶部水滴滑块同频的 370ms Apple 临界阻尼弹簧曲线 (--lg-ios-pager-spring) 丝滑滑入并带动内部双层微级联
+  // 4) 入场面板以与顶部水滴滑块同频的 270ms Apple 临界阻尼弹簧曲线 (--lg-ios-pager-spring) 丝滑滑入并带动内部双层微级联
   const needRestartEls = [];
   for (const el of liveNext) {
     const prevT = __lgSubTabEnterTimers.get(el);
@@ -612,7 +621,7 @@ function transitionSubTabPanels({ prevEls = [], nextEls = [], dir = 1, span = 1,
       void el.offsetWidth;
     }
     liveNext.forEach((el, idx) => {
-      const delay = Math.min(48, idx * 24);
+      const delay = Math.min(36, idx * 18);
       el.style?.setProperty('--lg-tab-shift', `${sign * shiftPx}px`);
       el.style?.setProperty('--lg-tab-glide', `${sign * glideInPx}px`);
       el.style?.setProperty('--lg-tab-dir', String(sign));
@@ -633,7 +642,7 @@ function transitionSubTabPanels({ prevEls = [], nextEls = [], dir = 1, span = 1,
         el.style?.removeProperty('--lg-tab-delay');
       };
       el.addEventListener?.('animationend', cleanup);
-      __lgSubTabEnterTimers.set(el, setTimeout(() => cleanup(null), 395 + delay));
+      __lgSubTabEnterTimers.set(el, setTimeout(() => cleanup(null), 290 + delay));
     });
   }
 }
@@ -859,11 +868,22 @@ function ensurePageBootLoaded(page) {
 }
 window.ensurePageBootLoaded = ensurePageBootLoaded;
 
+var __pageSwitchHydrateTimer = 0;
+var __pageSliderSyncRaf = 0;
+
 function setConsolePage(page, { updateHash = true, focus = false, target = '' } = {}) {
   flushActiveSubTabExits();
+  if (__pageSwitchHydrateTimer) {
+    clearTimeout(__pageSwitchHydrateTimer);
+    __pageSwitchHydrateTimer = 0;
+  }
   page = normalizeConsolePage(page);
   const prevPage = typeof currentConsolePage === 'string' ? currentConsolePage : '';
   const navMotion = resolvePrimaryNavDirection(prevPage, page);
+  const isInteractiveSwitch = Boolean(window.__allViewsBootstrapped && navMotion.changed);
+  if (isInteractiveSwitch && typeof window.__lgYieldWebglForTransition === 'function') {
+    window.__lgYieldWebglForTransition(210);
+  }
   const gpPage = document.getElementById('v2GroupProactivePage');
   if (currentConsolePage === 'social-v2' && page !== currentConsolePage && gpPage && !gpPage.hidden) {
     if (typeof closeProactiveGroups === 'function') closeProactiveGroups(false);
@@ -876,7 +896,7 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   if (currentConsolePage === 'social-v2' && page !== currentConsolePage && mcPage && !mcPage.hidden) {
     if (typeof closeMusicConfigPage === 'function') closeMusicConfigPage(false);
   }
-  if (window.__allViewsBootstrapped && navMotion.changed) {
+  if (isInteractiveSwitch) {
     spawnOutgoingPageGhosts(prevPage, navMotion.dirY, navMotion.span);
   }
   currentConsolePage = page;
@@ -908,6 +928,17 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     window.revealSectionInSubTabs(page, target);
   } else if (typeof window.syncActivePageSubTabs === 'function') {
     window.syncActivePageSubTabs(page);
+  }
+  if (target && (page === 'access' || page === 'operations' || page === 'onboarding')) {
+    const jumpId = page === 'access' ? 'accessJumpNav' : (page === 'operations' ? 'opsJumpNav' : 'obJumpNav');
+    const jumpNavEl = document.getElementById(jumpId);
+    if (jumpNavEl) {
+      jumpNavEl.querySelectorAll('[data-jump-target]').forEach((b) => {
+        const on = b.dataset.jumpTarget === target;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-selected', String(on));
+      });
+    }
   }
   let activePrimaryNavBtn = null;
   document.querySelectorAll('#mainNav [data-view]').forEach(button => {
@@ -950,126 +981,86 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   closeConsoleSearch();
   // 触发当前页面所有顶层卡片按侧边栏相对上下方向执行纵向空间同频滑移与焦平面凝结
   triggerPageCardCascade(page, { dirY: navMotion.dirY, span: navMotion.span });
-  requestAnimationFrame(() => {
+
+  // 单帧合并全页所有液态滑块校准回调，杜绝分散多组 rAF 反复读写布局
+  if (__pageSliderSyncRaf && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(__pageSliderSyncRaf);
+    __pageSliderSyncRaf = 0;
+  }
+  __pageSliderSyncRaf = requestAnimationFrame(() => {
+    __pageSliderSyncRaf = 0;
+    if (currentConsolePage !== page) return;
     document.querySelector(`.page-jump-nav[data-page="${page}"]`)?.__lgSeg?.sync?.({ immediate: true });
     document.querySelectorAll(`[data-page="${page}"].has-lg-thumb, [data-page="${page}"] .has-lg-thumb, [data-page="${page}"] .v2-main-tabs, [data-page="${page}"] .sess-filter-tabs`).forEach((bar) => {
       bar?.__lgSeg?.sync?.({ immediate: true });
     });
+    if (page === 'overview' && typeof syncLiquidEffortThumb === 'function') syncLiquidEffortThumb({ immediate: true });
+    if (page === 'slang' && typeof syncSlangTabIndicator === 'function') syncSlangTabIndicator();
+    if (page === 'sessions' && typeof syncSessTabIndicators === 'function') syncSessTabIndicators({ immediate: true });
   });
-  if (page === 'overview') {
-    tickBridgeUptimeDisplay();
-    requestAnimationFrame(() => syncLiquidEffortThumb({ immediate: true }));
-    if (typeof loadOnboardingConfig === 'function') void loadOnboardingConfig();
-    void refreshOverviewCostMetric();
-    void refreshOverviewLivePreview();
-    void refreshOverviewExtras(lastKnownStatus, { force: true });
-  }
-  if (page === 'slang') {
-    requestAnimationFrame(syncSlangTabIndicator);
-    if (typeof refreshSlang === 'function') void refreshSlang();
-  }
-  if (page === 'persona' && typeof refreshRoles === 'function') {
-    void refreshRoles({ force: true });
-  }
-  if (page === 'live') {
-    requestAnimationFrame(() => {
-      document.getElementById('liveViewModeGroup')?.__lgSeg?.sync({ immediate: true });
-    });
-  }
-  if (page === 'memory') {
-    if (typeof refreshSqliteMemoryOverview === 'function') void refreshSqliteMemoryOverview();
-    if (typeof refreshSharedMemory === 'function') void refreshSharedMemory({ fillForm: !smFormInitialized });
-    requestAnimationFrame(() => {
-      document.getElementById('memMainTabs')?.__lgSeg?.sync({ immediate: true });
-    });
-  }
-  if (page === 'access') {
-    if (typeof loadBotPermissions === 'function') void loadBotPermissions();
-    if (typeof loadGenericChannelConfig === 'function') void loadGenericChannelConfig();
-    if (typeof loadRemoteTaskPanel === 'function') void loadRemoteTaskPanel({ fillForm: false });
-    if (typeof loadJoinRequestsPanel === 'function') void loadJoinRequestsPanel({ fillForm: false });
-    requestAnimationFrame(() => {
-      const nav = document.getElementById('accessJumpNav');
-      if (nav) {
-        if (target) {
-          nav.querySelectorAll('[data-jump-target]').forEach((b) => {
-            const on = b.dataset.jumpTarget === target;
-            b.classList.toggle('is-active', on);
-            b.setAttribute('aria-selected', String(on));
-          });
-        }
-        nav.__lgSeg?.sync({ immediate: true });
-      }
-    });
-  }
-  if (page === 'operations') {
-    if (typeof refreshExtensionsPanel === 'function') void refreshExtensionsPanel();
-    requestAnimationFrame(() => {
-      const nav = document.getElementById('opsJumpNav');
-      if (nav) {
-        if (target) {
-          nav.querySelectorAll('[data-jump-target]').forEach((b) => {
-            const on = b.dataset.jumpTarget === target;
-            b.classList.toggle('is-active', on);
-            b.setAttribute('aria-selected', String(on));
-          });
-        }
-        nav.__lgSeg?.sync({ immediate: true });
-      }
-    });
-  }
-  if (page === 'bilibili' && typeof refreshBiliAdmin === 'function') void refreshBiliAdmin({ fillForm: !biliFormLoaded });
+
+  if (page === 'overview') tickBridgeUptimeDisplay();
   if (page !== 'bilibili' && typeof stopBiliQrPollLoop === 'function') stopBiliQrPollLoop();
-  if (page === 'douyin' && typeof refreshDouyinAdmin === 'function') void refreshDouyinAdmin({ fillForm: !dyFormLoaded });
-  if (page === 'ncm' && typeof refreshNcmAdmin === 'function') void refreshNcmAdmin({ fillForm: !window.__ncmFormLoaded });
-  if (page === 'sessions') {
-    if (typeof loadOnboardingConfig === 'function') void loadOnboardingConfig();
-    if (typeof refreshSessions === 'function') void refreshSessions();
-    if (!wlContactsAutoFetched && typeof fetchContactsQuietly === 'function') {
-      wlContactsAutoFetched = true;
-      void fetchContactsQuietly({ manual: false });
-    }
-    requestAnimationFrame(() => { if (typeof syncSessTabIndicators === 'function') syncSessTabIndicators({ immediate: true }); });
-  }
-  // 语音库与唤醒监控按需加载：进入发言模式页时才探测。
-  if (page === 'social-v2') {
-    if (typeof loadVoiceLibrary === 'function') loadVoiceLibrary();
-    if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
-    if (typeof loadSilenceJudge === 'function') void loadSilenceJudge();
-    if (!cgFormInitialized && typeof refreshSessions === 'function') void refreshSessions();
-    requestAnimationFrame(() => {
-      document.getElementById('v2MainTabs')?.__lgSeg?.sync({ immediate: true });
-    });
-  }
-  if (page === 'persona') {
-    if (typeof currentPersonaTab === 'string' && currentPersonaTab === 'studio') {
-      if (typeof loadRefImages === 'function') void loadRefImages();
-    }
-    if (typeof currentPersonaTab === 'string' && currentPersonaTab === 'stickers') {
-      if (typeof loadStickerManager === 'function') void loadStickerManager();
-      if (typeof loadKaomojiConfig === 'function') void loadKaomojiConfig();
-    }
-    requestAnimationFrame(() => {
-      document.getElementById('personaMainTabs')?.__lgSeg?.sync({ immediate: true });
-    });
-  }
-  if (page === 'onboarding') {
-    if (typeof loadOnboardingConfig === 'function') loadOnboardingConfig();
-    requestAnimationFrame(() => {
-      const nav = document.getElementById('obJumpNav');
-      if (nav) {
-        if (target) {
-          nav.querySelectorAll('[data-jump-target]').forEach((b) => {
-            const on = b.dataset.jumpTarget === target;
-            b.classList.toggle('is-active', on);
-            b.setAttribute('aria-selected', String(on));
-          });
-        }
-        nav.__lgSeg?.sync({ immediate: true });
+
+  const runPageHydration = () => {
+    __pageSwitchHydrateTimer = 0;
+    if (currentConsolePage !== page) return;
+    if (page === 'overview') {
+      if (typeof loadOnboardingConfig === 'function') void loadOnboardingConfig();
+      void refreshOverviewCostMetric();
+      void refreshOverviewLivePreview();
+      void refreshOverviewExtras(lastKnownStatus, { force: true });
+    } else if (page === 'slang') {
+      if (typeof refreshSlang === 'function') void refreshSlang();
+    } else if (page === 'persona') {
+      if (typeof refreshRoles === 'function') void refreshRoles({ force: true });
+      if (typeof currentPersonaTab === 'string' && currentPersonaTab === 'studio') {
+        if (typeof loadRefImages === 'function') void loadRefImages();
       }
-      document.getElementById('obModeTabs')?.__lgSeg?.sync({ immediate: true });
-    });
+      if (typeof currentPersonaTab === 'string' && currentPersonaTab === 'stickers') {
+        if (typeof loadStickerManager === 'function') void loadStickerManager();
+        if (typeof loadKaomojiConfig === 'function') void loadKaomojiConfig();
+      }
+    } else if (page === 'memory') {
+      if (typeof refreshSqliteMemoryOverview === 'function') void refreshSqliteMemoryOverview();
+      if (typeof refreshSharedMemory === 'function') void refreshSharedMemory({ fillForm: !smFormInitialized });
+    } else if (page === 'access') {
+      if (typeof loadBotPermissions === 'function') void loadBotPermissions();
+      if (typeof loadGenericChannelConfig === 'function') void loadGenericChannelConfig();
+      if (typeof loadRemoteTaskPanel === 'function') void loadRemoteTaskPanel({ fillForm: false });
+      if (typeof loadJoinRequestsPanel === 'function') void loadJoinRequestsPanel({ fillForm: false });
+    } else if (page === 'operations') {
+      if (typeof refreshExtensionsPanel === 'function') void refreshExtensionsPanel();
+    } else if (page === 'bilibili') {
+      if (typeof refreshBiliAdmin === 'function') void refreshBiliAdmin({ fillForm: !biliFormLoaded });
+    } else if (page === 'douyin') {
+      if (typeof refreshDouyinAdmin === 'function') void refreshDouyinAdmin({ fillForm: !dyFormLoaded });
+    } else if (page === 'ncm') {
+      if (typeof refreshNcmAdmin === 'function') void refreshNcmAdmin({ fillForm: !window.__ncmFormLoaded });
+    } else if (page === 'sessions') {
+      if (typeof loadOnboardingConfig === 'function') void loadOnboardingConfig();
+      if (typeof refreshSessions === 'function') void refreshSessions();
+      if (!wlContactsAutoFetched && typeof fetchContactsQuietly === 'function') {
+        wlContactsAutoFetched = true;
+        void fetchContactsQuietly({ manual: false });
+      }
+    } else if (page === 'social-v2') {
+      if (typeof loadVoiceLibrary === 'function') loadVoiceLibrary();
+      if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
+      if (typeof loadSilenceJudge === 'function') void loadSilenceJudge();
+      if (!cgFormInitialized && typeof refreshSessions === 'function') void refreshSessions();
+    } else if (page === 'onboarding') {
+      if (typeof loadOnboardingConfig === 'function') loadOnboardingConfig();
+    }
+  };
+
+  // 用户主动交互切页期间将非阻塞后台 API 刷新错峰至 155ms 滑块与卡片着陆后执行（连切侧栏时自动防抖取消前页请求），首屏引导与无哈希程序跳转则同步直发
+  if (isInteractiveSwitch && (updateHash || focus)) {
+    __pageSwitchHydrateTimer = setTimeout(runPageHydration, 155);
+  } else {
+    runPageHydration();
   }
+
   // 实时围观仅在 live 页且前台可见时建立 SSE 流，切离页面立即释放连接，杜绝占满 Chromium 同源 6 连接上限。
   if (page === 'live' && !document.hidden && typeof ensureLiveStream === 'function') {
     ensureLiveStream();
@@ -1118,6 +1109,20 @@ window.setConsolePage = setConsolePage;
     );
   }
 
+  let lastNavW = -1;
+  let lastNavH = -1;
+  let lastNavLive = false;
+  let lastNavDrag = false;
+  const lastNavVars = Object.create(null);
+  const setNavVar = (prop, val) => {
+    if (lastNavVars[prop] === val) return;
+    lastNavVars[prop] = val;
+    thumb.style.setProperty?.(prop, val);
+  };
+  const qNavPress = (v) => (v <= 0.004 ? '0' : (v >= 0.985 ? '1' : (Math.round(v * 40) / 40).toFixed(3)));
+  const qNavGel = (v) => (v <= 0.003 ? '0' : (Math.round(v * 60) / 60).toFixed(3));
+  const qNavFlight = (v) => (v <= 0.01 ? '0' : (Math.round(v * 32) / 32).toFixed(3));
+
   function renderThumb() {
     const speed = Math.hypot(st.vx, st.vy);
     const dist = Math.hypot(st.tx - st.x, st.ty - st.y);
@@ -1128,21 +1133,36 @@ window.setConsolePage = setConsolePage;
     const stretchY = (1 + 0.085 * pClamped) * (1 + gelClamped);
     const stretchX = (1 + 0.028 * pClamped) / Math.sqrt(1 + gelClamped);
     const isLive = Boolean(st.pressing || st.dragging || pClamped > 0.06 || flight > 0.05 || gelClamped > 0.008);
+    const liveTextLens = Boolean(st.pressing || st.dragging || dist > 2.2);
     const curW = Math.max(0, st.w);
     const curH = Math.max(0, st.h);
-    thumb.style.width = `${curW.toFixed(1)}px`;
-    thumb.style.height = `${curH.toFixed(1)}px`;
+    if (Math.abs(curW - lastNavW) >= 0.1) {
+      thumb.style.width = `${curW.toFixed(1)}px`;
+      lastNavW = curW;
+    }
+    if (Math.abs(curH - lastNavH) >= 0.1) {
+      thumb.style.height = `${curH.toFixed(1)}px`;
+      lastNavH = curH;
+    }
     thumb.style.transform = `translate3d(${st.x.toFixed(2)}px, ${st.y.toFixed(2)}px, 0) scale(${stretchX.toFixed(3)}, ${stretchY.toFixed(3)})`;
-    thumb.style.setProperty?.('--nav-flight', flight.toFixed(3));
-    thumb.style.setProperty?.('--nav-press-p', pClamped.toFixed(3));
-    thumb.style.setProperty?.('--nav-gel', gelClamped.toFixed(3));
-    if (Math.abs(st.vy) > 4) thumb.style.setProperty?.('--nav-dir', st.vy >= 0 ? '1' : '-1');
-    nav.classList?.toggle?.('is-nav-live', isLive);
-    nav.classList?.toggle?.('is-nav-dragging', Boolean(st.dragging));
+    setNavVar('--nav-flight', qNavFlight(flight));
+    setNavVar('--nav-press-p', qNavPress(pClamped));
+    setNavVar('--nav-gel', qNavGel(gelClamped));
+    if (Math.abs(st.vy) > 4) setNavVar('--nav-dir', st.vy >= 0 ? '1' : '-1');
+    if (lastNavLive !== isLive) {
+      lastNavLive = isLive;
+      nav.classList?.toggle?.('is-nav-live', isLive);
+    }
+    const dragNow = Boolean(st.dragging);
+    if (lastNavDrag !== dragNow) {
+      lastNavDrag = dragNow;
+      nav.classList?.toggle?.('is-nav-dragging', dragNow);
+    }
     if (typeof window.__lgSyncDropletLens === 'function') {
+      const lensOn = Boolean(isLive && liveTextLens);
       window.__lgSyncDropletLens(nav, {
-        active: isLive,
-        items: isLive ? getNavTrackItems() : null,
+        active: lensOn,
+        items: lensOn ? getNavTrackItems() : null,
         x: st.x,
         y: st.y,
         w: curW,
@@ -1160,8 +1180,8 @@ window.setConsolePage = setConsolePage;
     const dt = st.lastTs ? Math.min(0.032, Math.max(0.004, (ts - st.lastTs) / 1000)) : 0.016;
     st.lastTs = ts;
     const sub = dt * 0.25;
-    const k = st.dragging ? 720 : 430;
-    const c = st.dragging ? 42 : 33;
+    const k = st.dragging ? 720 : 465;
+    const c = st.dragging ? 42 : 38.5;
     const dist = Math.hypot(st.tx - st.x, st.ty - st.y);
     const tPress = (st.pressing || st.dragging) ? 1 : (dist > 4 ? Math.min(0.92, dist / 34) : 0);
     const noMag = Boolean(document.documentElement?.dataset?.noMagnetic === '1');
@@ -1182,9 +1202,9 @@ window.setConsolePage = setConsolePage;
     }
     const err = Math.abs(st.tx - st.x) + Math.abs(st.ty - st.y) + Math.abs(st.tw - st.w) + Math.abs(st.th - st.h);
     const vel = Math.abs(st.vx) + Math.abs(st.vy) + Math.abs(st.vw) + Math.abs(st.vh);
-    const pressSettled = Math.abs(st.pressP - tPress) < 0.004 && Math.abs(st.vPress) < 0.03;
-    const gelSettled = Math.abs(st.gelY) < 0.002 && Math.abs(st.vGelY) < 0.015;
-    if (err < 0.20 && vel < 0.8 && pressSettled && gelSettled && !st.dragging && !st.pressing) {
+    const pressSettled = Math.abs(st.pressP - tPress) < 0.005 && Math.abs(st.vPress) < 0.03;
+    const gelSettled = Math.abs(st.gelY) < 0.0025 && Math.abs(st.vGelY) < 0.018;
+    if (err < 0.25 && vel < 0.85 && pressSettled && gelSettled && !st.dragging && !st.pressing) {
       st.x = st.tx; st.y = st.ty; st.w = st.tw; st.h = st.th;
       st.vx = 0; st.vy = 0; st.vw = 0; st.vh = 0;
       st.pressP = 0; st.vPress = 0;
@@ -1442,7 +1462,57 @@ function renderObservabilityCard(obs) {
   renderClientLsSpeedupPanel(obs.clientLsSpeedup || null, __ovLastSocialV2Config);
 }
 
+function renderConcurrencyPanel(data, perf) {
+  const el = id => document.getElementById(id);
+  if (!el('ovLoadTitle')) return;
+  const { live, peak, stages, top } = data || {};
+  const loop = data?.loop == null ? '待采样' : data.loop + ' ms';
+  el('ovLoadTitle').textContent = live
+    ? '多群并发 · ' + live.lanes + ' 个活跃会话 · ' + live.mux + ' 帧排队 · 主线程延迟 P95 ' + loop
+    : '多群并发 · 暂无监控数据';
+  for (const id of ['ovLoadCards', 'ovLoadStages', 'ovLoadGroups']) el(id).replaceChildren();
+  el('ovLoadInfo').textContent = live
+    ? '本次运行累计合并 ' + data.merged + ' 帧 · 暂停读取 ' + data.pauses + ' 次 · 文字优先调度 ' + (data.promotions ?? 0) + ' 次 · 轨迹复用 '
+      + (data.trajectoryHits ?? 0) + ' / ' + (data.trajectoryReads ?? 0) + ' 次 · 并发指标各保留最近 ' + data.cap + ' 条 · 主线程按 20 ms 采样，约每分钟重置'
+    : '';
+  if (!live) return;
+  for (const [key, title] of [['intake', '处理中入站'], ['slots', '使用中槽位'], ['heavy', '图片回合'], ['lanes', '活跃会话'], ['mux', '待处理帧']]) {
+    const card = document.createElement('div');
+    card.className = 'lg-inset-box';
+    card.style.cssText = 'padding:10px;border-radius:10px';
+    const number = document.createElement('strong');
+    number.style.cssText = 'display:block;font-size:1.4em;font-variant-numeric:tabular-nums';
+    number.textContent = live[key];
+    const hint = document.createElement('div');
+    hint.className = 'meta';
+    hint.textContent = '峰值 ' + peak[key];
+    card.append(title, number, hint);
+    el('ovLoadCards').append(card);
+  }
+  function row(id, values) {
+    const tr = document.createElement('tr');
+    values.forEach((value, i) => {
+      const td = document.createElement('td');
+      if (!i) td.style.textAlign = 'left';
+      td.textContent = value ?? '—';
+      tr.append(td);
+    });
+    el(id).append(tr);
+  }
+  for (const [key, title] of [['voiceMs', '语音转写'], ['intakeQueueMs', '入站保序'], ['muxQueueMs', '事件排队'],
+    ['slotWaitMs', '等待模型槽位'], ['textSlotWaitMs', '文字等槽'], ['imageSlotWaitMs', '图片等槽'],
+    ['longSlotWaitMs', '长上下文等槽'], ['backgroundSlotWaitMs', '后台等槽'], ['slotHeldMs', '槽位占用'], ['requestToReadyMs', '请求至首条就绪'],
+    ['trajectoryBytes', '轨迹大小'], ['trajectoryParseMs', '轨迹解析']]) {
+    const stats = stages[key] ?? perf?.stages?.[key];
+    const fmt = n => key === 'trajectoryBytes' ? (n / 1024).toFixed(1) + ' KiB' : n + ' ms';
+    row('ovLoadStages', [title, stats && fmt(stats.p50), stats && fmt(stats.p95), stats?.n ?? 0]);
+  }
+  if (!top.length) row('ovLoadGroups', ['等待首条回执', null, null, null, 0]);
+  for (const group of top) row('ovLoadGroups', [group.label, group.wait?.p95, group.model?.p95, group.total.p95, group.total.n]);
+}
+
 function renderClientLsSpeedupPanel(cls, socialV2Cfg) {
+  renderConcurrencyPanel(cls?.concurrency, cls?.performance);
   const badgeEl = document.getElementById('ovClsBadge');
   if (!badgeEl) return;
   const setChip = (id, val) => {

@@ -805,11 +805,6 @@ export function createSqliteMemoryEngine({
     CREATE TRIGGER IF NOT EXISTS trg_facts_ad AFTER DELETE ON memory_facts BEGIN
       INSERT INTO memory_facts_fts(memory_facts_fts, rowid, content, scope) VALUES ('delete', old.id, old.content, old.scope);
     END;
-    CREATE TRIGGER IF NOT EXISTS trg_facts_au AFTER UPDATE ON memory_facts BEGIN
-      INSERT INTO memory_facts_fts(memory_facts_fts, rowid, content, scope) VALUES ('delete', old.id, old.content, old.scope);
-      INSERT INTO memory_facts_fts(rowid, content, scope) VALUES (new.id, new.content, new.scope);
-    END;
-
     CREATE TABLE IF NOT EXISTS member_profiles (
       group_id TEXT NOT NULL,
       user_id TEXT NOT NULL,
@@ -1008,6 +1003,26 @@ export function createSqliteMemoryEngine({
     ['milestones_json', "TEXT NOT NULL DEFAULT '[]'"],
   ]);
 
+  // 旧库只替换一次触发器。计数和时间戳变化无需重写 FTS，保留已有分词数据。
+  const updateTrigger = db.prepare("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='trg_facts_au'").get();
+  if (!updateTrigger?.sql?.includes('old.content IS NOT new.content')) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec(`
+        DROP TRIGGER IF EXISTS trg_facts_au;
+        CREATE TRIGGER trg_facts_au AFTER UPDATE ON memory_facts
+            WHEN old.content IS NOT new.content OR old.scope IS NOT new.scope OR old.id IS NOT new.id BEGIN
+          INSERT INTO memory_facts_fts(memory_facts_fts, rowid, content, scope) VALUES ('delete', old.id, old.content, old.scope);
+          INSERT INTO memory_facts_fts(rowid, content, scope) VALUES (new.id, new.content, new.scope);
+        END;
+      `);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
   db.exec(`
     CREATE TABLE IF NOT EXISTS memory_kv_meta (
       meta_key TEXT PRIMARY KEY,
@@ -1015,6 +1030,11 @@ export function createSqliteMemoryEngine({
       updated_at INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS idx_facts_active_vis ON memory_facts(archived, scope, visibility, owner_uid);
+    CREATE INDEX IF NOT EXISTS idx_facts_recall_rank
+      ON memory_facts(scope, importance DESC, updated_at DESC, visibility, owner_uid) WHERE archived = 0;
+    CREATE INDEX IF NOT EXISTS idx_facts_recall_pinned
+      ON memory_facts(scope, updated_at DESC, visibility, owner_uid)
+      WHERE archived = 0 AND importance >= 5 AND COALESCE(no_inject, 0) = 0;
     CREATE INDEX IF NOT EXISTS idx_raw_events_scope_id ON raw_events(scope, id);
     CREATE INDEX IF NOT EXISTS idx_raw_events_group_id ON raw_events(group_id, id);
 
@@ -3458,17 +3478,27 @@ export function createSqliteMemoryEngine({
       : '';
     const recentOwnerArgs = clusterOwnerUids;
 
-    // 1. 猫的记忆「低信息量闲聊门控」：自动注入遇到早安/晚安/哈哈哈等闲聊短句直接 <0.1ms 短路，仅保留 ★5 置顶核心记忆
-    if (q && !includeNoInject && !passesMemoryQueryGate(q)) {
-      return db.prepare(`
-        SELECT * FROM memory_facts
-        WHERE archived = 0 AND COALESCE(no_inject, 0) = 0 AND importance >= 5
-          AND ${visClausePlain}
+    function rankedRows({ pinned = false, take = 60 } = {}) {
+      const order = pinned ? 'updated_at DESC' : 'importance DESC, updated_at DESC';
+      const filter = `archived = 0 AND ${noInjectClausePlain} AND ${visClausePlain}
+        ${pinned ? 'AND importance >= 5' : ''}
+        ${recentOwnerFilter}`;
+      // 跨会话 owner 和当前 scope 可能重叠，保留单次 OR 查询去重。
+      if (crossScopeOwnerPlain) {
+        return db.prepare(`SELECT * FROM memory_facts WHERE ${filter}
           AND (scope IN (${placeholders})${crossScopeOwnerPlain})
-          ${recentOwnerFilter}
-        ORDER BY updated_at DESC
-        LIMIT ?
-      `).all(...scopes, ...crossOwnerArgs, ...recentOwnerArgs, lim);
+          ORDER BY ${order} LIMIT ?`).all(...recentOwnerArgs, ...scopes, ...crossOwnerArgs, take);
+      }
+      // scopes 已去重。逐个按索引读并归并，达到上限即可停止。同分同时间沿用原可见性索引顺序。
+      const index = pinned ? 'idx_facts_recall_pinned' : 'idx_facts_recall_rank';
+      const select = `SELECT * FROM memory_facts INDEXED BY ${index} WHERE scope = ? AND ${filter}`;
+      const sql = scopes.map(() => select).join(' UNION ALL ');
+      return db.prepare(`${sql} ORDER BY ${order}, scope, visibility, owner_uid, id LIMIT ?`)
+        .all(...scopes.flatMap(sc => [sc, ...recentOwnerArgs]), take);
+    }
+
+    if (q && !includeNoInject && !passesMemoryQueryGate(q)) {
+      return rankedRows({ pinned: true, take: lim });
     }
 
     const pool = new Map();
@@ -3538,13 +3568,7 @@ export function createSqliteMemoryEngine({
     }
 
     // 补充近期与 ★5 置顶候选进评分池（使 BM25 文档频率统计完整；但有具体 query 时不再用无证据命中硬凑槽位）
-    const recentRows = db.prepare(`
-      SELECT * FROM memory_facts
-      WHERE archived = 0 AND ${noInjectClausePlain} AND ${visClausePlain}
-        AND (scope IN (${placeholders})${crossScopeOwnerPlain})
-        ${recentOwnerFilter}
-      ORDER BY importance DESC, updated_at DESC LIMIT 60
-    `).all(...scopes, ...crossOwnerArgs, ...recentOwnerArgs);
+    const recentRows = rankedRows();
     for (const r of recentRows) {
       if (!pool.has(r.id)) pool.set(r.id, r);
     }
@@ -3946,7 +3970,8 @@ export function createSqliteMemoryEngine({
   function requestEmbedding(key, q, embedFn) {
     const previous = pendingQueries.get(key);
     if (previous && Date.now() - previous.at < 15000) return previous.task;
-    const task = Promise.resolve().then(() => embedFn(q)).then(vec => {
+    const pending = Promise.withResolvers();
+    const task = pending.promise.then(vec => {
       if (closed || !Array.isArray(vec) || !vec.length) return null;
       if (pendingQueries.get(key)?.task === task) rememberQueryEmbedding(key, vec);
       return vec;
@@ -3955,6 +3980,8 @@ export function createSqliteMemoryEngine({
     });
     pendingQueries.set(key, { task, at: Date.now() });
     if (pendingQueries.size > RECENT_EMBED_QUERY_CACHE_MAX) pendingQueries.delete(pendingQueries.keys().next().value);
+    // 先登记共享任务再启动请求，同步异常与异步失败都降级为文本召回。
+    try { pending.resolve(embedFn(q)); } catch (err) { pending.reject(err); }
     return task;
   }
 
@@ -4003,7 +4030,6 @@ export function createSqliteMemoryEngine({
     }
 
     const poolSize = Math.max(12, lim * 3);
-    const textHits = recall({ scope, query: q, limit: poolSize, includeDm, includeNoInject, ownerUid, ownerInterop });
     if (!embedIds.has(embedFn)) embedIds.set(embedFn, ++nextEmbedId);
     const cacheKey = embedIds.get(embedFn) + ':' + q;
     let queryVec = getCachedQueryEmbedding(cacheKey);
@@ -4011,34 +4037,34 @@ export function createSqliteMemoryEngine({
       timing.cached = !!queryVec;
       timing.joined = !queryVec && pendingQueries.has(cacheKey);
     }
-    if (!queryVec) {
-      const embedTask = requestEmbedding(cacheKey, q, embedFn);
-      const budgetMs = Number(embedTimeoutMs);
-      if (Number.isFinite(budgetMs) && budgetMs > 0) {
-        let timer = null;
-        try {
-          const timeoutTask = new Promise((resolve) => {
+    // 将远端请求的等待与同步文本检索重叠，超时预算从请求启动计算。
+    let timer;
+    let textHits;
+    try {
+      let embedding;
+      if (!queryVec) {
+        embedding = requestEmbedding(cacheKey, q, embedFn).catch(() => null);
+        const budgetMs = Number(embedTimeoutMs);
+        if (Number.isFinite(budgetMs) && budgetMs > 0) {
+          const timeout = new Promise(resolve => {
             timer = setTimeout(() => {
               if (timing) timing.expired = true;
               resolve(null);
             }, Math.max(1, Math.round(budgetMs)));
             timer.unref?.();
           });
-          // 保底吞掉超时后才迟到失败的 Promise rejection，迟到成功则已由上方 rememberQueryEmbedding 缓存供下一轮 0ms 复用
-          embedTask.catch(() => null);
-          queryVec = await Promise.race([embedTask, timeoutTask]);
-        } catch {
-          queryVec = null;
-        } finally {
-          if (timer) clearTimeout(timer);
+          embedding = Promise.race([embedding, timeout]);
         }
-      } else {
-        try {
-          queryVec = await embedTask;
-        } catch {
-          queryVec = null;
-        }
+        // fetch 的 POST 请求体可能在下一轮才写出。给 I/O 一次轮询机会，
+        // 本地向量或快速失败则直接继续，不等两次 immediate。
+        const ioTurn = new Promise(resolve => setImmediate(() => setImmediate(resolve)));
+        await Promise.race([embedding, ioTurn]);
+        if (closed) return [];
       }
+      textHits = recall({ scope, query: q, limit: poolSize, includeDm, includeNoInject, ownerUid, ownerInterop });
+      if (embedding) queryVec = await embedding;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
     if (!Array.isArray(queryVec) || queryVec.length === 0) {
       return textHits.slice(0, lim);
@@ -4064,15 +4090,31 @@ export function createSqliteMemoryEngine({
     // transaction open across the asynchronous embedding request.
     db.exec('SAVEPOINT vector_recall');
     try {
-      const embRows = db.prepare(`
-        SELECT f.id FROM memory_facts f
-        JOIN memory_embeddings e ON f.id = e.fact_id
-        WHERE f.archived = 0 AND ${noInjectClauseF} AND ${visClause}
-          AND (f.scope IN (${placeholders}) ${ownerClause})
-          AND e.dim = ?
-        ORDER BY f.importance DESC, f.updated_at DESC
-        LIMIT 150
-      `).all(...scopes, ...ownerArgs, queryVec.length);
+      const filters = `f.archived = 0 AND ${noInjectClauseF} AND ${visClause}`;
+      const vectorLimit = 150;
+      let embRows;
+      if (!ownerClause) {
+        // 只探测排名最靠前的一批，限制稀疏向量库的随机回表次数。
+        const probeLimit = 192;
+        const select = `SELECT f.id, f.importance, f.updated_at, f.scope, f.visibility, f.owner_uid
+          FROM memory_facts f INDEXED BY idx_facts_recall_rank WHERE ${filters} AND f.scope = ?`;
+        const sql = scopes.map(() => select).join(' UNION ALL ');
+        const probe = db.prepare(`
+          SELECT ranked.id, (SELECT dim FROM memory_embeddings WHERE fact_id = ranked.id) AS dim
+          FROM (${sql} ORDER BY importance DESC, updated_at DESC, scope, visibility, owner_uid, id LIMIT ?) ranked
+        `).all(...scopes, probeLimit);
+        const matched = probe.filter(row => row.dim === queryVec.length);
+        if (probe.length < probeLimit || matched.length >= vectorLimit) embRows = matched.slice(0, vectorLimit);
+      }
+      // 向量稀疏或跨会话 owner 可能重叠时，完整查询保证不漏低排名有效向量。
+      if (!embRows) {
+        embRows = db.prepare(`
+          SELECT f.id FROM memory_facts f
+          JOIN memory_embeddings e ON f.id = e.fact_id
+          WHERE ${filters} AND (f.scope IN (${placeholders}) ${ownerClause}) AND e.dim = ?
+          ORDER BY f.importance DESC, f.updated_at DESC LIMIT ?
+        `).all(...scopes, ...ownerArgs, queryVec.length, vectorLimit);
+      }
       if (!embRows.length) return textHits.slice(0, lim);
 
       const vectors = loadFactVectors(embRows, timing);

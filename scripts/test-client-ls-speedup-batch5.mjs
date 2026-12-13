@@ -969,7 +969,7 @@ test('首句读取不被慢状态或慢轨迹阻塞，两路均单飞，取消�
     const logsDir = path.join(homeDir, DOT_ROOT, APP_DIR, 'brain', conversationId, SYS_GEN_DIR, 'logs');
     const file = path.join(logsDir, 'transcript_full.jsonl');
     const reply = '<cat-reply seq="1">这是一句完整的回复。</cat-reply>';
-    const old = '上轮内容';
+    const old = scenario === 'lateMemory' ? '上轮内容'.repeat(6000) : '上轮内容';
     const inputFirst = scenario === 'inputFirst' || scenario === 'staleIdle';
     const answerStep = inputFirst ? 2 : 1;
     const late = scenario.startsWith('late');
@@ -1045,6 +1045,7 @@ test('首句读取不被慢状态或慢轨迹阻塞，两路均单飞，取消�
       if (scenario === 'lateMemory') {
         assert.ok(lateProbes >= 1 && lateProbes <= 8);
         assert.equal(result.timings.lateMemoryProbes, lateProbes);
+        assert.ok(result.timings.trajectoryReuseHits > 0, '重复历史只解析一次，随后仍应捕获新回复');
       } else {
         assert.equal(lateProbes, 0, '有日志时长等待只读日志，不延长高频轨迹轮询');
         assert.equal(result.timings.lateMemoryProbes, 0);

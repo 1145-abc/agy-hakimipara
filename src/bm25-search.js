@@ -154,6 +154,25 @@ export function computeEvidenceSaturation(evidenceRaw, k = 1.15) {
   return Math.round((s / (s + safeK)) * 10000) / 10000;
 }
 
+// 每个会话状态至多保留一份短语料统计。权限、候选集、查询及最终摘要均不缓存。
+const documentStats = new WeakMap();
+
+function bm25Document(text, key) {
+  const cacheable = key && typeof key === 'object' && typeof text === 'string' && text.length <= 2048;
+  if (cacheable) {
+    const hit = documentStats.get(key);
+    if (hit && hit.text === text) return hit;
+  } else if (key && typeof key === 'object') {
+    documentStats.delete(key);
+  }
+  const { tokens, wordTokens } = tokenizeDetailed(text);
+  const tf = new Map();
+  for (const tok of tokens) tf.set(tok, (tf.get(tok) || 0) + 1);
+  const stats = { length: tokens.length, wordTokens, tf };
+  if (cacheable) documentStats.set(key, { ...stats, text });
+  return stats;
+}
+
 /**
  * 对候选文档列表按 Okapi BM25 计算与 queryText 的相关性得分，并附带稀有度证据饱和度 evidenceC
  * @template T
@@ -161,6 +180,7 @@ export function computeEvidenceSaturation(evidenceRaw, k = 1.15) {
  * @param {string} queryText
  * @param {{
  *   getText?: (item: T) => string,
+ *   getDocumentKey?: (item: T) => object,
  *   k1?: number,
  *   b?: number,
  *   minScore?: number,
@@ -187,23 +207,17 @@ export function rankByBm25(items, queryText, opts = {}) {
   // 虚拟语料平滑底数：防止小记忆池（如刚开始只有 1~3 条记忆）把唯一命中的专有名词压成低 IDF
   const effectiveEvidenceN = Math.max(nDocs, 6);
   const docDetails = new Array(nDocs);
-  const docTokenMaps = new Array(nDocs);
-  const docLengths = new Array(nDocs);
+  const getDocumentKey = typeof opts.getDocumentKey === 'function' ? opts.getDocumentKey : null;
   let totalDl = 0;
 
   const df = new Map();
   for (const t of uniqueQ) df.set(t, 0);
 
   for (let i = 0; i < nDocs; i += 1) {
-    const dd = tokenizeDetailed(getText(list[i]));
+    const dd = bm25Document(getText(list[i]), getDocumentKey?.(list[i]));
     docDetails[i] = dd;
-    docLengths[i] = dd.tokens.length;
-    totalDl += dd.tokens.length;
-    const tfMap = new Map();
-    for (const tok of dd.tokens) {
-      tfMap.set(tok, (tfMap.get(tok) || 0) + 1);
-    }
-    docTokenMaps[i] = tfMap;
+    totalDl += dd.length;
+    const tfMap = dd.tf;
     for (const qt of uniqueQ) {
       if (tfMap.has(qt)) df.set(qt, (df.get(qt) || 0) + 1);
     }
@@ -222,9 +236,9 @@ export function rankByBm25(items, queryText, opts = {}) {
   const norm = Math.max(1, Math.sqrt(uniqueQ.length));
   const scored = [];
   for (let i = 0; i < nDocs; i += 1) {
-    const tfMap = docTokenMaps[i];
     const dd = docDetails[i];
-    const dl = Math.max(1, docLengths[i]);
+    const tfMap = dd.tf;
+    const dl = Math.max(1, dd.length);
     let rawScore = 0;
     let evidenceRaw = 0;
     const matchedTerms = [];
@@ -275,6 +289,7 @@ export function rankByBm25(items, queryText, opts = {}) {
  *   queryText?: string,
  *   limit?: number,
  *   getText?: (item: T) => string,
+ *   getDocumentKey?: (item: T) => object,
  *   isPinned?: (item: T) => boolean,
  *   getTime?: (item: T) => number,
  *   chitchatGate?: boolean,
@@ -302,7 +317,7 @@ export function selectHybridMemories(allItems, opts = {}) {
   }
 
   if (queryText && !strictEvidenceMode && list.length <= limit) {
-    const ranked = rankByBm25(list, queryText, { getText, minScore: 0.05 });
+    const ranked = rankByBm25(list, queryText, { getText, getDocumentKey: opts.getDocumentKey, minScore: 0.05 });
     const scoreMap = new Map(ranked.map((r) => [r.item, r.score]));
     return [...list].sort((a, b) => {
       const sa = scoreMap.get(a) || 0;
@@ -342,6 +357,7 @@ export function selectHybridMemories(allItems, opts = {}) {
     const bm25Quota = skipRecencyFill ? remainingSlots : Math.max(1, Math.ceil(remainingSlots * 0.65));
     const ranked = rankByBm25(restPool, queryText, {
       getText,
+      getDocumentKey: opts.getDocumentKey,
       minScore: 0.08,
       minEvidenceC,
     });
@@ -381,6 +397,18 @@ function formatAgeBrief(ts, nowMs) {
   const diffHr = Math.round(diffMin / 60);
   if (diffHr < 48) return `${diffHr}小时前`;
   return `${Math.round(diffHr / 24)}天前`;
+}
+
+// 主人视角的排序和展示最多都用到最后 8 条有效消息。普通群友仍需完整历史判断参与关系。
+function recentForSummary(messages, owner) {
+  if (!Array.isArray(messages)) return [];
+  if (!owner) return messages.filter(x => x && (x.plain || x.text));
+  const tail = [];
+  for (let i = messages.length - 1; i >= 0 && tail.length < 8; i--) {
+    const msg = messages[i];
+    if (msg && (msg.plain || msg.text)) tail.push(msg);
+  }
+  return tail.reverse();
 }
 
 /**
@@ -446,7 +474,7 @@ export function buildPrivateCrossGroupMemory({
     if (!crossPlatformOwner && groupPlat !== targetPlat) continue;
     const groupId = gm[2];
 
-    const recent = Array.isArray(st.recentMessages) ? st.recentMessages.filter((x) => x && (x.plain || x.text)) : [];
+    const recent = recentForSummary(st.recentMessages, isOwner);
     const topics = Array.isArray(st.activeTopics) ? st.activeTopics.filter((t) => t && t.text) : [];
     const impressions = st.memberImpressions && typeof st.memberImpressions === 'object' ? st.memberImpressions : {};
 
@@ -519,7 +547,7 @@ export function buildPrivateCrossGroupMemory({
         selfWho = pPlat === 'wechat' ? '你(微信)' : '你(QQ)';
         peerFallback = pPlat === 'wechat' ? '主人(微信)' : '主人(QQ)';
       }
-      const recent = Array.isArray(st.recentMessages) ? st.recentMessages.filter((x) => x && (x.plain || x.text)) : [];
+      const recent = recentForSummary(st.recentMessages, isOwner);
       const topics = Array.isArray(st.activeTopics) ? st.activeTopics.filter((t) => t && t.text) : [];
       if (recent.length === 0 && topics.length === 0) continue;
       const lastMsgTs = recent.length ? (Number(recent[recent.length - 1]?.time) || 0) : 0;
@@ -555,6 +583,7 @@ export function buildPrivateCrossGroupMemory({
     queryText: String(contextQuery || '').trim(),
     limit: groupLimit,
     getText: (g) => g.searchCorpus,
+    getDocumentKey: (g) => g.st,
     isPinned: () => false,
     getTime: (g) => g.lastActiveAt,
   });

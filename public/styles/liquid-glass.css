@@ -1,4 +1,4 @@
-/* AGY Hakimipara — Apple HIG Liquid Glass Stylesheet (Losslessly Consolidated v3.5.0-beta.53) */
+/* AGY Hakimipara — Apple HIG Liquid Glass Stylesheet (Losslessly Consolidated v3.5.0-beta.54) */
 :root {
   --bg: #f2f5fd;
   --surface: rgba(255, 255, 255, 0.44);
@@ -4838,16 +4838,18 @@ section.card input:not([type="checkbox"]):not([type="radio"]):not([type="range"]
 }
 @keyframes lgTabCausticSweep {
   0% {
-    opacity: 0; background-position: calc(50% - var(--lg-tab-dir, 1) * 55%) 0;
+    opacity: 0; transform: translate3d(calc(var(--lg-tab-dir, 1) * -32%), 0, 0);
   }
-  38% {
+  36% {
     opacity: 0.62;
   }
   100% {
-    opacity: 0; background-position: calc(50% + var(--lg-tab-dir, 1) * 55%) 0;
+    opacity: 0; transform: translate3d(calc(var(--lg-tab-dir, 1) * 32%), 0, 0);
   }
 }
 html:not(.spring-reduced-motion) section.card.lg-tab-exit-ghost {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   animation: lgTabGhostCardExit 0.155s cubic-bezier(0.32, 0.72, 0, 1) both !important;
 }
 html:not(.spring-reduced-motion) .lg-tab-exit-ghost:not(section.card) {
@@ -4856,19 +4858,16 @@ html:not(.spring-reduced-motion) .lg-tab-exit-ghost:not(section.card) {
 html:not(.spring-reduced-motion):not([data-theme-variant^="google-"]) section.card.is-lg-tab-enter::after {
   content: "";
   position: absolute;
-  inset: 0;
+  inset: 0 -45%;
   border-radius: inherit;
   pointer-events: none;
   z-index: 2;
-  background: linear-gradient( 108deg, transparent 28%, rgba(255, 255, 255, 0.26) 46%, rgba(125, 211, 252, 0.18) 52%, transparent 72% );
-  background-size: 220% 100%;
-  background-repeat: no-repeat;
-  animation: lgTabCausticSweep 0.24s cubic-bezier(0.22, 1, 0.36, 1) var(--lg-tab-delay, 0ms) both;
+  will-change: transform, opacity;
+  background: linear-gradient( 108deg, transparent 34%, rgba(255, 255, 255, 0.25) 47%, rgba(125, 211, 252, 0.17) 52%, transparent 66% );
+  animation: lgTabCausticSweep 0.22s cubic-bezier(0.22, 1, 0.36, 1) var(--lg-tab-delay, 0ms) both;
 }
 html[data-theme="dark"]:not(.spring-reduced-motion):not([data-theme-variant^="google-"]) section.card.is-lg-tab-enter::after {
-  background: linear-gradient( 108deg, transparent 28%, rgba(255, 255, 255, 0.14) 46%, rgba(56, 189, 248, 0.14) 52%, transparent 72% );
-  background-size: 220% 100%;
-  background-repeat: no-repeat;
+  background: linear-gradient( 108deg, transparent 34%, rgba(255, 255, 255, 0.14) 47%, rgba(56, 189, 248, 0.14) 52%, transparent 66% );
 }
 @media (prefers-reduced-motion: reduce) {
   .lg-tab-exit-ghost, .lg-page-exit-ghost { display: none !important; }
@@ -4931,7 +4930,14 @@ html:not(.spring-reduced-motion) .is-stagger-pop {
   animation: cardStaggerPop 0.195s cubic-bezier(0.22, 1, 0.36, 1) var(--stagger-delay, 0ms) both !important;
 }
 html:not(.spring-reduced-motion) section.card.lg-page-exit-ghost {
-  animation: lgPageGhostExit 0.155s cubic-bezier(0.32, 0.72, 0, 1) both !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  contain: layout paint style;
+  animation: lgPageGhostExit 0.15s cubic-bezier(0.32, 0.72, 0, 1) both !important;
+}
+html:not(.spring-reduced-motion) section.card.lg-page-exit-ghost::before,
+html:not(.spring-reduced-motion) section.card.lg-page-exit-ghost::after {
+  display: none !important;
 }
 .ms-effort-track.is-pressing .ms-lg-thumb::after, .ms-effort-track.is-dragging .ms-lg-thumb::after,
 .ms-effort-track.is-droplet-live .ms-lg-thumb::after, .has-lg-thumb.is-pressing .lg-seg-thumb::after,
@@ -5418,12 +5424,13 @@ html:not(.spring-reduced-motion) .is-lg-drag-rebound {
   transform: translate3d(0, 0, 0) !important;
   transition: transform 0.28s var(--lg-ios-pager-spring, cubic-bezier(0.22, 1, 0.36, 1)) !important;
 }
+.v2-main-tabs, .page-jump-nav, .sess-filter-tabs, .v2-op-tabs, .ms-effort-track { contain: layout style; }
 @keyframes lgTabPopExit {
   0% {
     opacity: 0.92; transform: translate3d(var(--lg-tab-exit-start, 0px), 0, 0) scale(1);
   }
   100% {
-    opacity: 0; transform: translate3d(var(--lg-tab-exit-glide, -36px), 0, 0) scale(0.986);
+    opacity: 0; transform: translate3d(var(--lg-tab-exit-glide, -34px), 0, 0) scale(0.988);
   }
 }
 html:not(.spring-reduced-motion) .lg-tab-pop-exit, html:not(.spring-reduced-motion) [hidden].lg-tab-pop-exit,
@@ -5436,14 +5443,21 @@ html:not(.spring-reduced-motion) .slang-panel.lg-tab-pop-exit {
   pointer-events: none !important;
   margin: 0 !important;
   z-index: 1 !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  contain: layout paint style;
   will-change: transform, opacity;
-  animation: lgTabPopExit 0.255s cubic-bezier(0.26, 0.86, 0.34, 1) both !important;
+  animation: lgTabPopExit 0.19s cubic-bezier(0.26, 0.86, 0.34, 1) both !important;
+}
+html:not(.spring-reduced-motion) .lg-tab-pop-exit::before,
+html:not(.spring-reduced-motion) .lg-tab-pop-exit::after {
+  display: none !important;
 }
 @keyframes lgTabSpringEnter {
   0% {
-    opacity: 0; transform: translate3d(var(--lg-tab-glide, var(--lg-tab-shift, 38px)), 0, 0) scale(0.988);
+    opacity: 0; transform: translate3d(var(--lg-tab-glide, var(--lg-tab-shift, 36px)), 0, 0) scale(0.99);
   }
-  46% {
+  44% {
     opacity: 1;
   }
   100% {
@@ -5452,7 +5466,7 @@ html:not(.spring-reduced-motion) .slang-panel.lg-tab-pop-exit {
 }
 @keyframes lgTabInnerFollow {
   0% {
-    transform: translate3d(calc(var(--lg-tab-dir, 1) * 14px), 0, 0);
+    transform: translate3d(calc(var(--lg-tab-dir, 1) * 12px), 0, 0);
   }
   100% {
     transform: translate3d(0, 0, 0);
@@ -5461,20 +5475,21 @@ html:not(.spring-reduced-motion) .slang-panel.lg-tab-pop-exit {
 html:not(.spring-reduced-motion) section.card.is-lg-tab-enter {
   position: relative;
   z-index: 2;
+  overflow: clip;
   will-change: transform, opacity;
-  animation: lgTabSpringEnter 0.37s var(--lg-ios-pager-spring, cubic-bezier(0.22, 1, 0.36, 1)) var(--lg-tab-delay, 0ms) both !important;
+  animation: lgTabSpringEnter 0.27s var(--lg-ios-pager-spring, cubic-bezier(0.22, 1, 0.36, 1)) var(--lg-tab-delay, 0ms) both !important;
 }
 html:not(.spring-reduced-motion) .is-lg-tab-enter:not(section.card) {
   position: relative;
   z-index: 2;
   will-change: transform, opacity;
-  animation: lgTabSpringEnter 0.37s var(--lg-ios-pager-spring, cubic-bezier(0.22, 1, 0.36, 1)) var(--lg-tab-delay, 0ms) both !important;
+  animation: lgTabSpringEnter 0.27s var(--lg-ios-pager-spring, cubic-bezier(0.22, 1, 0.36, 1)) var(--lg-tab-delay, 0ms) both !important;
 }
 html:not(.spring-reduced-motion) .mem-panel.is-lg-tab-enter > .mem-split > .mem-detail-pane,
 html:not(.spring-reduced-motion) .mem-panel.is-lg-tab-enter > *:nth-child(2):not(.mem-split),
 html:not(.spring-reduced-motion) .v2-main-panel.is-lg-tab-enter > *:nth-child(2),
 html:not(.spring-reduced-motion) section.card.is-lg-tab-enter > *:nth-child(3) {
-  animation: lgTabInnerFollow 0.38s var(--lg-ios-pager-spring, cubic-bezier(0.22, 1, 0.36, 1)) calc(var(--lg-tab-delay, 0ms) + 22ms) both;
+  animation: lgTabInnerFollow 0.28s var(--lg-ios-pager-spring, cubic-bezier(0.22, 1, 0.36, 1)) calc(var(--lg-tab-delay, 0ms) + 16ms) both;
 }
 html:not([data-theme-variant^="google-"]):not(.spring-reduced-motion) .lg-droplet-lens.is-live { overflow: visible; }
 .lg-droplet-lens::before {

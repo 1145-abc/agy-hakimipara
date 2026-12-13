@@ -1,5 +1,6 @@
 // Where her files live, shared by the sidecar, the main bridge and the desktop setup script.
 import { existsSync, readFileSync, statSync } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -90,7 +91,7 @@ export function hagemiPaths(env = process.env, home = homedir()) {
   };
 }
 
-export function resolveCrossPetArtFile(rawName = '', {
+function* artCandidates(rawName = '', {
   extraStateDir = '',
   strictStateOnly = false,
   env = process.env,
@@ -117,15 +118,20 @@ export function resolveCrossPetArtFile(rawName = '', {
     const absBase = resolve(baseDir);
     const target = resolve(absBase, ...cleaned.split('/'));
     if (!target.startsWith(absBase + sep)) continue;
-    try {
-      if (existsSync(target) && statSync(target).isFile()) {
-        return {
-          filePath: target,
-          baseDir: absBase,
-          ext: extname(target).toLowerCase(),
-        };
-      }
-    } catch {}
+    yield { filePath: target, baseDir: absBase, ext: extname(target).toLowerCase() };
+  }
+}
+
+export function resolveCrossPetArtFile(rawName, options) {
+  for (const hit of artCandidates(rawName, options)) {
+    try { if (statSync(hit.filePath).isFile()) return hit; } catch {}
+  }
+  return null;
+}
+
+export async function resolveCrossPetArtFileAsync(rawName, options) {
+  for (const hit of artCandidates(rawName, options)) {
+    try { if ((await stat(hit.filePath)).isFile()) return hit; } catch {}
   }
   return null;
 }

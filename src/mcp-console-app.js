@@ -376,20 +376,48 @@ export function buildMcpConsoleHtml() {
     return sc;
   }
 
-  // 严格遵守 Antigravity MCP App 单视图最多 4 个在途 serverTool 调用的限制（限流并发数为 3）
+  // 严格遵守 Antigravity MCP App 单视图最多 4 个在途 serverTool 调用的限制（普通请求限流并发数为 3，api/status 单槽位优先探活且并发合并防堆积）
   var MAX_CONCURRENT = 3;
   var inFlight = 0;
+  var statusInFlight = 0;
+  var activeStatusPromise = null;
   var queue = [];
 
+  function isStatusProbeTask(task) {
+    var m = String((task && task.args && task.args.method) || 'GET').toUpperCase();
+    if (m !== 'GET') return false;
+    var p = String((task && task.args && task.args.path) || '');
+    while (p.charAt(0) === '/') p = p.slice(1);
+    return p === 'api/status';
+  }
+
   function pumpQueue() {
-    while (inFlight < MAX_CONCURRENT && queue.length > 0) {
-      var task = queue.shift();
+    while (queue.length > 0) {
+      if (isStatusProbeTask(queue[0])) {
+        if (statusInFlight < 1 && (inFlight + statusInFlight) < 4) {
+          var sTask = queue.shift();
+          statusInFlight += 1;
+          runTask(sTask, true);
+          continue;
+        }
+        if ((inFlight + statusInFlight) >= MAX_CONCURRENT) break;
+      }
+      if ((inFlight + statusInFlight) >= MAX_CONCURRENT) break;
+      var nextIdx = 0;
+      if (isStatusProbeTask(queue[0]) && statusInFlight >= 1) {
+        nextIdx = -1;
+        for (var qi = 1; qi < queue.length; qi += 1) {
+          if (!isStatusProbeTask(queue[qi])) { nextIdx = qi; break; }
+        }
+        if (nextIdx < 0) break;
+      }
+      var task = nextIdx === 0 ? queue.shift() : queue.splice(nextIdx, 1)[0];
       inFlight += 1;
-      runTask(task);
+      runTask(task, false);
     }
   }
 
-  function runTask(task) {
+  function runTask(task, isStatusLane) {
     ensureMcpConnected().then(function (liveApp) {
       return withMcpTimeout(
         liveApp.callServerTool({
@@ -407,25 +435,43 @@ export function buildMcpConsoleHtml() {
       // 绝不能销毁已连接的 app transport 并重复发起宿主不再响应的二次 ui/initialize 握手！
       task.reject(err);
     }).finally(function () {
-      inFlight -= 1;
+      if (isStatusLane) statusInFlight = Math.max(0, statusInFlight - 1);
+      else inFlight = Math.max(0, inFlight - 1);
       pumpQueue();
     });
   }
 
   window.__catMcpApiCall = function (reqPath, method, bodyObj) {
-    return new Promise(function (resolve, reject) {
-      queue.push({
+    var upperMethod = String(method || 'GET').toUpperCase();
+    var cleanProbe = String(reqPath || '');
+    while (cleanProbe.charAt(0) === '/') cleanProbe = cleanProbe.slice(1);
+    var isStatusGet = upperMethod === 'GET' && cleanProbe === 'api/status';
+    if (isStatusGet && activeStatusPromise) {
+      return activeStatusPromise;
+    }
+    var p = new Promise(function (resolve, reject) {
+      var item = {
         toolName: 'qq_cat_api_proxy',
         args: {
           path: String(reqPath || ''),
-          method: String(method || 'GET').toUpperCase(),
+          method: upperMethod,
           body: bodyObj !== undefined ? JSON.stringify(bodyObj) : undefined,
         },
         resolve: resolve,
         reject: reject,
-      });
+      };
+      if (isStatusGet) queue.unshift(item);
+      else queue.push(item);
       pumpQueue();
     });
+    if (isStatusGet) {
+      activeStatusPromise = p;
+      var clearActive = function () {
+        if (activeStatusPromise === p) activeStatusPromise = null;
+      };
+      p.then(clearActive, clearActive);
+    }
+    return p;
   };
 
   function buildFallbackBridgeUrl() {

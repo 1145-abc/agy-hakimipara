@@ -1562,6 +1562,11 @@ function setPersonaMainTab(tab, { animate = true } = {}) {
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-selected', String(active));
   });
+  // Read-Before-Write：先在面板 DOM 显隐变更前读取几何位置启动滑块，杜绝强制同步重排
+  const seg = document.getElementById('personaMainTabs')?.__lgSeg;
+  if (seg && typeof seg.sync === 'function') {
+    seg.sync();
+  }
   const allPanels = Array.from(document.querySelectorAll('[data-persona-panel]'));
   const prevPanels = allPanels.filter((p) => !p.hidden && !p.classList.contains('persona-tab-hidden'));
   const nextPanels = [];
@@ -1590,10 +1595,6 @@ function setPersonaMainTab(tab, { animate = true } = {}) {
   }
   if (currentPersonaTab === 'voice' && typeof syncTtsEnginePanels === 'function') {
     syncTtsEnginePanels();
-  }
-  const seg = document.getElementById('personaMainTabs')?.__lgSeg;
-  if (seg && typeof seg.sync === 'function') {
-    seg.sync();
   }
   // 大数据量子面板（生图参考图 / 日程时间轴 / 36 卡片表情库 / 悬浮桌宠）：45s 内已就绪则跳过重复拉取，首次进入错峰至 190ms 滑块着陆后挂载，确保滑块与面板切换 120fps 满帧零阻塞
   if (typeof __personaLazyTimer === 'number' && __personaLazyTimer) {

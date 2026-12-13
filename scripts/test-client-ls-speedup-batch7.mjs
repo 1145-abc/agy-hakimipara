@@ -450,3 +450,184 @@ test('提前轮换只对开启策略的 QQ 大群上下文生效，不影响硬�
   session.lastPromptTokens = 66000;
   assert.equal(check(), true);
 });
+
+import { createLoadMonitor } from '../src/load-monitor.js';
+import { createMuxQueue } from '../src/mux-queue.js';
+import { callClientLsRpc } from '../src/client-ls-runner.js';
+
+test('多群并发：慢群合并连续全量帧，快群独立，增量、工具和跨步骤事件保序', async () => {
+  const monitor = createLoadMonitor();
+  const slow = Promise.withResolvers();
+  const seen = [];
+  const mux = createMuxQueue(async ({ payload }) => {
+    const { type, data } = payload.event;
+    if (type === 'turn/start') await slow.promise;
+    seen.push(data.fullText ?? data.delta ?? type);
+  }, { maxBacklog: 16, monitor, onError: assert.fail });
+  const emit = (sessionId, type, data = {}) => mux.enqueue({ payload: {
+    sessionId, type: 'session/event', event: { type, data },
+  } });
+  emit('A', 'turn/start');
+  const delta = (fullText, step = 1, turn = 1) => emit('A', 'assistant/text_delta', { fullText, step, turn });
+  for (let n = 1; n <= 1000; n++) delta('文'.repeat(n));
+  delta('文'.repeat(1001), 2);
+  delta('文'.repeat(1002), 2, 2);
+  delta('修订', 2, 2);
+  emit('A', 'tool/start');
+  emit('A', 'assistant/text_delta', { delta: '片段' });
+  emit('A', 'turn/end');
+  await emit('B', '快群').drainPromise;
+  assert.deepEqual(seen, ['快群']);
+  assert.equal(monitor.snapshot().merged, 992);
+  slow.resolve();
+  await mux.flushAll();
+  assert.deepEqual(seen.slice(-7), ['文'.repeat(1000), '文'.repeat(1001), '文'.repeat(1002), '修订', 'tool/start', '片段', 'turn/end']);
+  assert.equal(monitor.snapshot().live.mux, 0);
+  assert.equal(monitor.snapshot().live.lanes, 0);
+});
+
+test('多群并发：不可合并事件达到上限时暂停，降至低水位提前恢复，不丢帧', async () => {
+  const monitor = createLoadMonitor();
+  const first = Promise.withResolvers(), tail = Promise.withResolvers();
+  const seen = [];
+  const mux = createMuxQueue(async ({ payload }) => {
+    seen.push(payload.n);
+    if (!payload.n) await first.promise;
+    if (payload.n === 16) await tail.promise;
+  }, { maxBacklog: 16, monitor, onError: assert.fail });
+  for (let n = 0; n <= 48; n++) mux.enqueue({ payload: { sessionId: 'A', n } });
+  const capacity = mux.waitForCapacity();
+  assert.ok(capacity);
+  first.resolve();
+  await capacity;
+  assert.equal(monitor.snapshot().live.mux, 32);
+  tail.resolve();
+  await mux.flushAll();
+  assert.deepEqual(seen, Array.from({ length: 49 }, (_, n) => n));
+  assert.equal(monitor.snapshot().pauses, 1);
+});
+
+test('多群并发：采样有界、匿名会话排序，轨迹按 UTF-8 字节统计', async () => {
+  const mon = createLoadMonitor(2);
+  for (const ms of [999, 2, 4]) mon.sample('intakeQueueMs', ms);
+  for (const key of ['qq:group:123456789', 'private:987654321']) {
+    mon.record(key, { receivedAt: 100, ackAt: key.includes('group') ? 450 : 280, slotAt: 145, slotRequestedAt: 140 });
+  }
+  const snap = mon.snapshot();
+  assert.equal(snap.stages.intakeQueueMs.p95, 4);
+  assert.equal(snap.top[0].total.p95, 350);
+  assert.equal(snap.top[0].wait.p95, 5);
+  assert.equal(snap.top[0].model, null);
+  assert.doesNotMatch(JSON.stringify(snap), /123456789|987654321/);
+  const body = JSON.stringify({ trajectory: { steps: [], text: '测试' } });
+  await callClientLsRpc(endpoint, 'service/GetCascadeTrajectory', {}, 500, async () => new Response(body));
+  const stages = createRuntimeMetrics().getSnapshot().clientLsSpeedup.concurrency.stages;
+  assert.ok(stages.trajectoryBytes.p95 >= Buffer.byteLength(body));
+  assert.ok(stages.trajectoryParseMs.n > 0);
+});
+
+test('成本调度：文字与图片同级竞争，最多让一次，不增开槽位', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 20000 });
+  async function run({ enabled = true, age = 10, content = 'image', tokens = 0,
+    cache = 0, priority = 'direct', backend = 'client-ls', cancel = false, trialSessions = null } = {}) {
+    const slots = Object.assign(createSlots(2), {
+      perf: performanceOptions({ costAwareScheduling: enabled, trialSessions }), backendMode: backend,
+      _resolveSessionKey: sid => 'group:' + (sid === 'A' ? 1 : 2),
+      getCircuitStatus: () => ({ open: false }),
+    });
+    const cap = slots._effectiveTotalSlotCap();
+    for (let i = 0; i < cap; i++) await slots._acquireGlobalSlot();
+    const log = [];
+    const releases = [];
+    slots._runTurnWithSlot = async s => {
+      log.push(s.sessionId);
+      assert.equal(slots._globalRunningSlots, cap);
+      const done = Promise.withResolvers();
+      releases.push(done.resolve);
+      await done.promise;
+    };
+    const launch = (session, content, priority) => slots._runTurn(session, {
+      wakeTiming: { content }, priority, enqueuedAt: Date.now(), promptText: '你好',
+    });
+    const a = launch({ sessionId: 'A', conversationId: 'bound', lastPromptTokens: tokens,
+      lastCacheRatio: cache }, content, priority);
+    t.mock.timers.tick(age);
+    const bSession = { sessionId: 'B' };
+    const b = launch(bSession, 'text', 'direct');
+    const c = launch({ sessionId: 'C' }, 'text', 'direct');
+    if (cancel) {
+      bSession.activeTurn.aborted = true;
+      bSession.activeTurn.cancelSlotWait();
+    }
+    slots._releaseGlobalSlot();
+    for (let i = 0; i < (cancel ? 2 : 3); i++) {
+      await new Promise(resolve => setImmediate(resolve));
+      releases[i]();
+    }
+    await Promise.all([a, b, c]);
+    for (let i = 1; i < cap; i++) slots._releaseGlobalSlot();
+    assert.equal(slots._globalRunningSlots, 0);
+    assert.equal(slots._globalSlotWaiters.length, 0);
+    return log.join('');
+  }
+  const original = await run({ enabled: false });
+  const adjusted = await run();
+  console.log('[cost order] FIFO', original, 'adaptive', adjusted);
+  assert.equal(original, 'ABC');
+  assert.equal(adjusted, 'BAC');
+  assert.equal(await run({ age: 750 }), 'ABC');
+  assert.equal(await run({ content: 'text', tokens: 50000 }), 'BAC');
+  assert.equal(await run({ content: 'text', tokens: 50000, cache: 0.8 }), 'ABC');
+  assert.equal(await run({ content: 'other' }), 'ABC');
+  assert.equal(await run({ priority: 'owner' }), 'ABC');
+  assert.equal(await run({ backend: 'agy-cli' }), 'ABC');
+  assert.equal(await run({ cancel: true }), 'CA');
+  assert.equal(await run({ trialSessions: ['group:2'] }), 'ABC');
+  assert.equal(await run({ trialSessions: ['group:1'] }), 'ABC');
+  assert.equal(await run({ trialSessions: ['group:1', 'group:2'] }), 'BAC');
+});
+
+test('轨迹复用仅限同轮完全相同的有效大响应，原位变化、审批、错误和超限均重新检查', async () => {
+  const { createTrajectoryProbe, detectCascadeWaitingApproval } = await import('../src/client-ls-runner.js');
+  const step = { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'GENERATING', plannerResponse: { response: '甲' } };
+  const body = { trajectory: { steps: [{ history: '中'.repeat(23000) }, step] } };
+  let status = 200, html = false, invalid = false;
+  const fetchImpl = async () => new Response(invalid ? '{' : JSON.stringify(body), {
+    status, headers: { 'content-type': html ? 'text/html' : 'application/json' },
+  });
+  const probe = createTrajectoryProbe(endpoint, 'a', fetchImpl);
+  const other = createTrajectoryProbe(endpoint, 'b', fetchImpl);
+  const disabled = createTrajectoryProbe(endpoint, 'a', fetchImpl, false);
+  try {
+    const first = await probe.read();
+    assert.equal(await probe.read(), first);
+    assert.notEqual(await other.read(), first);
+    assert.notEqual(await disabled.read(), await disabled.read());
+    step.plannerResponse.response = '乙';
+    assert.equal((await probe.read()).trajectory.steps[1].plannerResponse.response, '乙');
+    step.status = 'WAITING_FOR_APPROVAL';
+    assert.ok(detectCascadeWaitingApproval(await probe.read()));
+    step.status = 'DONE';
+    const done = await probe.read();
+    assert.equal(detectCascadeWaitingApproval(done), false);
+    status = 503;
+    await assert.rejects(probe.read(), { status: 503 });
+    status = 200;
+    assert.notEqual(await probe.read(), done);
+    html = true;
+    await assert.rejects(probe.read(), { code: 'invalid_ls_payload' });
+    html = false;
+    invalid = true;
+    await assert.rejects(probe.read(), { code: 'invalid_ls_payload' });
+    invalid = false;
+    for (const size of [100, 4200000]) {
+      body.trajectory.steps[0].history = 'x'.repeat(size);
+      assert.notEqual(await probe.read(), await probe.read());
+    }
+    assert.equal(probe.hits, 1);
+    assert.equal(other.hits, 0);
+    assert.equal(disabled.hits, 0);
+  } finally {
+    for (const p of [probe, other, disabled]) p.close();
+  }
+});

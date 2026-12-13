@@ -980,25 +980,40 @@ export function createRefImageStore({ rootDir, atomicWriteJson, log = () => {} }
     return abs;
   }
 
+  function normalizeIndex(parsed) {
+    const rawList = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.items) ? parsed.items : []);
+    const out = [];
+    const seen = new Set();
+    let seenSelf = false;
+    for (const item of rawList) {
+      const norm = normalizeStoredEntry(item);
+      if (!norm || seen.has(norm.id)) continue;
+      if (norm.isSelf) {
+        if (seenSelf) norm.isSelf = false;
+        else seenSelf = true;
+      }
+      seen.add(norm.id);
+      out.push(norm);
+    }
+    return out;
+  }
+
+  async function resolveImageFile(id) {
+    const targetId = sanitizeRefText(id, 64);
+    if (!targetId) throw new Error('缺少参考图 id');
+    const entries = normalizeIndex(JSON.parse(await fs.promises.readFile(indexFile, 'utf8')));
+    const entry = entries.find(item => item.id === targetId);
+    if (!entry) throw new Error('找不到参考图 ' + targetId);
+    const file = resolveEntryFile(entry.file);
+    if (!file || !isInsideDir(refDir, file)) throw new Error('无效的参考图路径');
+    return { path: file, mimeType: entry.mimeType || 'image/png' };
+  }
+
   function loadRawEntries() {
     if (!fs.existsSync(indexFile)) return [];
     try {
       const parsed = JSON.parse(fs.readFileSync(indexFile, 'utf8'));
-      const rawList = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.items) ? parsed.items : []);
-      const out = [];
-      const seen = new Set();
-      let seenSelf = false;
-      for (const item of rawList) {
-        const norm = normalizeStoredEntry(item);
-        if (!norm || seen.has(norm.id)) continue;
-        if (norm.isSelf) {
-          if (seenSelf) norm.isSelf = false;
-          else seenSelf = true;
-        }
-        seen.add(norm.id);
-        out.push(norm);
-      }
-      return out;
+      return normalizeIndex(parsed);
     } catch (err) {
       log(`[ref-images] 读取索引失败，已安全回退为空列表: ${err?.message ?? err}`);
       return [];
@@ -1448,6 +1463,7 @@ export function createRefImageStore({ rootDir, atomicWriteJson, log = () => {} }
     update,
     remove,
     readFileBuffer,
+    resolveImageFile,
     matchByText,
   };
 }

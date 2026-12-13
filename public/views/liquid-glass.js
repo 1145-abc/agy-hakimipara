@@ -930,8 +930,8 @@
     }
     var nextMasked = new Set();
     var boxes = rec.itemBoxes;
-    var cutWStr = visW.toFixed(1) + 'px';
-    var cutHStr = visH.toFixed(1) + 'px';
+    var cutWStr = Math.round(visW) + 'px';
+    var cutHStr = Math.round(visH) + 'px';
     for (var ii = 0; ii < boxes.length; ii++) {
       var b = boxes[ii];
       var item = b.el;
@@ -943,8 +943,8 @@
           if (item.classList && item.classList.add) item.classList.add('is-lg-under-droplet');
         }
         if (item.style && item.style.setProperty) {
-          var cutXStr = (visX - b.x).toFixed(1) + 'px';
-          var cutYStr = (visY - b.y).toFixed(1) + 'px';
+          var cutXStr = Math.round(visX - b.x) + 'px';
+          var cutYStr = Math.round(visY - b.y) + 'px';
           if (b.cx !== cutXStr) { item.style.setProperty('--cut-x', cutXStr); b.cx = cutXStr; }
           if (b.cy !== cutYStr) { item.style.setProperty('--cut-y', cutYStr); b.cy = cutYStr; }
           if (b.cw !== cutWStr) { item.style.setProperty('--cut-w', cutWStr); b.cw = cutWStr; }
@@ -2624,6 +2624,14 @@
     }
   }
 
+  var webglYieldUntil = 0;
+  window.__lgYieldWebglForTransition = function (ms) {
+    var dur = Math.max(0, Math.min(600, Number(ms) || 210));
+    var nowTs = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+    var until = nowTs + dur;
+    if (until > webglYieldUntil) webglYieldUntil = until;
+  };
+
   function renderFrame(now) {
     if (isGoogleDarkTheme() || document.hidden) {
       glRaf = 0;
@@ -2634,6 +2642,7 @@
       return;
     }
     glRaf = requestAnimationFrame(renderFrame);
+    if (webglYieldUntil > 0 && now < webglYieldUntil) return;
     if (lastGlDraw > 0 && (now - lastGlDraw) < GL_FRAME_INTERVAL_MS) return;
     drawWebglFrame(now);
     hasStaticFrameDrawn = true;
@@ -3646,7 +3655,18 @@
         var t = records[r].target;
         if (!t) continue;
         var el = t.nodeType === 1 ? t : t.parentElement;
-        if (el) pendingMonoRoots.add(el);
+        if (!el) continue;
+        // 液态滑块 thumb / 折射透镜 / 悬停胶囊的高频 DOM 更新绝不触发下一帧全子树图标扫描
+        if (el.classList && (
+          el.classList.contains('lg-droplet-lens') ||
+          el.classList.contains('lg-droplet-scene') ||
+          el.classList.contains('lg-seg-thumb') ||
+          el.classList.contains('ms-lg-thumb') ||
+          el.classList.contains('lg-nav-thumb') ||
+          el.classList.contains('lg-capsule-hover')
+        )) continue;
+        if (el.closest && el.closest('.lg-droplet-lens, .lg-seg-thumb, .ms-lg-thumb, .lg-nav-thumb')) continue;
+        pendingMonoRoots.add(el);
       }
       if (pendingMonoRoots.size && !monoRaf && typeof requestAnimationFrame === 'function') {
         monoRaf = requestAnimationFrame(flushMono);

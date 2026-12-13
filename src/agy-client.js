@@ -1,3 +1,4 @@
+import { loadMonitor } from './load-monitor.js';
 import { TURN_CLOCK, performanceOptions } from './turn-performance.js';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -1132,6 +1133,18 @@ const SLOT_HEAD_START_MS = new Map([
   ['proactive', -2000],
 ]);
 
+// Use metadata already in memory. Missing media classification or a lookup
+// continuation must not promote a task to the short-text lane.
+function estimateSlotCost(session, job, background) {
+  if (background) return 'background';
+  if (job.lookupContinuation) return 'unknown';
+  if (job.wakeTiming?.content === 'image') return 'image';
+  if (session.conversationId && session.lastPromptTokens >= 50000
+    && !(session.lastCacheRatio >= 0.75)) return 'long';
+  if (job.wakeTiming?.content === 'text' && job.promptText?.length <= 12000) return 'text';
+  return 'unknown';
+}
+
 export class AgyApiClient {
   constructor({
     backendMode = 'auto',
@@ -2082,23 +2095,38 @@ export class AgyApiClient {
         this._globalSlotWaiters.splice(i, 1);
       }
     }
-    // 只重排尚未拿到槽位的跨会话任务，同等优先级先进先出。
+    // 先按优先级和入队时间选出前两名，再判断是否可做一次同级让行。
     let best = -1;
+    let second = -1;
     let background = -1;
     for (let i = 0; i < this._globalSlotWaiters.length; i += 1) {
       const w = this._globalSlotWaiters[i];
       if (w.isBackground) {
         if (background < 0) background = i;
       } else if (best < 0 || w.orderAt < this._globalSlotWaiters[best].orderAt) {
+        second = best;
         best = i;
+      } else if (second < 0 || w.orderAt < this._globalSlotWaiters[second].orderAt) {
+        second = i;
       }
     }
     if (best < 0) best = background;
     if (best < 0 || !this._canGrantSlot(this._globalSlotWaiters[best].isBackground)) return null;
+    // Only swap adjacent foreground candidates. No slot is reserved or
+    // preempted. Each expensive job may yield once during its first 750 ms.
+    const first = this._globalSlotWaiters[best];
+    const next = this._globalSlotWaiters[second];
+    if (next?.cost === 'text' && (first.cost === 'image' || first.cost === 'long')
+      && first.priority === next.priority && !first.yielded && Date.now() - first.queuedAt < 750
+      && this.perf?.costAwareScheduling && this._adaptiveSlotsEnabled()) {
+      first.yielded = true;
+      loadMonitor.promote();
+      best = second;
+    }
     return this._globalSlotWaiters.splice(best, 1)[0];
   }
 
-  _acquireGlobalSlot(onCancelHook, { isBackground = false, priority = 'interactive' } = {}) {
+  _acquireGlobalSlot(onCancelHook, { isBackground = false, priority = 'interactive', cost = 'unknown' } = {}) {
     const bg = Boolean(isBackground);
     if (!this._globalSlotWaiters.length && this._canGrantSlot(bg)) {
       this._globalRunningSlots += 1;
@@ -2106,11 +2134,12 @@ export class AgyApiClient {
       return Promise.resolve(true);
     }
     return new Promise((resolve) => {
+      const queuedAt = Date.now();
       const waiter = {
         settled: false,
-        isBackground: bg,
-        queuedAt: Date.now(),
-        orderAt: Date.now() - (SLOT_HEAD_START_MS.get(priority) ?? 0),
+        isBackground: bg, priority, cost,
+        queuedAt,
+        orderAt: queuedAt - (SLOT_HEAD_START_MS.get(priority) ?? 0),
         grant: () => {
           if (waiter.settled) return;
           waiter.settled = true;
@@ -3143,12 +3172,22 @@ export class AgyApiClient {
         job.clock.slotRequestedAt = Date.now();
         job.clock.dequeuedAt = job.clock.standbyWaitAt ?? job.clock.slotRequestedAt;
       }
-      const granted = await this._acquireGlobalSlot((cancelFn) => { cancelWaitFn = cancelFn; }, { isBackground, priority: job.priority });
+      const cost = estimateSlotCost(session, job, isBackground);
+      const trial = this.perf?.trialSessions;
+      const inTrial = !trial || trial.includes(this._resolveSessionKey?.(session.sessionId) || session.sessionKey);
+      const requestedAt = Date.now();
+      const granted = await this._acquireGlobalSlot((cancelFn) => { cancelWaitFn = cancelFn; }, {
+        isBackground, priority: job.priority, cost: inTrial ? cost : 'unknown',
+      });
       if (!granted) {
         waitTurnStub.finished = true;
         if (job.clock) this.recordPerformance?.(job.clock, 'cancelled');
         return;
       }
+      if (cost !== 'unknown') loadMonitor.sample(cost + 'SlotWaitMs', Date.now() - requestedAt);
+      const heavy = job.wakeTiming?.content === 'image';
+      loadMonitor.change('slots', 1);
+      if (heavy) loadMonitor.change('heavy', 1);
       try {
         if (job.clock) Object.assign(job.clock, { slotAt: Date.now(), active: this._globalRunningSlots });
         if (waitTurnStub.aborted) {
@@ -3158,6 +3197,8 @@ export class AgyApiClient {
         }
         return await this._runTurnWithSlot(session, job, false);
       } finally {
+        loadMonitor.change('slots', -1);
+        if (heavy) loadMonitor.change('heavy', -1);
         this._releaseGlobalSlot({ isBackground });
         if (job.clock) {
           job.clock.releasedAt = Date.now();

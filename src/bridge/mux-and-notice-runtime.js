@@ -1,3 +1,6 @@
+import { createMuxQueue } from '../mux-queue.js';
+import { loadMonitor } from '../load-monitor.js';
+import { canStreamIncomingReply } from './group-member-reply-resolver.js';
 import { TURN_CLOCK } from '../turn-performance.js';
 import { beginTextReceipt } from '../runtime-metrics.js';
 import { createTurnCollector } from '../turn-collector.js';
@@ -525,6 +528,7 @@ export function createMuxAndNoticeRuntime({
                   guidedWake: liveTurn?.guidedWake === true && Number.isSafeInteger(liveTurn.turn),
                   allowClosedShort: Boolean(liveTurn && liveTurn.turn === frame.event.data?.turn
                     && cfg.socialV2?.fastPath?.streamClosedShort !== false),
+                  canStreamReply: (id, seq) => canStreamIncomingReply(key, getSocialV2State(key), id, seq),
                   allowSentenceSplit,
                   consumedPrefix: stStream.sentSentencePrefix,
                 });
@@ -563,6 +567,7 @@ export function createMuxAndNoticeRuntime({
                         || !isCurrentSession(key, frame.sessionId) || !v2SessionAllowed(key) || !v2ToolEnabled('sendMessage')
                         || pref.throughSeq !== readThroughSeqV2(stFastLive)
                         || pref.throughSeq !== stFastLive.unread?.at(-1)?.seq
+                        || (pref.replyToMessageId && !canStreamIncomingReply(key, stFastLive, pref.replyToMessageId, pref.throughSeq))
                         || rawBubble.length > maxCharsStream
                       )) return;
                       if (/\[sleep\]/i.test(String(rawBubble || '')) && !stStream.sleepTagNoted) {
@@ -621,7 +626,9 @@ export function createMuxAndNoticeRuntime({
                       }
                       if (stStream.sentCount === 0 && !stStream.actualReplyIdResolved) {
                         stStream.actualReplyIdResolved = true;
-                        if (pref.replyToMessageId && /^-?[1-9]\d*$/.test(pref.replyToMessageId)) {
+                        if (pref.splitMode === 'closed' && pref.replyToMessageId) {
+                          stStream.actualReplyId = pref.replyToMessageId;
+                        } else if (pref.replyToMessageId && /^-?[1-9]\d*$/.test(pref.replyToMessageId)) {
                           const ptLive = parsePlatformKey(key);
                           try {
                             const resolved = await resolveReplyTargetV2(stFastLive, ptLive?.kind || 'group', ptLive?.id || '', pref.replyToMessageId, ptLive?.platform, { idOnly: true });
@@ -1179,6 +1186,7 @@ export function createMuxAndNoticeRuntime({
                   const status = reason.kind === 'aborted' ? 'cancelled'
                     : reason.kind === 'error' || (clock.sendFailed && !clock.ackAt) ? 'failed'
                     : clock.ackAt ? 'acknowledged' : clock.silent ? 'silent' : 'missingReceipt';
+                  if (status === 'acknowledged') loadMonitor.record(key, clock);
                   runtimeMetrics.recordPerformance?.(clock, status);
                 }
                 const rawLsTimings = frame.event?.data?.timings || null;
@@ -1595,70 +1603,11 @@ export function createMuxAndNoticeRuntime({
           }
   }
 
-  /**
-   * 创建按 sessionId 独立串行调度的轻量事件分发器：
-   * - 同一 sessionId 内部严格按 FIFO 顺序串行执行，杜绝乱序发言或水位竞争；
-   * - 不同群/主人私聊会话之间完全并行，A 群发送慢绝不阻塞 B 群流式抢发与收尾；
-   * - 单会话设置积压上限，满载时仅丢弃过期的中间 text_delta 帧，绝不丢失 turn/start、turn/end 等控制事件。
-   */
   function createMuxSessionDispatcher({ maxBacklog = DEFAULT_MAX_SESSION_LANE_BACKLOG } = {}) {
-    const cap = Math.max(16, Math.round(Number(maxBacklog) || DEFAULT_MAX_SESSION_LANE_BACKLOG));
-    const sessionLanes = new Map();
-
-    const enqueue = (envelope) => {
-      const rawSid = envelope?.payload?.sessionId;
-      const laneKey = rawSid ? String(rawSid) : '__global__';
-      let lane = sessionLanes.get(laneKey);
-      if (!lane) {
-        lane = { queue: [], running: false, drainPromise: null };
-        sessionLanes.set(laneKey, lane);
-      }
-      if (lane.queue.length >= cap) {
-        const evictIdx = lane.queue.findIndex(
-          (item) => item?.payload?.type === 'session/event' && item?.payload?.event?.type === 'assistant/text_delta',
-        );
-        if (evictIdx >= 0) {
-          lane.queue.splice(evictIdx, 1);
-        }
-      }
-      lane.queue.push(envelope);
-      if (!lane.running) {
-        lane.running = true;
-        lane.drainPromise = (async () => {
-          try {
-            while (lane.queue.length > 0) {
-              const nextEnv = lane.queue.shift();
-              try {
-                await processMuxEnvelope(nextEnv);
-              } catch (laneErr) {
-                log(`会话事件处理异常 (${laneKey}):`, laneErr?.message ?? laneErr);
-              }
-            }
-          } finally {
-            lane.running = false;
-            lane.drainPromise = null;
-            if (lane.queue.length === 0 && sessionLanes.get(laneKey) === lane) {
-              sessionLanes.delete(laneKey);
-            }
-          }
-        })();
-      }
-      return lane;
-    };
-
-    const flushAll = async () => {
-      while (sessionLanes.size > 0) {
-        const activePromises = [...sessionLanes.values()].map((l) => l.drainPromise).filter(Boolean);
-        if (activePromises.length === 0) break;
-        await Promise.allSettled(activePromises);
-      }
-    };
-
-    return {
-      enqueue,
-      flushAll,
-      getActiveLaneCount: () => sessionLanes.size,
-    };
+    return createMuxQueue(processMuxEnvelope, {
+      maxBacklog,
+      onError: (key, error) => log('会话事件处理异常 (' + key + '):', error?.message ?? error),
+    });
   }
 
   async function pumpMux() {
@@ -1672,10 +1621,9 @@ export function createMuxAndNoticeRuntime({
         log(getIsAgyBackend() ? '连接 AGY CLI 事件流…' : '连接 DSH 事件流…');
         for await (const envelope of sessionEvents()) {
           framesThisStream += 1;
-          const lane = dispatcher.enqueue(envelope);
-          if (lane.queue.length >= maxBacklogCfg * 2 && lane.drainPromise) {
-            await lane.drainPromise;
-          }
+          dispatcher.enqueue(envelope);
+          const capacity = dispatcher.waitForCapacity();
+          if (capacity) await capacity;
         }
         await dispatcher.flushAll();
         log(`DSH 事件流已结束（本次收到 ${framesThisStream} 帧）`);

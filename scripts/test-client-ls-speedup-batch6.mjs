@@ -692,6 +692,14 @@ test('Batch6-3: 入站消息段单遍并发去重解析（消除 3 次串行解�
 
   const committed = [];
   let voiceOverlap = false;
+  const { transcribeIncomingVoiceSegments: realVoice } = await import('../src/group-enhancements.js');
+  const voiceCalls = [];
+  let releaseNative;
+  const voiceBot = { call: async action => {
+    voiceCalls.push(action);
+    if (action === 'voice_msg_to_text') return new Promise(resolve => { releaseNative = resolve; });
+    return { text: '备用转写' };
+  } };
   let appendedRecord = null;
   const cfgObj = { ownerQQ: '123456', socialV2: { enabled: true, smartChime: { autoAsrEnabled: false } } };
   const handler = createIncomingCommandAndChatHandler({
@@ -705,7 +713,7 @@ test('Batch6-3: 入站消息段单遍并发去重解析（消除 3 次串行解�
     getCfg: () => cfgObj,
     getState: () => ({ sessions: {} }),
     getApi: () => null,
-    getBot: () => null,
+    getBot: () => voiceBot,
     getWechatBot: () => null,
     getDshReady: () => true,
     getCurrentMode: () => 'reserved2',
@@ -760,12 +768,13 @@ test('Batch6-3: 入站消息段单遍并发去重解析（消除 3 次串行解�
     resolveGroupMemberName: mockResolveMember,
     resolveReplyInfo: mockResolveReply,
     segmentsToText,
-    extractMediaFromSegments: segs => Array.isArray(segs) && segs.some(x => x.type === 'record') ? [{ kind: 'audio' }] : [],
+    extractMediaFromSegments: segs => Array.isArray(segs) && segs.some(x => x.type === 'record') ? [{ kind: 'audio', file: 'fixture.amr' }] : [],
     isQuoteTargetSelf: async () => {
       fallbackQuoteSelfCalls += 1;
       return false;
     },
-    transcribeIncomingVoiceSegments: async () => {
+    transcribeIncomingVoiceSegments: async opts => {
+      if (opts.messageId >= 110) return realVoice(opts);
       await sleep(5);
       voiceOverlap = inFlight > 0;
       await sleep(50);
@@ -876,6 +885,21 @@ test('Batch6-3: 入站消息段单遍并发去重解析（消除 3 次串行解�
   const invalid = { get type() { throw new Error('fixture_error'); } };
   await Promise.all([assert.rejects(send(108, [invalid]), /fixture_error/), send(109, [text('异常后')])]);
   assert.equal(committed.at(-1), '异常后');
+
+  const started = Date.now();
+  const voice = send(110, [{ type: 'record', data: { file: 'fixture.amr' } }]);
+  const next = send(111, [text('后续文字')]);
+  const another = send(112, [text('又一条')]);
+  const timer = setTimeout(() => releaseNative({ text: '原生转写' }), 900);
+  try {
+    await Promise.all([voice, next, another]);
+    console.log('[voice queue ms]', Date.now() - started, voiceCalls);
+    assert.deepEqual(voiceCalls, ['voice_msg_to_text', 'get_record']);
+    assert.deepEqual(committed.slice(-3), ['[语音转写: 备用转写]', '后续文字', '又一条']);
+  } finally {
+    clearTimeout(timer);
+    releaseNative({ text: '迟到转写' });
+  }
 
   // 直接校验 parseIncomingMessageSegments 对纯字符串与无引用消息的零开销路径
   const quick = await parseIncomingMessageSegments('纯文本消息');
@@ -1050,7 +1074,7 @@ test('Batch6-4: 无磁盘日志续聊内存轨迹基线缓存（免除发车前�
       {},
       new URL('http://localhost/api/socialV2/config'),
       {
-        readBody: async () => ({ fastPath: { punctFastDebounce: false, streamClosedShort: false, adaptiveQuestions: false } }),
+        readBody: async () => ({ fastPath: { punctFastDebounce: false, streamClosedShort: false, adaptiveQuestions: false, voiceQueueOverlap: false } }),
         sendJson: (payload) => { socialUpdateOut = payload; },
       },
     );
@@ -1095,13 +1119,13 @@ test('Batch6-4: 无磁盘日志续聊内存轨迹基线缓存（免除发车前�
     assert.equal(speedupSummary?.ok, true);
     assert.equal(speedupSummary?.fastPath?.debouncePrewarm, true);
     assert.equal(speedupSummary?.fastPath?.punctFastDebounce, false);
-    for (const k of ['streamClosedShort', 'adaptiveQuestions']) {
+    for (const k of ['streamClosedShort', 'adaptiveQuestions', 'voiceQueueOverlap']) {
       assert.equal(speedupSummary.fastPath[k], false);
       assert.equal(cfgGuard.loadConfig().socialV2.fastPath[k], false);
     }
 
     const consoleHtml = await fs.promises.readFile(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
-    for (const k of ['streamClosedShort', 'adaptiveQuestions', 'debouncePrewarm']) {
+    for (const k of ['streamClosedShort', 'adaptiveQuestions', 'debouncePrewarm', 'voiceQueueOverlap']) {
       assert.ok(consoleHtml.includes(`data-cls-fp="${k}"`));
     }
     assert.ok(consoleHtml.includes('data-cls-fp="punctFastDebounce"'), 'console.html 应包含完句极速防抖 (220ms) 开关');
@@ -1681,4 +1705,48 @@ test('QQ 回执与队列冷却分离，降级分段不重复等待，嵌套发�
     ['private:14', true, 300], ['qq:group:13', true, 600],
   ]);
   assert.equal(queue.sendChains.size, 0);
+});
+
+test('语音排队只采用有效文本，备用失败或仅返回文件不打断原生转写，撤回停止补查', async t => {
+  const { transcribeIncomingVoiceSegments } = await import('../src/group-enhancements.js');
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const tick = async ms => {
+    t.mock.timers.tick(ms);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  for (const mode of ['noWait', 'fast', 'file', 'failure', 'recalled', 'gone', 'reuse', 'lateError']) {
+    const pressure = new AbortController();
+    const native = Promise.withResolvers();
+    let records = 0;
+    const media = { kind: 'audio', file: 'test.amr' };
+    const job = transcribeIncomingVoiceSegments({
+      bot: { call: async action => {
+        if (action === 'voice_msg_to_text') return native.promise;
+        records++;
+        if (mode === 'failure') throw new Error('unavailable');
+        if (mode === 'lateError') return { text: '备用' };
+        return { file: 'test.wav' };
+      } },
+      mediaList: [media], messageId: 101, queuePressure: pressure.signal,
+      canReadVoice: () => mode !== 'recalled' || !pressure.signal.aborted,
+      stillQueued: () => mode !== 'gone',
+    });
+    if (mode !== 'noWait') pressure.abort();
+    if (mode === 'fast') native.resolve({ text: '原生' });
+    await tick(0);
+    await tick(299);
+    assert.equal(records, 0, mode);
+    await tick(1);
+    assert.equal(records, ['failure', 'file', 'reuse', 'lateError'].includes(mode) ? 1 : 0, mode);
+    if (mode === 'lateError') native.reject(new Error('late'));
+    else native.resolve(mode === 'reuse' ? {} : { text: '原生' });
+    const result = await job;
+    assert.equal(result.transcripts[0]?.text, ['recalled', 'reuse'].includes(mode) ? undefined
+      : mode === 'lateError' ? '备用' : '原生', mode);
+    if (mode === 'reuse') {
+      assert.equal(records, 1);
+      assert.equal(media.resolvedFile, 'test.wav');
+    }
+    await tick(2500);
+  }
 });

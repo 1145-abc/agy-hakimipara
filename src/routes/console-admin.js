@@ -52,7 +52,7 @@ import { SENSITIVE_RE } from '../sensitive.js';
 import { evaluateReplyGuard } from '../v2-hybrid-speedup.js';
 import { createSlangEntry, normalizeSlangScope, SLANG_STATUS } from '../slang-learner.js';
 import { filterRealFriends } from '../contacts-filter.js';
-import { sendChunkableImageJson } from './extensions-and-stickers.js';
+import { sendImageFile } from './image-response.js';
 
 const AGY_DEFAULT_MODEL = DEFAULT_AGY_MODEL;
 const AGY_DEFAULT_EFFORT = 'low';
@@ -2701,45 +2701,24 @@ export function createConsoleAdminRoutes(ctx) {
           sendJson({ ok: true, hasBg: false, mimeType: '', ext: '', bytes: 0, fileName: '', dataUrl: '' });
           return true;
         }
-        let buf;
+        const extraMeta = { hasBg: true, updatedAt: bgInfo.mtimeMs };
         try {
-          buf = fs.readFileSync(bgInfo.filePath);
+          await sendImageFile({
+            req, res: _res, path: bgInfo.filePath, url, sendJson, extraMeta,
+            cacheControl: 'no-store', maxBytes: MAX_UI_CUSTOM_BG_BYTES,
+            asJson: !(wantRaw && typeof _res?.writeHead === 'function'),
+            inline: url.searchParams.get('chunked') !== '1' && !url.searchParams.has('chunk'),
+            detectMime: header => {
+              const sniff = sniffUiBgMagic(header);
+              if (!sniff) return '';
+              extraMeta.ext = sniff.ext;
+              extraMeta.fileName = prefs.fileName || 'ui-custom-bg.' + sniff.ext;
+              return sniff.mime;
+            },
+          });
         } catch {
           sendJson({ ok: true, hasBg: false, mimeType: '', ext: '', bytes: 0, fileName: '', dataUrl: '' });
-          return true;
         }
-        const sniff = sniffUiBgMagic(buf);
-        if (!sniff || buf.length === 0 || buf.length > MAX_UI_CUSTOM_BG_BYTES) {
-          sendJson({ ok: true, hasBg: false, mimeType: '', ext: '', bytes: 0, fileName: '', dataUrl: '' });
-          return true;
-        }
-        if (wantRaw && typeof _res?.writeHead === 'function') {
-          _res.writeHead(200, {
-            'content-type': sniff.mime,
-            'content-length': String(buf.length),
-            'cache-control': 'no-store',
-            'x-content-type-options': 'nosniff',
-          });
-          _res.end(buf);
-          return true;
-        }
-        const bgMeta = {
-          hasBg: true,
-          ext: sniff.ext,
-          updatedAt: bgInfo.mtimeMs,
-          fileName: prefs.fileName || `ui-custom-bg.${sniff.ext}`,
-        };
-        if (url.searchParams.get('chunked') === '1' || url.searchParams.get('chunk') !== null) {
-          sendChunkableImageJson({ url, sendJson, buffer: buf, mimeType: sniff.mime, extraMeta: bgMeta });
-          return true;
-        }
-        sendJson({
-          ok: true,
-          ...bgMeta,
-          mimeType: sniff.mime,
-          bytes: buf.length,
-          dataUrl: `data:${sniff.mime};base64,${buf.toString('base64')}`,
-        });
         return true;
       }
 

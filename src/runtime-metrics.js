@@ -1,3 +1,4 @@
+import { loadMonitor } from './load-monitor.js';
 import { createPerformanceWindow } from './turn-performance.js';
 /**
  * 运行态可观测性指标采集模块 (src/runtime-metrics.js)
@@ -295,6 +296,7 @@ export function createRuntimeMetrics({ maxLatencySamples = 120, startedAt = Date
       clientLsSpeedup: {
         actualBackend,
         performance: turns.snapshot(),
+        concurrency: loadMonitor.snapshot(),
         turns: clientLsTurns,
         fastTagTurns,
         streamedFirstBubbleTurns,

@@ -175,9 +175,14 @@ function syncSlangTabIndicator() {
   bar.style.setProperty('--slang-x', `${activeBtn.offsetLeft}px`);
   bar.style.setProperty('--slang-w', `${activeBtn.offsetWidth}px`);
 }
+var __slangTabDeferTimer = 0;
 function setSlangTab(tab, { animate = true } = {}) {
   const prevTab = slangActiveTab || 'candidate';
   slangActiveTab = tab;
+  if (__slangTabDeferTimer) {
+    clearTimeout(__slangTabDeferTimer);
+    __slangTabDeferTimer = 0;
+  }
   const motion = typeof window.resolveTabDirection === 'function'
     ? window.resolveTabDirection(['candidate', 'confirmed', 'rejected'], prevTab, tab)
     : { dir: 1, span: 1, changed: prevTab !== tab };
@@ -187,9 +192,13 @@ function setSlangTab(tab, { animate = true } = {}) {
     btn.classList.toggle('is-active', on);
     btn.setAttribute('aria-selected', String(on));
   });
+  // Read-Before-Write：先在面板切换前读取标签布局启动滑块
+  syncSlangTabIndicator();
   const allPanels = Array.from(document.querySelectorAll('.slang-panel'));
   const prevPanels = allPanels.filter((p) => p.classList.contains('active'));
   let activePanel = null;
+  const onSlangPage = typeof currentConsolePage === 'string' && currentConsolePage === 'slang';
+  const shouldAnim = Boolean(animate && onSlangPage && motion.changed && typeof window.transitionSubTabPanels === 'function');
   const applyDom = () => {
     const activeId = 'slangPanel' + tab[0].toUpperCase() + tab.slice(1);
     allPanels.forEach((panel) => {
@@ -197,11 +206,19 @@ function setSlangTab(tab, { animate = true } = {}) {
       panel.classList.toggle('active', on);
       if (on) activePanel = panel;
     });
-    syncSlangTabIndicator();
-    renderSlangPanel();
+    const q = getSlangSearch();
+    const limit = getSlangLimit();
+    const sig = `${__slangCacheEpoch}|${tab}|${q}|${limit}|${slangEntriesCache.length}`;
+    if (shouldAnim && __slangRenderedSig[tab] !== sig && slangEntriesCache.length > 24) {
+      __slangTabDeferTimer = setTimeout(() => {
+        __slangTabDeferTimer = 0;
+        if (slangActiveTab === tab) renderSlangPanel();
+      }, 165);
+    } else {
+      renderSlangPanel();
+    }
   };
-  const onSlangPage = typeof currentConsolePage === 'string' && currentConsolePage === 'slang';
-  if (animate && onSlangPage && motion.changed && typeof window.transitionSubTabPanels === 'function') {
+  if (shouldAnim) {
     window.transitionSubTabPanels({
       prevEls: prevPanels,
       nextEls: () => [activePanel].filter(Boolean),

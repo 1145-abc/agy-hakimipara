@@ -834,3 +834,72 @@ test('floating-hagemi-pet: 主包零立绘精简校验、CrossPet 立绘按需�
     cleanSandboxDir(sandboxRoot);
   }
 });
+
+test('Perf21 桌宠与参考图并发按块读取、原图流式传输、ETag 和权限检查', async () => {
+  const { tmpdir } = await import('node:os');
+  const { createRefImageStore } = await import('../src/ref-image-lib.js');
+  const { createExtensionsAndStickersRoutes } = await import('../src/routes/extensions-and-stickers.js');
+  const root = fs.mkdtempSync(path.join(tmpdir(), 'pet21-'));
+  const state = path.join(root, 'state');
+  const art = path.join(state, 'pet-assets', 'crosspet-art');
+  const refs = path.join(state, 'ref-images');
+  const file = path.join(art, 'idle.webp');
+  const bytes = crypto.randomBytes(2 * JSON_IMAGE_CHUNK_BYTES + 29);
+  bytes.write('RIFF');
+  bytes.write('WEBP', 8);
+  fs.mkdirSync(art, { recursive: true });
+  fs.mkdirSync(refs, { recursive: true });
+  fs.writeFileSync(file, bytes);
+  fs.writeFileSync(path.join(refs, 'ref.webp'), bytes);
+  fs.writeFileSync(path.join(refs, 'index.json'), JSON.stringify([{ id: 'abc', file: 'ref.webp', mimeType: 'image/png' }]));
+  const pet = createDesktopPetRoutes({ STATE_DIR: state, strictStateArtOnly: true,
+    desktopPetRuntime: {}, resolveSelfAvatarPath: () => file });
+  const ref = createExtensionsAndStickersRoutes({ refImageStore: createRefImageStore({ rootDir: root }) });
+  const base = 'http:' + '//127.0.0.1';
+  const server = http.createServer(async (req, res) => {
+    const sendJson = (data, code = 200) => { res.writeHead(code); res.end(JSON.stringify(data)); };
+    const url = new URL(req.url, base);
+    const route = url.pathname.startsWith('/api/pet/') ? pet : ref;
+    await route(req, res, url, { sendJson });
+  });
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const get = (target, headers) => fetch(base + ':' + server.address().port + target, { headers });
+    for (const target of ['/api/pet/crosspet-art?name=idle.webp', '/api/ref-images/image?id=abc', '/api/pet/avatar?v=1']) {
+      const raw = await get(target);
+      assert.equal(raw.status, 200);
+      assert.equal(raw.headers.get('content-type'), 'image/webp');
+      assert.deepEqual(Buffer.from(await raw.arrayBuffer()), bytes);
+      const tag = raw.headers.get('etag');
+      assert.ok(tag);
+      assert.equal((await get(target, { 'if-none-match': tag })).status, 304);
+      assert.equal((await get(target, { 'x-agent-call': '1' })).status, 403);
+      if (target.includes('avatar')) continue;
+      const json = target + '&format=json';
+      const meta = await (await get(json)).json();
+      assert.equal(meta.totalChunks, 3);
+      assert.equal(meta.bytes, bytes.length);
+      const chunks = await Promise.all([0, 1, 2].map(async idx => {
+        const part = await (await get(json + '&chunk=' + idx)).json();
+        assert.equal(part.chunk, idx);
+        return Buffer.from(part.data, 'base64');
+      }));
+      assert.deepEqual(Buffer.concat(chunks), bytes);
+      assert.equal((await get(json + '&chunk=3')).status, 400);
+      assert.equal((await get(json + '&chunk=-1')).status, 400);
+    }
+    const target = '/api/pet/crosspet-art?name=idle.webp';
+    const old = await get(target);
+    await old.arrayBuffer();
+    fs.writeFileSync(file, bytes.subarray(0, 80));
+    const updated = await get(target, { 'if-none-match': old.headers.get('etag') });
+    assert.equal(updated.status, 200);
+    assert.equal((await updated.arrayBuffer()).byteLength, 80);
+    const inline = await (await get(target + '&format=json')).json();
+    assert.equal(inline.dataUrl, 'data:image/webp;base64,' + bytes.subarray(0, 80).toString('base64'));
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    cleanSandboxDir(root);
+  }
+});

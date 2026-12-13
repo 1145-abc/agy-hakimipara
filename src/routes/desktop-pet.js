@@ -33,10 +33,10 @@ import {
   installCrossPetArtPack,
   uninstallCrossPetArtPack,
 } from '../pet-art-store.js';
-import { sendChunkableImageJson } from './extensions-and-stickers.js';
+import { sendImageFile } from './image-response.js';
 import { DESKTOP_SCRIPT, setupCommand } from '../../sidecars/pet/lib/desktop-pet.mjs';
 import { DESKTOP_APP_DIR, findElectron } from '../../sidecars/pet/lib/electron-setup.mjs';
-import { hagemiPaths, resolveCrossPetArtFile } from '../../sidecars/pet/lib/paths.mjs';
+import { hagemiPaths, resolveCrossPetArtFileAsync } from '../../sidecars/pet/lib/paths.mjs';
 import { cleanRoleCardForDesktopPet } from '../../sidecars/pet/lib/persona.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -243,7 +243,7 @@ export function createDesktopPetRoutes(ctx) {
 
     if (req.method === 'GET' && url.pathname === '/api/pet/crosspet-art') {
       const name = String(url.searchParams.get('name') || 'idle.webp').trim();
-      const hit = resolveCrossPetArtFile(name, {
+      const hit = await resolveCrossPetArtFileAsync(name, {
         extraStateDir: ctx.STATE_DIR || '',
         strictStateOnly: strictArt,
       });
@@ -255,27 +255,17 @@ export function createDesktopPetRoutes(ctx) {
         }, 404);
         return true;
       }
-      const buf = fs.readFileSync(hit.filePath);
-      if (hit.ext === '.json') {
-        res.writeHead(200, {
-          'content-type': 'application/json; charset=utf-8',
-          'cache-control': 'public, max-age=86400',
+      const mimeType = hit.ext === '.json' ? 'application/json; charset=utf-8'
+        : hit.ext === '.png' ? 'image/png' : 'image/webp';
+      try {
+        await sendImageFile({
+          req, res, url, sendJson, id: name, path: hit.filePath, mimeType,
+          cacheControl: 'public, max-age=86400',
+          asJson: hit.ext !== '.json' && url.searchParams.get('format')?.toLowerCase() === 'json',
         });
-        res.end(buf);
-        return true;
+      } catch (err) {
+        sendJson({ ok: false, error: '桌宠立绘资源读取失败' }, err.code === 'ENOENT' ? 404 : 500);
       }
-      const mimeType = hit.ext === '.png' ? 'image/png' : 'image/webp';
-      if (String(url.searchParams.get('format') || '').toLowerCase() === 'json') {
-        sendChunkableImageJson({ url, sendJson, id: name, buffer: buf, mimeType });
-        return true;
-      }
-      res.writeHead(200, {
-        'content-type': mimeType,
-        'content-length': buf.length,
-        'cache-control': 'public, max-age=86400',
-        'x-content-type-options': 'nosniff',
-      });
-      res.end(buf);
       return true;
     }
 
@@ -731,23 +721,18 @@ export function createDesktopPetRoutes(ctx) {
       const avatarPath = typeof ctx.resolveSelfAvatarPath === 'function'
         ? ctx.resolveSelfAvatarPath(DESKTOP_PET_SESSION_KEY)
         : '';
-      if (!avatarPath || !fs.existsSync(avatarPath)) {
+      if (!avatarPath) {
         sendJson({ ok: false, error: '尚未配置猫猫主设参考图，请先在 AGY 生图工作室上传自设图' }, 404);
         return true;
       }
       try {
-        const buf = fs.readFileSync(avatarPath);
         const ext = path.extname(avatarPath).toLowerCase();
         const ct = ext === '.webp'
           ? 'image/webp'
           : (ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : (ext === '.gif' ? 'image/gif' : 'image/png'));
-        res.writeHead(200, {
-          'content-type': ct,
-          'cache-control': 'no-cache',
-        });
-        res.end(buf);
+        await sendImageFile({ req, res, path: avatarPath, mimeType: ct, cacheControl: 'no-cache' });
       } catch (err) {
-        sendJson({ ok: false, error: `读取头像失败: ${err?.message ?? err}` }, 500);
+        sendJson({ ok: false, error: '读取头像失败' }, err.code === 'ENOENT' ? 404 : 500);
       }
       return true;
     }

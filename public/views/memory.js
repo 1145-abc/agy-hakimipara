@@ -556,6 +556,7 @@ function setMemTopTab(tab, { animate = true, forceRefresh = false } = {}) {
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-selected', active ? 'true' : 'false');
   });
+  document.getElementById('memMainTabs')?.__lgSeg?.sync();
   const panes = {
     users: 'memPaneUsers',
     affection: 'memPaneAffection',
@@ -600,7 +601,6 @@ function setMemTopTab(tab, { animate = true, forceRefresh = false } = {}) {
     applyDom();
   }
   if (tab !== 'starmap' && typeof pauseMemStarmapLoop === 'function') pauseMemStarmapLoop();
-  document.getElementById('memMainTabs')?.__lgSeg?.sync();
   if (__memTabHydrateTimer) {
     clearTimeout(__memTabHydrateTimer);
     __memTabHydrateTimer = 0;

@@ -2569,6 +2569,7 @@ document.getElementById('section-social-v2')?.addEventListener('change', (ev) =>
 
 // 一级 4 标签切换（唤醒与频率 / 功能与工具开关 / 高级行为参数 / 求真与骰娘）
 var currentV2MainTab = currentV2MainTab || 'wake';
+var __v2FeatureHubDeferTimer = 0;
 function setV2MainTab(targetTab, { animate = true } = {}) {
   const validTabs = ['wake', 'features', 'advanced', 'addons'];
   const prevTab = currentV2MainTab || 'wake';
@@ -2578,6 +2579,10 @@ function setV2MainTab(targetTab, { animate = true } = {}) {
     ? window.resolveTabDirection(validTabs, prevTab, nextTab)
     : { dir: 1, span: 1, changed: prevTab !== nextTab };
   currentV2MainTab = nextTab;
+  if (__v2FeatureHubDeferTimer) {
+    clearTimeout(__v2FeatureHubDeferTimer);
+    __v2FeatureHubDeferTimer = 0;
+  }
   const gpPage = document.getElementById('v2GroupProactivePage');
   if (gpPage && !gpPage.hidden) closeProactiveGroups(false);
   const opPage = document.getElementById('v2OwnerProactivePage');
@@ -2589,6 +2594,8 @@ function setV2MainTab(targetTab, { animate = true } = {}) {
     b.classList.toggle('is-active', active);
     b.setAttribute('aria-selected', String(active));
   });
+  // Read-Before-Write：在下方切换面板 hidden 之前先行读取标签几何信息启动滑块，消除强制同步重排
+  document.getElementById('v2MainTabs')?.__lgSeg?.sync();
   const v2Sec = document.getElementById('section-social-v2');
   const factSec = document.getElementById('section-v2-factcheck');
   const trpgSec = document.getElementById('section-v2-trpg');
@@ -2603,6 +2610,7 @@ function setV2MainTab(targetTab, { animate = true } = {}) {
 
   let shownPanel = null;
   const showAddons = onV2Page && nextTab === 'addons';
+  const shouldAnim = Boolean(animate && onV2Page && motion.changed && typeof window.transitionSubTabPanels === 'function');
   const applyDom = () => {
     if (v2Sec) {
       v2Sec.dataset.activeV2Tab = nextTab;
@@ -2616,10 +2624,20 @@ function setV2MainTab(targetTab, { animate = true } = {}) {
     if (factSec) factSec.hidden = !showAddons;
     if (trpgSec) trpgSec.hidden = !showAddons;
     if (qzoneSec) qzoneSec.hidden = !showAddons;
-    if (nextTab === 'features') renderV2FeatureHub({ animate: false });
+    if (nextTab === 'features') {
+      const hubBody = document.getElementById('v2HubBody');
+      const hasExistingCards = Boolean(hubBody && hubBody.children && hubBody.children.length > 0);
+      if (shouldAnim && hasExistingCards) {
+        __v2FeatureHubDeferTimer = setTimeout(() => {
+          __v2FeatureHubDeferTimer = 0;
+          if (currentV2MainTab === 'features') renderV2FeatureHub({ animate: false });
+        }, 165);
+      } else {
+        renderV2FeatureHub({ animate: false });
+      }
+    }
   };
 
-  const shouldAnim = Boolean(animate && onV2Page && motion.changed && typeof window.transitionSubTabPanels === 'function');
   if (shouldAnim) {
     window.transitionSubTabPanels({
       prevEls: prevPanels,
@@ -2633,7 +2651,6 @@ function setV2MainTab(targetTab, { animate = true } = {}) {
   } else {
     applyDom();
   }
-  document.getElementById('v2MainTabs')?.__lgSeg?.sync();
 }
 
 /**
@@ -2700,8 +2717,19 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
   let lastBorderRadius = '';
   let pendingTugDelta = 0;
   let hasPendingTug = false;
+  let lastLiveClass = false;
+  const lastVars = Object.create(null);
+  const setTrackVar = (prop, val) => {
+    if (lastVars[prop] === val) return;
+    lastVars[prop] = val;
+    track.style?.setProperty?.(prop, val);
+  };
+  const qSegPress = (v) => (v <= 0.004 ? '0' : (v >= 0.985 ? '1' : (Math.round(v * 40) / 40).toFixed(3)));
+  const qSegGel = (v) => (v <= 0.003 ? '0' : (Math.round(v * 60) / 60).toFixed(3));
+  const qSegChroma = (v) => (v <= 0.01 ? '0' : (Math.round(v * 32) / 32).toFixed(3));
+  const qSegSkew = (v) => (Math.abs(v) < 0.12 ? '0deg' : `${(Math.round(v * 4) / 4).toFixed(2)}deg`);
 
-  const paint = (sx, sy, liftY = 0, skewDeg = 0, liveLens = false) => {
+  const paint = (sx, sy, liftY = 0, skewDeg = 0, liveLens = false, liveTextLens = liveLens) => {
     const curW = Math.max(20, st.w);
     const curH = Math.max(20, st.h);
     const curY = st.y + liftY;
@@ -2756,9 +2784,10 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
       thumb.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${effSx.toFixed(4)}, ${effSy.toFixed(4)}) skewX(${skewDeg.toFixed(2)}deg)`;
     }
     if (typeof window.__lgSyncDropletLens === 'function') {
+      const lensOn = Boolean(liveTextLens && !isBypassed());
       window.__lgSyncDropletLens(track, {
-        active: Boolean(liveLens && !isBypassed()),
-        items: liveLens ? items() : null,
+        active: lensOn,
+        items: lensOn ? items() : null,
         x: st.x,
         y: curY,
         w: curW,
@@ -2780,12 +2809,17 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
     st.skew = 0; st.vSkew = 0; st.overRatio = 0;
     hasPendingTug = false;
     lastPaintW = -1; lastPaintH = -1;
-    track.classList?.remove?.('is-droplet-live');
-    track.style?.setProperty?.('--seg-press-p', '0');
-    track.style?.setProperty?.('--seg-gel', '0');
-    track.style?.setProperty?.('--seg-skew', '0deg');
-    track.style?.setProperty?.('--seg-chroma', '0');
-    paint(1, 1, 0, 0, false);
+    if (lastLiveClass) {
+      lastLiveClass = false;
+      track.classList?.remove?.('is-droplet-live');
+    } else {
+      track.classList?.remove?.('is-droplet-live');
+    }
+    setTrackVar('--seg-press-p', '0');
+    setTrackVar('--seg-gel', '0');
+    setTrackVar('--seg-skew', '0deg');
+    setTrackVar('--seg-chroma', '0');
+    paint(1, 1, 0, 0, false, false);
   };
 
   const step = (now) => {
@@ -2800,8 +2834,9 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
     const dt = Math.min(0.032, Math.max(0.001, (now - st.lastT) / 1000 || 0.016));
     st.lastT = now;
     const sub = dt * 0.25;
-    const k = st.dragging ? 780 : 395;
-    const c = st.dragging ? 42 : 22.8;
+    // v3.5.0-beta.54: 点选飞行升级为近似临界阻尼弹簧 (k=465, c=37.5, zeta=0.87)，~24 帧干脆落位零尾端回弹拖泥带水
+    const k = st.dragging ? 780 : 465;
+    const c = st.dragging ? 42 : 37.5;
     const glideSpan = Math.max(28, (st.tw || st.w || 80) * 0.52);
     const glideP = Math.min(0.92, Math.hypot(st.x - st.tx, st.y - st.ty) / glideSpan);
     const tPress = (st.pressed || st.dragging) ? 1 : (glideP > 0.06 ? glideP : 0);
@@ -2843,22 +2878,27 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
     const segChroma = Math.min(1.45, pClamped * 0.86 + Math.min(0.68, Math.max(spX / 320, gelXClamped * 4.6)));
     const distRem = Math.hypot(st.x - st.tx, st.y - st.ty) + Math.abs(st.w - st.tw) * 0.5;
     const isLive = Boolean(distRem > 0.65 || pClamped > 0.08 || segChroma > 0.08 || segGel > 0.008 || st.pressed || st.dragging);
-    track.classList?.toggle?.('is-droplet-live', isLive);
-    track.style?.setProperty?.('--seg-press-p', pClamped.toFixed(3));
-    track.style?.setProperty?.('--seg-gel', segGel.toFixed(3));
-    track.style?.setProperty?.('--seg-skew', `${skewDeg.toFixed(2)}deg`);
-    track.style?.setProperty?.('--seg-chroma', segChroma.toFixed(3));
-    if (spX > 4) track.style?.setProperty?.('--seg-dir', st.vx >= 0 ? '1' : '-1');
-    paint(sx, sy, liftY, skewDeg, isLive);
+    // 点选飞行进入目标 2.2px 着陆区内（曲边已完全越过相邻标签文字）即提前卸载软件 SVG feDisplacementMap 透镜，保留 CSS 玻璃高光消融
+    const liveTextLens = Boolean(st.pressed || st.dragging || distRem > 2.2);
+    if (lastLiveClass !== isLive) {
+      lastLiveClass = isLive;
+      track.classList?.toggle?.('is-droplet-live', isLive);
+    }
+    setTrackVar('--seg-press-p', qSegPress(pClamped));
+    setTrackVar('--seg-gel', qSegGel(segGel));
+    setTrackVar('--seg-skew', qSegSkew(skewDeg));
+    setTrackVar('--seg-chroma', qSegChroma(segChroma));
+    if (spX > 4) setTrackVar('--seg-dir', st.vx >= 0 ? '1' : '-1');
+    paint(sx, sy, liftY, skewDeg, isLive, liveTextLens);
 
     const targetSkewNow = noMag ? 0 : Math.max(-9.5, Math.min(9.5, -st.vx * 0.0062 - st.overRatio * 4.2));
-    const settled = Math.abs(st.x - st.tx) < 0.08 && Math.abs(st.y - st.ty) < 0.08
-      && Math.abs(st.w - st.tw) < 0.08 && Math.abs(st.h - st.th) < 0.08
+    const settled = Math.abs(st.x - st.tx) < 0.15 && Math.abs(st.y - st.ty) < 0.15
+      && Math.abs(st.w - st.tw) < 0.15 && Math.abs(st.h - st.th) < 0.15
       && spX < 0.8 && spY < 0.8
-      && Math.abs(st.pressP - tPress) < 0.003 && Math.abs(st.vPress) < 0.02
-      && Math.abs(st.gelX) < 0.002 && Math.abs(st.vGelX) < 0.015
-      && Math.abs(st.gelY) < 0.002 && Math.abs(st.vGelY) < 0.015
-      && Math.abs(st.skew - targetSkewNow) < 0.05 && Math.abs(st.vSkew) < 0.15;
+      && Math.abs(st.pressP - tPress) < 0.004 && Math.abs(st.vPress) < 0.025
+      && Math.abs(st.gelX) < 0.0025 && Math.abs(st.vGelX) < 0.018
+      && Math.abs(st.gelY) < 0.0025 && Math.abs(st.vGelY) < 0.018
+      && Math.abs(st.skew - targetSkewNow) < 0.06 && Math.abs(st.vSkew) < 0.16;
     if (settled) {
       if (tPress === 0 && Math.abs(targetSkewNow) < 0.01) {
         snap();
@@ -2869,12 +2909,14 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
         st.gelX = 0; st.vGelX = 0; st.gelY = 0; st.vGelY = 0;
         st.skew = targetSkewNow; st.vSkew = 0;
         const stillLive = Boolean(tPress > 0.08 || st.pressed || st.dragging);
+        const stillTextLens = Boolean(st.pressed || st.dragging);
+        lastLiveClass = stillLive;
         track.classList?.toggle?.('is-droplet-live', stillLive);
-        track.style?.setProperty?.('--seg-press-p', tPress.toFixed(3));
-        track.style?.setProperty?.('--seg-gel', '0');
-        track.style?.setProperty?.('--seg-skew', `${targetSkewNow.toFixed(2)}deg`);
-        track.style?.setProperty?.('--seg-chroma', (tPress * 0.86).toFixed(3));
-        paint(sx, sy, liftY, targetSkewNow, stillLive);
+        setTrackVar('--seg-press-p', qSegPress(tPress));
+        setTrackVar('--seg-gel', '0');
+        setTrackVar('--seg-skew', qSegSkew(targetSkewNow));
+        setTrackVar('--seg-chroma', qSegChroma(tPress * 0.86));
+        paint(sx, sy, liftY, targetSkewNow, stillLive, stillTextLens);
       }
       st.raf = 0;
     } else {
