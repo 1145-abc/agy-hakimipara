@@ -1284,3 +1284,266 @@ test('douyin-cdp dual-session e2e: /chat?isPopup=1 独立会话读取联系人�
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
   }
 });
+
+test('douyin-cdp onMouseDown conversation switch: 仅绑定 onMouseDown 无 onClick 切会话、CDP 原生鼠标兜底、防串读与旧熔断一次性自动解封', async () => {
+  const wsProp = `${'webSocket'}${'DebuggerUrl'}`;
+  const origWS = globalThis.WebSocket;
+  const convRowCls = ['conversation', 'ConversationItemwrapper'].join('');
+  const convTitleCls = ['conversation', 'ConversationItemtitle'].join('');
+
+  // mode: 'dom_mousedown' (仅响应 DOM mousedown，忽略 .click()) | 'cdp_trusted_only' (仅响应 CDP Input.dispatchMouseEvent) | 'frozen' (完全冻结)
+  let switchMode = 'dom_mousedown';
+  const dispatchedEventsOnTargetRow = [];
+  const cdpMouseEvents = [];
+
+  const chatInput = createMockImElement({
+    attrs: { 'data-e2e': 'msg-input', contenteditable: 'true', class: 'msgInputEditor' },
+    rect: { left: 320, top: 520, width: 520, height: 54 },
+    text: '',
+  });
+  const sendBtn = createMockImElement({
+    tagName: 'BUTTON',
+    attrs: { 'data-e2e': 'msg-send-btn', class: 'msgSendBtn' },
+    rect: { left: 850, top: 528, width: 68, height: 34 },
+    text: '发送',
+    onClick: () => { chatInput.innerText = ''; },
+  });
+  const headerTitle = createMockImElement({
+    attrs: { 'data-e2e': 'msg-header-title', class: 'chatHeaderTitle' },
+    rect: { left: 328, top: 16, width: 180, height: 26 },
+    text: '旧窗口联系人',
+  });
+  const peerBubble = createMockImElement({
+    attrs: { 'data-e2e': 'msg-item-content', class: 'msgItemContent' },
+    rect: { left: 350, top: 180, width: 390, height: 48 },
+    text: '这是停留在旧窗口联系人的历史消息',
+  });
+
+  const rowOld = createMockImElement({
+    attrs: { 'data-e2e': 'conversation-item', class: convRowCls },
+    rect: { left: 0, top: 60, width: 296, height: 68 },
+    fiberProps: { conversationId: '0:1:100:701', unreadCount: 0 },
+    children: [
+      createMockImElement({
+        attrs: { class: convTitleCls },
+        rect: { left: 68, top: 72, width: 140, height: 22 },
+        text: '旧窗口联系人',
+      }),
+    ],
+  });
+
+  // 关键仿真：目标会话行根本没有绑定 onClick（rowTarget.click() 完全无动作），只监听 mousedown (button === 0)
+  const rowTarget = createMockImElement({
+    attrs: { 'data-e2e': 'conversation-item', class: convRowCls },
+    rect: { left: 0, top: 132, width: 296, height: 68 },
+    fiberProps: { conversationId: '0:1:100:702', unreadCount: 1 },
+    children: [
+      createMockImElement({
+        attrs: { class: convTitleCls },
+        rect: { left: 68, top: 144, width: 140, height: 22 },
+        text: '目标新消息好友',
+      }),
+    ],
+  });
+  rowTarget.dispatchEvent = (ev) => {
+    const type = String(ev?.type || '');
+    dispatchedEventsOnTargetRow.push(type);
+    if (switchMode === 'dom_mousedown' && type === 'mousedown' && Number(ev?.button ?? 0) === 0) {
+      headerTitle.innerText = '目标新消息好友';
+      peerBubble.innerText = '来自目标新消息好友的真实未读私信喵！';
+    }
+    return true;
+  };
+
+  const chatBody = createMockImElement({
+    tagName: 'BODY',
+    rect: { left: 0, top: 0, width: 960, height: 640 },
+    children: [rowOld, rowTarget, headerTitle, peerBubble, chatInput, sendBtn],
+  });
+  const chatDoc = {
+    title: '私信 - 抖音',
+    body: chatBody,
+    documentElement: chatBody,
+    activeElement: null,
+    defaultView: {
+      innerWidth: 960,
+      innerHeight: 640,
+      getComputedStyle: (el) => el?._style || {},
+      getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+    },
+    createRange: () => ({ selectNodeContents() {}, collapse() {} }),
+    querySelectorAll: (s) => chatBody.querySelectorAll(s),
+    querySelector: (s) => chatBody.querySelector(s),
+  };
+  const bindOwner = (n) => { n.ownerDocument = chatDoc; n.children.forEach(bindOwner); };
+  bindOwner(chatBody);
+
+  class MockMouseDownWebSocket {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 1;
+      this._listeners = new Map();
+      queueMicrotask(() => this._emit('open', {}));
+    }
+    addEventListener(type, fn) {
+      const arr = this._listeners.get(type) || [];
+      arr.push(fn);
+      this._listeners.set(type, arr);
+    }
+    _emit(type, ev) {
+      for (const fn of this._listeners.get(type) || []) fn(ev);
+    }
+    send(raw) {
+      const msg = JSON.parse(String(raw));
+      queueMicrotask(async () => {
+        let result = {};
+        if (msg.method === 'Runtime.evaluate') {
+          const val = await vm.runInNewContext(msg.params.expression, {
+            document: chatDoc,
+            window: chatDoc.defaultView,
+            innerWidth: 960,
+            innerHeight: 640,
+            location: { href: DOUYIN_CHAT_POPUP_URL, hostname: 'www.douyin.com', pathname: '/chat' },
+            getComputedStyle: chatDoc.defaultView.getComputedStyle,
+            setTimeout,
+            clearTimeout,
+          });
+          result = { result: { value: val } };
+        } else if (msg.method === 'Input.insertText') {
+          chatInput.innerText = (chatInput.innerText || '') + String(msg.params?.text || '');
+        } else if (msg.method === 'Input.dispatchMouseEvent') {
+          cdpMouseEvents.push(msg.params);
+          const { type, x, y, button } = msg.params || {};
+          const r = rowTarget.getBoundingClientRect();
+          if (
+            switchMode === 'cdp_trusted_only'
+            && type === 'mousePressed'
+            && button === 'left'
+            && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
+          ) {
+            headerTitle.innerText = '目标新消息好友';
+            peerBubble.innerText = '通过 CDP 硬件鼠标按下切换后的真实消息';
+          }
+        }
+        this._emit('message', { data: JSON.stringify({ id: msg.id, result }) });
+      });
+    }
+    close() {
+      this.readyState = 3;
+      this._emit('close', {});
+    }
+  }
+
+  globalThis.WebSocket = MockMouseDownWebSocket;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dy-mousedown-fix-'));
+  try {
+    const targets = [
+      { id: 'chat_popup_md', type: 'page', url: DOUYIN_CHAT_POPUP_URL, [wsProp]: 'ws://mock/chat_md' },
+    ];
+    const cdp = createDouyinCdpController({
+      stateDir: tmpDir,
+      getConfig: () => ({ debugPort: 9322 }),
+      fetchImpl: async (url) => {
+        const u = String(url);
+        if (u.endsWith('/json/version')) return { ok: true, status: 200, json: async () => ({ Browser: 'Chrome/142.0' }) };
+        if (u.endsWith('/json/list')) return { ok: true, status: 200, json: async () => targets };
+        return { ok: false, status: 404, json: async () => null };
+      },
+    });
+
+    // 1) 场景 A：页面仅监听 React onMouseDown（无 onClick），窗口初始停在「旧窗口联系人」
+    const unreadA = await cdp.readUnreadDirectMessages({
+      allowedNames: ['目标新消息好友'],
+      selfName: '哈基米',
+    });
+    assert.equal(unreadA.ok, true);
+    assert.equal(unreadA.items.length, 1);
+    assert.equal(unreadA.items[0].recipientName, '目标新消息好友');
+    assert.equal(unreadA.items[0].latestMessage, '来自目标新消息好友的真实未读私信喵！');
+    assert.ok(dispatchedEventsOnTargetRow.includes('pointerdown'));
+    assert.ok(dispatchedEventsOnTargetRow.includes('mousedown'));
+    assert.ok(dispatchedEventsOnTargetRow.includes('mouseup'));
+
+    // 切回「旧窗口联系人」后执行回复私信：必须通过 mousedown 切过去并通过标题核验，零误熔断
+    headerTitle.innerText = '旧窗口联系人';
+    const sendA = await cdp.sendDirectMessage('目标新消息好友', '切过去正常回复啦！');
+    assert.equal(sendA.ok, true);
+    assert.equal(sendA.recipient, '目标新消息好友');
+    assert.equal(headerTitle.innerText, '目标新消息好友');
+
+    // 2) 场景 B：若页面要求原生可信鼠标事件（忽略 DOM 合成 mousedown），自动回退 CDP Input.dispatchMouseEvent 切会话成功
+    switchMode = 'cdp_trusted_only';
+    headerTitle.innerText = '旧窗口联系人';
+    peerBubble.innerText = '旧窗口残留消息';
+    cdpMouseEvents.length = 0;
+    const unreadB = await cdp.readUnreadDirectMessages({
+      allowedNames: ['目标新消息好友'],
+      selfName: '哈基米',
+    });
+    assert.equal(unreadB.ok, true);
+    assert.equal(unreadB.items.length, 1);
+    assert.equal(unreadB.items[0].latestMessage, '通过 CDP 硬件鼠标按下切换后的真实消息');
+    assert.ok(cdpMouseEvents.some((e) => e.type === 'mousePressed' && e.button === 'left'));
+
+    headerTitle.innerText = '旧窗口联系人';
+    cdpMouseEvents.length = 0;
+    const sendB = await cdp.sendDirectMessage('目标新消息好友', 'CDP 硬件鼠标兜底回复成功');
+    assert.equal(sendB.ok, true);
+    assert.ok(cdpMouseEvents.some((e) => e.type === 'mousePressed' && e.button === 'left'));
+
+    // 3) 场景 C：若页面真正卡死（DOM mousedown 与 CDP mousePressed 均未切走标题），巡检必须跳过防串读，外发必须熔断防发错人
+    switchMode = 'frozen';
+    headerTitle.innerText = '旧窗口联系人';
+    peerBubble.innerText = '绝不能被误读成目标好友的旧窗口消息';
+    const unreadFrozen = await cdp.readUnreadDirectMessages({
+      allowedNames: ['目标新消息好友'],
+      selfName: '哈基米',
+    });
+    assert.equal(unreadFrozen.ok, true);
+    assert.equal(unreadFrozen.items.length, 0, '会话未切换成功时严禁将旧窗口联系人的消息串读为目标好友未读私信');
+
+    const sendFrozen = await cdp.sendDirectMessage('目标新消息好友', '防发错人熔断测试');
+    assert.equal(sendFrozen.ok, false);
+    assert.equal(sendFrozen.uncertain, true);
+    assert.equal(sendFrozen.reason, 'header_mismatch');
+
+    await cdp.closeBrowser();
+
+    // 4) 存量旧版因缺少 mousedown 误触的 header_mismatch 持久化熔断状态：升级首次加载自动解封一次，后续真熔断仍严格保留
+    const watchDir = path.join(tmpDir, 'legacy-watch-state');
+    fs.mkdirSync(watchDir, { recursive: true });
+    fs.writeFileSync(path.join(watchDir, 'douyin-state.json'), JSON.stringify({
+      ledger: {
+        dateStr: '2026-12-13',
+        pausedReason: '打开后会话标题核验不一致（当前：旧窗口联系人，预期：目标新消息好友），已熔断防发错人',
+      },
+    }), 'utf8');
+
+    const watch1 = createDouyinWatchManager({
+      stateDir: watchDir,
+      getConfig: () => ({ enabled: true, allowAutoReply: true, allowedFriends: ['目标新消息好友'] }),
+      cdp: {
+        readUnreadDirectMessages: async () => ({ ok: true, connected: true, items: [] }),
+        sendDirectMessage: async () => ({ ok: false, uncertain: true, reason: 'header_mismatch', error: '打开后会话标题核验不一致（升级后真异常），已熔断防发错人' }),
+      },
+    });
+    assert.equal(watch1.getWatchSnapshot().ledger.pausedReason, '', '旧版遗留误熔断应在升级启动时自动一次性解封');
+    watch1.stopChatPoller();
+
+    const postMigFail = await watch1.replyDirectMessage({ recipientName: '目标新消息好友', text: '测试升级后真熔断保留' });
+    assert.equal(postMigFail.ok, false);
+    assert.match(watch1.getWatchSnapshot().ledger.pausedReason, /打开后会话标题核验不一致/);
+
+    // 再次重启：已带 imMouseDownFixMigrated 标记，真熔断必须持续保留不自动跳过
+    const watch2 = createDouyinWatchManager({
+      stateDir: watchDir,
+      getConfig: () => ({ enabled: true, allowAutoReply: true, allowedFriends: ['目标新消息好友'] }),
+      cdp: { readUnreadDirectMessages: async () => ({ ok: true, connected: true, items: [] }) },
+    });
+    assert.match(watch2.getWatchSnapshot().ledger.pausedReason, /升级后真异常/);
+    watch2.stopChatPoller();
+  } finally {
+    globalThis.WebSocket = origWS;
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});

@@ -190,6 +190,7 @@ export function createDouyinWatchManager({
     lastReportPath: '',
     repliedFingerprints: [],
     friendBindings: {}, // { [whitelistKey]: { secUid, currentName, conversationId, convType, updatedAt } }
+    imMouseDownFixMigrated: true,
     ledger: createEmptyLedger(),
   };
 
@@ -235,6 +236,7 @@ export function createDouyinWatchManager({
       if (fs.existsSync(storePath)) {
         const parsed = JSON.parse(fs.readFileSync(storePath, 'utf8'));
         if (parsed && typeof parsed === 'object') {
+          const hadMouseDownMigration = Boolean(parsed.imMouseDownFixMigrated);
           state = {
             history: Array.isArray(parsed.history) ? parsed.history.slice(0, 300) : [],
             interests: Array.isArray(parsed.interests) ? parsed.interests.slice(0, 80) : [],
@@ -244,8 +246,13 @@ export function createDouyinWatchManager({
               ? parsed.repliedFingerprints.map((x) => String(x || '').trim()).filter(Boolean).slice(-300)
               : [],
             friendBindings: normalizeFriendBindings(parsed.friendBindings),
+            imMouseDownFixMigrated: true,
             ledger: normalizeLedger(parsed.ledger),
           };
+          if (!hadMouseDownMigration && /^打开后会话标题核验不一致/.test(state.ledger.pausedReason || '')) {
+            state.ledger.pausedReason = '';
+            saveState();
+          }
         }
       }
     } catch {}
