@@ -1133,6 +1133,16 @@
   }
 
   function getSpringProfile(el) {
+    if (resolveParentCapsuleGroup(el)) {
+      return {
+        k: 580, c: 42.0,
+        hover: { tx: 0, ty: 0, sx: 1.0, sy: 1.0, magX: 0, magY: 0 },
+        hoverKick: { vy: 0, vsx: 0, vsy: 0 },
+        press: { tx: 0, ty: 0, sx: 0.94, sy: 0.94 },
+        downVel: { vx: 0, vy: 0, vsx: -0.36, vsy: -0.36 },
+        upVel: { vx: 0, vy: 0, vsx: 0.42, vsy: 0.42 }
+      };
+    }
     if (el.classList && el.classList.contains('nav-item')) {
       return {
         k: 480, c: 17.8,
@@ -1203,6 +1213,7 @@
     };
   }
 
+  window.__lgGetSpringProfile = getSpringProfile;
   function ensureSpring(el) {
     var st = springStates.get(el);
     if (!st) {
@@ -1346,7 +1357,7 @@
   document.addEventListener('pointerover', function (ev) {
     if (reducedMotion || isMagneticDisabled() || ev.pointerType === 'touch' || !ev.target || !ev.target.closest) return;
     var btn = ev.target.closest(SPRING_SEL);
-    if (!btn || isCardEaseElement(btn)) return;
+    if (!btn || isCardEaseElement(btn) || resolveParentCapsuleGroup(btn)) return;
     if (ev.relatedTarget && btn.contains(ev.relatedTarget)) return;
     hoveredSpringEl = btn;
     btn.classList.remove('is-stagger-pop');
@@ -1938,7 +1949,12 @@
     }
   }
   document.addEventListener('pointerleave', clearLitHighlights);
-  window.addEventListener('blur', clearLitHighlights);
+  window.addEventListener('blur', function () {
+    clearLitHighlights();
+    if (hoveredSpringEl || pressedSpringEl || activeSprings.size > 0) {
+      resetAllSprings();
+    }
+  });
   document.addEventListener('pointermove', function (ev) {
     if (isGoogleDarkTheme()) return;
     ptrClient.x = ev.clientX;
@@ -2667,6 +2683,9 @@
   });
   window.addEventListener('blur', function () {
     isWindowFocused = false;
+    if (hoveredSpringEl || pressedSpringEl || activeSprings.size > 0) {
+      resetAllSprings();
+    }
     syncEngineWithThemeVariant();
   });
   ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'].forEach(function (evt) {
@@ -3301,7 +3320,8 @@
     initGroup: initCapsuleGroup,
     scan: scanCapsuleGroups,
     syncButton: syncCapsuleHoverButton,
-    clearGroup: clearCapsuleHoverGroup
+    clearGroup: clearCapsuleHoverGroup,
+    getSpringProfile: function (el) { return typeof window.__lgGetSpringProfile === "function" ? window.__lgGetSpringProfile(el) : null; }
   };
 
   // 3) P2-5 & P3-1: 内部可滚动长列表与悬浮会话抽屉体上下缘 16px 渐隐溶解遮罩（严格排除 #mainNav 侧边栏防裁切 outerContour 透镜）

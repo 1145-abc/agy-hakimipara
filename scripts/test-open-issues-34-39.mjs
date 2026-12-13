@@ -3586,3 +3586,75 @@ test('Liquid Glass v3.5.0-beta.49: 浅色模式五维高可读性光学与排版
   assert.match(liquidCss, /background:\s*rgba\(255,\s*255,\s*255,\s*0\.78\)\s*!important;/, '浅色输入框必须具备 0.78 高衬内凹槽清晰边界');
   assert.match(petHtml, /--text-main:\s*#090d16;/, '内嵌桌宠舞台 pet.html 浅色字色必须同步提亮对比度');
 });
+
+test('Liquid Glass v3.5.0-beta.50: Apple HIG 顶栏操作区去套娃描边、组内子按钮零位移同心中轴锁定、只读状态点去胶囊化与呼吸间距', () => {
+  const repoDir = fs.existsSync(path.join(process.cwd(), 'public', 'console.html'))
+    ? process.cwd()
+    : path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const liquidCss = fs.readFileSync(path.join(repoDir, 'public', 'styles', 'liquid-glass.css'), 'utf8');
+
+  // 0) 全局样式护栏校验：花括号配平、零刺眼荧光绿、零虚线框、零 <11px 微小字号
+  const stripped = liquidCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  let depth = 0;
+  for (const ch of stripped) {
+    if (ch === '{') depth += 1;
+    else if (ch === '}') depth -= 1;
+    assert.ok(depth >= 0);
+  }
+  assert.equal(depth, 0, 'liquid-glass.css 花括号必须严格配平');
+  assert.ok(!/#34c759|#30d158/i.test(stripped), 'liquid-glass.css 严禁引入刺眼苹果荧光绿开关色');
+  assert.ok(!/\bdashed\b/i.test(stripped), 'liquid-glass.css 严禁出现任何 dashed 虚线边框');
+
+  // 1) CSS 契约：剥离 .lg-capsule-group 内子按钮常驻圆环边框 + 只读 .status-badge 去胶囊外框 + 10px/4px 同心呼吸间距
+  assert.match(
+    liquidCss,
+    /\.lg-capsule-group\s*>\s*:is\([\s\S]*?\.icon-button:not\(\.active\):not\(\.is-active\),[\s\S]*?background-color:\s*transparent\s*!important;[\s\S]*?border-color:\s*transparent\s*!important;[\s\S]*?box-shadow:\s*none\s*!important;/,
+    '胶囊组内未激活子按钮必须高优先级剥离常驻圆环边框与阴影，彻底根除三层套娃'
+  );
+  assert.match(
+    liquidCss,
+    /\.topbar-actions\s*>\s*\.status-badge:not\(\.offline\)\s*\{[\s\S]*?background:\s*transparent\s*!important;[\s\S]*?box-shadow:\s*none\s*!important;/,
+    '顶栏常规在线状态徽标必须去胶囊按钮化，改为无框导光点 + 文本指示'
+  );
+  assert.match(
+    liquidCss,
+    /html:not\(\[data-theme-variant\^="google-"\]\)\s+\.lg-capsule-group\s*\{[\s\S]*?gap:\s*4px;[\s\S]*?padding:\s*3px;/,
+    '顶栏胶囊组应拉开至 padding: 3px 与 gap: 4px 的苹果工具栏同心间距'
+  );
+
+  // 2) 运行时物理引擎契约：.lg-capsule-group 内按钮悬停与磁吸移动全程零 tx/ty 位移，按压仅做原位同心 scale(0.94) 且保留 P3-3 触点微光
+  let capGroup; let btnLeft; let btnRight; let standaloneBtn;
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    capGroup = attach(makeElement('div', { classes: ['lg-capsule-group'], width: 74, height: 36, rect: { left: 600, top: 12, width: 74, height: 36 } }));
+    btnLeft = attach(makeElement('button', { id: 'lgTunerBtn', classes: ['icon-button'], width: 30, height: 30, rect: { left: 603, top: 15, width: 30, height: 30 } }));
+    btnRight = attach(makeElement('button', { id: 'simpleModeToggle', classes: ['icon-button'], width: 30, height: 30, rect: { left: 637, top: 15, width: 30, height: 30 } }));
+    capGroup.appendChild(btnLeft);
+    capGroup.appendChild(btnRight);
+    body.appendChild(capGroup);
+
+    standaloneBtn = attach(makeElement('button', { id: 'normalCardBtn', width: 96, height: 34, rect: { left: 200, top: 200, width: 96, height: 34 } }));
+    body.appendChild(standaloneBtn);
+  });
+
+  const capProf = h.window.__lgCapsuleHover.getSpringProfile(btnRight);
+  assert.equal(capProf.hover.tx, 0);
+  assert.equal(capProf.hover.ty, 0, '胶囊组内按钮悬停目标纵向位移必须为 0，禁止冲出胶囊上沿');
+  assert.equal(capProf.hover.magX, 0);
+  assert.equal(capProf.hover.magY, 0, '胶囊组内按钮磁吸偏移必须为 0，禁止与相邻按钮发生圆环碰撞');
+  assert.equal(capProf.hoverKick.vy, 0, '胶囊组内按钮悬停初速度脉冲必须归零');
+  assert.equal(capProf.press.sx, 0.94);
+
+  // 模拟鼠标扫过胶囊右上角按钮并移动指针：按钮自身 transform 必须保持零 translate3d 位移
+  btnRight.dispatch('pointerover', { target: btnRight, pointerType: 'mouse', clientX: 650, clientY: 16 });
+  h.document.dispatch('pointermove', { target: btnRight, clientX: 665, clientY: 13 });
+  h.stepFrames(4, 16);
+  assert.equal(btnRight.style.transform || '', '', '鼠标扫过胶囊组内按钮时严禁产生上抛或横向越界 transform');
+
+  // 模拟独立卡片按钮悬停起跳后触发截图失焦 (window blur)：所有弹簧应立即干净复位
+  standaloneBtn.dispatch('pointerover', { target: standaloneBtn, pointerType: 'mouse', clientX: 240, clientY: 210 });
+  h.stepFrames(2, 16);
+  assert.notEqual(standaloneBtn.style.transform || '', '', '独立普通按钮仍保持胡克弹簧悬停反馈');
+  h.window.dispatch('blur', {});
+  assert.equal(standaloneBtn.style.transform || '', '', '窗口失焦（如呼出系统截图工具）时必须立即清空残留悬停弹簧形变');
+});

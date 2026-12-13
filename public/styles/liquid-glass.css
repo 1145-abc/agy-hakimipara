@@ -10655,3 +10655,155 @@
       inset 0 0 0 0.5px rgba(15, 23, 42, 0.145),
       0 1px 3px rgba(15, 23, 42, 0.06);
   }
+
+
+  /* ==========================================================================
+     v3.5.0-beta.50 — Apple HIG macOS Tahoe 顶栏操作区去套娃与同心中轴重构：
+     1) 剥离 .lg-capsule-group 内子按钮被高权重全局规则覆盖回来的独立圆环边框与阴影，仅保留单颗共享流体水滴 (.lg-capsule-hover)
+     2) 锁定组内按钮几何水平中轴（零越界位移、原位同心轻触微缩、no-magnetic 模式悬停零膨胀越界）
+     3) 只读状态指示器 (.topbar-actions > .status-badge) 去按钮胶囊化，平时呈无框呼吸导光点，离线/异常时才点亮警示底衬
+     4) 轻量化同心玻璃胶囊底座与呼吸间距（组间 10px、组内 padding 3px + gap 4px、细分隔线居中对齐且悬停自动消隐）
+     ========================================================================== */
+  html:not([data-theme-variant^="google-"]) .topbar-actions {
+    gap: 10px;
+    align-items: center;
+  }
+  @media (max-width: 1120px) {
+    html:not([data-theme-variant^="google-"]) .topbar-actions {
+      gap: 8px;
+    }
+  }
+
+  /* 3) 只读状态徽标去胶囊化：消除“不可点却像按钮”的第四块边框噪声 */
+  html:not([data-theme-variant^="google-"]) .topbar-actions > .status-badge:not(.offline) {
+    padding: 0 4px 0 2px;
+    gap: 7px;
+    background: transparent !important;
+    border: 0 !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+  }
+  html:not([data-theme-variant^="google-"]) .topbar-actions > .status-badge.online::before {
+    width: 7px;
+    height: 7px;
+    background: radial-gradient(circle at 35% 32%, #a7f3d0 0%, #10b981 56%, #059669 100%);
+    box-shadow: 0 0 0 2.5px rgba(16, 185, 129, 0.16);
+  }
+  html:not([data-theme-variant^="google-"]) .topbar-actions > .status-badge.offline {
+    padding: 4px 10px;
+    background: rgba(239, 68, 68, 0.11) !important;
+    border: 0 !important;
+    border-color: transparent !important;
+    box-shadow: inset 0 0 0 0.5px rgba(239, 68, 68, 0.32) !important;
+    color: var(--err);
+  }
+
+  /* 4) 顶栏内 3 组 .lg-capsule-group 轻量化同心玻璃内舱与呼吸间距 */
+  html:not([data-theme-variant^="google-"]) .lg-capsule-group {
+    box-sizing: border-box;
+    align-items: center;
+    gap: 4px;
+    padding: 3px;
+    border-radius: 999px;
+  }
+  @media (max-width: 860px) {
+    html:not([data-theme-variant^="google-"]) .lg-capsule-group {
+      gap: 3px;
+      padding: 2.5px;
+    }
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) .lg-capsule-group {
+    background: rgba(255, 255, 255, 0.44) !important;
+    border-color: transparent !important;
+    box-shadow:
+      inset 0 1px 0.6px rgba(255, 255, 255, 0.86),
+      inset 0 0 0 0.5px rgba(15, 23, 42, 0.105) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) .lg-capsule-group {
+    background: rgba(15, 23, 42, 0.32) !important;
+    border-color: transparent !important;
+    box-shadow:
+      inset 0 0.75px 0.6px rgba(255, 255, 255, 0.14),
+      inset 0 0 0 0.5px rgba(255, 255, 255, 0.11) !important;
+  }
+
+  /* 1 & 2) 彻底剥离子按钮常驻圆环边框、独立底色与外投影，严格锁定水平中轴 */
+  html:not([data-theme-variant^="google-"]) .lg-capsule-group > :is(.icon-button, .update-pill-btn, button) {
+    box-sizing: border-box;
+    margin: 0 !important;
+    flex-shrink: 0;
+    vertical-align: middle;
+  }
+  html:not([data-theme-variant^="google-"]) .lg-capsule-group > :is(
+    .icon-button:not(.active):not(.is-active),
+    .update-pill-btn:not(.has-update),
+    button:not(.primary):not(.danger):not(.active):not(.is-active):not(.has-update)
+  ) {
+    background-color: transparent !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+  }
+  html:not([data-theme-variant^="google-"]):not(.spring-reduced-motion) .lg-capsule-group.has-lg-capsule-hover > :is(
+    .icon-button:not(.active):not(.is-active),
+    .update-pill-btn:not(.has-update),
+    button:not(.primary):not(.danger):not(.active):not(.is-active):not(.has-update)
+  ):hover:not(:disabled) {
+    background-color: transparent !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+  }
+  html:not([data-theme-variant^="google-"]) .lg-capsule-group > :is(.icon-button, .update-pill-btn, button)[data-spring-pressed="1"]:not(:disabled) {
+    border-color: transparent !important;
+    box-shadow: none !important;
+  }
+  html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) .lg-capsule-group > :is(.icon-button, .update-pill-btn, button):not(:disabled):hover {
+    transform: none !important;
+  }
+  html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) .lg-capsule-group > :is(.icon-button, .update-pill-btn, button):not(:disabled):active {
+    transform: scale(0.95) !important;
+  }
+
+  /* 激活态（如光学调参/主题浮层打开中）与新版本提示：采用零外溢柔和宝石蓝内衬 */
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .lg-capsule-group > :is(.icon-button.is-active, .icon-button.active, .update-pill-btn.has-update) {
+    background-color: rgba(37, 99, 235, 0.12) !important;
+    border-color: rgba(37, 99, 235, 0.22) !important;
+    box-shadow: inset 0 1px 0.6px rgba(255, 255, 255, 0.72) !important;
+    color: var(--accent) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .lg-capsule-group > :is(.icon-button.is-active, .icon-button.active, .update-pill-btn.has-update) {
+    background-color: rgba(96, 165, 250, 0.20) !important;
+    border-color: rgba(147, 197, 253, 0.28) !important;
+    box-shadow: inset 0 1px 0.6px rgba(255, 255, 255, 0.18) !important;
+    color: #9ec5ff !important;
+  }
+
+  /* 组内共享流体高光水滴 (.lg-capsule-hover) 与版本号右侧居中半透细分隔线 */
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .lg-capsule-hover {
+    background: rgba(255, 255, 255, 0.80);
+    border-color: transparent;
+    box-shadow:
+      inset 0 1px 0.6px rgba(255, 255, 255, 0.96),
+      inset 0 0 0 0.5px rgba(15, 23, 42, 0.085);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .lg-capsule-hover {
+    background: rgba(255, 255, 255, 0.14);
+    border-color: transparent;
+    box-shadow:
+      inset 0 1px 0.6px rgba(255, 255, 255, 0.24),
+      inset 0 0 0 0.5px rgba(255, 255, 255, 0.16);
+  }
+  html:not([data-theme-variant^="google-"]) .lg-capsule-group > .update-pill-btn + .icon-button::before {
+    left: -2.5px;
+    top: 25%;
+    bottom: 25%;
+    background: rgba(15, 23, 42, 0.13);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .lg-capsule-group > .update-pill-btn + .icon-button::before {
+    background: rgba(255, 255, 255, 0.14);
+  }
+  html:not([data-theme-variant^="google-"]) .lg-capsule-group.is-capsule-hover > .update-pill-btn + .icon-button::before {
+    opacity: 0;
+  }
