@@ -705,6 +705,7 @@ const ROUTE_PATH_TO_MCP_TOOL = Object.freeze({
   '/api/socialV2/send-self-image': 'qq_send_self_image',
   '/api/images/generate': 'codex_generate_image',
   '/api/socialV2/share-music': 'qq_share_music',
+  '/api/music/agent/share': 'qq_share_music',
   '/api/ncm/agent/listen': 'music_listen',
   '/api/socialV2/reminders/add': 'qq_reminder_add',
   '/api/socialV2/reminders/delete': 'qq_reminder_delete',
@@ -1032,7 +1033,7 @@ export function executeHostLookup({
 
 const BILI_INTENT_RE = /bilibili\.com|b23\.tv|bili2233\.cn|\bBV[0-9A-Za-z]{10}\b|\bav\d{4,}\b|B站|哔哩哔哩|看片|刷视频|UP主|弹幕/i;
 const IMAGE_GEN_INTENT_RE = /(?<![动插漫])画(?:一?[张幅个下点]|图|画(?!面|风|质)|你|自己|本人|自画像|头像|猫猫|小猫|猫咪|哈基米|基米|立绘|壁纸|表情)|(?:把|给)(?:你自己|自己|你|本人|猫猫|哈基米|基米)画|给我画(?:一?[张幅个下点]|图|画|你|自己|头像|自拍|照片|猫|哈基米)|生(?:图|成一?[张幅个]?(?:图|图片|画)|一?[张幅个](?:图|画))|(?:来|发|拍|整|搞|出)一?[张幅个](?:图|画|照|照片|自拍|写真|立绘|合照)|改图|二创|重绘|换装|自拍|自画像|看看你|发张照|发个照|拍张照|拍个照|穿搭|照片|写真|codex|generate_image/i;
-const MUSIC_INTENT_RE = /点歌|推歌|听歌|唱歌|来首歌|放首歌|music\.163\.com|y\.qq\.com|163cn\.tv|\[音乐分享|网易云|QQ音乐|一起听/i;
+const MUSIC_INTENT_RE = /点歌|推歌|推荐.*歌|分享.*歌|发首?歌|播首?歌|听听?这?首歌|听歌|唱歌|来首歌|放首歌|搜歌|查歌|歌词|music\.163\.com|y\.qq\.com|163cn\.tv|\[音乐分享|网易云|QQ音乐|一起听/i;
 const REMINDER_INTENT_RE = /提醒我|叫我起床|设个?闹钟|定个?闹钟|定时提醒|每天\s*\d{1,2}\s*[点:：]|工作日.*[点:：]|明早.*叫我|几点叫/i;
 const TRPG_INTENT_RE = /(?:^|\s)[.。]r[a-z0-9]*\b|骰子|跑团|检定|暗骰|先攻|\b(?:COC|DND|d20|d100)\b|投个骰/i;
 const VOICE_INTENT_RE = /发(?:个|条)?语音|说句话|念一下|讲句|语音条|听你(?:的)?声音|开口说/i;

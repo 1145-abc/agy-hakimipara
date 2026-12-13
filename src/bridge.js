@@ -1552,7 +1552,7 @@ async function main() {
       appendActivity, log,
     });
 
-    const tokenlessAgentAllowedPrefixes = ['/api/send/', '/api/images/', '/api/bili/agent/', '/api/douyin/agent/', '/api/qzone/agent/', '/api/ncm/agent/', '/api/shared-memory/desktop/', '/api/remote-task/agent/'];
+    const tokenlessAgentAllowedPrefixes = ['/api/send/', '/api/images/', '/api/bili/agent/', '/api/douyin/agent/', '/api/qzone/agent/', '/api/ncm/agent/', '/api/music/agent/listen', '/api/music/agent/search', '/api/shared-memory/desktop/', '/api/remote-task/agent/'];
 
     return startConsoleServerRuntime({
       PLUGIN_VERSION, ROOT, CODE_ROOT, STATE_DIR, USER_STICKERS_DIR, BUILTIN_STICKERS_DIR,
