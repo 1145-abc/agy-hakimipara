@@ -4319,3 +4319,78 @@ test('Liquid Glass v3.5.0-beta.56: 7 项连续拖拽与弹窗开关满帧压榨�
   assert.equal(popRectReads, 1, '关闭浮层时应直接复用已缓存的 transformOrigin，保持 0 次额外 getBoundingClientRect');
 });
 
+test('Liquid Glass v3.5.0-beta.58: 在线更新与全站模态弹窗零跨屏 512px 瓦片接缝横杠及零开场闪烁契约', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  const pkgLock = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package-lock.json'), 'utf8'));
+  const pluginJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'plugin.json'), 'utf8'));
+  const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
+  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const liquidCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const liquidJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
+  const updaterJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/updater-shared.js'), 'utf8');
+  const mcpHost = fs.readFileSync(path.join(REPO_ROOT, 'src/mcp-host-server.js'), 'utf8');
+  const mcpSafe = fs.readFileSync(path.join(REPO_ROOT, 'src/mcp-onebot-safe.js'), 'utf8');
+  const webSearch = fs.readFileSync(path.join(REPO_ROOT, 'src/web-search.js'), 'utf8');
+
+  // 1) 8 处版本号一致对齐 >= 3.5.0-beta.58
+  assert.match(pkg.version, /^3\.5\.0-beta\.(?:5[89]|[6-9]\d|\d{3,})$/);
+  assert.equal(pkgLock.version, pkg.version);
+  assert.equal(pkgLock.packages[''].version, pkg.version);
+  assert.equal(pluginJson.version, pkg.version);
+  assert.ok(readme.includes(`当前版本：v${pkg.version}`));
+  assert.ok(consoleHtml.includes(`id="brandVerBadge">v${pkg.version}<`));
+  assert.ok(consoleHtml.includes(`id="updateBtnLabel">v${pkg.version}<`));
+  assert.ok(consoleHtml.includes(`id="footerVerBadge">v${pkg.version}<`));
+  assert.ok(mcpHost.includes(`version: '${pkg.version}'`));
+  assert.ok(mcpSafe.includes(`version: '${pkg.version}'`));
+  assert.ok(webSearch.includes(`agy-hakimi-web-search/${pkg.version}`));
+
+  // 2) 消除 Chromium OOPIF 512px GPU 瓦片接缝横杠：遮罩与大弹窗禁用跨瓦片 backdrop-filter 与 plus-lighter 混合，体积光层级低于弹窗
+  assert.match(liquidCss, /\.lg-volumetric-wrap\s*\{[^}]*z-index:\s*880;/, '#lgVolumetric 必须降至模态框 (1000) 与浮层 (920) 以下，杜绝 screen 混合层横切弹窗');
+  assert.match(liquidCss, /(?:^|\n)\.modal\s*\{[^}]*backdrop-filter:\s*none\s*!important;/, '.modal 必须采用高纯度 Apple System Sheet 实感表层并禁用跨 512px 瓦片 backdrop-filter');
+  assert.match(liquidCss, /html:not\(\[data-theme-variant\^="google-"\]\)\s+\.modal::before\s*\{\s*mix-blend-mode:\s*normal\s*!important;\s*\}/, '.modal::before 必须关闭 plus-lighter 离屏混合');
+  assert.match(liquidCss, /\.modal-overlay\.open\s*>\s*\.modal\s*\{\s*animation:\s*lgModalSpringIn[^}]*backwards;\s*\}/, '.modal 入场完成后应释放 transform 离屏层 (backwards)');
+  assert.match(liquidCss, /html:not\(\[data-theme-variant\^="google-"\]\)\s+\.cat-modal-backdrop\s*\{[^}]*backdrop-filter:\s*none\s*!important;/, '.cat-modal-backdrop 应剥离全屏 backdrop-filter');
+  assert.match(liquidCss, /html:not\(\[data-theme-variant\^="google-"\]\)\s+\.cat-modal-card\s*\{[^}]*backdrop-filter:\s*none\s*!important;/, '.cat-modal-card 应剥离跨瓦片 backdrop-filter');
+  assert.match(liquidCss, /html:not\(\[data-theme-variant\^="google-"\]\)\s+\.sess-drawer-backdrop\s*\{[^}]*backdrop-filter:\s*none\s*!important;/, '.sess-drawer-backdrop 应剥离全屏 backdrop-filter');
+  checkBalancedCssBraces(liquidCss, 'liquid-glass.css');
+  assert.ok(liquidCss.split('\n').length <= 9000);
+
+  // 3) 消除打开在线更新弹窗时的 4 连闪：不触发顶层体积光、不对 .update-info-box 二次跑 staggerRevealCards、不追踪 .modal 径向聚光灯
+  const openBtnBlock = (updaterJs.match(/openBtn\.addEventListener\('click',\s*async\s*\(\)\s*=>\s*\{[\s\S]*?\n  \}\);/) || [''])[0];
+  assert.ok(openBtnBlock.length > 0, '应找到 openUpdaterBtn 点击处理器');
+  assert.doesNotMatch(openBtnBlock, /staggerRevealCards/, '打开更新弹窗时严禁对内部 .update-info-box 延迟叠加 opacity:0.32 交错闪烁动画');
+  assert.doesNotMatch(liquidJs, /ptrTarget\.closest\('\.card,\s*\.modal'\)/, '全局鼠标径向聚光灯不得追踪重绘 .modal');
+
+  let vlWrap; let openUpdaterBtn; let updateModalOverlay; let modalEl;
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    vlWrap = attach(makeElement('div', { id: 'lgVolumetric', classes: ['lg-volumetric-wrap'], width: 900, height: 900 }));
+    openUpdaterBtn = attach(makeElement('button', {
+      id: 'openUpdaterBtn',
+      classes: ['update-pill-btn'],
+      width: 120,
+      height: 32,
+      rect: { left: 820, top: 20, width: 120, height: 32 },
+    }));
+    updateModalOverlay = attach(makeElement('div', { id: 'updateModalOverlay', classes: ['modal-overlay'], width: 1280, height: 800 }));
+    modalEl = attach(makeElement('div', { classes: ['modal'], width: 640, height: 420, rect: { left: 320, top: 160, width: 640, height: 420 } }));
+    updateModalOverlay.appendChild(modalEl);
+    body.append(vlWrap, openUpdaterBtn, updateModalOverlay);
+  });
+
+  h.document.dispatch('pointerdown', { button: 0, clientX: 860, clientY: 34, target: openUpdaterBtn });
+  assert.equal(vlWrap.classList.contains('is-playing'), false, '点按顶栏更新按钮严禁激活 900×900 screen 混合体积光层');
+
+  let modalSpotlightWrites = 0;
+  const origModalSet = modalEl.style.setProperty.bind(modalEl.style);
+  modalEl.style.setProperty = (prop, val) => {
+    if (prop === '--lx' || prop === '--ly' || prop === '--lit-o') modalSpotlightWrites += 1;
+    return origModalSet(prop, val);
+  };
+  h.document.dispatch('pointermove', { target: modalEl, clientX: 480, clientY: 260 });
+  h.stepFrames(2, 16);
+  assert.equal(modalSpotlightWrites, 0, '鼠标在 .modal 内移动时必须保持 0 次径向聚光灯重绘写入');
+});
+
+

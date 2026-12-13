@@ -1065,6 +1065,7 @@
   var vlWrap = document.getElementById('lgVolumetric');
   function emitVolumetricLight(btn) {
     if (reducedMotion || isGoogleDarkTheme() || !vlWrap || !btn || !btn.getBoundingClientRect) return;
+    if (document.querySelector && document.querySelector('.modal-overlay.open, .cat-modal-backdrop:not([hidden])')) return;
     var r = btn.getBoundingClientRect();
     if (r.width < 10 || r.height < 10) return;
     vlWrap.style.left = Math.round(r.left + r.width / 2) + 'px';
@@ -1483,10 +1484,11 @@
 
     var btn = ev.target.closest(SPRING_SEL);
     if (!btn || isCardEaseElement(btn)) return;
+    var opensUpdaterModal = btn.id === 'openUpdaterBtn' || Boolean(btn.dataset && btn.dataset.triggerClick === 'openUpdaterBtn');
     if (
-      btn.classList.contains('primary')
-      || btn.id === 'openUpdaterBtn'
-      || (btn.matches && btn.matches('.mode-row > button, .ms-model-card, .ob-preset-card, .v2-preset-card'))
+      !opensUpdaterModal &&
+      (btn.classList.contains('primary')
+      || (btn.matches && btn.matches('.mode-row > button, .ms-model-card, .ob-preset-card, .v2-preset-card')))
     ) {
       emitVolumetricLight(btn);
     }
@@ -2076,7 +2078,7 @@
         lastLitMetric = null;
       }
 
-      var curCard = !curMetric && ptrTarget && ptrTarget.closest ? ptrTarget.closest('.card, .modal') : null;
+      var curCard = !curMetric && ptrTarget && ptrTarget.closest ? ptrTarget.closest('.card') : null;
       if (lastLitCard && lastLitCard !== curCard && lastLitCard !== pressedCardGlowEl) {
         lastLitCard.style.setProperty('--lit-o', '0');
       }

@@ -1,4 +1,4 @@
-/* AGY Hakimipara — Apple HIG Liquid Glass Stylesheet (Losslessly Consolidated v3.5.0-beta.56) */
+/* AGY Hakimipara — Apple HIG Liquid Glass Stylesheet (Losslessly Consolidated v3.5.0-beta.58) */
 :root {
   --bg: #f2f5fd;
   --surface: rgba(255, 255, 255, 0.44);
@@ -132,7 +132,7 @@ html.lg-webgl-on .bg-decor { display: none; }
   margin-left: -450px;
   margin-top: -450px;
   pointer-events: none;
-  z-index: 9998;
+  z-index: 880;
   opacity: 0;
   mix-blend-mode: screen;
 }
@@ -629,11 +629,19 @@ html.lg-webgl-on[data-theme="dark"] .overview-summary > .metric {
   background: radial-gradient(280px circle at var(--lx, 50%) var(--ly, 50%), rgba(255, 255, 255, calc(var(--lit-o, 0) * 1)), transparent 65%), rgba(255, 255, 255, 0.42);
 }
 .modal {
-  background: var(--modal-bg, rgba(255, 255, 255, 0.96)) !important;
+  background: linear-gradient(180deg, rgba(252, 253, 255, 0.985) 0%, rgba(244, 247, 254, 0.975) 100%) !important;
   border-radius: 30px;
-  backdrop-filter: blur(36px) saturate(200%);
-  -webkit-backdrop-filter: blur(36px) saturate(200%);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  isolation: isolate;
+  box-shadow: inset 0 0.75px 0.5px rgba(255, 255, 255, 0.86), inset 0 0 0 0.5px rgba(15, 23, 42, 0.09), 0 28px 68px -14px rgba(15, 23, 42, 0.28), 0 8px 22px -6px rgba(15, 23, 42, 0.12) !important;
 }
+[data-theme="dark"] .modal {
+  background: linear-gradient(180deg, rgba(19, 27, 48, 0.98) 0%, rgba(13, 19, 36, 0.975) 100%) !important;
+  box-shadow: inset 0 0.75px 0.5px rgba(255, 255, 255, 0.16), inset 0 0 0 0.5px rgba(255, 255, 255, 0.09), 0 32px 76px -14px rgba(0, 0, 0, 0.64), 0 10px 26px -6px rgba(0, 0, 0, 0.36) !important;
+}
+html:not([data-theme-variant^="google-"]) .modal::before { mix-blend-mode: normal !important; }
+.modal .update-info-box { min-height: 92px; }
 button, .update-pill-btn, .icon-button {
   border-radius: 999px;
   background: var(--surface-chip-strong);
@@ -5014,17 +5022,19 @@ html[data-theme="dark"]:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav
   }
 }
 html:not([data-theme-variant^="google-"]) .modal-overlay {
+  background: rgba(15, 23, 42, 0.32);
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
-html:not(.spring-reduced-motion) .modal-overlay.open { display: flex; animation: lgModalBackdropIn 0.19s cubic-bezier(0.22, 1, 0.36, 1) both; }
-html:not(.spring-reduced-motion) .modal-overlay.open > .modal { will-change: transform, opacity; animation: lgModalSpringIn 0.245s cubic-bezier(0.22, 1.11, 0.36, 1) both; }
+html[data-theme="dark"]:not([data-theme-variant^="google-"]) .modal-overlay { background: rgba(4, 7, 16, 0.66); }
+html:not(.spring-reduced-motion) .modal-overlay.open { display: flex; animation: lgModalBackdropIn 0.18s cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+html:not(.spring-reduced-motion) .modal-overlay.open > .modal { animation: lgModalSpringIn 0.225s cubic-bezier(0.22, 1.09, 0.36, 1) backwards; }
 html:not(.spring-reduced-motion) .modal-overlay.is-closing {
   display: flex !important;
   pointer-events: none !important;
-  animation: lgModalBackdropOut 0.165s cubic-bezier(0.32, 0.72, 0, 1) both;
+  animation: lgModalBackdropOut 0.16s cubic-bezier(0.32, 0.72, 0, 1) both;
 }
-html:not(.spring-reduced-motion) .modal-overlay.is-closing > .modal { will-change: transform, opacity; animation: lgModalEaseOut 0.165s cubic-bezier(0.32, 0.72, 0, 1) both; }
+html:not(.spring-reduced-motion) .modal-overlay.is-closing > .modal { animation: lgModalEaseOut 0.16s cubic-bezier(0.32, 0.72, 0, 1) both; }
 .sess-drawer { transition: transform 0.26s cubic-bezier(0.22, 1.06, 0.36, 1) !important; }
 html:not(.spring-reduced-motion) .sess-drawer.is-open .sess-drawer-body {
   animation: lgTabOpticalFocus 0.18s cubic-bezier(0.22, 1, 0.36, 1) both;
@@ -5976,10 +5986,10 @@ html:not([data-theme-variant^="google-"]) .modal :is(.update-info-box, .settings
 html:not([data-theme-variant^="google-"]) .sess-drawer-card { border-radius: var(--lg-r-drawer-inner); }
 html:not([data-theme-variant^="google-"]) .sess-drawer .setting-row { border-radius: calc(var(--lg-r-drawer-inner) - 2px); }
 html:not([data-theme-variant^="google-"]) .sess-drawer-backdrop {
-  background: rgba(10, 16, 34, 0.28);
-  backdrop-filter: blur(5px) saturate(140%);
-  -webkit-backdrop-filter: blur(5px) saturate(140%);
-  transition: opacity 0.26s ease;
+  background: rgba(10, 16, 34, 0.32);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  transition: opacity 0.24s ease;
 }
 html[data-theme="dark"]:not([data-theme-variant^="google-"]) .sess-drawer-backdrop { background: rgba(4, 8, 18, 0.52); }
 @media (min-width: 641px) {
@@ -7740,29 +7750,31 @@ html:not([data-theme-variant^="google-"]) input[type="number"]::-webkit-outer-sp
 }
 :is(.metric, .pill, .badge, .tag, td, .lg-upd-pct, .lg-upd-speed, .brand-ver-pill) { font-variant-numeric: tabular-nums; }
 html:not([data-theme-variant^="google-"]) .cat-modal-backdrop {
-  background: rgba(15, 23, 42, 0.28);
-  backdrop-filter: blur(8px) saturate(140%);
-  -webkit-backdrop-filter: blur(8px) saturate(140%);
+  background: rgba(15, 23, 42, 0.34);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   overscroll-behavior: contain;
 }
+html[data-theme="dark"]:not([data-theme-variant^="google-"]) .cat-modal-backdrop { background: rgba(4, 7, 16, 0.66); }
 html:not([data-theme-variant^="google-"]) .cat-modal-card {
   position: relative;
   border-radius: 24px;
   border: 0 !important;
-  background: rgba(255, 255, 255, 0.78) !important;
-  backdrop-filter: blur(32px) saturate(195%) brightness(1.03);
-  -webkit-backdrop-filter: blur(32px) saturate(195%) brightness(1.03);
-  box-shadow: inset 0 0.75px 0.5px rgba(255, 255, 255, 0.72), inset 0 0 0 0.5px rgba(15, 23, 42, 0.09), 0 22px 54px -12px rgba(15, 23, 42, 0.24) !important;
+  background: linear-gradient(180deg, rgba(252, 253, 255, 0.985) 0%, rgba(244, 247, 254, 0.975) 100%) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  isolation: isolate;
+  box-shadow: inset 0 0.75px 0.5px rgba(255, 255, 255, 0.84), inset 0 0 0 0.5px rgba(15, 23, 42, 0.09), 0 24px 58px -12px rgba(15, 23, 42, 0.26) !important;
 }
 html[data-theme="dark"]:not([data-theme-variant^="google-"]) .cat-modal-card {
-  background: rgba(14, 21, 38, 0.76) !important;
-  box-shadow: inset 0 0.75px 0.5px rgba(255, 255, 255, 0.16), inset 0 0 0 0.5px rgba(255, 255, 255, 0.10), 0 26px 60px -12px rgba(0, 0, 0, 0.56) !important;
+  background: linear-gradient(180deg, rgba(19, 27, 48, 0.98) 0%, rgba(13, 19, 36, 0.975) 100%) !important;
+  box-shadow: inset 0 0.75px 0.5px rgba(255, 255, 255, 0.16), inset 0 0 0 0.5px rgba(255, 255, 255, 0.10), 0 28px 64px -12px rgba(0, 0, 0, 0.60) !important;
 }
 html:not(.spring-reduced-motion):not([data-theme-variant^="google-"]) .cat-modal-backdrop:not([hidden]):not(.is-closing) {
-  animation: lgModalBackdropIn 0.17s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: lgModalBackdropIn 0.17s cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 html:not(.spring-reduced-motion):not([data-theme-variant^="google-"]) .cat-modal-backdrop:not([hidden]):not(.is-closing) > .cat-modal-card {
-  animation: lgModalSpringIn 0.22s cubic-bezier(0.22, 1.11, 0.36, 1) both;
+  animation: lgModalSpringIn 0.22s cubic-bezier(0.22, 1.09, 0.36, 1) backwards;
 }
 html:not(.spring-reduced-motion):not([data-theme-variant^="google-"]) .cat-modal-backdrop.is-closing {
   display: grid !important;

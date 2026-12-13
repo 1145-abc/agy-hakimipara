@@ -784,6 +784,7 @@ document.addEventListener('click', (ev) => {
         window.__lgYieldWebglForTransition(isOpen ? 245 : 175);
       }
       if (isOpen) {
+        document.getElementById('lgVolumetric')?.classList?.remove('is-playing');
         overlay.classList.remove('is-closing');
         if (!reduced && (Date.now() - lastTriggerAt) < 900 && window.innerWidth > 0 && window.innerHeight > 0) {
           const dx = Math.max(-44, Math.min(44, (lastTriggerX - window.innerWidth * 0.5) * 0.12));

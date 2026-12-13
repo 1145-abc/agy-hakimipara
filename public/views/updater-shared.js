@@ -1299,8 +1299,18 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
   function resetUpdateProgress() {
     if (!progressWrapEl) return;
     progressWrapEl.hidden = true;
-    setUpdateProgress(0, '准备更新…', { state: 'running', step: 'download' });
-    progressWrapEl.hidden = true;
+    if (progressStageEl) progressStageEl.textContent = '准备更新…';
+    if (progressSpeedEl) {
+      progressSpeedEl.textContent = '';
+      progressSpeedEl.hidden = true;
+      progressSpeedEl.classList.remove('is-stalled');
+    }
+    if (progressPctEl) progressPctEl.textContent = '0%';
+    if (progressBarEl) progressBarEl.setAttribute('aria-valuenow', '0');
+    if (progressFillEl) {
+      progressFillEl.style.width = '0%';
+      progressFillEl.classList.remove('is-done', 'is-error');
+    }
   }
 
   function fmtVer(ver) {
@@ -1529,15 +1539,20 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
   });
 
   openBtn.addEventListener('click', async () => {
-    overlay.classList.add('open');
+    document.getElementById('lgVolumetric')?.classList?.remove('is-playing');
     if (!updateInProgress) resetUpdateProgress();
-    if (typeof window.staggerRevealCards === 'function') {
-      window.staggerRevealCards(overlay.querySelectorAll('.update-info-box'), { baseDelay: 55, stepMs: 70, sortVisual: false });
+    if (cachedLocal) {
+      renderLocalInfo(cachedLocal);
+    } else if (typeof lastKnownStatus === 'object' && lastKnownStatus?.pluginVersion) {
+      renderLocalInfo(lastKnownStatus.pluginVersion, lastKnownStatus.dataDir);
     }
-    try {
-      const st = await api('/api/status');
-      if (st?.pluginVersion) renderLocalInfo(st.pluginVersion, st.dataDir);
-    } catch {}
+    overlay.classList.add('open');
+    if (!cachedLocal) {
+      try {
+        const st = await api('/api/status');
+        if (st?.pluginVersion) renderLocalInfo(st.pluginVersion, st.dataDir);
+      } catch {}
+    }
     if (!updateInProgress) void runUpdateCheck({ silent: false });
   });
 
