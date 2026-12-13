@@ -55,7 +55,7 @@ export const GOOGLECLOUD_TTS_VOICES = Object.freeze([
   { id: 'yue-HK-Standard-D', name: 'yue-HK-Standard-D · 粤语男声 D', lang: 'yue-HK' },
 ]);
 
-export const TTS_ENGINES = Object.freeze(['edge', 'doubao', 'system', 'gemini', 'googlecloud', 'breeze', 'openai', 'gptsovits']);
+export const TTS_ENGINES = Object.freeze(['edge', 'doubao', 'system', 'gemini', 'googlecloud', 'breeze', 'fish', 'openai', 'gptsovits']);
 
 export const GPTSOVITS_SPLIT_METHODS = Object.freeze(['cut0', 'cut1', 'cut2', 'cut3', 'cut4', 'cut5']);
 
@@ -92,6 +92,9 @@ export const DEFAULT_TTS_CONFIG = Object.freeze({
   breezeInstructions: '',
   breezeGuidanceScale: 1,
   breezeSpeakerBoost: true,
+  fishApiKey: '',
+  fishVoiceId: '',
+  fishInstructions: '',
   openaiBaseUrl: '',
   openaiApiKey: '',
   openaiModel: 'tts-1',
@@ -406,6 +409,8 @@ function normalizeRoleVoiceEntry(rawEntry) {
     ['googlecloudLanguageCode', 24],
     ['breezeVoiceId', 120],
     ['breezeInstructions', 300],
+    ['fishVoiceId', 100],
+    ['fishInstructions', 300],
     ['openaiVoice', 80],
     ['gptsovitsUrl', 240],
     ['gptsovitsRefAudio', 260],
@@ -506,6 +511,9 @@ export function normalizeTtsConfig(raw = {}, prev = null) {
     breezeInstructions: cleanStr(merged.breezeInstructions, 300),
     breezeGuidanceScale: clampFloat(merged.breezeGuidanceScale, 1.0, 10.0, DEFAULT_TTS_CONFIG.breezeGuidanceScale, 1),
     breezeSpeakerBoost: merged.breezeSpeakerBoost !== false,
+    fishApiKey: pickKey('fishApiKey', 'clearFishSecret'),
+    fishVoiceId: cleanStr(merged.fishVoiceId, 100),
+    fishInstructions: cleanStr(merged.fishInstructions, 300),
     openaiBaseUrl: cleanStr(merged.openaiBaseUrl, 240).replace(/\/+$/, ''),
     openaiApiKey: pickKey('openaiApiKey', 'clearOpenaiSecret'),
     openaiModel: cleanStr(merged.openaiModel, 80) || DEFAULT_TTS_CONFIG.openaiModel,
@@ -573,21 +581,70 @@ export function resolveRoleTtsConfig(baseConfig = {}, roleName = '') {
 
 export function maskTtsConfig(cfg = {}) {
   const norm = normalizeTtsConfig(cfg);
-  const { doubaoApiKey, geminiApiKey, googlecloudApiKey, breezeApiKey, openaiApiKey, ...rest } = norm;
+  const { doubaoApiKey, geminiApiKey, googlecloudApiKey, breezeApiKey, fishApiKey, openaiApiKey, ...rest } = norm;
   return {
     ...rest,
     hasDoubaoApiKey: Boolean(doubaoApiKey),
     hasGeminiApiKey: Boolean(geminiApiKey),
     hasGooglecloudApiKey: Boolean(googlecloudApiKey),
     hasBreezeApiKey: Boolean(breezeApiKey),
+    hasFishApiKey: Boolean(fishApiKey),
     hasOpenaiApiKey: Boolean(openaiApiKey),
   };
 }
 
 /**
- * 口语预处理：清洗 Markdown、URL、括号舞台动作与 Emoji，避免 TTS 机械读出符号。
+ * 剥离 TTS 舞台动作与 Fish Drama 3 表演标签（用于 L0 记忆落盘、活动日志与纯文本降级兜底）。
  */
-export function cleanTextForTts(rawText, maxChars = 180) {
+export function stripTtsPerformanceMarkup(rawText) {
+  return String(rawText ?? '')
+    .replace(/\{\{\s*k\s*[:：]\s*[^}]+?\s*\}\}/gi, ' ')
+    .replace(/\[[^\]\r\n]{1,80}\]/g, ' ')
+    .replace(/\[[^\]\r\n]*$/g, ' ')
+    .replace(/<\/?[a-zA-Z][a-zA-Z0-9_-]{0,24}(?:\s+[^>\r\n]{0,60})?>/g, ' ')
+    .replace(/<[^>\r\n]*$/g, ' ')
+    .replace(/[（(][^）()\r\n]{1,30}[）)]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function balanceFishDramaTags(raw) {
+  let s = String(raw ?? '')
+    .replace(/\[[^\]\r\n]*$/, '')
+    .replace(/<[^>\r\n]*$/, '');
+  const tagRe = /<(\/?)([a-zA-Z][a-zA-Z0-9_-]{0,24})(?:\s+[^>\r\n]{0,60})?>/g;
+  const stack = [];
+  let out = '';
+  let lastIdx = 0;
+  let match;
+  while ((match = tagRe.exec(s)) !== null) {
+    out += s.slice(lastIdx, match.index);
+    lastIdx = match.index + match[0].length;
+    const isClose = match[1] === '/';
+    const tagName = match[2];
+    if (!isClose) {
+      stack.push(tagName);
+      out += match[0];
+    } else if (stack.length > 0 && stack[stack.length - 1].toLowerCase() === tagName.toLowerCase()) {
+      const opened = stack.pop();
+      out += `</${opened}>`;
+    }
+  }
+  out += s.slice(lastIdx);
+  while (stack.length > 0) {
+    out += `</${stack.pop()}>`;
+  }
+  return out
+    .replace(/<([a-zA-Z][a-zA-Z0-9_-]{0,24})(?:\s+[^>\r\n]{0,60})?>\s*<\/\1>/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * 口语预处理：清洗 Markdown、URL、括号舞台动作与 Emoji，避免 TTS 机械读出符号。
+ * 当 preserveDirections=true（Fish Audio Drama 3）时保留内联 [...] 舞台指令与 <whisper> 等闭合标签，并在截断后自动配平。
+ */
+export function cleanTextForTts(rawText, maxChars = 180, preserveDirections = false) {
   let s = String(rawText ?? '');
   if (!s.trim()) return '';
   s = s
@@ -597,18 +654,31 @@ export function cleanTextForTts(rawText, maxChars = 180) {
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/https?:\/\/\S+/gi, ' ')
     .replace(/\{\{\s*k\s*[:：]\s*[^}]+?\s*\}\}/gi, ' ')
-    // 过滤括号舞台动作如 （小声嘀咕） / (笑) / [拍一拍]
+    // 过滤圆括号舞台动作如 （小声嘀咕） / (笑)
     .replace(/[（(][^）()\r\n]{1,30}[）)]/g, ' ')
-    .replace(/\[[^\]\r\n]{1,24}\]/g, ' ')
     // 过滤 Emoji 符号段，防止念出奇怪名字或空白卡顿
-    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ')
-    .replace(/[*_~>#]+/g, ' ')
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ');
+  if (preserveDirections) {
+    s = s
+      .replace(/\[CQ:[^\]\r\n]*\]/gi, ' ')
+      .replace(/[*_~#]+/g, ' ');
+  } else {
+    s = s
+      .replace(/\[[^\]\r\n]{1,80}\]/g, ' ')
+      .replace(/<\/?[a-zA-Z][a-zA-Z0-9_-]{0,24}(?:\s+[^>\r\n]{0,60})?>/g, ' ')
+      .replace(/[*_~>#]+/g, ' ');
+  }
+  s = s
     .replace(/[\r\n]+/g, '，')
     .replace(/\s+/g, ' ')
     .trim();
   const limit = Math.max(20, Math.min(400, Number(maxChars) || 180));
   if (s.length > limit) {
     s = s.slice(0, limit).trim();
+  }
+  if (preserveDirections) {
+    s = balanceFishDramaTags(s);
+    if (!stripTtsPerformanceMarkup(s)) return '';
   }
   return s;
 }
@@ -1303,6 +1373,67 @@ export async function synthesizeBreezeTts(text, cfg, fetchImpl = proxyAwareFetch
   };
 }
 
+export async function synthesizeFishDrama3(text, cfg, fetchImpl = proxyAwareFetch) {
+  const apiKey = String(cfg?.fishApiKey || '').trim();
+  if (!apiKey) throw new Error('Fish Audio 尚未配置 API Key');
+  const voiceId = String(cfg?.fishVoiceId || '').trim();
+  if (!/^[a-zA-Z0-9_-]{1,100}$/.test(voiceId)) {
+    throw new Error('Fish Audio 尚未配置有效的音色 ID（reference_id）');
+  }
+  const direction = String(cfg?.fishInstructions || '').replace(/[\[\]\r\n]+/g, ' ').trim();
+  const finalText = direction ? `[${direction}] ${text}` : text;
+
+  const res = await fetchImpl('https://api.fish.audio/v1/tts', {
+    method: 'POST',
+    redirect: 'error',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+      model: 'drama-3',
+      Accept: 'audio/*',
+    },
+    body: JSON.stringify({
+      text: finalText,
+      reference_id: voiceId,
+      format: 'mp3',
+    }),
+    signal: AbortSignal.timeout(45_000),
+  });
+  if (res?.status >= 300 && res?.status < 400) {
+    try { await res?.body?.cancel?.(); } catch {}
+    throw new Error(`Fish Audio TTS 拒绝重定向响应 (${res.status})，防止 API Key 随跨源跳转泄露`);
+  }
+  if (!res?.ok) {
+    try { await res?.body?.cancel?.(); } catch {}
+    const status = Number(res?.status) || 0;
+    const reasonMap = {
+      401: 'API Key 无效或已过期 (401)',
+      402: '账户余额或并发额度不足 (402)',
+      403: '无权访问该模型或音色 (403)',
+      422: '请求参数或音色 reference_id 无效 (422)',
+      429: '请求过于频繁，触发限流 (429)',
+    };
+    const reason = reasonMap[status] || `HTTP ${res?.status || 'err'}`;
+    throw new Error(`Fish Audio TTS 请求失败：${reason}`);
+  }
+  const respType = String(res.headers?.get?.('content-type') || '');
+  if (/(?:text\/html|application\/json|text\/plain|application\/xml|text\/xml)/i.test(respType)) {
+    try { await res?.body?.cancel?.(); } catch {}
+    throw new Error(`Fish Audio TTS 返回非音频内容类型 (${respType})`);
+  }
+  const buffer = await readLimitedResponseBuffer(res, MAX_TTS_RESPONSE_BYTES, 'Fish Audio TTS');
+  if (buffer.length < 256) throw new Error('Fish Audio TTS 返回音频数据过小');
+  const detected = detectTtsAudioFormat(buffer, respType, { strict: true });
+  if (!detected) {
+    throw new Error('Fish Audio TTS 响应体未命中有效音频格式签名（已拒绝 HTML/JSON 或损坏响应）');
+  }
+  return {
+    buffer,
+    mimeType: detected.mimeType,
+    ext: detected.ext,
+  };
+}
+
 export async function synthesizeOpenAiTts(text, cfg, fetchImpl = proxyAwareFetch) {
   const base = String(cfg?.openaiBaseUrl || '').trim().replace(/\/+$/, '');
   const apiKey = String(cfg?.openaiApiKey || '').trim();
@@ -1398,6 +1529,7 @@ export async function synthesizeSpeech({
   text = '',
   config = {},
   roleName = '',
+  instructions = '',
   cacheDir = path.join(os.tmpdir(), 'hakimi-voice-cache'),
   fetchImpl = proxyAwareFetch,
   log = () => {},
@@ -1406,11 +1538,16 @@ export async function synthesizeSpeech({
   if (resolvedRole.blockedByStrictRole) {
     throw new Error(resolvedRole.strictBlockReason);
   }
-  const cfg = resolvedRole.config;
-  const cleanText = cleanTextForTts(text, cfg.maxTextChars);
+  const cleanInst = cleanStr(instructions, 300);
+  const cfg = cleanInst
+    ? { ...resolvedRole.config, breezeInstructions: cleanInst, fishInstructions: cleanInst }
+    : resolvedRole.config;
+  const isFish = cfg.engine === 'fish';
+  const cleanText = cleanTextForTts(text, cfg.maxTextChars, isFish);
   if (!cleanText) {
     throw new Error('语音文本清洗后为空，请传入有效的中文或口语短句');
   }
+  const displayText = isFish ? (stripTtsPerformanceMarkup(cleanText) || cleanText) : cleanText;
   fs.mkdirSync(cacheDir, { recursive: true });
   pruneVoiceCache(cacheDir);
 
@@ -1435,6 +1572,8 @@ export async function synthesizeSpeech({
     result = await synthesizeGoogleCloudTts(cleanText, cfg, fetchImpl);
   } else if (cfg.engine === 'breeze') {
     result = await synthesizeBreezeTts(cleanText, cfg, fetchImpl);
+  } else if (cfg.engine === 'fish') {
+    result = await synthesizeFishDrama3(cleanText, cfg, fetchImpl);
   } else if (cfg.engine === 'openai') {
     result = await synthesizeOpenAiTts(cleanText, cfg, fetchImpl);
   } else if (cfg.engine === 'gptsovits') {
@@ -1457,5 +1596,6 @@ export async function synthesizeSpeech({
     hasRoleBinding: Boolean(resolvedRole.hasRoleBinding),
     strictRoleVoice: Boolean(resolvedRole.strictRoleVoice),
     cleanText,
+    displayText,
   };
 }

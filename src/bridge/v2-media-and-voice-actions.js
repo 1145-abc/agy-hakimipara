@@ -12,7 +12,7 @@ import { evaluateReplyGuard } from '../v2-hybrid-speedup.js';
 import { safeFetchBuffer } from '../safe-fetch.js';
 import { getImageDimensions, mimeFromBuffer } from './media-pipeline.js';
 import { resolveAudioProcessing } from '../send-voice-lib.js';
-import { normalizeTtsConfig, synthesizeSpeech } from '../tts-engine.js';
+import { normalizeTtsConfig, stripTtsPerformanceMarkup, synthesizeSpeech } from '../tts-engine.js';
 import {
   buildResearchPrompt,
   parseResearchJson,
@@ -269,11 +269,11 @@ export function createMediaAndVoiceActions(deps) {
     try {
       voiceBudgetCheck(key, vc);
       const cacheDir = path.join(STATE_DIR, 'voice-cache');
-      const effectiveTtsCfg = safeInst ? { ...ttsCfg, breezeInstructions: safeInst } : ttsCfg;
       const synth = await synthesizeSpeech({
         text: safeText,
-        config: effectiveTtsCfg,
+        config: ttsCfg,
         roleName: activeRoleName,
+        instructions: safeInst,
         cacheDir,
         log,
       });
@@ -283,10 +283,11 @@ export function createMediaAndVoiceActions(deps) {
       if (liveState.sessions?.[key]) {
         sendToolSucceededSessions.add(liveState.sessions[key]);
       }
-      recordVoiceSentV2(key, sent, `[语音] ${synth.cleanText}`);
+      const spokenLabel = synth.displayText || stripTtsPerformanceMarkup(synth.cleanText) || synth.cleanText;
+      recordVoiceSentV2(key, sent, `[语音] ${spokenLabel}`);
       const readRes = advanceSeqIfNeeded();
       log(`[tts] ${key} 已发送 ${synth.engineUsed}${synth.hasRoleBinding ? ` (角色声线:${synth.roleName})` : ''} 语音条 (${sent.detail}, messageId=${sent.messageId ?? '?'})`);
-      appendActivity(`${key} [tts:${synth.engineUsed}] ${synth.cleanText.slice(0, 60)}`);
+      appendActivity(`${key} [tts:${synth.engineUsed}] ${spokenLabel.slice(0, 60)}`);
       const result = {
         ok: true,
         key,
@@ -295,6 +296,7 @@ export function createMediaAndVoiceActions(deps) {
         roleName: synth.roleName || '',
         hasRoleBinding: Boolean(synth.hasRoleBinding),
         cleanText: synth.cleanText,
+        displayText: spokenLabel,
         detail: sent.detail,
         duration: sent.duration,
         fallbackText: false,
@@ -331,7 +333,7 @@ export function createMediaAndVoiceActions(deps) {
   }
 
   function cleanTextForTtsFallback(raw) {
-    return String(raw ?? '').replace(/[（(][^）()\r\n]{1,30}[）)]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 220);
+    return stripTtsPerformanceMarkup(raw).slice(0, 220);
   }
 
   const selfSentMessageIds = new Map();
