@@ -718,9 +718,11 @@ async function run() {
             fgHwnd = $targetHwnd
             focusedEl = $edit
             enterCount = 0
+            nativeEnterCount = 0
             pasteCount = 0
             pasteFileCount = 0
             previewCalls = 0
+            hasPendingAttachment = $false
           }
           $ops = @{
             AttachmentPollLimit = if ($cfg.ContainsKey('pollLimit')) { $cfg.pollLimit } else { 3 }
@@ -741,6 +743,7 @@ async function run() {
                   return
                 }
                 $state.pasteFileCount++
+                $state.hasPendingAttachment = ($cfg.scenario -ne 'no_attachment')
                 if ($cfg.switchFocusOnImagePaste) {
                   $state.focusedEl = New-FakeEdit -name '搜索' -initialDraft '' -hasFocus $true
                   $edit.HasKeyboardFocus = $false
@@ -754,17 +757,35 @@ async function run() {
               }
               if ($k -eq '{ENTER}') {
                 $state.enterCount++
+                if ($cfg.swallowAllEnters -or ($cfg.swallowFirstEnter -and $state.enterCount -eq 1)) {
+                  return
+                }
                 $edit.Draft = ''
+                $state.hasPendingAttachment = $false
+                return
               }
+              if ($k -eq '{BACKSPACE}') {
+                $edit.Draft = ''
+                $state.hasPendingAttachment = $false
+              }
+            }
+            NativeEnter = {
+              $state.nativeEnterCount++
+              $state.enterCount++
+              if ($cfg.swallowAllEnters) {
+                return
+              }
+              $edit.Draft = ''
+              $state.hasPendingAttachment = $false
             }
             ReadAttachmentPreview = {
               param($w, $e)
               $state.previewCalls++
+              if (-not $state.hasPendingAttachment) {
+                return @{ hasPreviewControl = $false; previewFileNames = @(); attachmentCount = $null }
+              }
               if ($cfg.scenario -eq 'ok') {
                 return @{ hasPreviewControl = $true; previewFileNames = @('send_ok_1.png'); attachmentCount = 1 }
-              }
-              if ($cfg.scenario -eq 'no_attachment') {
-                return @{ hasPreviewControl = $false; previewFileNames = @(); attachmentCount = $null }
               }
               if ($cfg.scenario -eq 'wrong_file') {
                 return @{ hasPreviewControl = $true; previewFileNames = @('send_wrong_2.png'); attachmentCount = 1 }
@@ -781,33 +802,71 @@ async function run() {
               threw = $false
               res = $res
               enterCount = $state.enterCount
+              nativeEnterCount = $state.nativeEnterCount
               pasteCount = $state.pasteCount
               pasteFileCount = $state.pasteFileCount
               previewCalls = $state.previewCalls
               draftFinal = $edit.Draft
+              pendingAttachFinal = $state.hasPendingAttachment
             }
           } catch {
             return @{
               threw = $true
               error = $_.Exception.Message
               enterCount = $state.enterCount
+              nativeEnterCount = $state.nativeEnterCount
               pasteCount = $state.pasteCount
               pasteFileCount = $state.pasteFileCount
               previewCalls = $state.previewCalls
               draftFinal = $edit.Draft
+              pendingAttachFinal = $state.hasPendingAttachment
             }
           }
         }
 
+        function New-FakeTreeEl([string]$name, [int]$ct, [array]$children = @()) {
+          $node = [PSCustomObject]@{
+            Name = $name
+            HelpText = ''
+            AutomationId = ''
+            ControlType = $ct
+            Children = @($children)
+          }
+          $node | Add-Member -MemberType ScriptMethod -Name FindAllChildren -Value { return @($this.Children) }
+          return $node
+        }
+
+        $fakeWinTree = New-FakeTreeEl -name '微信' -ct ([WxWin32Native]::CtPane) -children @(
+          (New-FakeTreeEl -name '左侧容器' -ct ([WxWin32Native]::CtPane) -children @(
+            (New-FakeTreeEl -name '会话' -ct ([WxWin32Native]::CtList) -children @(
+              (New-FakeTreeEl -name 'session_leak.png' -ct ([WxWin32Native]::CtListItem))
+            ))
+          )),
+          (New-FakeTreeEl -name '右侧聊天主面板' -ct ([WxWin32Native]::CtPane) -children @(
+            (New-FakeTreeEl -name '消息' -ct ([WxWin32Native]::CtList) -children @(
+              (New-FakeTreeEl -name 'history_leak.png' -ct ([WxWin32Native]::CtListItem)),
+              (New-FakeTreeEl -name '发送(9)' -ct ([WxWin32Native]::CtButton))
+            )),
+            (New-FakeTreeEl -name '输入区附件栏' -ct ([WxWin32Native]::CtPane) -children @(
+              (New-FakeTreeEl -name 'real_draft.png' -ct ([WxWin32Native]::CtListItem))
+            ))
+          ))
+        )
+        $fakeEditNode = New-FakeTreeEl -name '群A' -ct ([WxWin32Native]::CtEdit)
+        $treePreview = Read-WxAttachPreview -winEl $fakeWinTree -editEl $fakeEditNode
+
         $imgOk = @('${fakeImg1.replace(/'/g, "''")}')
         $out = @{
           ok = (Run-Scenario @{ scenario = 'ok'; initialDraft = ''; text = ''; images = $imgOk; draftAfterImagePaste = [string][char]0xFFFC })
+          swallowFirstEnter = (Run-Scenario @{ scenario = 'ok'; initialDraft = ''; text = ''; images = $imgOk; draftAfterImagePaste = [string][char]0xFFFC; swallowFirstEnter = $true })
+          stuckAttach = (Run-Scenario @{ scenario = 'ok'; initialDraft = ''; text = ''; images = $imgOk; draftAfterImagePaste = [string][char]0xFFFC; swallowAllEnters = $true })
           noAttach = (Run-Scenario @{ scenario = 'no_attachment'; initialDraft = ''; text = ''; images = $imgOk })
           wrongFile = (Run-Scenario @{ scenario = 'wrong_file'; initialDraft = ''; text = ''; images = $imgOk })
           wrongCount = (Run-Scenario @{ scenario = 'wrong_count'; initialDraft = ''; text = ''; images = $imgOk })
           focusLost = (Run-Scenario @{ scenario = 'ok'; initialDraft = ''; text = ''; images = $imgOk; switchFocusOnImagePaste = $true })
           partialTextOkImgFail = (Run-Scenario @{ scenario = 'no_attachment'; initialDraft = ''; text = '先发这条文字'; images = $imgOk })
           existingDraft = (Run-Scenario @{ scenario = 'ok'; initialDraft = '用户没发出去的草稿'; text = '想发文字'; images = $imgOk })
+          treePreview = $treePreview
         }
         Write-Output ($out | ConvertTo-Json -Compress -Depth 6)
       `;
@@ -818,12 +877,32 @@ async function run() {
       );
       const sm = JSON.parse(psStateRaw.trim());
 
-      // 1) 粘贴成功且附件预览匹配 → 允许 Enter
+      // 1) 粘贴成功且附件预览匹配 → 允许 Enter 并清空待发附件
       assert.equal(sm.ok.threw, false);
       assert.equal(sm.ok.res?.ok, true);
       assert.equal(sm.ok.res?.imageSent, true);
       assert.equal(sm.ok.enterCount, 1, '附件预览匹配时应发送一次 Enter');
-      assert.ok(sm.ok.previewCalls >= 1);
+      assert.equal(sm.ok.nativeEnterCount, 0);
+      assert.equal(sm.ok.pendingAttachFinal, false);
+      assert.ok(sm.ok.previewCalls >= 2, '发送前后均应校验附件预览状态');
+
+      // 1b) 首次 SendKeys Enter 被吞键导致附件残留 → 自动触发 NativeEnter 兜底发成功
+      assert.equal(sm.swallowFirstEnter.threw, false);
+      assert.equal(sm.swallowFirstEnter.res?.ok, true);
+      assert.equal(sm.swallowFirstEnter.res?.imageSent, true);
+      assert.equal(sm.swallowFirstEnter.enterCount, 2, '首次回车被吞时应自动补一次 NativeEnter');
+      assert.equal(sm.swallowFirstEnter.nativeEnterCount, 1);
+      assert.equal(sm.swallowFirstEnter.pendingAttachFinal, false);
+
+      // 1c) 连续两次回车均被吞导致附件仍残留 → 自动清理残留并报错防卡死
+      assert.equal(sm.stuckAttach.threw, true);
+      assert.match(String(sm.stuckAttach.error || ''), /提交发送后输入框仍未清空/);
+      assert.equal(sm.stuckAttach.pendingAttachFinal, false, '抛错前应执行 ^a + BACKSPACE 清理残留附件');
+
+      // 1d) 嵌套在 CtPane 内部的“消息”与“会话” CtList 绝不能污染附件预览文件名
+      assert.equal(sm.treePreview.hasPreviewControl, true);
+      assert.deepEqual(sm.treePreview.previewFileNames, ['real_draft.png'], 'Read-WxAttachPreview 必须排除嵌套的消息/会话列表历史文件名');
+      assert.equal(sm.treePreview.attachmentCount, 1);
 
       // 2) 粘贴无附件 → 禁止 Enter
       assert.equal(sm.noAttach.threw, true);
@@ -997,6 +1076,8 @@ async function run() {
     const winUiaStaticSrc = fs.readFileSync(path.join(__dirname, '..', 'sidecars', 'wechat-bridge', 'win-uia.ps1'), 'utf8');
     assert.match(winUiaStaticSrc, /\$readEditValueFocused\s*=\s*\{/, 'win-uia.ps1 应包含聚焦回读辅助逻辑');
     assert.match(winUiaStaticSrc, /& \$submitWxInput \$false/, 'win-uia.ps1 文字发送应统一走 $submitWxInput 回读补回车兜底');
+    assert.match(winUiaStaticSrc, /\$isExcludedHistoryOrSessionNode\s*=\s*\{/, 'win-uia.ps1 Read-WxAttachPreview 必须递归跳过嵌套的消息与会话列表子树');
+    assert.match(winUiaStaticSrc, /\$nm\s*-eq\s*'消息'\s*-or\s*\$nm\s*-eq\s*'会话'/, 'win-uia.ps1 必须同时屏蔽消息历史与左侧会话列表的文件名误命中');
 
     if (process.platform === 'win32') {
       const winUiaPath = path.join(__dirname, '..', 'sidecars', 'wechat-bridge', 'win-uia.ps1');

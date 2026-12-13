@@ -147,6 +147,19 @@ public sealed class WxUiaNode {
     return null;
   }
 
+  public WxUiaNode[] FindAllChildren() {
+    WxWin32Native.EnsureUia();
+    var res = new List<WxUiaNode>();
+    var arr = _el.FindAll(WxWin32Native.ScopeChildren, WxWin32Native.TrueCond);
+    if (arr != null) {
+      for (int i = 0; i < arr.Length; i++) {
+        var child = arr.GetElement(i);
+        if (child != null) res.Add(new WxUiaNode(child));
+      }
+    }
+    return res.ToArray();
+  }
+
   public WxUiaNode[] FindByType(int scope, int ct) {
     WxWin32Native.EnsureUia();
     var res = new List<WxUiaNode>();
@@ -652,15 +665,17 @@ function Read-WxAttachPreview($winEl, $editEl, $Ops = $null) {
   }
   $previewFiles = New-Object System.Collections.Generic.List[string]
   $seenFiles = New-Object System.Collections.Generic.HashSet[string] ([System.StringComparer]::OrdinalIgnoreCase)
-  $hasPreviewControl = $false
-  $attachmentCount = $null
+  $acc = @{
+    hasPreviewControl = $false
+    attachmentCount = $null
+  }
   $imgExts = @('.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.dat')
   $tryExtractPreviewName = {
     param([string]$rawText)
     $s = ($rawText + '').Trim()
     if (-not $s) { return }
     if ($s -match '^\s*(\d+)\s*(?:个文件|张图片|个附件)\s*$') {
-      $attachmentCount = [int]$Matches[1]
+      $acc.attachmentCount = [int]$Matches[1]
     }
     if ($s.Contains('/') -or $s.Contains('\') -or $s.Contains('..') -or $s.IndexOf([char]0) -ge 0) {
       return
@@ -672,59 +687,74 @@ function Read-WxAttachPreview($winEl, $editEl, $Ops = $null) {
       }
     }
   }
-  $scanSubtree = {
-    param($rootNode)
-    if ($null -eq $rootNode) { return }
-    & $tryExtractPreviewName $rootNode.Name
-    & $tryExtractPreviewName $rootNode.HelpText
-    & $tryExtractPreviewName $rootNode.AutomationId
-    foreach ($ct in @([WxWin32Native]::CtImage, [WxWin32Native]::CtListItem, [WxWin32Native]::CtButton, [WxWin32Native]::CtText, [WxWin32Native]::CtDocument)) {
-      try {
-        $nodes = @($rootNode.FindByType([WxWin32Native]::ScopeDescendants, $ct))
-        foreach ($n in $nodes) {
-          $nm = ($n.Name + '').Trim()
-          $ht = ($n.HelpText + '').Trim()
-          $aid = ($n.AutomationId + '').Trim()
-          if ($ct -eq [WxWin32Native]::CtImage -or $nm -match '图片|附件|预览|发送\(' -or $ht -match '图片|附件|预览') {
-            $hasPreviewControl = $true
-          }
-          & $tryExtractPreviewName $nm
-          & $tryExtractPreviewName $ht
-          & $tryExtractPreviewName $aid
+  $isExcludedHistoryOrSessionNode = {
+    param($node)
+    if ($null -eq $node) { return $true }
+    $ct = $node.ControlType
+    if ($ct -eq [WxWin32Native]::CtList -or $ct -eq [WxWin32Native]::CtPane) {
+      $nm = ($node.Name + '').Trim()
+      if ($nm -eq '消息' -or $nm -eq '会话') { return $true }
+    }
+    return $false
+  }
+  $getDirectChildren = {
+    param($node)
+    if ($null -eq $node) { return @() }
+    try {
+      if ($node.PSObject.Methods['FindAllChildren']) {
+        return @($node.FindAllChildren())
+      }
+      $combined = New-Object System.Collections.ArrayList
+      foreach ($childCt in @([WxWin32Native]::CtPane, [WxWin32Native]::CtList, [WxWin32Native]::CtImage, [WxWin32Native]::CtListItem, [WxWin32Native]::CtButton, [WxWin32Native]::CtText, [WxWin32Native]::CtDocument, [WxWin32Native]::CtEdit)) {
+        foreach ($c in @($node.FindByType([WxWin32Native]::ScopeChildren, $childCt))) {
+          if ($null -ne $c) { [void]$combined.Add($c) }
         }
-      } catch {}
+      }
+      return $combined.ToArray()
+    } catch {
+      return @()
     }
   }
-  & $scanSubtree $editEl
-  if ($winEl) {
-    try {
-      $topChildren = @($winEl.FindByType([WxWin32Native]::ScopeChildren, [WxWin32Native]::CtPane))
-      foreach ($pane in $topChildren) {
-        if (($pane.Name + '').Trim() -eq '消息') { continue }
-        & $scanSubtree $pane
+  $scanSubtree = {
+    param($node, [int]$depth = 0)
+    if ($null -eq $node -or $depth -gt 10) { return }
+    if (& $isExcludedHistoryOrSessionNode $node) { return }
+    $ct = $node.ControlType
+    $nm = ($node.Name + '').Trim()
+    $ht = ($node.HelpText + '').Trim()
+    $aid = ($node.AutomationId + '').Trim()
+    if ($nm -match '^发送\((\d+)\)$') {
+      $acc.hasPreviewControl = $true
+      $acc.attachmentCount = [int]$Matches[1]
+    } elseif ($nm -match '图片预览|附件预览|已选择\s*\d+\s*张') {
+      $acc.hasPreviewControl = $true
+    } elseif ($ct -in @([WxWin32Native]::CtImage, [WxWin32Native]::CtListItem, [WxWin32Native]::CtButton, [WxWin32Native]::CtText, [WxWin32Native]::CtDocument)) {
+      if ($ct -eq [WxWin32Native]::CtImage -or $nm -match '图片|附件|预览|发送\(' -or $ht -match '图片|附件|预览') {
+        $acc.hasPreviewControl = $true
       }
-      foreach ($ct in @([WxWin32Native]::CtButton, [WxWin32Native]::CtText, [WxWin32Native]::CtListItem)) {
-        $items = @($winEl.FindByType([WxWin32Native]::ScopeDescendants, $ct))
-        foreach ($n in $items) {
-          $nm = ($n.Name + '').Trim()
-          if ($nm -match '^发送\((\d+)\)$') {
-            $hasPreviewControl = $true
-            $attachmentCount = [int]$Matches[1]
-          } elseif ($nm -match '图片预览|附件预览|已选择\s*\d+\s*张') {
-            $hasPreviewControl = $true
-            & $tryExtractPreviewName $nm
-          }
-        }
+    }
+    if ($depth -gt 0 -or $ct -eq [WxWin32Native]::CtEdit) {
+      & $tryExtractPreviewName $nm
+      & $tryExtractPreviewName $ht
+      & $tryExtractPreviewName $aid
+    }
+    if ($depth -lt 10) {
+      foreach ($child in @(& $getDirectChildren $node)) {
+        & $scanSubtree $child ($depth + 1)
       }
-    } catch {}
+    }
   }
-  if ($null -eq $attachmentCount -and $previewFiles.Count -gt 0) {
-    $attachmentCount = $previewFiles.Count
+  & $scanSubtree $editEl 0
+  if ($winEl) {
+    & $scanSubtree $winEl 0
+  }
+  if ($null -eq $acc.attachmentCount -and $previewFiles.Count -gt 0) {
+    $acc.attachmentCount = $previewFiles.Count
   }
   return @{
-    hasPreviewControl = $hasPreviewControl
+    hasPreviewControl = [bool]$acc.hasPreviewControl
     previewFileNames = @($previewFiles)
-    attachmentCount = $attachmentCount
+    attachmentCount = $acc.attachmentCount
   }
 }
 
