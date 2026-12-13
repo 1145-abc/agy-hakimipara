@@ -68,6 +68,8 @@ export function createContactsAndSessionRunner({
   shouldAuditKey,
   sendToQQ,
   handleIncoming,
+  resolveOwnerWechatUid = () => '',
+  onWechatConnected = null,
   sleep,
   appendActivity,
   log,
@@ -622,6 +624,10 @@ export function createContactsAndSessionRunner({
     if (cfg.ownerQQ != null && String(cfg.ownerQQ).trim()) {
       keySet.add(makePlatformKey('qq', 'private', String(cfg.ownerQQ).trim()));
     }
+    const ownerWxNow = typeof resolveOwnerWechatUid === 'function' ? String(resolveOwnerWechatUid() || '').trim() : '';
+    if (ownerWxNow) {
+      keySet.add(makePlatformKey('wechat', 'private', ownerWxNow));
+    }
     const rawSessions = Array.isArray(rawStatus?.sessions) ? rawStatus.sessions : [];
     for (const s of rawSessions) {
       const k = String(s?.key || s?.sessionId || '').trim();
@@ -691,6 +697,10 @@ export function createContactsAndSessionRunner({
     }
     if (cfg.ownerQQ != null && String(cfg.ownerQQ).trim()) {
       pushKey(makePlatformKey('qq', 'private', String(cfg.ownerQQ).trim()));
+    }
+    const ownerWxShare = typeof resolveOwnerWechatUid === 'function' ? String(resolveOwnerWechatUid() || '').trim() : '';
+    if (ownerWxShare) {
+      pushKey(makePlatformKey('wechat', 'private', ownerWxShare));
     }
     return out;
   }
@@ -949,6 +959,7 @@ export function createContactsAndSessionRunner({
         if (info?.nickname) wechatHealth.nickname = String(info.nickname).trim();
         log(`[wechat] ✅ 微信独立通道已上线（${wechatHealth.nickname || '微信哈基米'}, id=${wechatHealth.selfId || '?'}），可与 QQ 同时在线`);
       }).catch(() => {});
+      try { onWechatConnected?.(); } catch {}
     });
 
     wxClient.on('close', () => {

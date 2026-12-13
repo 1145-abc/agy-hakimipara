@@ -397,11 +397,16 @@ function memDisplayTitle(p) {
 }
 
 function memScopeKey(p) {
-  return p?.groupId === 'private' ? `private:${p.userId}` : `group:${p.groupId}`;
+  const gid = String(p?.groupId || '');
+  if (gid === 'wechat:private') return `wechat:private:${p.userId}`;
+  if (gid === 'private') return `private:${p.userId}`;
+  if (gid.toLowerCase().startsWith('wechat:')) return `wechat:group:${gid.slice('wechat:'.length)}`;
+  return `group:${gid}`;
 }
 
 function memScopeLabel(p) {
   if (p?._mergedScopeLabel) return p._mergedScopeLabel;
+  if (p?.groupId === 'wechat:private') return '微信私聊';
   if (p?.groupId === 'private') return '私聊好友';
   return p?.groupName ? `${p.groupName} (${p.groupId})` : `群 ${p?.groupId || ''}`;
 }
@@ -423,7 +428,12 @@ function profileKey(p) {
 function mergeProfilesByUser(rows) {
   const groupsMap = new Map();
   for (const p of rows) {
-    const uidKey = String(p?.userId || '').trim() || profileKey(p);
+    const rawUid = String(p?.userId || '').trim();
+    const isWc = String(p?.groupId || '').toLowerCase().startsWith('wechat:');
+    const lnk = p?.linkedIdentity;
+    const uidKey = lnk
+      ? `link:${lnk.qq}:${lnk.wechat}`
+      : (rawUid ? `${isWc ? 'wc' : 'qq'}:${rawUid}` : profileKey(p));
     if (!groupsMap.has(uidKey)) groupsMap.set(uidKey, []);
     groupsMap.get(uidKey).push(p);
   }
@@ -433,26 +443,32 @@ function mergeProfilesByUser(rows) {
       merged.push(arr[0]);
       continue;
     }
+    const isPrivGid = (gid) => gid === 'private' || gid === 'wechat:private';
     // 选择主记录：优先非私聊且有摘要的群档案，其次活跃度最高的群档案，避免点开详情时与列表摘要不一致或跨群混合污染
     const primary = [...arr].sort((a, b) => {
-      const aPriv = a.groupId === 'private' ? 1 : 0;
-      const bPriv = b.groupId === 'private' ? 1 : 0;
+      const aPriv = isPrivGid(a.groupId) ? 1 : 0;
+      const bPriv = isPrivGid(b.groupId) ? 1 : 0;
       if (aPriv !== bPriv) return aPriv - bPriv;
       const aHasSum = String(a.summary || '').trim() ? 1 : 0;
       const bHasSum = String(b.summary || '').trim() ? 1 : 0;
       if (aHasSum !== bHasSum) return bHasSum - aHasSum;
       return (Number(b.msgCount) || 0) - (Number(a.msgCount) || 0);
     })[0];
-    const privItem = arr.find((x) => x.groupId === 'private') || null;
+    const privItem = arr.find((x) => isPrivGid(x.groupId)) || null;
     const hasPriv = Boolean(privItem);
-    const groupRows = arr.filter((x) => x.groupId && x.groupId !== 'private');
+    const groupRows = arr.filter((x) => x.groupId && !isPrivGid(x.groupId));
+    const hasDualPlatform = arr.some((x) => String(x.groupId || '').toLowerCase().startsWith('wechat:'))
+      && arr.some((x) => !String(x.groupId || '').toLowerCase().startsWith('wechat:'));
+    const dualPrefix = hasDualPlatform ? 'QQ+微信互通 · ' : '';
     let scopeSummary = '';
     if (hasPriv && groupRows.length > 0) {
-      scopeSummary = groupRows.length === 1
+      scopeSummary = dualPrefix + (groupRows.length === 1
         ? `私聊 + ${groupRows[0].groupName || ('群 ' + groupRows[0].groupId)}`
-        : `私聊 + ${groupRows.length} 个群`;
+        : `私聊 + ${groupRows.length} 个群`);
     } else if (groupRows.length > 1) {
-      scopeSummary = `${groupRows[0].groupName || ('群 ' + groupRows[0].groupId)} 等 ${groupRows.length} 个群`;
+      scopeSummary = dualPrefix + `${groupRows[0].groupName || ('群 ' + groupRows[0].groupId)} 等 ${groupRows.length} 个群`;
+    } else if (hasDualPlatform) {
+      scopeSummary = 'QQ + 微信双端互通';
     }
     const pickFirst = (fn) => {
       for (const x of arr) {
@@ -1902,6 +1918,7 @@ function syncMemGroupDropdowns(r) {
 
 async function refreshSqliteMemoryOverview() {
   if (typeof loadSemanticAuxPanel === 'function') void loadSemanticAuxPanel();
+  if (typeof loadMemIdentityLinksPanel === 'function') void loadMemIdentityLinksPanel();
   const profList = document.getElementById('memV2ProfileList');
   const factList = document.getElementById('memV2FactList');
   if (!profList && !factList) return;
@@ -4271,3 +4288,124 @@ document.getElementById('memStarmapResetViewBtn')?.addEventListener('click', () 
   drawMemStarmapFrame();
 });
 document.getElementById('memStarmapRefreshBtn')?.addEventListener('click', () => void loadMemStarmapTab());
+
+let memIdentityLinksCache = { ownerPair: null, links: [], resolvedLinks: [] };
+
+function renderMemIdentityLinksPanel(data = memIdentityLinksCache) {
+  const bannerEl = document.getElementById('memIdLinksOwnerBanner');
+  const summaryMetaEl = document.getElementById('memIdLinksSummaryMeta');
+  const listEl = document.getElementById('memIdLinkList');
+  if (!bannerEl || !listEl) return;
+  const op = data?.ownerPair || {};
+  const links = Array.isArray(data?.links) ? data.links : [];
+  const resolvedMap = new Map(
+    (Array.isArray(data?.resolvedLinks) ? data.resolvedLinks : [])
+      .filter((x) => x && !x.isOwner)
+      .map((x) => [x.id, x]),
+  );
+  if (summaryMetaEl) {
+    const activeCnt = links.filter((x) => x.enabled !== false).length;
+    summaryMetaEl.textContent = op.dualConfigured
+      ? `主人双端已自动互通 · 自定义绑定 ${activeCnt} 组`
+      : `自定义绑定 ${activeCnt} 组`;
+  }
+  if (op.dualConfigured) {
+    const resolvedSuffix = op.resolvedOwnerWechatUid && op.resolvedOwnerWechatUid !== op.ownerWechatId
+      ? ` -> 会话ID ${op.resolvedOwnerWechatUid}`
+      : '';
+    bannerEl.textContent = `主人双端已自动绑定互通：QQ ${op.ownerQQ} <-> 微信 ${op.ownerWechatId}${resolvedSuffix}（自动共享好感度、人物档案、长期记忆与私密共享账本）。下方可额外绑定同时使用 QQ 与微信的好友或群友，群聊场景依然严格隔离私聊隐私。`;
+  } else {
+    bannerEl.textContent = `提示：在「基础设置」配置管理员 QQ 并在「微信桥接」配置主人微信 ID 后，主人双端将自动互通（当前 QQ: ${op.ownerQQ || '未填'} · 微信: ${op.ownerWechatId || '未填'}）。下方可绑定其他双平台好友或群友。`;
+  }
+  if (!links.length) {
+    listEl.innerHTML = '<div class="mem-empty-hint">暂无自定义跨平台好友绑定。填写好友的 QQ 号与微信会话 ID（或微信备注）即可合并其好感度、人物画像与长期记忆。</div>';
+    return;
+  }
+  listEl.innerHTML = links.map((item) => {
+    const res = resolvedMap.get(item.id);
+    const resolvedUid = res?.wechat || res?.wechatUid || '';
+    const wxInfo = resolvedUid && resolvedUid !== item.wechat
+      ? `${esc(item.wechat)} (已解析 ${esc(resolvedUid)})`
+      : (resolvedUid ? esc(item.wechat) : `${esc(item.wechat)} (待首次微信会话自动解析)`);
+    const titleLabel = item.label ? `<b>${esc(item.label)}</b> · ` : '';
+    return `<div class="row" data-id-link-row="${esc(item.id)}" style="justify-content:space-between;align-items:center;padding:8px 10px;border-radius:10px;background:var(--surface-2,rgba(128,128,128,0.08));gap:10px;flex-wrap:wrap;font-size:12px">`
+      + `<div style="min-width:200px;flex:1">${titleLabel}QQ <code>${esc(item.qq)}</code> &lt;-&gt; 微信 <code>${wxInfo}</code></div>`
+      + `<div class="row" style="gap:6px;flex:0 0 auto">`
+      + `<button type="button" class="small" data-id-link-edit="${esc(item.id)}">填入编辑</button>`
+      + `<button type="button" class="small danger" data-id-link-del="${esc(item.id)}">解除绑定</button>`
+      + `</div>`
+      + `</div>`;
+  }).join('');
+}
+
+async function loadMemIdentityLinksPanel() {
+  if (!document.getElementById('memIdLinkList')) return;
+  try {
+    const r = await api('/api/memory-v2/identity-links');
+    if (!r?.ok) return;
+    memIdentityLinksCache = r;
+    renderMemIdentityLinksPanel(r);
+  } catch {}
+}
+
+document.getElementById('memIdLinkAddBtn')?.addEventListener('click', async () => {
+  const qqEl = document.getElementById('memIdLinkQqInput');
+  const wxEl = document.getElementById('memIdLinkWxInput');
+  const lblEl = document.getElementById('memIdLinkLabelInput');
+  const msgEl = document.getElementById('memIdLinkStatusMsg');
+  const qq = String(qqEl?.value || '').trim();
+  const wechat = String(wxEl?.value || '').trim();
+  const label = String(lblEl?.value || '').trim();
+  if (!qq || !wechat) {
+    if (msgEl) msgEl.textContent = '请同时填写 QQ 号与微信会话 ID / 备注';
+    return;
+  }
+  try {
+    const r = await api('/api/memory-v2/identity-links', 'POST', {
+      action: 'upsert',
+      item: { qq, wechat, label, enabled: true },
+    });
+    if (!r?.ok) throw new Error(r?.error || '保存失败');
+    memIdentityLinksCache = r;
+    renderMemIdentityLinksPanel(r);
+    if (qqEl) qqEl.value = '';
+    if (wxEl) wxEl.value = '';
+    if (lblEl) lblEl.value = '';
+    if (msgEl) msgEl.textContent = '已保存跨平台绑定并完成好感度双向同步';
+    void refreshSqliteMemoryOverview();
+  } catch (err) {
+    if (msgEl) msgEl.textContent = '保存失败：' + (err?.message ?? err);
+  }
+});
+
+document.getElementById('memIdLinkList')?.addEventListener('click', async (ev) => {
+  const editBtn = ev.target.closest('[data-id-link-edit]');
+  if (editBtn) {
+    const id = editBtn.getAttribute('data-id-link-edit');
+    const found = (memIdentityLinksCache.links || []).find((x) => x.id === id);
+    if (found) {
+      const qqEl = document.getElementById('memIdLinkQqInput');
+      const wxEl = document.getElementById('memIdLinkWxInput');
+      const lblEl = document.getElementById('memIdLinkLabelInput');
+      if (qqEl) qqEl.value = found.qq || '';
+      if (wxEl) wxEl.value = found.wechat || '';
+      if (lblEl) lblEl.value = found.label || '';
+    }
+    return;
+  }
+  const delBtn = ev.target.closest('[data-id-link-del]');
+  if (delBtn) {
+    const id = delBtn.getAttribute('data-id-link-del');
+    const msgEl = document.getElementById('memIdLinkStatusMsg');
+    try {
+      const r = await api('/api/memory-v2/identity-links', 'POST', { action: 'delete', id });
+      if (!r?.ok) throw new Error(r?.error || '解除失败');
+      memIdentityLinksCache = r;
+      renderMemIdentityLinksPanel(r);
+      if (msgEl) msgEl.textContent = '已解除该跨平台绑定';
+      void refreshSqliteMemoryOverview();
+    } catch (err) {
+      if (msgEl) msgEl.textContent = '解除失败：' + (err?.message ?? err);
+    }
+  }
+});

@@ -247,6 +247,205 @@ export function face(id) {
   return [{ type: 'face', data: { id: String(id ?? '0') } }];
 }
 
+/**
+ * 兼容各主流 OneBot v11 协议端的统一「拍一拍」发送器：
+ * - 群聊依次尝试：group_poke（NapCat/go-cqhttp）→ send_poke({ group_id, user_id })（Lagrange/统一 OB11）→ CQ poke 消息段兜底；
+ * - 私聊依次尝试：send_poke({ user_id })（NapCat/Lagrange）→ friend_poke({ user_id })（LLOneBot/Shamrock）→ CQ poke 消息段兜底。
+ */
+export async function executeOneBotPoke(targetBot, { kind = 'group', groupId = '', userId = '' } = {}) {
+  if (!targetBot || typeof targetBot.raw !== 'function') {
+    throw new Error('OneBot 客户端未就绪，无法发送拍一拍');
+  }
+  const uidStr = String(userId ?? '').trim();
+  const uid = Number(uidStr);
+  if (!/^[1-9]\d*$/.test(uidStr) || !Number.isSafeInteger(uid) || uid <= 0) {
+    const err = new Error('targetUserId 必须是正整数 QQ 号');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (kind === 'group') {
+    const gidStr = String(groupId ?? '').trim();
+    const gid = Number(gidStr);
+    if (!/^[1-9]\d*$/.test(gidStr) || !Number.isSafeInteger(gid) || gid <= 0) {
+      const err = new Error('groupId 必须是正整数群号');
+      err.statusCode = 400;
+      throw err;
+    }
+    let primaryErr = null;
+    try {
+      await targetBot.raw('group_poke', { group_id: gid, user_id: uid });
+      return { actionUsed: 'group_poke' };
+    } catch (err1) {
+      primaryErr = err1;
+    }
+    try {
+      await targetBot.raw('send_poke', { group_id: gid, user_id: uid });
+      return { actionUsed: 'send_poke' };
+    } catch {}
+    try {
+      await targetBot.raw('send_group_msg', {
+        group_id: gid,
+        message: [{ type: 'poke', data: { qq: String(uid) } }],
+      });
+      return { actionUsed: 'cq_poke_segment' };
+    } catch {}
+    throw primaryErr;
+  }
+
+  let primaryErr = null;
+  try {
+    await targetBot.raw('send_poke', { user_id: uid });
+    return { actionUsed: 'send_poke' };
+  } catch (err1) {
+    primaryErr = err1;
+  }
+  try {
+    await targetBot.raw('friend_poke', { user_id: uid });
+    return { actionUsed: 'friend_poke' };
+  } catch {}
+  try {
+    await targetBot.raw('send_private_msg', {
+      user_id: uid,
+      message: [{ type: 'poke', data: { qq: String(uid) } }],
+    });
+    return { actionUsed: 'cq_poke_segment' };
+  } catch {}
+  throw primaryErr;
+}
+
+/**
+ * 解析群聊拍一拍目标 QQ 号：
+ * 支持正整数 QQ 号、`@昵称` / 群名片、管理员尊称、以及刚被群友拍一拍时省略或传 auto 自动回拍。
+ */
+export async function resolveGroupPokeTargetUid(st, rawTarget, { ownerQq = '', targetBot = null, groupId = '' } = {}) {
+  const clean = String(rawTarget ?? '').trim().replace(/^@+/, '').trim();
+  if (/^[1-9]\d*$/.test(clean)) {
+    return { userId: clean, displayName: '' };
+  }
+  const pool = [
+    ...(Array.isArray(st?.unread) ? st.unread : []),
+    ...(Array.isArray(st?.recentMessages) ? st.recentMessages : []),
+  ].filter((m) => m && !m.isSelf);
+
+  const isAutoBack = /^(?:auto|back|回拍|拍回去)$/i.test(clean);
+  if (!clean || isAutoBack) {
+    const lastPoker = [...pool].reverse().find(
+      (m) => m.kind === 'poke' && m.poke?.targetIsSelf && /^[1-9]\d*$/.test(String(m.userId || '')),
+    );
+    if (lastPoker) {
+      return { userId: String(lastPoker.userId), displayName: String(lastPoker.sender || '') };
+    }
+    if (isAutoBack) {
+      const lastSpeaker = [...pool].reverse().find((m) => /^[1-9]\d*$/.test(String(m.userId || '')));
+      if (lastSpeaker) {
+        return { userId: String(lastSpeaker.userId), displayName: String(lastSpeaker.sender || '') };
+      }
+    }
+    return {
+      userId: '',
+      error: '群聊拍一拍必须指定 targetUserId（要拍的群友 QQ 号或群昵称）',
+    };
+  }
+
+  const cleanOwner = String(ownerQq ?? '').trim();
+  if (/^(?:主人|老大|管理员)$/.test(clean) && /^[1-9]\d*$/.test(cleanOwner)) {
+    const literalOther = pool.some(
+      (m) => String(m.sender || '').trim() === clean && String(m.userId || '').trim() !== cleanOwner,
+    );
+    if (!literalOther) {
+      return { userId: cleanOwner, displayName: clean };
+    }
+  }
+
+  const lowClean = clean.toLowerCase();
+  for (let i = pool.length - 1; i >= 0; i -= 1) {
+    const m = pool[i];
+    const uid = String(m.userId ?? '').trim();
+    const nick = String(m.sender ?? '').trim();
+    if (/^[1-9]\d*$/.test(uid) && nick && nick === clean) {
+      return { userId: uid, displayName: nick };
+    }
+  }
+  for (let i = pool.length - 1; i >= 0; i -= 1) {
+    const m = pool[i];
+    const uid = String(m.userId ?? '').trim();
+    const nick = String(m.sender ?? '').trim();
+    if (/^[1-9]\d*$/.test(uid) && nick && nick.toLowerCase() === lowClean) {
+      return { userId: uid, displayName: nick };
+    }
+  }
+  if (clean.length >= 2) {
+    const uniqByUid = new Map();
+    for (let i = pool.length - 1; i >= 0; i -= 1) {
+      const m = pool[i];
+      const uid = String(m.userId ?? '').trim();
+      const nick = String(m.sender ?? '').trim();
+      if (/^[1-9]\d*$/.test(uid) && nick && !uniqByUid.has(uid)) {
+        uniqByUid.set(uid, nick);
+      }
+    }
+    const subHits = [...uniqByUid.entries()].filter(([, nick]) => {
+      const lowNick = nick.toLowerCase();
+      return lowNick.includes(lowClean) || (lowNick.length >= 2 && lowClean.includes(lowNick));
+    });
+    if (subHits.length === 1) {
+      return { userId: subHits[0][0], displayName: subHits[0][1] };
+    }
+  }
+
+  if (targetBot && groupId && /^[1-9]\d*$/.test(String(groupId))) {
+    try {
+      let rawList = null;
+      if (typeof targetBot.getGroupMemberList === 'function') {
+        rawList = await targetBot.getGroupMemberList(Number(groupId));
+      } else if (typeof targetBot.request === 'function') {
+        const resp = await targetBot.request('get_group_member_list', { group_id: Number(groupId) });
+        rawList = resp?.data ?? resp;
+      }
+      const members = Array.isArray(rawList) ? rawList : (Array.isArray(rawList?.data) ? rawList.data : []);
+      if (members.length > 0) {
+        const exactHit = members.find((m) => {
+          const uid = String(m?.user_id ?? '').trim();
+          if (!/^[1-9]\d*$/.test(uid)) return false;
+          return String(m?.card ?? '').trim() === clean || String(m?.nickname ?? '').trim() === clean;
+        });
+        if (exactHit) {
+          return { userId: String(exactHit.user_id).trim(), displayName: String(exactHit.card || exactHit.nickname || '').trim() };
+        }
+        const ciHit = members.find((m) => {
+          const uid = String(m?.user_id ?? '').trim();
+          if (!/^[1-9]\d*$/.test(uid)) return false;
+          return String(m?.card ?? '').trim().toLowerCase() === lowClean
+            || String(m?.nickname ?? '').trim().toLowerCase() === lowClean;
+        });
+        if (ciHit) {
+          return { userId: String(ciHit.user_id).trim(), displayName: String(ciHit.card || ciHit.nickname || '').trim() };
+        }
+        if (clean.length >= 2) {
+          const subMembers = members.filter((m) => {
+            const uid = String(m?.user_id ?? '').trim();
+            if (!/^[1-9]\d*$/.test(uid)) return false;
+            const c = String(m?.card ?? '').trim().toLowerCase();
+            const n = String(m?.nickname ?? '').trim().toLowerCase();
+            return (c && c.includes(lowClean)) || (n && n.includes(lowClean));
+          });
+          if (subMembers.length === 1) {
+            return {
+              userId: String(subMembers[0].user_id).trim(),
+              displayName: String(subMembers[0].card || subMembers[0].nickname || '').trim(),
+            };
+          }
+        }
+      }
+    } catch {}
+  }
+
+  return {
+    userId: '',
+    error: `未能解析群友「${clean}」的 QQ 号，请传正整数 QQ 号（或先调 qq_get_group_members 查询）`,
+  };
+}
+
 function unescapeCqValue(str, isText = false) {
   const s = String(str ?? '');
   if (isText) {

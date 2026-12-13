@@ -13,6 +13,7 @@ import { resolveCircadianPhase } from './companion-state.js';
 
 export const VALID_OWNER_PROACTIVE_TIERS = ['sleep', 'low', 'mid', 'high'];
 export const VALID_ALARM_TIERS = ['low', 'mid', 'high'];
+export const VALID_OWNER_PROACTIVE_PLATFORMS = ['last_active', 'qq', 'wechat'];
 
 export const OWNER_PROACTIVE_EVENT_CATEGORIES = Object.freeze({
   busy_guard: { key: 'busy_guard', label: '忙碌免打扰护栏' },
@@ -24,6 +25,7 @@ export const OWNER_PROACTIVE_EVENT_CATEGORIES = Object.freeze({
 });
 
 export const DEFAULT_OWNER_PROACTIVE_SCHEDULE = {
+  preferredPlatform: 'last_active',
   allowBotAdjustSlots: true,
   cooldownMs: 45 * 60 * 1000,
   sleepAlarmHours: 6,
@@ -105,6 +107,9 @@ export function normalizeOwnerProactiveSchedule(raw = {}, fallback = DEFAULT_OWN
   const base = fallback && typeof fallback === 'object' ? fallback : DEFAULT_OWNER_PROACTIVE_SCHEDULE;
   const src = upgradeLegacyFactoryOwnerSchedule(raw);
 
+  const preferredPlatform = VALID_OWNER_PROACTIVE_PLATFORMS.includes(src.preferredPlatform)
+    ? src.preferredPlatform
+    : (VALID_OWNER_PROACTIVE_PLATFORMS.includes(base.preferredPlatform) ? base.preferredPlatform : 'last_active');
   const allowBotAdjustSlots = src.allowBotAdjustSlots !== undefined
     ? src.allowBotAdjustSlots === true
     : (base.allowBotAdjustSlots !== false);
@@ -168,6 +173,7 @@ export function normalizeOwnerProactiveSchedule(raw = {}, fallback = DEFAULT_OWN
   });
 
   return {
+    preferredPlatform,
     allowBotAdjustSlots,
     cooldownMs,
     sleepAlarmHours: Number(sleepAlarmHours.toFixed(1)),
@@ -757,7 +763,7 @@ ${silenceLead}   - 如果主人最后一句说去洗澡、开会、上课、开�
 
 3. 严禁事项：
    - 绝对不要机械复读你上一条主动消息的原话或句式。
-   - 控制在 1~2 句话以内，像随手发 QQ 一样自然亲近，严禁长篇大论。
+   - 控制在 1~2 句话以内，像随手发${cleanKey.startsWith('wechat:') ? '微信' : ' QQ '}一样自然亲近，严禁长篇大论。
    - 决定发言则用 qq_send_message${cleanKey ? `(key="${cleanKey}", ...)` : ''} 发送（可附 throughSeq 一步收尾）；决定不打扰则仅调用 qq_mark_read${cleanKey ? `(key="${cleanKey}")` : ''} 结束回合。`;
 }
 

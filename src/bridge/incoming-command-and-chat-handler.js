@@ -78,6 +78,7 @@ export function createIncomingCommandAndChatHandler({
   modeAllowed,
   allowed,
   ignoredSender,
+  isOwnerUser = null,
   isSessionAllowedInCurrentMode,
   resolveGroupMemberName,
   resolveReplyInfo,
@@ -182,7 +183,10 @@ export function createIncomingCommandAndChatHandler({
       if (kind === 'group') qqEntityIds.groups.add(String(id));
       else qqEntityIds.friends.add(String(id));
     }
-    const isOwnerPre = incomingChannel === 'qq' && cfg.ownerQQ != null && String(cfg.ownerQQ).trim() !== '' && String(event?.user_id ?? '') === String(cfg.ownerQQ).trim();
+    const checkOwner = (uid, chan) => (typeof isOwnerUser === 'function'
+      ? Boolean(isOwnerUser(uid, chan))
+      : (chan === 'qq' && cfg.ownerQQ != null && String(cfg.ownerQQ).trim() !== '' && String(uid ?? '') === String(cfg.ownerQQ).trim()));
+    const isOwnerPre = checkOwner(event?.user_id, incomingChannel);
     if (kind === 'private' && !isOwnerPre) {
       const subType = String(event?.sub_type ?? '').trim().toLowerCase();
       const explicitAllowPriv = (cfg.allow?.private ?? cfg.allow?.privates ?? []).map(String);
@@ -318,7 +322,7 @@ export function createIncomingCommandAndChatHandler({
     const mediaList = [...directMedia, ...quotedMediaList].slice(0, MAX_MEDIA_COUNT);
     if (ticket?.recalled || !isSessionAllowedInCurrentMode(key)) return { handled: true };
     if (!plainContent && !quoteTargetIsSelf) return { handled: true };
-    const isOwner = incomingChannel === 'qq' && cfg.ownerQQ != null && String(cfg.ownerQQ).trim() !== '' && String(event.user_id) === String(cfg.ownerQQ).trim();
+    const isOwner = checkOwner(event.user_id, incomingChannel);
     if (autoAsr && mediaList.some(m => m?.kind === 'audio')) {
       const result = await (earlyVoice || transcribe(mediaList, plainContent, textContent));
       if (result?.transcribed) {
@@ -672,7 +676,9 @@ export function createIncomingCommandAndChatHandler({
       } catch {}
     }
     const targetIsSelf = !!targetId && selfId != null && String(targetId) === String(selfId);
-    const isOwner = pokeChannel === 'qq' && cfg.ownerQQ != null && String(cfg.ownerQQ).trim() !== '' && String(senderId) === String(cfg.ownerQQ).trim();
+    const isOwner = typeof isOwnerUser === 'function'
+      ? Boolean(isOwnerUser(senderId, pokeChannel))
+      : (pokeChannel === 'qq' && cfg.ownerQQ != null && String(cfg.ownerQQ).trim() !== '' && String(senderId) === String(cfg.ownerQQ).trim());
     const msg = appendSocialV2Poke(key, {
       sender,
       userId: senderId || null,
@@ -686,7 +692,7 @@ export function createIncomingCommandAndChatHandler({
     appendActivity(`${key} 拍一拍事件：${msg.text.slice(0, 80)}`);
     if (getCurrentMode() !== 'reserved2') return;
     if (getSocialV2().paused) return;
-    if (typeof isPokeBlockedByOverride === 'function' && isPokeBlockedByOverride(kind, key)) return;
+    if (typeof isPokeBlockedByOverride === 'function' && isPokeBlockedByOverride(key)) return;
     const st = getSocialV2State(key);
     if (!st.bootstrapSent) {
       st.bootstrapSent = true;

@@ -147,11 +147,47 @@ function getConfig() {
   return loadConfig();
 }
 
+function resolveOwnerWechatUidForMcp(c = cfg) {
+  const raw = String(c?.wechat?.ownerWechatId ?? '')
+    .trim()
+    .replace(/^wechat:(?:private:)?/i, '')
+    .replace(/^private:/i, '')
+    .trim();
+  if (!raw) return '';
+  if (/^\d+$/.test(raw)) return raw;
+  try {
+    const contacts = JSON.parse(fs.readFileSync(path.join(ROOT, 'state', 'contacts-cache.json'), 'utf8'));
+    const friends = Array.isArray(contacts?.friends) ? contacts.friends : [];
+    const hit = friends.find((f) => f && (!f.platform || f.platform === 'wechat') && (
+      f.rawId === raw || f.wxid === raw || String(f.id ?? f.user_id ?? '') === raw || f.remark === raw || f.nickname === raw
+    ));
+    const mapped = hit ? String(hit.id ?? hit.user_id ?? '').trim() : '';
+    if (/^\d+$/.test(mapped)) return mapped;
+  } catch {}
+  try {
+    const idMapRaw = JSON.parse(fs.readFileSync(path.join(ROOT, 'state', 'wechat-id-map.json'), 'utf8'));
+    const entries = idMapRaw?.entries && typeof idMapRaw.entries === 'object' ? idMapRaw.entries : idMapRaw;
+    if (entries && typeof entries === 'object') {
+      for (const dk of [raw, `u:${raw}`]) {
+        const e = entries[dk];
+        if (e && e.is_group !== true && !String(dk).startsWith('g:') && /^\d+$/.test(String(e.id ?? ''))) return String(e.id);
+      }
+      for (const [k, e] of Object.entries(entries)) {
+        if (!e || e.is_group === true || String(k).startsWith('g:')) continue;
+        if (/^\d+$/.test(String(e.id ?? '')) && (e.wxid === raw || e.raw_id === raw || e.rawId === raw || e.name === raw)) return String(e.id);
+      }
+    }
+  } catch {}
+  return '';
+}
+
 function getAccess() {
   const c = getConfig();
   const owner = c.ownerQQ != null && String(c.ownerQQ).trim() !== '' ? String(c.ownerQQ).trim() : '';
+  const ownerWx = resolveOwnerWechatUidForMcp(c);
   const allowPrivate = (c.allow?.private ?? []).map(String);
   if (owner && !allowPrivate.includes(owner)) allowPrivate.push(owner);
+  if (ownerWx && !allowPrivate.includes(`wechat:private:${ownerWx}`)) allowPrivate.push(`wechat:private:${ownerWx}`);
   return {
     allowGroups: (c.allow?.groups ?? []).map(String),
     allowPrivate,
@@ -454,7 +490,7 @@ async function legacyReadToolAllowed() {
   return String(status?.mode ?? '') === 'closed-agent';
 }
 
-const server = new McpServer({ name: 'onebot-safe', version: '3.4.12' });
+const server = new McpServer({ name: 'onebot-safe', version: '3.4.13' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
 //
@@ -538,7 +574,7 @@ const TOOL_ARGUMENT_ALIASES = {
   qq_get_message_audio: { key: ['target'], messageId: ['id', 'msgId', 'seq'] },
   qq_react_emoji: { key: ['target'], messageId: ['id', 'msgId', 'seq'] },
   qq_recall_message: { key: ['target'], messageId: ['id', 'msgId', 'seq'] },
-  qq_send_poke: { key: ['target'], targetUserId: ['userId', 'qq'] },
+  qq_send_poke: { key: ['target'], targetUserId: ['userId', 'qq', 'uid', 'to'], throughSeq: ['readThroughSeq', 'seq'] },
   qq_send_sticker: { key: ['target'], stickerId: ['id', 'emojiId'], replyToMessageId: ['replyTo'] },
   qq_mark_read: { key: ['target'], throughSeq: ['readThroughSeq', 'seq'] },
 };
@@ -588,7 +624,13 @@ function normalizeWakeArguments(config) {
 
 const SHARED_MEMORY_KEY_TOOLS = new Set(['qq_shared_memory_list', 'qq_shared_memory_add']);
 const RAW_OWNER_QQ_FOR_MCP = cfg.ownerQQ != null && String(cfg.ownerQQ).trim() !== '' ? String(cfg.ownerQQ).trim() : '';
+const RAW_OWNER_WX_FOR_MCP = resolveOwnerWechatUidForMcp(cfg);
 const RAW_OWNER_BILI_MID = cfg.bilibili?.ownerMid != null && String(cfg.bilibili.ownerMid).trim() !== '' ? String(cfg.bilibili.ownerMid).trim() : '';
+function isOwnerChatSelfKeyForMcp() {
+  if (RAW_OWNER_QQ_FOR_MCP && SELF_KEY === `private:${RAW_OWNER_QQ_FOR_MCP}`) return true;
+  const wxUid = RAW_OWNER_WX_FOR_MCP || resolveOwnerWechatUidForMcp(getConfig());
+  return Boolean(wxUid && SELF_KEY === `wechat:private:${wxUid}`);
+}
 const PRIVATE_BILI_DOUYIN_TOOL_NAMES = new Set([
   'bili_get_inbox',
   'bili_get_dm_messages',
@@ -604,9 +646,9 @@ function isPrivateBiliDouyinTool(name) {
 function isPrivateBiliDouyinToolAllowedForSelfEnv(name) {
   if (!isPrivateBiliDouyinTool(name)) return true;
   if (!RAW_SELF_KEY_ENV) return true;
-  const isOwnerQq = Boolean(RAW_OWNER_QQ_FOR_MCP) && SELF_KEY === `private:${RAW_OWNER_QQ_FOR_MCP}`;
+  const isOwnerChat = isOwnerChatSelfKeyForMcp();
   const isOwnerBili = Boolean(RAW_OWNER_BILI_MID) && RAW_SELF_KEY_ENV === `bili-dm:${RAW_OWNER_BILI_MID}`;
-  if (isOwnerQq || isOwnerBili) return true;
+  if (isOwnerChat || isOwnerBili) return true;
   if (RAW_SELF_KEY_ENV === 'douyin-watch' || RAW_SELF_KEY_ENV.startsWith('douyin-')) {
     return String(name || '').startsWith('douyin_');
   }
@@ -627,16 +669,17 @@ function isPrivateBiliDouyinToolAllowedForSelfEnv(name) {
 
 function isOwnerProactiveToolAllowedForSelfEnv(name) {
   if (name !== 'qq_owner_proactive_control') return true;
-  if (!RAW_OWNER_QQ_FOR_MCP) return false;
+  const hasAnyOwner = Boolean(RAW_OWNER_QQ_FOR_MCP || RAW_OWNER_WX_FOR_MCP || String(cfg.wechat?.ownerWechatId ?? '').trim());
+  if (!hasAnyOwner) return false;
   if (!RAW_SELF_KEY_ENV) return true;
-  return SELF_KEY === `private:${RAW_OWNER_QQ_FOR_MCP}`;
+  return isOwnerChatSelfKeyForMcp();
 }
 
 function enforcePrivateBiliDouyinSelfScope(name, canonicalArgs) {
   if (!RAW_SELF_KEY_ENV || !isPrivateBiliDouyinTool(name)) return null;
-  const isOwnerQq = Boolean(RAW_OWNER_QQ_FOR_MCP) && SELF_KEY === `private:${RAW_OWNER_QQ_FOR_MCP}`;
+  const isOwnerChat = isOwnerChatSelfKeyForMcp();
   const isOwnerBili = Boolean(RAW_OWNER_BILI_MID) && RAW_SELF_KEY_ENV === `bili-dm:${RAW_OWNER_BILI_MID}`;
-  if (isOwnerQq || isOwnerBili) return null;
+  if (isOwnerChat || isOwnerBili) return null;
   const dmMatch = /^bili-dm:(\d{1,20})$/.exec(RAW_SELF_KEY_ENV);
   if (dmMatch) {
     const friendMid = dmMatch[1];
@@ -763,7 +806,7 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
   qq_send_generated_image: '将刚刚生成的本地图片绝对路径发到当前会话。',
   qq_send_web_image: '将公网 http(s) 图片链接发到当前会话（支持 fallbackUrl 与 caption）。',
   qq_codex_generate_image: '调用本机 Codex image_gen 生图或参考群消息改图并一步发到当前会话。',
-  qq_send_poke: '发送 QQ 拍一拍（群聊传 targetUserId）。',
+  qq_send_poke: '发送 QQ 拍一拍（群聊传 targetUserId 填群友 QQ 号或群昵称，刚被拍也可省略回拍；传 throughSeq 可一步标已读收尾）。',
   qq_react_emoji: '对指定消息贴表情回应（如 76 赞、66 爱心、128077 👍）。',
   qq_recall_message: '撤回机器人自己刚发出的消息。',
   qq_adjust_affection: '独立调整会话成员好感度（不发文字仅潜水加减分时用）。',
@@ -1719,19 +1762,26 @@ server.tool(
 if (cfg.socialV2?.tools?.sendPoke !== false) {
   server.tool(
     'qq_send_poke',
-    '发送 QQ 拍一拍（群聊/私聊）。适合用“戳一下”代替一句废话、提醒对方、自然回应别人的拍一拍，或偶尔主动戳一下正在聊的人/熟人——这样更拟真；但别频繁，真人不会一直戳人。群聊必须传 targetUserId（要拍的群友 QQ 号，可从 qq_get_active_members / qq_get_message_detail 的 userId 获取）；私聊可不传 targetUserId（默认拍当前私聊对象）。reserved2 下必须携带会话令牌 token，发送会受桥接白名单与发送频率限制。',
+    '发送 QQ 拍一拍（群聊/私聊）。适合用“戳一下”代替一句废话、提醒对方、自然回应别人的拍一拍，或偶尔主动戳一下正在聊的人/熟人——这样更拟真；但别频繁，真人不会一直戳人。群聊可传 targetUserId（填群友 QQ 号或群内昵称，刚被某人拍了也可省略自动回拍；不确定 QQ 号也可调 qq_get_group_members）；私聊可不传 targetUserId。单拍不说话时可顺带传 throughSeq（快照 readThroughSeq）一步完成已读收尾。',
     {
-      key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
+      key: z.string().describe('会话 key，格式 qq:group:群号 或 qq:private:QQ号（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
-      targetUserId: z.union([z.number(), z.string()]).optional().describe('要拍的群友 QQ 号（群聊必填；私聊可选）')
+      targetUserId: z.union([z.number(), z.string()]).optional().describe('要拍的群友 QQ 号或群昵称（群聊刚被拍时省略则自动回拍；私聊可选）'),
+      throughSeq: z.union([z.number(), z.string()]).optional().describe('可选：顺带确认已读的水位 readThroughSeq，单拍不说话时一步完成已读收尾'),
     },
-    async ({ key, token, targetUserId }) => {
+    async ({ key, token, targetUserId, throughSeq }) => {
       try {
         const data = await agentApi('/api/socialV2/send-poke', {
           method: 'POST',
-          body: JSON.stringify({ key, targetUserId: targetUserId != null ? String(targetUserId) : '' }),
+          body: JSON.stringify({
+            key,
+            targetUserId: targetUserId != null ? String(targetUserId) : '',
+            ...(throughSeq !== undefined && throughSeq !== null && String(throughSeq).trim() !== ''
+              ? { throughSeq: Number.isFinite(Number(throughSeq)) ? Number(throughSeq) : throughSeq }
+              : {}),
+          }),
           headers: { 'x-agent-token': token },
-          timeoutMs: 60000
+          timeoutMs: 60000,
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
@@ -4019,8 +4069,7 @@ server.tool(
         return { content: [{ type: 'text', text: SELF_KEY_DENIAL }], isError: true };
       }
     } else if (RAW_SELF_KEY_ENV) {
-      const isOwnerPriv = Boolean(RAW_OWNER_QQ_FOR_MCP) && SELF_KEY === `private:${RAW_OWNER_QQ_FOR_MCP}`;
-      if (!isOwnerPriv) {
+      if (!isOwnerChatSelfKeyForMcp()) {
         return { content: [{ type: 'text', text: SELF_KEY_DENIAL }], isError: true };
       }
     }

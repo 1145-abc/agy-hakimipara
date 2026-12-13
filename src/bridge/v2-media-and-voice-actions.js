@@ -5,6 +5,7 @@ import { recordSmartChimeReply } from '../group-enhancements.js';
 import { truncateText } from '../md-to-plain.js';
 import { stripHiddenProactiveTags } from '../owner-proactive.js';
 import { parsePlatformKey, isGroupSessionKey } from '../platform-key.js';
+import { executeOneBotPoke, resolveGroupPokeTargetUid } from '../onebot-client.js';
 import { compressImageForSticker } from '../media-normalize.js';
 import { SENSITIVE_RE } from '../sensitive.js';
 import { evaluateReplyGuard } from '../v2-hybrid-speedup.js';
@@ -54,6 +55,7 @@ export function createMediaAndVoiceActions(deps) {
     getSocialV2State,
     saveSocialV2State,
     isOwnerQqSessionKey,
+    isOwnerChatSessionKey = isOwnerQqSessionKey,
     onOwnerPrivateSentV2,
     onOwnerRawSleepTagV2,
     voiceCfg,
@@ -73,6 +75,8 @@ export function createMediaAndVoiceActions(deps) {
     sendMessagesV2,
     recordSentMessagesV2,
     captureSendGuard,
+    assertGroupMember = null,
+    v2ToolEnabled = null,
     getStickerImageData,
     readStickerImageBuffer,
     saveStickerStoreSafe,
@@ -119,7 +123,7 @@ export function createMediaAndVoiceActions(deps) {
     if (isGroupSessionKey(key)) {
       recordSmartChimeReply(st, { count: 1, now: entry.at });
     }
-    if (isOwnerQqSessionKey(key)) {
+    if ((typeof isOwnerChatSessionKey === 'function' ? isOwnerChatSessionKey : isOwnerQqSessionKey)(key)) {
       onOwnerPrivateSentV2(key, st, [display]);
     }
     saveSocialV2State();
@@ -841,6 +845,97 @@ export function createMediaAndVoiceActions(deps) {
     }
   }
 
+  async function sendFastPokeV2(key, rawTarget = '') {
+    if (typeof v2ToolEnabled === 'function' && !v2ToolEnabled('sendPoke')) {
+      return { ok: false, skipped: 'tool_disabled' };
+    }
+    const parsed = parsePlatformKey(key);
+    if (!parsed || parsed.platform === 'wechat') {
+      return { ok: false, skipped: 'unsupported_platform' };
+    }
+    const { kind, id, platform } = parsed;
+    const st = getSocialV2State(key);
+    const targetBot = getBotForKey(key);
+    if (!targetBot) return { ok: false, skipped: 'bot_unavailable' };
+
+    let resolvedUid = '';
+    let resolvedDisplayName = '';
+    if (kind === 'group') {
+      const resolved = await resolveGroupPokeTargetUid(st, rawTarget || 'auto', {
+        ownerQq: cfg.ownerQQ,
+        targetBot,
+        groupId: id,
+      });
+      if (!resolved.userId) return { ok: false, error: resolved.error || 'unresolved_target' };
+      if (typeof assertGroupMember === 'function') {
+        const memberErr = await assertGroupMember(id, resolved.userId, platform);
+        if (memberErr) return { ok: false, error: memberErr };
+      }
+      const pPoke = botPermissions.evaluate({
+        action: 'sendPoke',
+        actorRole: 'autonomous',
+        groupId: String(id),
+        sessionKey: key,
+        commit: true,
+      });
+      if (!pPoke.allowed) return { ok: false, error: pPoke.reason };
+      resolvedUid = resolved.userId;
+      resolvedDisplayName = resolved.displayName || '';
+    } else {
+      resolvedUid = String(id);
+    }
+
+    const assertSendAllowed = captureSendGuard(key, { ai: true, explicitAllow: true });
+    const sendCfg = cfg.socialV2?.send ?? {};
+    const now = Date.now();
+    const maxPerMinute = Number(sendCfg.maxSendPerMinute) || 0;
+    const maxPerHour = Number(sendCfg.maxSendPerHour) || 0;
+    const recentMinute = (st.sendTimes || []).filter((t) => now - t < 60000).length;
+    const recentHour = (st.sendTimes || []).filter((t) => now - t < 3600000).length;
+    if ((maxPerMinute > 0 && recentMinute + 1 > maxPerMinute) || (maxPerHour > 0 && recentHour + 1 > maxPerHour)) {
+      return { ok: false, error: 'rate_limited' };
+    }
+    st.sendTimes.push(now);
+    if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
+    try {
+      assertSendAllowed();
+      const pokeRes = await executeOneBotPoke(targetBot, { kind, groupId: id, userId: resolvedUid });
+      st.lastActionAt = now;
+      st.lastAiReplyAt = now;
+      st.wakeConfig.noActionCount = 0;
+      const targetLabel = resolvedDisplayName ? `${resolvedDisplayName}(${resolvedUid})` : resolvedUid;
+      const pokeText = kind === 'group' ? `[拍一拍] 我拍了拍 ${targetLabel}` : '[拍一拍] 我拍了拍你';
+      st.recentMessages.push({
+        messageId: null,
+        sender: '我',
+        text: pokeText,
+        plain: pokeText,
+        tail: pokeText,
+        kind: 'poke',
+        quoteTargetIsSelf: false,
+        isOwner: false,
+        ownerLabel: '',
+        isSelf: true,
+        media: [],
+        hasMedia: false,
+        forwardIds: [],
+        hasForward: false,
+        poke: { targetId: resolvedUid, targetIsSelf: false, groupId: kind === 'group' ? String(id) : null },
+        time: Date.now(),
+      });
+      const recentLimit = Number(cfg.socialV2?.context?.recentLimit) || 100;
+      if (st.recentMessages.length > recentLimit) st.recentMessages.splice(0, st.recentMessages.length - recentLimit);
+      saveSocialV2State();
+      log(`[reserved2] ⚡ 极速标签拍一拍 ${key}${kind === 'group' ? ' -> ' + targetLabel : ''} (${pokeRes.actionUsed})`);
+      appendActivity(`${key} [reserved2] 极速拍一拍${kind === 'group' ? ' -> ' + targetLabel : ''}`);
+      return { ok: true, targetUserId: resolvedUid, actionUsed: pokeRes.actionUsed };
+    } catch (err) {
+      const idx = st.sendTimes.indexOf(now);
+      if (idx >= 0) st.sendTimes.splice(idx, 1);
+      throw err;
+    }
+  }
+
   return {
     recentSpeakDedup,
     selfRefShownSessions,
@@ -853,6 +948,7 @@ export function createMediaAndVoiceActions(deps) {
     rememberSelfSentMessageId,
     isSelfSentMessageId,
     sendStickerV2,
+    sendFastPokeV2,
     resolveSelfAvatarPath,
     getSelfAvatarThumbForSession,
     sendSelfImageV2,

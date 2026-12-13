@@ -104,6 +104,7 @@ export function createMuxAndNoticeRuntime({
   scheduleReplyCheckV2,
   resolveReplyTargetV2,
   sendStickerV2,
+  sendFastPokeV2 = null,
   computeGapsV2,
   sendMessagesV2,
   recordSentMessagesV2,
@@ -721,6 +722,18 @@ export function createMuxAndNoticeRuntime({
                   const stFast = getSocialV2State(key);
                   const nowFast = Date.now();
                   if (fastEnv.kind === 'silent') {
+                    let fastPoked = false;
+                    if (fastEnv.pokeTarget && v2SessionAllowed(key) && !socialV2.paused && !shouldBlockSilentReply(key) && typeof sendFastPokeV2 === 'function') {
+                      try {
+                        const pRes = await sendFastPokeV2(key, fastEnv.pokeTarget);
+                        if (pRes?.ok) {
+                          fastPoked = true;
+                          sendToolSucceededSessions.add(frame.sessionId);
+                        }
+                      } catch (pokeErr) {
+                        log(`[reserved2] 极速静默标签顺带拍一拍失败 ${key}: ${pokeErr?.message ?? pokeErr}`);
+                      }
+                    }
                     const preBlocked = isSleepingConfigV2(stFast.wakeConfig) && preSleepWaitBlockedV2(stFast, key);
                     if (!preBlocked && v2SessionAllowed(key) && !socialV2.paused) {
                       let effSeq = readThroughSeqV2(stFast);
@@ -735,13 +748,13 @@ export function createMuxAndNoticeRuntime({
                       if (!stFast.wakeConfig.infinite && !stFast.wakeConfig.sleepUntil) stFast.wakeConfig.infinite = true;
                       ensureWakeableV2(stFast, { key });
                       stFast.wakeConfig.confirmedAt = nowFast;
-                      if (clock) clock.silent = true;
-                      stFast.wakeConfig.confirmedBy = 'fast_tag_silent';
+                      if (clock && !fastPoked) clock.silent = true;
+                      stFast.wakeConfig.confirmedBy = fastPoked ? 'fast_tag_poke' : 'fast_tag_silent';
                       cancelReplyCheckV2(key);
                       markReadCalledKeys.add(key);
                       saveSocialV2State({ key });
                       fastEnvelopeHandled = true;
-                      log(`[reserved2] ⚡ 单轮极速静默标签收尾 ${key}: 标已读 ${markedCnt} 条`);
+                      log(`[reserved2] ⚡ 单轮极速${fastPoked ? '回拍+' : '静默'}标签收尾 ${key}: 标已读 ${markedCnt} 条`);
                     } else if (preBlocked) {
                       fastSilentPreBlocked = true;
                       scheduleReplyCheckV2(key);
@@ -1019,6 +1032,13 @@ export function createMuxAndNoticeRuntime({
                                 }
                               } else if (shouldSendFastSticker && alreadyStreamedCnt > 0) {
                                 try { await sendFastSticker(false); } catch {}
+                              }
+                              if (fastEnv.pokeTarget && typeof sendFastPokeV2 === 'function') {
+                                try {
+                                  await sendFastPokeV2(key, fastEnv.pokeTarget);
+                                } catch (pokeErr) {
+                                  log(`[reserved2] 极速回复标签顺带拍一拍失败 ${key}: ${pokeErr?.message ?? pokeErr}`);
+                                }
                               }
                               if (
                                 (fastEnv.affectionDelta !== undefined || fastEnv.affectionTrustDelta !== undefined || fastEnv.affectionIntimacyDelta !== undefined)

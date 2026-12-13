@@ -994,6 +994,10 @@ async function run() {
 
     console.log('PASS: Zero-dep Node WeChat native bridge reverse WS E2E + A1/A2/P0/P1/P2 + Dual QQ/WeChat regressions');
 
+    const winUiaStaticSrc = fs.readFileSync(path.join(__dirname, '..', 'sidecars', 'wechat-bridge', 'win-uia.ps1'), 'utf8');
+    assert.match(winUiaStaticSrc, /\$readEditValueFocused\s*=\s*\{/, 'win-uia.ps1 应包含聚焦回读辅助逻辑');
+    assert.match(winUiaStaticSrc, /& \$submitWxInput \$false/, 'win-uia.ps1 文字发送应统一走 $submitWxInput 回读补回车兜底');
+
     if (process.platform === 'win32') {
       const winUiaPath = path.join(__dirname, '..', 'sidecars', 'wechat-bridge', 'win-uia.ps1');
       const diagSampleChat = 'wxid_diag_secret_alpha99';

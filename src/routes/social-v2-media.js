@@ -1846,8 +1846,11 @@ export function createSocialV2MediaRoutes(ctx) {
       const key = String(url.searchParams.get('key') ?? '').trim();
       const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 50));
       if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return true; }
-      const groupMatch = /^group:(\d+)$/.exec(key);
-      if (!groupMatch) { sendJson({ ok: false, error: '群成员只能按 group:群号 查询' }, 400); return true; }
+      const parsedGroup = parsePlatformKey(key);
+      if (!parsedGroup || parsedGroup.kind !== 'group' || !/^\d+$/.test(String(parsedGroup.id))) {
+        sendJson({ ok: false, error: '群成员只能按 group:群号 查询' }, 400);
+        return true;
+      }
       if (req.headers['x-agent-token'] && !ctx.agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return true; }
       // ⚠️ 白名单/模式判定**不能**挂在「有令牌」条件里：closed-agent 的代理调用本来就不带令牌
       // （它走的是操作者路径），只按 header 判断会让它拿任意群号去枚举成员 ——
@@ -1857,18 +1860,21 @@ export function createSocialV2MediaRoutes(ctx) {
       // 于是「管理员在私聊里让 AI 看看某群成员」会 403 —— 那是旧工具本来支持的能力，
       // 属于这次改动不该带走的回归。所以 closed-agent 下按**同样严格的白名单**放行群读取。
       const groupMembersAllowed = ctx.currentMode === 'closed-agent'
-        ? ctx.allowed('group', Number(groupMatch[1]), ctx.cfg)
+        ? ctx.allowed('group', Number(parsedGroup.id), ctx.cfg, parsedGroup.platform)
         : ctx.v2SessionAllowed(key);
       if (!groupMembersAllowed) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return true; }
       if (req.headers['x-agent-token'] && !ctx.v2ToolEnabled('getGroupMembers')) { sendJson({ ok: false, error: '工具未启用：qq_get_group_members' }, 403); return true; }
-      const groupId = Number(groupMatch[1]);
+      const groupId = Number(parsedGroup.id);
+      const targetBot = (parsedGroup.platform === 'wechat' && ctx.getBotForKey)
+        ? (ctx.getBotForKey(parsedGroup.key) || ctx.bot)
+        : ctx.bot;
       try {
         let response;
         try {
-          response = await ctx.bot.request('get_group_member_list', { group_id: groupId });
+          response = await targetBot.request('get_group_member_list', { group_id: groupId });
         } catch (wsError) {
           // 与表情库同步同一条原则：WS 挂了不代表网关挂了，读接口走 HTTP 兜底。
-          response = await ctx.bot.requestViaHttp('get_group_member_list', { group_id: groupId });
+          response = await targetBot.requestViaHttp('get_group_member_list', { group_id: groupId });
         }
         const payload = response && typeof response === 'object' && response.data !== undefined ? response.data : response;
         const raw = Array.isArray(payload) ? payload : (Array.isArray(payload?.data) ? payload.data : null);

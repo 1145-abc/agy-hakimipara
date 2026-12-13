@@ -364,6 +364,7 @@ export function createJoinRequestManager({
   getBot = () => null,
   botPermissions = null,
   allowedGroupCheck = null,
+  isOwnerUser = null,
   sendToQQ = async () => true,
   getSelfUserId = () => '',
   appendActivity = () => {},
@@ -1040,7 +1041,8 @@ export function createJoinRequestManager({
 
     const ownerQQ = String(getCfg()?.ownerQQ ?? '').trim();
     const selfUid = String(getSelfUserId?.() ?? '').trim();
-    if ((action === 'mute' || action === 'kick') && (cleanUid === ownerQQ || (selfUid && cleanUid === selfUid))) {
+    const isTargetOwner = cleanUid === ownerQQ || Boolean(typeof isOwnerUser === 'function' && isOwnerUser(cleanUid, 'qq'));
+    if ((action === 'mute' || action === 'kick') && (isTargetOwner || (selfUid && cleanUid === selfUid))) {
       return { ok: false, statusCode: 403, error: '安全护栏：严禁对主人账号或机器人自身执行禁言/踢出操作' };
     }
 
