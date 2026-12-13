@@ -554,23 +554,95 @@ export function createDesktopPetRoutes(ctx) {
       return true;
     }
 
+    const persistPetSharedMemories = ({ userText = '', replyText = '', explicitMemories = [], now = Date.now(), ownerUidStr = 'desktop_owner' } = {}) => {
+      const extracted = [];
+      const pushMem = (raw) => {
+        const s = String(raw ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 260);
+        if (s.length >= 2 && extracted.length < 3 && !extracted.includes(s)) extracted.push(s);
+      };
+      if (Array.isArray(explicitMemories)) {
+        for (const m of explicitMemories) pushMem(m);
+      }
+      const memTagRe = /[\[【]\s*(?:记住|记下来|共享记忆|remember|memory)\s*[:：]\s*([^\]】\r\n]{2,260})\s*[\]】]/gi;
+      const cleanReply = String(replyText ?? '').replace(memTagRe, (_full, inner) => {
+        pushMem(inner);
+        return '';
+      }).trim();
+      if (extracted.length === 0 && userText) {
+        const uMatch = /^(?:[\s，,。！!~～]*(?:猫猫|哈基米|宝贝|老婆|小猫)?[\s，,]*)(?:请|帮我|麻烦你|一定要|记得)?(?:记住|记一下|记下来|记好|备忘一下|别忘了)[:：，,\s]*(.{3,240})$/iu.exec(userText.trim());
+        if (uMatch && !/[?？]$/.test(uMatch[1].trim())) {
+          const clause = uMatch[1].trim().replace(/[。！!~～]+$/u, '');
+          const normalized = /^我/.test(clause) ? `主人${clause.slice(1)}` : clause;
+          pushMem(normalized);
+        }
+      }
+      const saved = [];
+      for (const fact of extracted) {
+        const isPref = /(?:喜欢|讨厌|不吃|爱吃|不喝|爱喝|不加|无糖|少糖|忌口|最爱|偏好|习惯|过敏|称呼|叫我)/.test(fact);
+        const isEvent = /(?:明天|后天|下周|周[一二三四五六日天]|月|号|点|出差|开会|考试|生日|航班|日程)/.test(fact);
+        const smCat = isPref ? 'preference' : (isEvent ? 'event' : 'note');
+        try {
+          if (typeof ctx.sharedMemory?.upsert === 'function') {
+            ctx.sharedMemory.upsert({
+              content: fact,
+              visibility: 'owner',
+              category: smCat,
+              source: 'desktop:pet',
+              canWriteOwner: true,
+            });
+          }
+        } catch {}
+        try {
+          if (typeof ctx.sqliteMemory?.addFact === 'function' && ctx.cfg?.socialV2?.memoryV2?.enabled !== false) {
+            ctx.sqliteMemory.addFact({
+              scope: DESKTOP_PET_SESSION_KEY,
+              kind: isPref ? 'preference' : 'fact',
+              category: '主人备忘',
+              ownerUid: ownerUidStr,
+              visibility: 'dm',
+              content: fact,
+              importance: 4,
+              nowMs: now,
+              source: 'desktop_pet',
+            });
+          }
+        } catch {}
+        saved.push(fact);
+      }
+      return { cleanReply, saved };
+    };
+
     if (req.method === 'POST' && url.pathname === '/api/pet/interop/record') {
       const body = await readBody();
       const petCfg = petRuntime.readConfig();
       const userText = String(body?.userText ?? '').trim().slice(0, 800);
-      const replyText = String(body?.replyText ?? '').trim().slice(0, 1200);
+      const rawReplyText = String(body?.replyText ?? '').trim().slice(0, 1200);
+      const explicitMemories = Array.isArray(body?.memories) ? body.memories : [];
       const hadImage = body?.hadImage === true;
       const effectiveUser = userText || (hadImage ? '[分享了当前桌面屏幕截图]' : '');
-      if (!effectiveUser && !replyText) {
+      if (!effectiveUser && !rawReplyText && explicitMemories.length === 0) {
         sendJson({ ok: false, error: '内容为空' }, 400);
         return true;
       }
       const now = Date.now();
+      const ownerUidStr = String(ctx.cfg?.ownerQQ || '').trim() || 'desktop_owner';
+      let replyText = rawReplyText;
+      let savedMemories = [];
+      if (petCfg.syncMemoryWithChat !== false) {
+        const memOut = persistPetSharedMemories({
+          userText,
+          replyText: rawReplyText,
+          explicitMemories,
+          now,
+          ownerUidStr,
+        });
+        replyText = memOut.cleanReply || (rawReplyText ? '好呀，我已经帮你记下来啦！' : '');
+        savedMemories = memOut.saved;
+      }
       if (effectiveUser) petRuntime.pushBubble({ sender: 'owner', channel: 'desktop', text: effectiveUser });
       if (replyText) petRuntime.pushBubble({ sender: 'pet', channel: 'desktop', text: replyText, emotion: 'confident' });
 
       if (petCfg.syncMemoryWithChat !== false) {
-        const ownerUidStr = String(ctx.cfg?.ownerQQ || '').trim() || 'desktop_owner';
         const recentLimit = Number(ctx.cfg?.socialV2?.context?.recentLimit) || 100;
         if (typeof ctx.getSocialV2State === 'function') {
           const petSt = ctx.getSocialV2State(DESKTOP_PET_SESSION_KEY);
@@ -628,7 +700,7 @@ export function createDesktopPetRoutes(ctx) {
           }
         }
       }
-      sendJson({ ok: true });
+      sendJson({ ok: true, savedMemories });
       return true;
     }
 
@@ -780,7 +852,12 @@ export function createDesktopPetRoutes(ctx) {
           wantVoice: body?.wantVoice !== undefined ? Boolean(body.wantVoice) : undefined,
         });
         const parsed = parsePetReplyEmotion(chatRes?.rawReply ?? chatRes?.reply ?? '', chatRes?.emotion || 'confident');
-        const replyText = parsed.text || '喵？（歪头看着你）';
+        let replyText = parsed.text || '喵？（歪头看着你）';
+        if (petRuntime.readConfig().syncMemoryWithChat !== false) {
+          const ownerUidStr = String(ctx.cfg?.ownerQQ || '').trim() || 'desktop_owner';
+          const memOut = persistPetSharedMemories({ userText: text, replyText, ownerUidStr });
+          if (memOut.cleanReply) replyText = memOut.cleanReply;
+        }
         const emotion = chatRes?.emotion && parsed.explicitTag === false ? chatRes.emotion : parsed.emotion;
 
         petRuntime.setWorkStatus('speaking', { emotion });

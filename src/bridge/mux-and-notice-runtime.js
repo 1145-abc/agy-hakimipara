@@ -29,6 +29,7 @@ import {
   stripKaomojiPlaceholders,
   stripKaomojiFromText,
 } from '../kaomoji-lib.js';
+import { shouldConvertReplyToAutoVoice } from '../group-enhancements.js';
 import { SENSITIVE_RE } from '../sensitive.js';
 
 export function createMuxAndNoticeRuntime({
@@ -108,6 +109,8 @@ export function createMuxAndNoticeRuntime({
   resolveReplyTargetV2,
   sendStickerV2,
   sendFastPokeV2 = null,
+  speakVoiceV2 = null,
+  autoVoiceRng = Math.random,
   computeGapsV2,
   sendMessagesV2,
   recordSentMessagesV2,
@@ -134,6 +137,28 @@ export function createMuxAndNoticeRuntime({
   log,
 }) {
   const interceptOwnerCooldowns = new Map();
+  function canSessionAutoVoice(targetKey) {
+    const cfg = getCfg();
+    const sc = cfg?.socialV2?.smartChime;
+    if (!sc || typeof sc !== 'object') return false;
+    const pt = parsePlatformKey(targetKey);
+    if (!pt || pt.platform !== 'qq') return false;
+    const prob = pt.kind === 'private' ? (Number(sc.privateAutoVoiceProb) || 0) : (Number(sc.groupAutoVoiceProb) || 0);
+    if (!(prob > 0)) return false;
+    if (cfg?.socialV2?.voice?.enabled === false || cfg?.socialV2?.voice?.tts?.enabled !== true) return false;
+    if (typeof speakVoiceV2 !== 'function') return false;
+    if (pt.kind === 'group' && typeof botPermissions?.evaluate === 'function') {
+      const perm = botPermissions.evaluate({
+        action: 'sendVoice',
+        actorRole: 'autonomous',
+        groupId: String(pt.id),
+        sessionKey: targetKey,
+        commit: false,
+      });
+      if (!perm.allowed) return false;
+    }
+    return true;
+  }
   function clearPendingRoamCover(targetKey) {
     const map = biliRuntime?.pendingRoamCovers;
     if (!(map instanceof Map) || !targetKey) return;
@@ -476,6 +501,7 @@ export function createMuxAndNoticeRuntime({
               && (frame.event.data?.turn == null || wakeTimings.get(frame.sessionId).turn === frame.event.data.turn)
               && cfg.socialV2?.fastPath?.enabled !== false
               && cfg.socialV2?.fastPath?.streamFirstBubble !== false
+              && !canSessionAutoVoice(key)
               && cfg.socialV2?.send?.burstEnabled !== false
               && (social.silentTurns.get(frame.sessionId) ?? []).length === 0
               && !sendToolSucceededSessions.has(frame.sessionId)
@@ -978,64 +1004,105 @@ export function createMuxAndNoticeRuntime({
                             try {
                               let acceptedTailCnt = 0;
                               if (bubbles.length > 0) {
-                                if (alreadyStreamedCnt > 0 && streamSt?.lastSentAt > 0) {
-                                  const leadGap = computeGapsV2([streamSt.lastSentText, bubbles[0]], 'auto', undefined, undefined, sendCfg)[0] || 0;
-                                  const remGap = leadGap - (Date.now() - streamSt.lastSentAt);
-                                  if (remGap > 15) await new Promise((r) => setTimeout(r, remGap));
-                                }
-                                const delays = computeGapsV2(bubbles, 'auto', undefined, undefined, sendCfg);
-                                const useFastRet = sendCfg.fastReturnAfterFirst !== false;
-                                let firstFastEmitted = false;
-                                const deferredTailLive = [];
-                                if (clock && bubbles.length) clock.readyAt ??= Date.now();
-                                const sentFast = await sendMessagesV2(key, bubbles, delays, actualReplyId, null, {
-                                  returnAfterFirst: useFastRet,
-                                  onFirstBubbleSent: (at) => { fastReplyFirstSentAt = at; },
-                                  onTailBubbleSent: (msg, msgIdStr) => {
-                                    const single = [msg];
-                                    single.messageIds = [msgIdStr];
-                                    recordSentMessagesV2(key, single);
-                                    if (!firstFastEmitted) {
-                                      deferredTailLive.push(msg);
-                                    } else {
-                                      emitFastReplyLive(api, {
-                                        sessionId: frame.sessionId,
-                                        key,
-                                        turnId: endedTurnId,
-                                        text: msg,
-                                        streamed: false,
-                                      });
-                                    }
-                                  },
-                                  onTailBubbleFailed: () => {
-                                    const idx = stFast.sendTimes.indexOf(nowFast);
-                                    if (idx >= 0) stFast.sendTimes.splice(idx, 1);
-                                    saveSocialV2State({ key });
-                                  },
-                                  ...(useFastRet && shouldSendFastSticker ? {
-                                    afterTail: async () => {
-                                      try { await sendFastSticker(true); } catch {}
-                                    },
-                                  } : {}),
-                                });
-                                const fastSentDoneAt = Date.now();
-                                if (sentFast.length > 0 && !fastReplyFirstSentAt) {
-                                  fastReplyFirstSentAt = fastSentDoneAt;
-                                }
-                                recordSentMessagesV2(key, sentFast);
-                                firstFastEmitted = true;
-                                if (sentFast.length > 0 || deferredTailLive.length > 0) {
-                                  emitFastReplyLive(api, {
-                                    sessionId: frame.sessionId,
-                                    key,
-                                    turnId: endedTurnId,
-                                    entries: [...sentFast, ...deferredTailLive],
-                                    streamed: false,
+                                let autoVoiceHandled = false;
+                                if (alreadyStreamedCnt === 0 && canSessionAutoVoice(key)) {
+                                  const autoVoiceCheck = shouldConvertReplyToAutoVoice({
+                                    kind: parsedTarget?.kind || 'group',
+                                    messages: bubbles,
+                                    config: cfg.socialV2?.smartChime,
+                                    ttsEnabled: true,
+                                    hasAt: false,
+                                    hasReply: Boolean(actualReplyId),
+                                    rng: autoVoiceRng,
                                   });
+                                  if (autoVoiceCheck.convert) {
+                                    if (clock) clock.readyAt ??= Date.now();
+                                    try {
+                                      const vRes = await speakVoiceV2(key, bubbles[0], {});
+                                      if (vRes?.ok) {
+                                        autoVoiceHandled = true;
+                                        fastReplyFirstSentAt = Date.now();
+                                        acceptedTailCnt = 1;
+                                        const liveEntry = vRes.fallbackText
+                                          ? String(vRes.cleanText || bubbles[0])
+                                          : `[语音] ${String(vRes.cleanText || bubbles[0])}`;
+                                        emitFastReplyLive(api, {
+                                          sessionId: frame.sessionId,
+                                          key,
+                                          turnId: endedTurnId,
+                                          entries: [liveEntry],
+                                          streamed: false,
+                                        });
+                                      }
+                                    } catch (vErr) {
+                                      log(`[tts] ${key} 极速标签回复自动转语音降级为文字发送（${vErr?.message ?? vErr}）`);
+                                    }
+                                  }
                                 }
-                                acceptedTailCnt = sentFast.length + (sentFast?.tailScheduled ? (Number(sentFast.queuedTailCount) || 0) : 0);
-                                if (shouldSendFastSticker && sentFast.length > 0 && !(sentFast?.tailScheduled && useFastRet)) {
-                                  try { await sendFastSticker(false); } catch {}
+                                if (autoVoiceHandled) {
+                                  if (shouldSendFastSticker) {
+                                    try { await sendFastSticker(false); } catch {}
+                                  }
+                                } else {
+                                  if (alreadyStreamedCnt > 0 && streamSt?.lastSentAt > 0) {
+                                    const leadGap = computeGapsV2([streamSt.lastSentText, bubbles[0]], 'auto', undefined, undefined, sendCfg)[0] || 0;
+                                    const remGap = leadGap - (Date.now() - streamSt.lastSentAt);
+                                    if (remGap > 15) await new Promise((r) => setTimeout(r, remGap));
+                                  }
+                                  const delays = computeGapsV2(bubbles, 'auto', undefined, undefined, sendCfg);
+                                  const useFastRet = sendCfg.fastReturnAfterFirst !== false;
+                                  let firstFastEmitted = false;
+                                  const deferredTailLive = [];
+                                  if (clock && bubbles.length) clock.readyAt ??= Date.now();
+                                  const sentFast = await sendMessagesV2(key, bubbles, delays, actualReplyId, null, {
+                                    returnAfterFirst: useFastRet,
+                                    onFirstBubbleSent: (at) => { fastReplyFirstSentAt = at; },
+                                    onTailBubbleSent: (msg, msgIdStr) => {
+                                      const single = [msg];
+                                      single.messageIds = [msgIdStr];
+                                      recordSentMessagesV2(key, single);
+                                      if (!firstFastEmitted) {
+                                        deferredTailLive.push(msg);
+                                      } else {
+                                        emitFastReplyLive(api, {
+                                          sessionId: frame.sessionId,
+                                          key,
+                                          turnId: endedTurnId,
+                                          text: msg,
+                                          streamed: false,
+                                        });
+                                      }
+                                    },
+                                    onTailBubbleFailed: () => {
+                                      const idx = stFast.sendTimes.indexOf(nowFast);
+                                      if (idx >= 0) stFast.sendTimes.splice(idx, 1);
+                                      saveSocialV2State({ key });
+                                    },
+                                    ...(useFastRet && shouldSendFastSticker ? {
+                                      afterTail: async () => {
+                                        try { await sendFastSticker(true); } catch {}
+                                      },
+                                    } : {}),
+                                  });
+                                  const fastSentDoneAt = Date.now();
+                                  if (sentFast.length > 0 && !fastReplyFirstSentAt) {
+                                    fastReplyFirstSentAt = fastSentDoneAt;
+                                  }
+                                  recordSentMessagesV2(key, sentFast);
+                                  firstFastEmitted = true;
+                                  if (sentFast.length > 0 || deferredTailLive.length > 0) {
+                                    emitFastReplyLive(api, {
+                                      sessionId: frame.sessionId,
+                                      key,
+                                      turnId: endedTurnId,
+                                      entries: [...sentFast, ...deferredTailLive],
+                                      streamed: false,
+                                    });
+                                  }
+                                  acceptedTailCnt = sentFast.length + (sentFast?.tailScheduled ? (Number(sentFast.queuedTailCount) || 0) : 0);
+                                  if (shouldSendFastSticker && sentFast.length > 0 && !(sentFast?.tailScheduled && useFastRet)) {
+                                    try { await sendFastSticker(false); } catch {}
+                                  }
                                 }
                               } else if (shouldSendFastSticker && alreadyStreamedCnt > 0) {
                                 try { await sendFastSticker(false); } catch {}

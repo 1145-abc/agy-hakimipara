@@ -234,7 +234,7 @@ export async function recallCatMemoryForPet({ bridgeStateDirs = [], query = '', 
   return ctx.lines;
 }
 
-export async function recordPetTurnToCatMemory({ bridgeStateDirs = [], userText = '', replyText = '', mood = '', model = '', hadImage = false } = {}) {
+export async function recordPetTurnToCatMemory({ bridgeStateDirs = [], userText = '', replyText = '', mood = '', model = '', hadImage = false, memories = [] } = {}) {
   const endpoint = discoverBridgeEndpoint(bridgeStateDirs);
   if (!endpoint) return false;
   const res = await postBridgeJson(endpoint, '/api/pet/interop/record', {
@@ -243,6 +243,7 @@ export async function recordPetTurnToCatMemory({ bridgeStateDirs = [], userText 
     mood,
     model,
     hadImage: Boolean(hadImage),
+    ...(Array.isArray(memories) && memories.length > 0 ? { memories: memories.slice(0, 3) } : {}),
   }, 900);
   return Boolean(res?.ok);
 }
