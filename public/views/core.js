@@ -143,6 +143,18 @@ function getMcpFrontendTimeoutMs(relPath) {
 }
 
 async function api(path, method, body, _retried = 0) {
+  if (method && typeof method === 'object' && !Array.isArray(method)) {
+    const rawOpts = method;
+    const rawBody = rawOpts.body;
+    method = rawOpts.method || 'GET';
+    if (body === undefined && rawBody !== undefined) {
+      if (typeof rawBody === 'string') {
+        try { body = JSON.parse(rawBody); } catch { body = rawBody; }
+      } else {
+        body = rawBody;
+      }
+    }
+  }
   const relPath = String(path || '').startsWith('/') ? String(path).replace(/^\/+/, '') : String(path || '');
   // 通道 1：官方 MCP App JSON-RPC 桥接（左侧主栏全屏视图 / Aux Pane MCP 视图，零端口依赖、无视 CSP）
   if (window.__CAT_MCP_APP__ && typeof window.__catMcpApiCall === 'function') {

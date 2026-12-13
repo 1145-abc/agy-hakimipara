@@ -9,8 +9,10 @@ import { fileURLToPath } from 'node:url';
 
 import {
   discoverClientLanguageServer,
+  ensureClientLsSlimMcpConfigSynced,
   executeClientLsTurn,
   probeClientLsSpeedupHealth,
+  resolveGeminiRootDirs,
 } from '../src/client-ls-runner.js';
 import { createMuxAndNoticeRuntime } from '../src/bridge/mux-and-notice-runtime.js';
 import { runSystemDoctor } from '../src/doctor.js';
@@ -960,4 +962,90 @@ test('本地引用快发只接受本会话真实来信，撤回、序号冲突�
   assert.deepEqual(parse(raw.replace('-456', '7')), []);
   t.mock.timers.tick(600000);
   assert.deepEqual(parse(), []);
+});
+
+test('Batch 3+ Multi-profile HOME: probeClientLsSpeedupHealth ascends to shared daemon & syncs sub-profile slim config', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-b3-mp-'));
+  const mcpCfgName = ['mcp', '_config.json'].join('');
+  try {
+    const sharedDaemonDir = path.join(tmpRoot, DOT_ROOT, 'antigravity', 'daemon');
+    const subProfileHome = path.join(tmpRoot, DOT_ROOT, 'users', 'user1');
+    const subPluginDir = path.join(subProfileHome, DOT_ROOT, 'config', 'plugins', 'agy-hakimipara');
+    fs.mkdirSync(sharedDaemonDir, { recursive: true });
+    fs.mkdirSync(subPluginDir, { recursive: true });
+
+    fs.writeFileSync(
+      path.join(sharedDaemonDir, 'hub_19999.json'),
+      JSON.stringify({ httpPort: 19999, csrfToken: 'mp-tok', pid: process.pid, lsVersion: '2.9.1' }),
+      'utf8',
+    );
+    const subMcpPath = path.join(subPluginDir, mcpCfgName);
+    fs.writeFileSync(
+      subMcpPath,
+      JSON.stringify({
+        mcpServers: {
+          'hakimi-onebot': {
+            command: 'node',
+            args: ['/mock/src/mcp-onebot-safe.js'],
+            env: {},
+          },
+        },
+      }, null, 2),
+      'utf8',
+    );
+
+    const fromSub = resolveGeminiRootDirs(subProfileHome, { includeEnv: false });
+    assert.equal(fromSub.includes(path.join(subProfileHome, DOT_ROOT)), true);
+    assert.equal(fromSub.includes(path.join(tmpRoot, DOT_ROOT)), true);
+
+    const syncRes = ensureClientLsSlimMcpConfigSynced({ homeDir: tmpRoot });
+    assert.equal(syncRes.patchedPaths.length, 1);
+    const syncedJson = JSON.parse(fs.readFileSync(subMcpPath, 'utf8'));
+    assert.equal(syncedJson.mcpServers['hakimi-onebot'].env.QQ_MCP_HOST, 'client-ls');
+
+    const mockFetch = async (url) => {
+      const u = String(url);
+      if (u.endsWith('/GetWorkspaceInfos')) {
+        return new Response(JSON.stringify({ workspaceInfos: [] }), { status: 200 });
+      }
+      if (u.endsWith('/GetMcpServerStates')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            states: [{
+              spec: { serverName: 'agy-hakimipara_onebot', originalServerName: 'onebot' },
+              status: 'MCP_SERVER_STATUS_READY',
+              tools: Array.from({ length: 44 }, (_, idx) => ({ name: `qq_t_${idx}` })),
+            }],
+          }),
+        };
+      }
+      return { ok: true, status: 200, text: async () => '{}' };
+    };
+    const probe = await probeClientLsSpeedupHealth({ fetchImpl: mockFetch, homeDir: subProfileHome });
+    assert.equal(probe.connected, true);
+    assert.equal(probe.address, '127.0.0.1:19999');
+    assert.equal(probe.slimActive, true);
+    assert.equal(probe.mcpToolCount, 44);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Batch 3+ Console UI contract: core.js api() normalizes options object & router.js #btnOvClsPing updates RTT UI + toast', () => {
+  const coreSrc = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'core.js'), 'utf8');
+  const routerSrc = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'router.js'), 'utf8');
+  const htmlSrc = fs.readFileSync(path.join(REPO_ROOT, 'public', 'console.html'), 'utf8');
+
+  const pingPos = htmlSrc.indexOf('id="btnOvClsPing"');
+  const resPos = htmlSrc.indexOf('id="ovClsBenchResult"');
+  const concPos = htmlSrc.indexOf('id="ovConcurrency"');
+  assert.ok(pingPos > 0 && resPos > pingPos && concPos > resPos, 'ovClsBenchResult placed right below bench buttons');
+
+  assert.match(coreSrc, /if\s*\(\s*method\s*&&\s*typeof\s+method\s*===\s*'object'\s*&&\s*!Array\.isArray\(method\)\)/);
+  assert.match(routerSrc, /api\('\/api\/system\/client-ls-speedup\/bench',\s*'POST',\s*\{\s*refreshMcp\s*\}\)/);
+  assert.match(routerSrc, /api\('\/api\/socialV2\/config',\s*'POST',\s*\{/);
+  assert.match(routerSrc, /LS RPC 测速完成：RTT/);
+  assert.match(routerSrc, /LS RPC 测速失败：/);
 });

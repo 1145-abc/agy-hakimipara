@@ -1671,10 +1671,12 @@ function ensureClientLsSpeedupEventsBound() {
     const nextVal = Boolean(chk.checked);
     chk.disabled = true;
     try {
-      const res = await api('/api/socialV2/config', {
-        method: 'POST',
-        body: JSON.stringify({ fastPath: { [key]: nextVal } }),
+      const res = await api('/api/socialV2/config', 'POST', {
+        fastPath: { [key]: nextVal },
       });
+      if (!res || res.ok === false) {
+        throw new Error(res?.error || '保存提速开关失败');
+      }
       if (res?.config) {
         __ovLastSocialV2Config = res.config;
         renderClientLsSpeedupPanel(lastKnownStatus?.observability?.clientLsSpeedup || null, __ovLastSocialV2Config);
@@ -1688,6 +1690,8 @@ function ensureClientLsSpeedupEventsBound() {
     }
   });
   const runClsBench = async (refreshMcp) => {
+    const drawer = document.getElementById('ovClientLsSpeedupDrawer');
+    if (drawer && !drawer.open) drawer.open = true;
     const resEl = document.getElementById('ovClsBenchResult');
     const pingBtn = document.getElementById('btnOvClsPing');
     const mcpBtn = document.getElementById('btnOvClsRefreshMcp');
@@ -1698,24 +1702,42 @@ function ensureClientLsSpeedupEventsBound() {
       resEl.textContent = refreshMcp ? '正在通知 Antigravity LS 热刷极速精简 MCP 并探测延迟…' : '正在探测本机 Antigravity LS RPC 延迟与 MCP 工具挂载数…';
     }
     try {
-      const out = await api('/api/system/client-ls-speedup/bench', {
-        method: 'POST',
-        body: JSON.stringify({ refreshMcp }),
-      });
+      const out = await api('/api/system/client-ls-speedup/bench', 'POST', { refreshMcp });
+      if (!out || (out.ok === false && !out.probe)) {
+        throw new Error(out?.error || '测速接口未返回有效探测结果');
+      }
       const p = out?.probe || {};
       if (out?.metrics) renderClientLsSpeedupPanel(out.metrics, __ovLastSocialV2Config);
       if (!p.connected) {
-        if (resEl) resEl.textContent = '⚠️ 未探测到运行中的 Antigravity 客户端 LS 进程（请确认客户端已打开）。';
+        const msg = '⚠️ 未探测到运行中的 Antigravity 客户端 LS 进程（请确认客户端已打开）。';
+        if (resEl) resEl.textContent = msg;
+        showConsoleToast('未探测到运行中的 Antigravity 客户端 LS 进程');
         return;
+      }
+      if (Number.isFinite(Number(p.rpcPingMs))) {
+        const rpcEl = document.getElementById('ovClsRpcMs');
+        if (rpcEl && (rpcEl.textContent === '—' || String(rpcEl.textContent || '').startsWith('RTT '))) {
+          rpcEl.textContent = `RTT ${p.rpcPingMs}ms`;
+        }
+        const badgeEl = document.getElementById('ovClsBadge');
+        if (badgeEl && (badgeEl.textContent === '待采样' || String(badgeEl.textContent || '').startsWith('LS RTT '))) {
+          badgeEl.textContent = `LS RTT ${p.rpcPingMs}ms`;
+        }
       }
       const slimHint = p.slimActive ? ' [client_ls_slim 极速瘦身生效]' : (p.mcpToolCount > 75 ? ' [当前仍为旧全量工具，可点右侧热刷]' : '');
       const refHint = refreshMcp ? ` · 总耗时 ${p.durationMs ?? 0}ms` : '';
       if (resEl) {
         resEl.textContent = `✅ LS RPC RTT ${p.rpcPingMs ?? '—'}ms · MCP ${p.mcpReady ? 'READY' : (p.mcpStatus || '未就绪')} · OneBot 工具数 ${p.mcpToolCount ?? 0}${slimHint}${refHint}`;
       }
-      if (refreshMcp) showConsoleToast(p.refreshed ? '已触发 Antigravity 热刷极速 MCP' : 'LS 已响应，但热刷未确认');
+      if (refreshMcp) {
+        showConsoleToast(p.refreshed ? `已热刷极速 MCP · RTT ${p.rpcPingMs ?? '—'}ms` : 'LS 已响应，但热刷未确认');
+      } else {
+        showConsoleToast(`LS RPC 测速完成：RTT ${p.rpcPingMs ?? '—'}ms · MCP 工具数 ${p.mcpToolCount ?? 0}`);
+      }
     } catch (err) {
-      if (resEl) resEl.textContent = `❌ 测速失败：${err?.message || err}`;
+      const errText = err?.message || String(err);
+      if (resEl) resEl.textContent = `❌ 测速失败：${errText}`;
+      showConsoleToast(`LS RPC 测速失败：${errText}`);
     } finally {
       if (pingBtn) pingBtn.disabled = false;
       if (mcpBtn) mcpBtn.disabled = false;

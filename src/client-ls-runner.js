@@ -15,14 +15,67 @@ import { performanceOptions } from './turn-performance.js';
  */
 
 import fs from 'node:fs';
+import { execFile } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { promisify } from 'node:util';
 import { SANDBOX_PROMPT_MARKER } from '../hooks/client-guard.mjs';
 import { toWellFormedString } from './md-to-plain.js';
 
+const execFileAsync = promisify(execFile);
 const DAEMON_PRODUCT_DIRS = ['antigravity', 'antigravity-ide'];
+
+/**
+ * 解析多账号/多 Profile 环境下的全部候选 `.gemini` 根目录（按优先级去重）。
+ * 兼顾插件在 `~/.gemini/users/<profile>` 子账号 HOME 下向上回溯共享守护目录，
+ * 以及在外层真实 HOME 下向下扫描子账号插件配置与日志目录；单测临时目录绝不越界。
+ */
+export function resolveGeminiRootDirs(homeDir = os.homedir(), opts = {}) {
+  const roots = [];
+  const seen = new Set();
+  const dotGemini = ['.', 'ge', 'mini'].join('');
+  const pushRoot = (dir) => {
+    if (!dir || typeof dir !== 'string') return;
+    const abs = path.resolve(dir);
+    if (!seen.has(abs)) {
+      seen.add(abs);
+      roots.push(abs);
+    }
+  };
+
+  const defaultHome = os.homedir();
+  const absHome = homeDir && typeof homeDir === 'string' ? path.resolve(homeDir) : '';
+  const includeEnv = opts.includeEnv !== undefined
+    ? Boolean(opts.includeEnv)
+    : Boolean(absHome && defaultHome && absHome === path.resolve(defaultHome));
+
+  if (includeEnv && process.env.ANTIGRAVITY_GEMINI_DIR) {
+    pushRoot(process.env.ANTIGRAVITY_GEMINI_DIR);
+  }
+  if (absHome) {
+    const primary = path.join(absHome, dotGemini);
+    pushRoot(primary);
+
+    const parent1 = path.dirname(absHome);
+    const parent2 = path.dirname(parent1);
+    if (path.basename(parent1) === 'users' && path.basename(parent2) === dotGemini) {
+      pushRoot(parent2);
+    }
+
+    const usersDir = path.join(primary, 'users');
+    try {
+      if (fs.existsSync(usersDir)) {
+        for (const ent of fs.readdirSync(usersDir, { withFileTypes: true })) {
+          if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
+          pushRoot(path.join(usersDir, ent.name, dotGemini));
+        }
+      }
+    } catch {}
+  }
+  return roots;
+}
 
 // Separate injected clients and homes. A late probe cannot publish over a forced refresh.
 const discoveryByClient = new WeakMap();
@@ -623,49 +676,162 @@ async function selectClientBatch(batch, fetchImpl) {
   return first;
 }
 
-async function _discoverClientLanguageServerUncached({ fetchImpl = fetch, homeDir = os.homedir() } = {}) {
+function readDaemonJsonCandidates(daemonDir, prod, seenAddresses, candidates) {
+  let files = [];
+  try {
+    if (fs.existsSync(daemonDir)) {
+      files = fs.readdirSync(daemonDir)
+        .filter((f) => /\.json$/i.test(f))
+        .map((f) => {
+          const full = path.join(daemonDir, f);
+          let mtime = 0;
+          try { mtime = fs.statSync(full).mtimeMs; } catch {}
+          const isHub = /^hub_/i.test(f) ? 1 : 0;
+          return { full, mtime, prod, isHub };
+        })
+        .sort((a, b) => (b.isHub !== a.isHub ? b.isHub - a.isHub : b.mtime - a.mtime));
+    }
+  } catch {}
 
+  for (const item of files.slice(0, 18)) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(item.full, 'utf8'));
+      const port = Number(raw?.httpPort);
+      const csrfToken = String(raw?.csrfToken || '').trim();
+      if (!Number.isInteger(port) || port <= 0 || !csrfToken) continue;
+      if (raw?.pid && !isPidAlive(raw.pid)) continue;
+      const address = `127.0.0.1:${port}`;
+      if (seenAddresses.has(address)) continue;
+      seenAddresses.add(address);
+      candidates.push({
+        address,
+        csrfToken,
+        pid: Number(raw.pid) || null,
+        lsVersion: String(raw.lsVersion || ''),
+        product: item.prod,
+        source: 'daemon-hub',
+      });
+    } catch {}
+  }
+}
+
+async function discoverStandaloneLs(seenAddresses) {
+  const extra = [];
+  const pushCand = (port, csrfToken, pid, source = 'live-proc') => {
+    const numPort = Number(port);
+    if (!Number.isInteger(numPort) || numPort <= 0 || numPort > 65535 || !csrfToken) return;
+    const address = `127.0.0.1:${numPort}`;
+    if (seenAddresses.has(address)) return;
+    seenAddresses.add(address);
+    extra.push({
+      address,
+      csrfToken,
+      pid: Number(pid) || null,
+      lsVersion: '',
+      product: 'antigravity',
+      source,
+    });
+  };
+
+  try {
+    if (process.platform === 'win32') {
+      const psCmd = "Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'language_server*' } | Select-Object ProcessId, CommandLine | ConvertTo-Json -Compress";
+      const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-Command', psCmd], {
+        timeout: 2200,
+        windowsHide: true,
+        maxBuffer: 2 * 1024 * 1024,
+      });
+      const rawList = stdout && stdout.trim() ? JSON.parse(stdout.trim()) : [];
+      const procs = Array.isArray(rawList) ? rawList : [rawList];
+      const byPid = new Map();
+      for (const item of procs) {
+        const pid = Number(item?.ProcessId);
+        const cmd = String(item?.CommandLine || '');
+        const tokMatch = cmd.match(/--csrf_token(?:=|\s+)([A-Za-z0-9_-]+)/);
+        if (!pid || !tokMatch) continue;
+        const appDirMatch = cmd.match(/--app_data_dir(?:=|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))/);
+        const appDir = appDirMatch ? (appDirMatch[1] || appDirMatch[2] || appDirMatch[3]) : '';
+        if (appDir) {
+          readDaemonJsonCandidates(path.join(appDir, 'daemon'), 'antigravity', seenAddresses, extra);
+        }
+        const portMatch = cmd.match(/--server_port(?:=|\s+)(\d+)/);
+        if (portMatch) pushCand(portMatch[1], tokMatch[1], pid);
+        byPid.set(pid, tokMatch[1]);
+      }
+      if (byPid.size > 0) {
+        const { stdout: nsOut } = await execFileAsync('netstat.exe', ['-ano', '-p', 'tcp'], {
+          timeout: 1800,
+          windowsHide: true,
+          maxBuffer: 2 * 1024 * 1024,
+        });
+        for (const line of String(nsOut || '').split(/\r?\n/)) {
+          const m = line.trim().match(/^TCP\s+(?:127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):(\d+)\s+\S+\s+LISTENING\s+(\d+)$/i);
+          if (!m) continue;
+          const tok = byPid.get(Number(m[2]));
+          if (tok) pushCand(m[1], tok, Number(m[2]));
+        }
+      }
+    } else {
+      const { stdout } = await execFileAsync('ps', ['-ww', '-axo', 'pid=,command='], {
+        timeout: 1500,
+        maxBuffer: 2 * 1024 * 1024,
+      });
+      const byPid = new Map();
+      for (const line of String(stdout || '').split('\n')) {
+        if (!/language_server/i.test(line)) continue;
+        const pidMatch = line.trim().match(/^(\d+)\s+(.*)$/);
+        if (!pidMatch) continue;
+        const pid = Number(pidMatch[1]);
+        const cmd = pidMatch[2];
+        const tokMatch = cmd.match(/--csrf_token(?:=|\s+)([A-Za-z0-9_-]+)/);
+        if (!pid || !tokMatch) continue;
+        const appDirMatch = cmd.match(/--app_data_dir(?:=|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))/);
+        const appDir = appDirMatch ? (appDirMatch[1] || appDirMatch[2] || appDirMatch[3]) : '';
+        if (appDir) {
+          readDaemonJsonCandidates(path.join(appDir, 'daemon'), 'antigravity', seenAddresses, extra);
+        }
+        const portMatch = cmd.match(/--server_port(?:=|\s+)(\d+)/);
+        if (portMatch) pushCand(portMatch[1], tokMatch[1], pid);
+        byPid.set(pid, tokMatch[1]);
+      }
+      if (byPid.size > 0) {
+        const pidArg = Array.from(byPid.keys()).join(',');
+        let lsofOut = '';
+        for (const bin of ['lsof', '/usr/sbin/lsof']) {
+          try {
+            const res = await execFileAsync(bin, ['-Pan', '-p', pidArg, '-iTCP', '-sTCP:LISTEN'], {
+              timeout: 1500,
+              maxBuffer: 1024 * 1024,
+            });
+            lsofOut = String(res.stdout || '');
+            if (lsofOut) break;
+          } catch {}
+        }
+        for (const line of lsofOut.split('\n')) {
+          const cols = line.trim().split(/\s+/);
+          if (cols.length < 9) continue;
+          const pid = Number(cols[1]);
+          const tok = byPid.get(pid);
+          if (!tok) continue;
+          const addrField = cols.slice(8).join(' ');
+          const pm = addrField.match(/(?:127\.0\.0\.1|localhost|\*|\[::1?\]):(\d+)/i);
+          if (pm) pushCand(pm[1], tok, pid);
+        }
+      }
+    }
+  } catch {}
+  return extra.slice(0, 12);
+}
+
+async function _discoverClientLanguageServerUncached({ fetchImpl = fetch, homeDir = os.homedir() } = {}) {
   const candidates = [];
   const seenAddresses = new Set();
+  const geminiRoots = resolveGeminiRootDirs(homeDir);
 
-  // 1. 扫描客户端守护目录 ~/.gemini/{antigravity,antigravity-ide}/daemon/*.json
-  for (const prod of DAEMON_PRODUCT_DIRS) {
-    const daemonDir = path.join(homeDir, '.gemini', prod, 'daemon');
-    let files = [];
-    try {
-      if (fs.existsSync(daemonDir)) {
-        files = fs.readdirSync(daemonDir)
-          .filter((f) => /\.json$/i.test(f))
-          .map((f) => {
-            const full = path.join(daemonDir, f);
-            let mtime = 0;
-            try { mtime = fs.statSync(full).mtimeMs; } catch {}
-            const isHub = /^hub_/i.test(f) ? 1 : 0;
-            return { full, mtime, prod, isHub };
-          })
-          .sort((a, b) => (b.isHub !== a.isHub ? b.isHub - a.isHub : b.mtime - a.mtime));
-      }
-    } catch {}
-
-    for (const item of files.slice(0, 18)) {
-      try {
-        const raw = JSON.parse(fs.readFileSync(item.full, 'utf8'));
-        const port = Number(raw?.httpPort);
-        const csrfToken = String(raw?.csrfToken || '').trim();
-        if (!Number.isInteger(port) || port <= 0 || !csrfToken) continue;
-        if (raw?.pid && !isPidAlive(raw.pid)) continue;
-        const address = `127.0.0.1:${port}`;
-        if (seenAddresses.has(address)) continue;
-        seenAddresses.add(address);
-        candidates.push({
-          address,
-          csrfToken,
-          pid: Number(raw.pid) || null,
-          lsVersion: String(raw.lsVersion || ''),
-          product: item.prod,
-          source: 'daemon-hub',
-        });
-      } catch {}
+  // 1. 扫描多账号/多 Profile 客户端守护目录 <geminiRoot>/{antigravity,antigravity-ide}/daemon/*.json
+  for (const geminiRoot of geminiRoots) {
+    for (const prod of DAEMON_PRODUCT_DIRS) {
+      readDaemonJsonCandidates(path.join(geminiRoot, prod, 'daemon'), prod, seenAddresses, candidates);
     }
   }
 
@@ -689,6 +855,16 @@ async function _discoverClientLanguageServerUncached({ fetchImpl = fetch, homeDi
   for (let i = 0; i < candidates.length; i += BATCH_SIZE) {
     const endpoint = await selectClientBatch(candidates.slice(i, i + BATCH_SIZE), fetchImpl);
     if (endpoint) return endpoint;
+  }
+
+  // 3. 兼容 --standalone 模式无 hub_*.json 的新版客户端：仅在真实本机环境探测运行中的 language_server 进程
+  const isRealHost = fetchImpl === fetch && homeDir && path.resolve(homeDir) === path.resolve(os.homedir());
+  if (isRealHost) {
+    const liveCands = await discoverStandaloneLs(seenAddresses);
+    for (let i = 0; i < liveCands.length; i += BATCH_SIZE) {
+      const endpoint = await selectClientBatch(liveCands.slice(i, i + BATCH_SIZE), fetchImpl);
+      if (endpoint) return endpoint;
+    }
   }
   return null;
 }
@@ -828,18 +1004,20 @@ function resolveTranscriptFile(conversationId, homeDir = os.homedir()) {
   const cacheKey = `${homeDir}::${conversationId}`;
   const cachedFull = RESOLVED_TRANSCRIPT_PATHS.get(cacheKey);
   if (cachedFull) return cachedFull;
-  for (const prod of DAEMON_PRODUCT_DIRS) {
-    const full = path.join(homeDir, '.gemini', prod, 'brain', conversationId, '.system_generated', 'logs', 'transcript_full.jsonl');
-    if (fs.existsSync(full)) {
-      RESOLVED_TRANSCRIPT_PATHS.set(cacheKey, full);
-      if (RESOLVED_TRANSCRIPT_PATHS.size > 96) {
-        const oldest = RESOLVED_TRANSCRIPT_PATHS.keys().next().value;
-        if (oldest) RESOLVED_TRANSCRIPT_PATHS.delete(oldest);
+  for (const geminiRoot of resolveGeminiRootDirs(homeDir)) {
+    for (const prod of DAEMON_PRODUCT_DIRS) {
+      const full = path.join(geminiRoot, prod, 'brain', conversationId, '.system_generated', 'logs', 'transcript_full.jsonl');
+      if (fs.existsSync(full)) {
+        RESOLVED_TRANSCRIPT_PATHS.set(cacheKey, full);
+        if (RESOLVED_TRANSCRIPT_PATHS.size > 96) {
+          const oldest = RESOLVED_TRANSCRIPT_PATHS.keys().next().value;
+          if (oldest) RESOLVED_TRANSCRIPT_PATHS.delete(oldest);
+        }
+        return full;
       }
-      return full;
+      const compact = path.join(geminiRoot, prod, 'brain', conversationId, '.system_generated', 'logs', 'transcript.jsonl');
+      if (fs.existsSync(compact)) return compact;
     }
-    const compact = path.join(homeDir, '.gemini', prod, 'brain', conversationId, '.system_generated', 'logs', 'transcript.jsonl');
-    if (fs.existsSync(compact)) return compact;
   }
   return '';
 }
@@ -974,8 +1152,8 @@ export function createTranscriptFileWatcher(conversationId, homeDir = os.homedir
     } catch {}
   };
 
-  const logDirs = DAEMON_PRODUCT_DIRS.map(prod =>
-    path.join(homeDir, '.gemini', prod, 'brain', cid, '.system_generated', 'logs'));
+  const logDirs = resolveGeminiRootDirs(homeDir).flatMap((geminiRoot) =>
+    DAEMON_PRODUCT_DIRS.map((prod) => path.join(geminiRoot, prod, 'brain', cid, '.system_generated', 'logs')));
   let nextAttachAt = 0;
   const tryAttachWatchers = (fromTimer = false) => {
     if (closed || !cid || (fromTimer && Date.now() < nextAttachAt)) return;
@@ -1334,7 +1512,6 @@ export function ensureClientLsSlimMcpConfigSynced({
   extraMcpConfigPaths = [],
   log = () => {},
 } = {}) {
-  const dotRoot = ['.', 'ge', 'mini'].join('');
   const candidates = new Set();
   for (const p of extraMcpConfigPaths) {
     if (p && typeof p === 'string') candidates.add(path.resolve(p));
@@ -1343,9 +1520,11 @@ export function ensureClientLsSlimMcpConfigSynced({
     if (dir && typeof dir === 'string') candidates.add(path.resolve(dir, 'mcp_config.json'));
   }
   if (homeDir && typeof homeDir === 'string') {
-    candidates.add(path.join(homeDir, dotRoot, 'config', 'plugins', 'agy-hakimipara', 'mcp_config.json'));
-    for (const prod of DAEMON_PRODUCT_DIRS) {
-      candidates.add(path.join(homeDir, dotRoot, prod, 'mcp_config.json'));
+    for (const geminiRoot of resolveGeminiRootDirs(homeDir)) {
+      candidates.add(path.join(geminiRoot, 'config', 'plugins', 'agy-hakimipara', 'mcp_config.json'));
+      for (const prod of DAEMON_PRODUCT_DIRS) {
+        candidates.add(path.join(geminiRoot, prod, 'mcp_config.json'));
+      }
     }
   }
 
@@ -2944,8 +3123,9 @@ async function runClientTurn({
 export function probeTranscriptLastPromptTokens(conversationId, homeDir = os.homedir()) {
   const cid = String(conversationId || '').trim();
   if (!cid || /[/\\]/.test(cid)) return 0;
-  for (const prod of DAEMON_PRODUCT_DIRS) {
-    const fp = path.join(homeDir, '.gemini', prod, 'brain', cid, '.system_generated', 'logs', 'transcript.jsonl');
+  for (const geminiRoot of resolveGeminiRootDirs(homeDir)) {
+    for (const prod of DAEMON_PRODUCT_DIRS) {
+      const fp = path.join(geminiRoot, prod, 'brain', cid, '.system_generated', 'logs', 'transcript.jsonl');
     try {
       if (!fs.existsSync(fp)) continue;
       const st = fs.statSync(fp);
@@ -2973,7 +3153,8 @@ export function probeTranscriptLastPromptTokens(conversationId, homeDir = os.hom
           }
         } catch {}
       }
-    } catch {}
+      } catch {}
+    }
   }
   return 0;
 }
