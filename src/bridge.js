@@ -1782,7 +1782,7 @@ async function main() {
     sanitizeToolArgs, appendToolLog, v2SessionAllowed, v2ToolEnabled, shouldBlockSilentReply,
     shouldAuditKey, hasKnownTokenFragment, redactSensitiveText, isSleepingConfigV2, preSleepWaitBlockedV2,
     readThroughSeqV2, requestedReadThroughSeqV2, acknowledgeMessagesV2, ensureWakeableV2,
-    cancelReplyCheckV2, scheduleReplyCheckV2, resolveReplyTargetV2, sendStickerV2, sendFastPokeV2,
+    cancelReplyCheckV2, scheduleReplyCheckV2, resolveReplyTargetV2, sendStickerV2, sendFastPokeV2, speakVoiceV2,
     computeGapsV2, sendMessagesV2, recordSentMessagesV2, armPendingWakeLease,
     disarmPendingWakeLease, clearAllPendingWakeLeases, deliverPrompt, buildWakeReminderPromptV2,
     defaultWakeConfigV2, replayPendingWakeReasonsV2, onOwnerProactiveTurnEndedV2,

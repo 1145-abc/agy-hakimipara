@@ -26,6 +26,7 @@ import {
 } from '../platform-key.js';
 import {
   buildIsolatedAgyLoginCommand,
+  buildWindowsDetachedLoginSpawnSpec,
   DEFAULT_AGY_MODEL,
   inspectBotAgyHomeCredentials,
   normalizeMaxConcurrentTurns,
@@ -1185,20 +1186,8 @@ export function createConsoleAdminRoutes(ctx) {
       let launched = false;
       try {
         if (process.platform === 'win32') {
-          spawnDetached('cmd.exe', [
-            '/c',
-            'start',
-            '"AGY Isolated Login"',
-            'powershell.exe',
-            '-NoExit',
-            '-NoProfile',
-            '-Command',
-            loginCommand,
-          ], {
-            detached: true,
-            stdio: 'ignore',
-            windowsHide: false,
-          }).unref();
+          const winSpec = buildWindowsDetachedLoginSpawnSpec(loginCommand);
+          spawnDetached(winSpec.command, winSpec.args, winSpec.options).unref();
           launched = true;
         } else if (process.platform === 'darwin') {
           const osaScript = `tell application "Terminal"\nactivate\ndo script ${JSON.stringify(loginCommand)}\nend tell`;

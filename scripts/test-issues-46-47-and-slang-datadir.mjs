@@ -974,3 +974,445 @@ test('Issue #48 (4): 通用音乐搜索 createMusicClient 升级 weapi 并彻底
   assert.equal(autoRes.items[0].title, '夏夜晚风');
   assert.match(autoRes.items[0].artists, /伍佰/);
 });
+
+test('Issue #51: <cat-reply> 极速标签与流式首气泡支持自动转语音判定、默认关闭 sendVoice 工具兼容及失败无重发兜底', async () => {
+  const { createMuxAndNoticeRuntime } = await import('../src/bridge/mux-and-notice-runtime.js');
+
+  const sentBatches = [];
+  const recordedBatches = [];
+  const spokenCalls = [];
+  let speakBehavior = 'voice_ok';
+  const ackedByKey = new Map();
+
+  const makeConvState = () => ({
+    unread: [{ seq: 77, userId: '223344', sender: '阿杰', text: '猫猫早上好呀！', isSelf: false }],
+    recentMessages: [],
+    sendTimes: [],
+    wakeConfig: { mode: 'diving', infinite: true, noActionCount: 0, triggers: { atMention: true } },
+    lastActionAt: 0,
+    lastAiReplyAt: 0,
+  });
+  const convMap = new Map([
+    ['qq:group:510001', makeConvState()],
+    ['qq:group:510002', makeConvState()],
+    ['qq:group:510003', makeConvState()],
+  ]);
+
+  let pushEnvelope = null;
+  const eventQueue = [];
+  let stopPumpErr = false;
+
+  const mockApi = {
+    events: {
+      follow() {},
+      async *mux() {
+        while (!stopPumpErr) {
+          if (eventQueue.length > 0) {
+            yield eventQueue.shift();
+          } else {
+            await new Promise((resolve) => { pushEnvelope = resolve; });
+          }
+        }
+        throw new Error('stop_issue51_mux');
+      },
+    },
+    getSessionContextStats: () => ({ exists: false }),
+  };
+
+  const emitEv = (sessionId, type, data) => {
+    eventQueue.push({
+      rpcId: `ev51-${Date.now()}-${eventQueue.length}`,
+      payload: {
+        type: 'session/event',
+        sessionId,
+        event: { seq: eventQueue.length + 1, time: Date.now(), type, data },
+      },
+    });
+    if (pushEnvelope) {
+      const fn = pushEnvelope;
+      pushEnvelope = null;
+      fn();
+    }
+  };
+
+  const reverse = new Map([
+    ['sess-51-ok', 'qq:group:510001'],
+    ['sess-51-fb', 'qq:group:510002'],
+    ['sess-51-err', 'qq:group:510003'],
+  ]);
+  const stateObj = {
+    sessions: {
+      'qq:group:510001': 'sess-51-ok',
+      'qq:group:510002': 'sess-51-fb',
+      'qq:group:510003': 'sess-51-err',
+    },
+  };
+
+  const runtime = createMuxAndNoticeRuntime({
+    APPROVE_WORDS: new Set(['通过']),
+    REJECT_WORDS: new Set(['拒绝']),
+    DSH_CONTROL_TIMEOUT_MS: 2000,
+    SILENT_TURN_TIMEOUT_MS: 60000,
+    SILENT_MARKER: '[SILENT]',
+    getCfg: () => ({
+      questionTimeoutMs: 30000,
+      socialV2: {
+        fastPath: { enabled: true, streamFirstBubble: true },
+        send: { burstEnabled: true, burstMaxMessages: 5, maxMessageChars: 300, fastReturnAfterFirst: true },
+        voice: { enabled: true, tts: { enabled: true } },
+        smartChime: { groupAutoVoiceProb: 1, privateAutoVoiceProb: 1, autoVoiceMaxChars: 42 },
+        sticker: { enabled: false },
+        kaomoji: { enabled: false },
+        wake: { preSleepWaitEnabled: false },
+      },
+    }),
+    getState: () => stateObj,
+    getApi: () => mockApi,
+    getIsAgyBackend: () => true,
+    getCurrentMode: () => 'reserved2',
+    getSocial: () => ({ silentTurns: new Map(), exitingSessions: new Set() }),
+    getSocialV2: () => ({ paused: false, conversations: convMap }),
+    getSlangEntries: () => [],
+    reverse,
+    pending: new Map(),
+    collectors: new Map(),
+    v2TurnStartAt: new Map(),
+    turnLeaseNoted: new Map(),
+    sendToolSucceededSessions: new Set(),
+    pendingSendToolCalls: new Map(),
+    toolCallNames: new Map(),
+    learnerSessions: new Set(),
+    learnerCollectors: new Map(),
+    learnerWaiters: new Map(),
+    biliRuntime: { activeTurns: new Map() },
+    replyInfoCache: new Map(),
+    messageMediaStore: new Map(),
+    seenForwardIds: new Map(),
+    markReadCalledKeys: new Set(),
+    wakeConfigUpdatedKeys: new Set(),
+    wakeConfigMissCount: new Map(),
+    pendingWakeKeys: new Set(['qq:group:510001', 'qq:group:510002', 'qq:group:510003']),
+    activeTurnReadOnlyLeases: new Map(),
+    hostLookupUsedKeys: new Set(),
+    activeWaits: new Map(),
+    sqliteMemory: {},
+    elasticRollover: null,
+    botPermissions: {
+      evaluate: () => ({ allowed: true }),
+      resetTurnCounters: () => {},
+    },
+    runtimeMetrics: { recordTurnOutcome: () => {} },
+    withTimeout: (p) => p,
+    convKey: (kind, id) => `qq:${kind}:${id}`,
+    canonicalV2Key: (k) => k,
+    saveSocialV2State: () => {},
+    getSocialV2State: (k) => convMap.get(k),
+    sendToQQ: async () => {},
+    sendBurstToQQ: async () => {},
+    planSocialTimeline: (t) => ({ main: [t] }),
+    lastSendSucceeded: () => true,
+    markTurnStarted: () => {},
+    markTurnDelivered: () => {},
+    refreshMode: async () => {},
+    refreshPresetList: async () => {},
+    reconcileSessionPolicies: () => {},
+    handleSessionSnapshot: async () => {},
+    recordSessionUsage: () => {},
+    isCurrentSession: (k, sid) => stateObj.sessions[k] === sid,
+    isSendToolName: () => false,
+    sanitizeToolArgs: (x) => x,
+    appendToolLog: () => {},
+    v2SessionAllowed: () => true,
+    // 默认配置下 socialV2.tools.sendVoice 为 false，极速标签自动转语音仍须与 qq_send_message 一致正常生效
+    v2ToolEnabled: (toolName) => toolName !== 'sendVoice',
+    shouldBlockSilentReply: () => false,
+    shouldAuditKey: () => true,
+    hasKnownTokenFragment: () => false,
+    isSleepingConfigV2: () => true,
+    preSleepWaitBlockedV2: () => false,
+    readThroughSeqV2: () => 77,
+    requestedReadThroughSeqV2: (_st, { throughSeq }) => Number(throughSeq) || 77,
+    acknowledgeMessagesV2: (st, seq) => {
+      for (const [k, v] of convMap.entries()) {
+        if (v === st) ackedByKey.set(k, seq);
+      }
+      return 1;
+    },
+    ensureWakeableV2: () => {},
+    cancelReplyCheckV2: () => {},
+    scheduleReplyCheckV2: () => {},
+    resolveReplyTargetV2: async () => ({ messageId: '88001' }),
+    sendStickerV2: async () => ({ messageId: '99001' }),
+    speakVoiceV2: async (key, text) => {
+      spokenCalls.push({ key, text, mode: speakBehavior });
+      if (speakBehavior === 'voice_ok') {
+        return { ok: true, fallbackText: false, cleanText: text };
+      }
+      if (speakBehavior === 'internal_fallback') {
+        // 模拟 speakVoiceV2 内部已降级发送文字并记录
+        return { ok: true, fallbackText: true, cleanText: text };
+      }
+      throw new Error('TTS engine offline');
+    },
+    autoVoiceRng: () => 0.1,
+    computeGapsV2: (msgs) => msgs.slice(1).map(() => 10),
+    sendMessagesV2: async (key, bubbles) => {
+      sentBatches.push({ key, bubbles: [...bubbles] });
+      const res = [...bubbles];
+      res.messageIds = bubbles.map((_, i) => `m51_${sentBatches.length}_${i}`);
+      return res;
+    },
+    recordSentMessagesV2: (key, msgs) => {
+      recordedBatches.push({ key, msgs: [...msgs] });
+    },
+    armPendingWakeLease: () => {},
+    disarmPendingWakeLease: () => {},
+    clearAllPendingWakeLeases: () => {},
+    deliverPrompt: async () => ({ ok: true }),
+    buildWakeReminderPromptV2: () => '',
+    defaultWakeConfigV2: () => ({ mode: 'diving', infinite: true }),
+    replayPendingWakeReasonsV2: () => {},
+    onOwnerProactiveTurnEndedV2: () => {},
+    onOwnerRawSleepTagV2: () => {},
+    isSilentMarker: () => false,
+    isSocialEnabled: () => false,
+    socialState: () => ({ phase: 'idle' }),
+    isTimerWakeReason: () => false,
+    reportTurnFailure: async () => {},
+    cleanupOrphanLearnerSession: () => {},
+    resetThinkingGuardWakeConfig: () => {},
+    isInternalSummaryOutput: () => false,
+    onStreamFinally: () => {},
+    sleep: async () => {
+      stopPumpErr = true;
+      throw new Error('stop_issue51_pump');
+    },
+    appendActivity: () => {},
+    log: () => {},
+  });
+
+  const pumpPromise = runtime.pumpMux().catch(() => {});
+  const waitForCond = async (pred, timeoutMs = 1500) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!pred() && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 12));
+    }
+  };
+
+  // Case 1: 开启自动转语音时，流式阶段不提前抢发文字气泡，turn/end 命中自动转语音仅调用 speakVoiceV2
+  const xml1 = '<cat-reply seq="77">早安喵呜</cat-reply>';
+  emitEv('sess-51-ok', 'turn/start', { turn: 1, guidedWake: true });
+  emitEv('sess-51-ok', 'assistant/text_delta', {
+    turn: 1,
+    step: 1,
+    delta: xml1,
+    fullText: xml1,
+  });
+  await new Promise((r) => setTimeout(r, 35));
+  assert.equal(sentBatches.filter((b) => b.key === 'qq:group:510001').length, 0, '自动转语音会话严禁在流式阶段抢发文字');
+
+  emitEv('sess-51-ok', 'assistant/message', {
+    turn: 1,
+    step: 1,
+    message: { role: 'assistant', content: [{ type: 'text', text: xml1 }] },
+  });
+  emitEv('sess-51-ok', 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+  await waitForCond(() => ackedByKey.get('qq:group:510001') === 77);
+
+  assert.equal(spokenCalls.filter((c) => c.key === 'qq:group:510001').length, 1);
+  assert.equal(spokenCalls[0].text, '早安喵呜');
+  assert.equal(sentBatches.filter((b) => b.key === 'qq:group:510001').length, 0, '语音发送成功后不应再发文字气泡');
+
+  // Case 2: speakVoiceV2 内部已降级发送文字 ({ ok: true, fallbackText: true }) 时，外层绝不二次调用 sendMessagesV2 或 recordSentMessagesV2
+  speakBehavior = 'internal_fallback';
+  emitEv('sess-51-fb', 'turn/start', { turn: 1 });
+  emitEv('sess-51-fb', 'assistant/message', {
+    turn: 1,
+    step: 1,
+    message: { role: 'assistant', content: [{ type: 'text', text: xml1 }] },
+  });
+  emitEv('sess-51-fb', 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+  await waitForCond(() => ackedByKey.get('qq:group:510002') === 77);
+
+  assert.equal(spokenCalls.filter((c) => c.key === 'qq:group:510002').length, 1);
+  assert.equal(sentBatches.filter((b) => b.key === 'qq:group:510002').length, 0, 'speakVoiceV2 内部降级文字后外层严禁双发');
+  assert.equal(recordedBatches.filter((b) => b.key === 'qq:group:510002').length, 0, 'speakVoiceV2 内部已记录文字，外层严禁重复记录');
+
+  // Case 3: speakVoiceV2 抛异常时自动回退到外层 sendMessagesV2 发送一次文字
+  speakBehavior = 'throw_err';
+  emitEv('sess-51-err', 'turn/start', { turn: 1 });
+  emitEv('sess-51-err', 'assistant/message', {
+    turn: 1,
+    step: 1,
+    message: { role: 'assistant', content: [{ type: 'text', text: xml1 }] },
+  });
+  emitEv('sess-51-err', 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+  await waitForCond(() => ackedByKey.get('qq:group:510003') === 77);
+
+  const errTextBatches = sentBatches.filter((b) => b.key === 'qq:group:510003');
+  assert.equal(errTextBatches.length, 1, 'speakVoiceV2 抛错时应安全回退一次文字发送');
+  assert.deepEqual(errTextBatches[0].bubbles, ['早安喵呜']);
+
+  stopPumpErr = true;
+  if (pushEnvelope) pushEnvelope();
+  await pumpPromise;
+});
+
+test('Issue #50: Windows 下 botAgyHome 引导终端 -EncodedCommand 免引号拆词与 .pbtxt 凭据识别同步', async (t) => {
+  const {
+    buildIsolatedAgyLoginCommand,
+    buildWindowsDetachedLoginSpawnSpec,
+    inspectBotAgyHomeCredentials,
+    syncBotAgyHomeCredentials,
+  } = await import('../src/agy-client.js');
+
+  const winLoginCmd = buildIsolatedAgyLoginCommand({
+    binaryPath: 'C:\\Users\\Alice Smith\\AppData\\Local\\agy\\bin\\agy.exe',
+    botAgyHome: 'D:\\Hakimi Data\\bot-agy-home',
+    platform: 'win32',
+  });
+  const spec = buildWindowsDetachedLoginSpawnSpec(winLoginCmd);
+  assert.equal(spec.command, 'cmd.exe');
+  assert.equal(spec.options.windowsVerbatimArguments, true);
+  assert.deepEqual(spec.args.slice(0, 3), ['/d', '/s', '/c']);
+  assert.doesNotMatch(spec.args[3], /Isolated/, 'cmd start 窗口标题必须为空字符串 ""，严禁出现未转义空格标题导致找不到文件 Isolated');
+  assert.match(spec.args[3], /^"start "" powershell\.exe -NoExit -NoProfile -EncodedCommand [A-Za-z0-9+/=]+"$/);
+
+  const decodedCmd = Buffer.from(spec.encodedCommand, 'base64').toString('utf16le');
+  assert.equal(decodedCmd, winLoginCmd, 'UTF-16LE Base64 解码结果必须与带空格路径的 PowerShell 登录命令逐字一致');
+
+  const tmpDir = makeTempDir('hakimi-win32-creds-');
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const fakeDesktopHome = path.join(tmpDir, 'desktop-home');
+  const fakeBotHome = path.join(tmpDir, 'data-root', 'bot-agy-home');
+  const agyStateDir = path.join(fakeDesktopHome, '.gemini', 'antigravity');
+  fs.mkdirSync(agyStateDir, { recursive: true });
+  fs.writeFileSync(path.join(agyStateDir, 'jetski_state.pbtxt'), 'user_logged_in: true\naccount_tier: "ultra"\n', 'utf8');
+  fs.writeFileSync(path.join(agyStateDir, 'antigravity_state.pbtxt'), 'onboarding_completed: true\n', 'utf8');
+
+  // 非 Windows 平台仅凭 pbtxt 不视为独立 OAuth 文件，但在 win32 平台（凭据存于 Windows Credential Manager）必须识别为已就绪
+  const posixInspect = inspectBotAgyHomeCredentials(fakeDesktopHome, { platform: 'darwin' });
+  assert.equal(posixInspect.hasCredentials, false);
+
+  const winDesktopInspect = inspectBotAgyHomeCredentials(fakeDesktopHome, { platform: 'win32' });
+  assert.equal(winDesktopInspect.hasCredentials, true);
+  assert.ok(winDesktopInspect.credentialFiles.some((f) => f.endsWith('jetski_state.pbtxt')));
+
+  const syncRes = syncBotAgyHomeCredentials({
+    sourceHomeDir: fakeDesktopHome,
+    targetHomeDir: fakeBotHome,
+    dataDir: path.join(tmpDir, 'data-root'),
+    platform: 'win32',
+  });
+  assert.equal(syncRes.ok, true);
+  assert.equal(syncRes.desktopHasCredentials, true);
+  assert.equal(syncRes.hasCredentials, true);
+  assert.ok(fs.existsSync(path.join(fakeBotHome, '.gemini', 'antigravity', 'jetski_state.pbtxt')));
+  assert.ok(fs.existsSync(path.join(fakeBotHome, '.gemini', 'antigravity', 'antigravity_state.pbtxt')));
+});
+
+test('Issue #49: 桌宠双向写入跨端共享记忆（标签隐藏提取 + 显式口令兜底 + 私密层隔离）及聊天沙箱禁调 desktop_* 指引', async (t) => {
+  const { parseChatReply } = await import('../sidecars/pet/lib/chat.mjs');
+  const { createSharedMemoryStore } = await import('../src/shared-memory.js');
+  const { decide } = await import('../cat-workspace/.agents/plugins/qq-cat-runtime/guard-hook.mjs');
+
+  // 1) parseChatReply 提取 [记住: ...] / [remember: ...] 并从桌宠可见气泡文本中干净剥离
+  const parsedZhs = parseChatReply('happy|好呀主人，我已经记下来啦！[记住: 主人周三出差且不吃香菜]', 'zhs');
+  assert.equal(parsedZhs.mood, 'happy');
+  assert.equal(parsedZhs.text, '好呀主人，我已经记下来啦！');
+  assert.deepEqual(parsedZhs.memories, ['主人周三出差且不吃香菜']);
+
+  const parsedEn = parseChatReply('love|Got it, big cat! [remember: Owner prefers iced Americano without sugar]', 'en');
+  assert.equal(parsedEn.mood, 'love');
+  assert.equal(parsedEn.text, 'Got it, big cat!');
+  assert.deepEqual(parsedEn.memories, ['Owner prefers iced Americano without sugar']);
+
+  // 2) POST /api/pet/interop/record 同时支持显式 memories 数组与用户“记住…”口令兜底，写入 owner 私密层与 sqliteMemory
+  const tmpDir = makeTempDir('hakimi-issue49-mem-');
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const sharedMemory = createSharedMemoryStore({
+    filePath: path.join(tmpDir, 'shared-memory.json'),
+  });
+  const sqliteFacts = [];
+  const bubbles = [];
+  const petConvState = { lastUnreadSeq: 0, recentMessages: [] };
+
+  const petRoute = createDesktopPetRoutes({
+    STATE_DIR: tmpDir,
+    cfg: {
+      ownerQQ: '10001',
+      socialV2: { memoryV2: { enabled: true } },
+    },
+    sharedMemory,
+    sqliteMemory: {
+      addFact: (fact) => sqliteFacts.push(fact),
+      recordEvent: () => {},
+    },
+    getSocialV2State: () => petConvState,
+    saveSocialV2State: () => {},
+    desktopPetRuntime: {
+      readConfig: () => ({ syncMemoryWithChat: true, petName: '哈基米' }),
+      pushBubble: (b) => bubbles.push(b),
+      getStatus: () => ({ workStatus: 'idle', interop: { ownerQq: '10001' } }),
+    },
+  });
+
+  const rec1 = await invokeRoute(petRoute, {
+    method: 'POST',
+    urlPath: '/api/pet/interop/record',
+    body: {
+      userText: '下周五我要去上海看展，帮我记一下',
+      replyText: '好呀，记在小本本上啦！',
+      memories: ['主人下周五要去上海看展'],
+    },
+  });
+  assert.equal(rec1.statusCode, 200);
+  assert.equal(rec1.body.ok, true);
+  assert.deepEqual(rec1.body.savedMemories, ['主人下周五要去上海看展']);
+
+  // 模型漏打标签但用户明确发送“记住…”口令时，服务端兜底自动入库并把“我”归一化为“主人”
+  const rec2 = await invokeRoute(petRoute, {
+    method: 'POST',
+    urlPath: '/api/pet/interop/record',
+    body: {
+      userText: '猫猫，记住我喝美式从来不加糖',
+      replyText: '嗯嗯，以后都给你准备无糖美式！',
+      memories: [],
+    },
+  });
+  assert.equal(rec2.statusCode, 200);
+  assert.deepEqual(rec2.body.savedMemories, ['主人喝美式从来不加糖']);
+
+  // 验证写入到 owner 私密层：主人私聊可见，公开群聊 0 字节物理隔离
+  const ownerPromptBlock = sharedMemory.buildPromptInjection({ isOwnerSession: true, isGroupSession: false });
+  assert.match(ownerPromptBlock, /主人下周五要去上海看展/);
+  assert.match(ownerPromptBlock, /主人喝美式从来不加糖/);
+  assert.match(ownerPromptBlock, /qq_shared_memory_list \/ qq_shared_memory_add，勿调 desktop_\*/);
+
+  const groupPromptBlock = sharedMemory.buildPromptInjection({ isOwnerSession: false, isGroupSession: true });
+  assert.doesNotMatch(groupPromptBlock, /上海看展|无糖|不加糖/);
+
+  assert.equal(sqliteFacts.length, 2);
+  assert.equal(sqliteFacts[0].scope, DESKTOP_PET_SESSION_KEY);
+  assert.equal(sqliteFacts[1].kind, 'preference');
+
+  // 3) guard-hook 与 MCP 描述明确阻断聊天会话误调 desktop_* 并指引改用 qq_shared_memory_*
+  const denyDirect = decide({
+    toolCall: { name: 'mcp_agy-hakimipara_onebot_desktop_hakimi_memory_list', args: {} },
+  });
+  assert.equal(denyDirect.decision, 'deny');
+  assert.match(denyDirect.reason, /含主人私聊/);
+  assert.match(denyDirect.reason, /qq_shared_memory_list \/ qq_shared_memory_add/);
+
+  const denyWrapper = decide({
+    toolCall: {
+      name: 'call_mcp_tool',
+      args: { ServerName: 'agy-hakimipara_onebot', ToolName: 'desktop_hakimi_memory_add' },
+    },
+  });
+  assert.equal(denyWrapper.decision, 'deny');
+  assert.match(denyWrapper.reason, /严禁重试 desktop_\*/);
+});
+

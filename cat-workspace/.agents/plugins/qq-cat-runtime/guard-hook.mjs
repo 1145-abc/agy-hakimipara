@@ -416,7 +416,7 @@ export function decide(payload) {
     if (innerTool.startsWith('desktop_')) {
       return {
         decision: 'deny',
-        reason: '安全边界：desktop_* 为桌面客户端管理员专属工具，禁止在聊天沙箱内调用。请使用带会话令牌的 qq_shared_memory_* 工具。',
+        reason: '安全边界：desktop_* 仅限非聊天桌面 IDE 编程窗口调用，所有 QQ/微信/B站 聊天沙箱（含主人私聊）禁止访问。严禁重试 desktop_*，请直接改调带当前会话 key 与 token 的 qq_shared_memory_list / qq_shared_memory_add。',
       };
     }
     if (isAllowedMcpServer(serverName)) {
@@ -431,7 +431,7 @@ export function decide(payload) {
   if (/(?:^|_)desktop_/i.test(toolName)) {
     return {
       decision: 'deny',
-      reason: '安全边界：desktop_* 仅限桌面客户端管理员会话调用，聊天沙箱禁止访问。',
+      reason: '安全边界：desktop_* 仅限非聊天桌面 IDE 编程窗口调用，所有 QQ/微信/B站 聊天沙箱（含主人私聊）禁止访问。严禁重试 desktop_*，请直接改调带当前会话 key 与 token 的 qq_shared_memory_list / qq_shared_memory_add。',
     };
   }
 

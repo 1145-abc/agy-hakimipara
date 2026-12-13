@@ -490,7 +490,7 @@ async function legacyReadToolAllowed() {
   return String(status?.mode ?? '') === 'closed-agent';
 }
 
-const server = new McpServer({ name: 'onebot-safe', version: '3.4.19' });
+const server = new McpServer({ name: 'onebot-safe', version: '3.4.20' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
 //
@@ -811,8 +811,8 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
   qq_recall_message: '撤回机器人自己刚发出的消息。',
   qq_adjust_affection: '独立调整会话成员好感度（不发文字仅潜水加减分时用）。',
   qq_slang_query: '查询当前群聊黑话与网络梗词典。',
-  qq_shared_memory_list: '查询跨端共享记忆账本。',
-  qq_shared_memory_add: '向跨端共享记忆账本写入值得同步给主人记住的事项或群聊趣事。',
+  qq_shared_memory_list: '聊天会话专用（含主人私聊/群聊）：查询跨端共享记忆账本。',
+  qq_shared_memory_add: '聊天会话专用（含主人私聊/群聊）：向跨端共享记忆写入主人事项或群聊趣事。',
   qq_reminder_add: '设置持久化定时闹钟或每日提醒（daily/weekdays/once）。',
   qq_reminder_list: '查询当前会话已保存的定时闹钟列表。',
   qq_reminder_remove: '按 id 删除一条定时闹钟。',
@@ -824,9 +824,9 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
   music_listen: '解析网易云/QQ音乐歌曲信息、歌词、热评及试听音频 filePath（供 read_file 原生收听）。',
   music_search: '在网易云与 QQ 音乐搜索歌曲。',
   qq_share_music: '搜歌并向当前会话发送可播放音乐分享卡片（支持 comment 与 throughSeq）。',
-  desktop_hakimi_memory_list: '【桌面主人专用】读取跨端共享记忆账本。',
-  desktop_hakimi_memory_add: '【桌面主人专用】写入跨端共享记忆（默认 owner 私密层）。',
-  desktop_hakimi_memory_delete: '【桌面主人专用】按 id 删除跨端共享记忆。',
+  desktop_hakimi_memory_list: '【仅限IDE编程窗口·聊天会话禁调】无会话key时读共享记忆（聊天请调qq_shared_memory_list）。',
+  desktop_hakimi_memory_add: '【仅限IDE编程窗口·聊天会话禁调】无会话key时写共享记忆（聊天请调qq_shared_memory_add）。',
+  desktop_hakimi_memory_delete: '【仅限IDE编程窗口·聊天会话禁调】按id删除跨端共享记忆。',
   qq_remote_task: '【/agy 远程任务专用】凭 taskToken 向管理员手机发起秒级拍板(ask_owner)、跨会话查消息或通知。',
   qq_group_admin: '执行受限群管动作（mute=禁言/unmute=解禁/kick=踢人/set_card=改群名片，受三维权限矩阵与主人保护硬门控）。',
 });
@@ -3439,7 +3439,7 @@ server.tool(
 if (!RAW_SELF_KEY_ENV && !BOUND_AGENT_TOKEN_ENV) {
   server.tool(
     'desktop_hakimi_memory_list',
-    '【桌面客户端主人专用】读取与 QQ / B站 哈基米猫猫实时共用的「跨端共享记忆账本」（含主人私密记忆 owner、公开日常记忆 public 以及猫猫在各群记录的群聊见闻 group_fun）。当用户在桌面客户端询问“猫猫今天在群里聊了什么好玩的”“哈基米记得我什么”时直接调用。',
+    '【仅限 Antigravity 桌面 IDE 编程窗口调用 · 严禁在任何 QQ/微信/B站 聊天会话（含主人私聊）调用】在无会话 key 的桌面 IDE 窗口中读取与哈基米猫猫、桌面桌宠实时共用的「跨端共享记忆账本」（含主人私密记忆 owner、公开日常记忆 public 及群聊见闻 group_fun）。若当前上下文带有【目标会话】key（如 qq:private:* / qq:group:* / wechat:* / bili-dm:*），绝对禁止调用本工具，必须改调 qq_shared_memory_list！',
     {
       visibility: z.enum(['all', 'owner', 'public']).optional().describe('筛选可见层：all（默认）、owner（主人私密）、public（公开日常）'),
       category: z.enum(['all', 'preference', 'event', 'note', 'group_fun']).optional().describe('筛选分类：group_fun 为猫猫在群聊记录的趣事'),
@@ -3463,7 +3463,7 @@ if (!RAW_SELF_KEY_ENV && !BOUND_AGENT_TOKEN_ENV) {
 
   server.tool(
     'desktop_hakimi_memory_add',
-    '【桌面客户端主人专用】向与 QQ / B站 哈基米猫猫共用的「跨端共享记忆账本」写入一条记忆。默认 visibility="owner"（仅在桌面客户端、主人 QQ 私聊与主人 B站私信中互通，公开 QQ 群物理不可见，保护隐私）；若希望猫猫在公开群聊也能自然提及，可设为 visibility="public"。',
+    '【仅限 Antigravity 桌面 IDE 编程窗口调用 · 严禁在任何 QQ/微信/B站 聊天会话（含主人私聊）调用】在无会话 key 的桌面 IDE 窗口中向「跨端共享记忆账本」写入记忆（默认 visibility="owner" 仅在桌面端、桌宠与主人私聊互通，公开群聊物理不可见；设为 "public" 则公开群聊也可自然提及）。若当前上下文带有【目标会话】key，绝对禁止调用本工具，必须改调 qq_shared_memory_add！',
     {
       content: z.string().min(1).max(360).describe('要同步给哈基米记住的内容（简明扼要的一句话）'),
       visibility: z.enum(['owner', 'public']).optional().describe('可见范围：owner（默认，仅主人私聊与桌面互通）或 public（公开群聊也可提及的脱敏日常）'),
@@ -3488,7 +3488,7 @@ if (!RAW_SELF_KEY_ENV && !BOUND_AGENT_TOKEN_ENV) {
 
   server.tool(
     'desktop_hakimi_memory_delete',
-    '【桌面客户端主人专用】按 id 删除一条过时的跨端共享记忆。',
+    '【仅限 Antigravity 桌面 IDE 编程窗口调用 · 严禁在任何 QQ/微信/B站 聊天会话调用】按 id 删除一条过时的跨端共享记忆。',
     {
       id: z.string().describe('记忆条目 ID（如 sm_xxxxxx，可先通过 desktop_hakimi_memory_list 查询）'),
     },
@@ -3511,9 +3511,9 @@ if (!RAW_SELF_KEY_ENV && !BOUND_AGENT_TOKEN_ENV) {
 
 server.tool(
   'qq_shared_memory_list',
-  '查看跨端共享记忆账本（主人私聊会话可查看完整共享记忆，公开群聊仅返回脱敏公开日常记忆）。注意：唤醒提示词通常已自动附带精选共享记忆，仅在需要按关键词检索更多条目时调用。',
+  '【QQ / 微信 / B站 聊天会话专用（含主人私聊与公开群聊）】查看跨端共享记忆账本（主人私聊会话可查看完整 owner+public 共享记忆，公开群聊仅返回脱敏公开日常记忆）。所有带会话 key 的聊天回合（包括主人 QQ/微信私聊）查询共享记忆必须使用本工具，严禁误调 desktop_hakimi_memory_*。',
   {
-    key: z.string().describe('当前会话 key，格式 group:群号、private:QQ号 或 bili-dm:UID'),
+    key: z.string().describe('当前会话 key，格式 qq:group:群号、qq:private:QQ号、wechat:* 或 bili-dm:UID'),
     token: z.string().describe('当前会话令牌'),
     keyword: z.string().optional().describe('可选搜索关键词'),
   },
@@ -3534,7 +3534,7 @@ server.tool(
 
 server.tool(
   'qq_shared_memory_add',
-  '将值得跨端同步给主人桌面客户端记住的事情写入「跨端共享记忆账本」：① 在主人 QQ 私聊或 B站私信中记录主人交代的新近况/约定（默认 owner 私密层）；② 在群聊中遇到特别好玩的梗或群友趣事想回去讲给主人听时记录（服务端自动锁定为 public 群聊见闻）。不要每轮滥用，仅在确实有值得跨端留存的新信息时调用。',
+  '【QQ / 微信 / B站 聊天会话专用（含主人私聊与公开群聊）】将值得跨端同步给主人桌面端与桌面桌宠记住的事项写入「跨端共享记忆账本」：① 在主人 QQ/微信私聊或 B站私信中记录主人交代的新近况/偏好/约定（默认 owner 私密层）；② 在群聊中遇到好玩梗或群友趣事想回去讲给主人听时记录（服务端自动锁定为 public 群聊见闻）。聊天会话（含主人私聊）写入共享记忆必须使用本工具，严禁误调 desktop_hakimi_memory_*。',
   {
     key: z.string().describe('当前会话 key，格式 group:群号、private:QQ号 或 bili-dm:UID'),
     token: z.string().describe('当前会话令牌'),

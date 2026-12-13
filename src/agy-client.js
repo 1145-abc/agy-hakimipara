@@ -762,11 +762,17 @@ const BOT_HOME_CREDENTIAL_FILENAMES = Object.freeze([
   'hosts.json',
 ]);
 
+const BOT_HOME_WIN32_STATE_CREDENTIAL_FILENAMES = Object.freeze([
+  'jetski_state.pbtxt',
+  'antigravity_state.pbtxt',
+]);
+
 const BOT_HOME_AUX_STATE_FILENAMES = Object.freeze([
   'user_id',
   'installation_id',
   'state.json',
   'onboarding.json',
+  ...BOT_HOME_WIN32_STATE_CREDENTIAL_FILENAMES,
 ]);
 
 const BOT_HOME_SANITIZED_SETTINGS_KEYS_TO_STRIP = Object.freeze([
@@ -864,7 +870,7 @@ export function resolveEffectiveBotAgyHome(agyCfg = {}, { dataDir = '', env = pr
   };
 }
 
-export function inspectBotAgyHomeCredentials(homeDir) {
+export function inspectBotAgyHomeCredentials(homeDir, { platform = process.platform } = {}) {
   const abs = String(homeDir || '').trim() ? path.resolve(String(homeDir).trim()) : '';
   if (!abs || !fs.existsSync(abs)) {
     return {
@@ -887,11 +893,15 @@ export function inspectBotAgyHomeCredentials(homeDir) {
     path.join('.config', 'antigravity'),
     path.join('.config', 'antigravity-cli'),
   ];
+  // Windows 版 agy.exe 将 OAuth 令牌存于 Windows 凭据管理器，本地仅落盘 jetski_state.pbtxt / antigravity_state.pbtxt
+  const credFilenames = platform === 'win32'
+    ? [...BOT_HOME_CREDENTIAL_FILENAMES, ...BOT_HOME_WIN32_STATE_CREDENTIAL_FILENAMES]
+    : BOT_HOME_CREDENTIAL_FILENAMES;
   const found = [];
   for (const relDir of scanDirs) {
     const dirPath = path.join(abs, relDir);
     if (!fs.existsSync(dirPath)) continue;
-    for (const fname of BOT_HOME_CREDENTIAL_FILENAMES) {
+    for (const fname of credFilenames) {
       const fp = path.join(dirPath, fname);
       try {
         const st = fs.lstatSync(fp);
@@ -944,6 +954,7 @@ export function syncBotAgyHomeCredentials({
   targetHomeDir = '',
   dataDir = '',
   workspaceDir = '',
+  platform = process.platform,
 } = {}) {
   const check = validateSafeBotAgyHomePath(targetHomeDir, {
     dataDir,
@@ -1044,8 +1055,8 @@ export function syncBotAgyHomeCredentials({
     });
   } catch {}
 
-  const desktopInspection = inspectBotAgyHomeCredentials(srcHome);
-  const targetInspection = inspectBotAgyHomeCredentials(dstHome);
+  const desktopInspection = inspectBotAgyHomeCredentials(srcHome, { platform });
+  const targetInspection = inspectBotAgyHomeCredentials(dstHome, { platform });
   return {
     ok: true,
     targetHomeDir: dstHome,
@@ -1072,6 +1083,29 @@ export function buildIsolatedAgyLoginCommand({
   }
   const shQ = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
   return `HOME=${shQ(home)} XDG_CONFIG_HOME=${shQ(path.join(home, '.config'))} AGY_HOME=${shQ(home)} BOT_AGY_HOME=${shQ(home)} ${shQ(bin)} login`;
+}
+
+/**
+ * 构造 Windows 下免引号拆词 Bug 的 cmd.exe start + PowerShell -EncodedCommand 独立终端启动参数 (#50)。
+ */
+export function buildWindowsDetachedLoginSpawnSpec(loginCommand = '') {
+  const encoded = Buffer.from(String(loginCommand || ''), 'utf16le').toString('base64');
+  return {
+    command: 'cmd.exe',
+    args: [
+      '/d',
+      '/s',
+      '/c',
+      `"start "" powershell.exe -NoExit -NoProfile -EncodedCommand ${encoded}"`,
+    ],
+    options: {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: false,
+      windowsVerbatimArguments: true,
+    },
+    encodedCommand: encoded,
+  };
 }
 
 export function buildAgyCliEnv({

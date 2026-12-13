@@ -428,8 +428,8 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
     });
 
     const header = isOwnerSession
-      ? '【跨端共享记忆（与桌面客户端 & 主人私聊实时互通，可直接承接以下背景）】'
-      : '【跨端日常记忆（仅公开日常部分，可自然融入群聊，勿刻意背诵）】';
+      ? '【跨端共享记忆（与桌面端、桌宠及主人私聊实时互通，可直接承接以下背景；当前聊天会话读写共享记忆请用 qq_shared_memory_list / qq_shared_memory_add，勿调 desktop_*）】'
+      : '【跨端日常记忆（仅公开日常部分，可自然融入群聊，勿刻意背诵；记录群聊趣事请用 qq_shared_memory_add，勿调 desktop_*）】';
     return `${header}\n${lines.join('\n')}\n\n`;
   }
 
