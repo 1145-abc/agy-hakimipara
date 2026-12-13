@@ -995,7 +995,17 @@ export function startConsoleServerRuntime(deps) {
         };
       }
       res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', ...SECURITY_HEADERS });
-      res.end(JSON.stringify(obj, null, 2));
+      const redactTtsSecrets = (k, v) => (
+        k === 'tts'
+        && v
+        && typeof v === 'object'
+        && !Array.isArray(v)
+        && typeof maskTtsConfig === 'function'
+        && ('fishApiKey' in v || 'doubaoApiKey' in v || 'geminiApiKey' in v || 'googlecloudApiKey' in v || 'breezeApiKey' in v || 'openaiApiKey' in v)
+          ? maskTtsConfig(v)
+          : v
+      );
+      res.end(JSON.stringify(obj, redactTtsSecrets, 2));
     };
     const readBody = (opts = undefined) => new Promise((resolve, reject) => {
       const customLimit = typeof opts === 'number' ? opts : opts?.maxBytes;

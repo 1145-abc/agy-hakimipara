@@ -490,7 +490,7 @@ async function legacyReadToolAllowed() {
   return String(status?.mode ?? '') === 'closed-agent';
 }
 
-const server = new McpServer({ name: 'onebot-safe', version: '3.4.23' });
+const server = new McpServer({ name: 'onebot-safe', version: '3.4.24' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
 //
@@ -801,7 +801,7 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
   qq_get_sticker_image: '查看指定收藏表情的原图画面。',
   qq_send_sticker: '单独发送一张表情包（stickerId 来自可用表情列表）。',
   qq_collect_sticker: '将群友消息图片(messageId)或网图(imageUrl)收藏入表情库。',
-  qq_speak: '将自然口语短句合成为 QQ 语音条发出（支持 instructions 语气与 throughSeq 一步收尾）。',
+  qq_speak: '将自然口语短句合成为 QQ 语音条发出（支持 BreezeBlue / Fish Audio Drama 3 的 instructions 语气与 throughSeq 一步收尾）。',
   qq_send_self_image: '发送猫猫自己的形象照（仅在对方明确要看自拍/长相时调用）。',
   qq_send_generated_image: '将刚刚生成的本地图片绝对路径发到当前会话。',
   qq_send_web_image: '将公网 http(s) 图片链接发到当前会话（支持 fallbackUrl 与 caption）。',
@@ -2373,12 +2373,12 @@ if (cfg.socialV2?.sticker?.enabled !== false && cfg.socialV2?.tools?.collectStic
 if (cfg.socialV2?.tools?.sendVoice !== false) {
   server.tool(
     'qq_speak',
-    '把一句自然口语合成为 QQ 语音条直接发到当前会话（默认使用内置免费 Edge-TTS；传入 throughSeq 可一步完成发语音并标已读收尾；可选传入 instructions 自然语言语气/情绪表演指令，供 BreezeBlue 等表现力引擎按语境演绎）。适合撒娇、晚安、玩梗、安慰或对方要求发语音时偶尔使用；请写 10~45 字口语短句，不要写括号舞台动作或表情符号，也不要每轮刷屏。',
+    '把一句自然口语合成为 QQ 语音条直接发到当前会话（默认使用内置免费 Edge-TTS；传入 throughSeq 可一步完成发语音并标已读收尾；可选传入 instructions 自然语言语气/情绪表演指令，供 BreezeBlue / Fish Audio Drama 3 等表现力引擎按语境演绎）。适合撒娇、晚安、玩梗、安慰或对方要求发语音时偶尔使用；请写 10~45 字口语短句，不要写圆括号舞台动作或表情符号（Fish Audio Drama 3 模式下支持 [笑] 等方括号动作与 <whisper>...</whisper> 标签），也不要每轮刷屏。',
     {
       key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
-      text: z.string().min(1).max(300).describe('要念成语音的口语短句（10~45 字自然口语）'),
-      instructions: z.string().max(300).optional().describe('可选：自然语言语气/情绪表演指令（如“傲娇又懒洋洋地吐槽”、“小声委屈地撒娇”），供 BreezeBlue 等支持表演指令的引擎使用；不传则沿用控制台默认设置'),
+      text: z.string().min(1).max(300).describe('要念成语音的口语短句（10~45 字自然口语；Fish Audio Drama 3 模式支持内联 [笑] 或 <whisper>...</whisper>）'),
+      instructions: z.string().max(300).optional().describe('可选：自然语言语气/情绪表演指令（如“傲娇又懒洋洋地吐槽”、“小声委屈地撒娇”），供 BreezeBlue / Fish Audio Drama 3 等支持表演指令的引擎使用；不传则沿用控制台默认设置'),
       throughSeq: z.number().int().positive().optional().describe('可选：顺手把该 seq 及之前的未读标为已读（一步收尾）'),
     },
     async ({ key, token, text, instructions, throughSeq }) => {

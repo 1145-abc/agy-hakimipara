@@ -17,7 +17,7 @@ import {
   shouldConvertReplyToAutoVoice,
 } from '../group-enhancements.js';
 import { truncateText } from '../md-to-plain.js';
-import { normalizeTtsConfig } from '../tts-engine.js';
+import { maskTtsConfig, normalizeTtsConfig } from '../tts-engine.js';
 import { SENSITIVE_RE } from '../sensitive.js';
 import { evaluateReplyGuard, evaluateScopedMcpAccess } from '../v2-hybrid-speedup.js';
 import { buildSlangContext } from '../slang-learner.js';
@@ -611,10 +611,21 @@ export function createSocialV2CoreRoutes(ctx) {
         autoExtract: ctx.cfg.slang?.autoExtract === true,
         autoResearch: ctx.cfg.slang?.autoResearch === true,
       };
-      const outConfig = {
+      const maskV2 = (v2) => {
+        if (!isPlainObj(v2)) return v2;
+        if (!isPlainObj(v2.voice) || !isPlainObj(v2.voice.tts)) return v2;
+        return {
+          ...v2,
+          voice: {
+            ...v2.voice,
+            tts: maskTtsConfig(v2.voice.tts),
+          },
+        };
+      };
+      const outConfig = maskV2({
         ...(ctx.cfg.socialV2 ?? {}),
         customPresets: resolveNormalizedCustomPresets(ctx.cfg.socialV2, null),
-      };
+      });
       sendJson({ ok: true, config: outConfig, maxConcurrentTurns, slang, wakeHourly });
       return true;
     }
@@ -927,7 +938,10 @@ export function createSocialV2CoreRoutes(ctx) {
       if (isPlainObj(body.proactive) && (body.proactive.ownerSchedule !== undefined || body.proactive.ownerPrivateEnabled !== undefined)) {
         ctx.scheduleOwnerProactiveV2?.('', { reschedule: true });
       }
-      sendJson({ ok: true, config: ctx.cfg.socialV2, maxConcurrentTurns, forceSyncedCount });
+      const maskedPostConfig = isPlainObj(ctx.cfg.socialV2) && isPlainObj(ctx.cfg.socialV2.voice) && isPlainObj(ctx.cfg.socialV2.voice.tts)
+        ? { ...ctx.cfg.socialV2, voice: { ...ctx.cfg.socialV2.voice, tts: maskTtsConfig(ctx.cfg.socialV2.voice.tts) } }
+        : ctx.cfg.socialV2;
+      sendJson({ ok: true, config: maskedPostConfig, maxConcurrentTurns, forceSyncedCount });
       return true;
     }
     if (req.method === 'GET' && url.pathname === '/api/socialV2/owner-proactive/status') {
@@ -1368,10 +1382,13 @@ export function createSocialV2CoreRoutes(ctx) {
         });
         const appliedLabel = snap.name || '自定义配置';
         ctx.log(`控制台：已恢复「${appliedLabel}」预设（刷新 ${forceSyncedCount} 个存量会话）`);
+        const maskedApplyConfig = isPlainObj(ctx.cfg.socialV2) && isPlainObj(ctx.cfg.socialV2.voice) && isPlainObj(ctx.cfg.socialV2.voice.tts)
+          ? { ...ctx.cfg.socialV2, voice: { ...ctx.cfg.socialV2.voice, tts: maskTtsConfig(ctx.cfg.socialV2.voice.tts) } }
+          : ctx.cfg.socialV2;
         sendJson({
           ok: true,
           action: 'apply',
-          config: ctx.cfg.socialV2,
+          config: maskedApplyConfig,
           preset: clonePlainJson(snap),
           customPreset: restoredV2.customPreset,
           customPresets: restoredV2.customPresets,

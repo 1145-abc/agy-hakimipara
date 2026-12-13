@@ -10,18 +10,22 @@ import {
   EDGE_TTS_VOICES,
   GOOGLECLOUD_TTS_VOICES,
   GPTSOVITS_SPLIT_METHODS,
+  TTS_ENGINES,
   cleanTextForTts,
   generateSecMsGecV2,
   maskTtsConfig,
   normalizeTtsConfig,
   resolveRoleTtsConfig,
+  stripTtsPerformanceMarkup,
   synthesizeBreezeTts,
+  synthesizeFishDrama3,
   synthesizeGoogleCloudTts,
   synthesizeGptSovitsTts,
   synthesizeSpeech,
   volcanoResourceFor,
 } from '../src/tts-engine.js';
 import { createSocialV2MediaRoutes } from '../src/routes/social-v2-media.js';
+import { createSocialV2CoreRoutes } from '../src/routes/social-v2-core.js';
 
 test('tts-engine: Sec-MS-GEC v2 格式与确定性向量、文本清洗与脱敏配置校验', () => {
   const token1 = generateSecMsGecV2(1700000000);
@@ -708,5 +712,181 @@ test('tts-engine: GPT-SoVITS cut0 短句直出切分、角色专属声线绑定�
     assert.equal(capturedBody?.text_split_method, 'cut3');
   } finally {
     fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test('tts-engine: Fish Audio Drama 3 官方契约、内联标签截断配平、角色绑定与配置路由脱敏回归', async () => {
+  assert.ok(TTS_ENGINES.includes('fish'));
+
+  const sampleKey = 'fish-demo-credential';
+  const norm1 = normalizeTtsConfig({
+    enabled: true,
+    engine: 'fish',
+    fishApiKey: sampleKey,
+    fishVoiceId: 'voice_drama_01',
+    fishInstructions: '温柔带笑地小声说',
+    roleVoices: {
+      千早爱音: { engine: 'fish', fishVoiceId: 'anon_ref_99', fishInstructions: '元气开朗地打招呼' },
+    },
+  });
+  assert.equal(norm1.engine, 'fish');
+  assert.equal(norm1.fishApiKey, sampleKey);
+  assert.equal(norm1.fishVoiceId, 'voice_drama_01');
+  assert.equal(norm1.fishInstructions, '温柔带笑地小声说');
+  assert.equal(norm1.roleVoices['千早爱音'].fishVoiceId, 'anon_ref_99');
+  assert.equal(norm1.roleVoices['千早爱音'].fishInstructions, '元气开朗地打招呼');
+
+  const kept = normalizeTtsConfig({ fishApiKey: '' }, norm1);
+  assert.equal(kept.fishApiKey, sampleKey);
+  const cleared = normalizeTtsConfig({ fishApiKey: '', clearFishSecret: true }, norm1);
+  assert.equal(cleared.fishApiKey, '');
+
+  const masked = maskTtsConfig(norm1);
+  assert.equal(masked.hasFishApiKey, true);
+  assert.equal('fishApiKey' in masked, false);
+
+  const rawDrama = '[笑] [CQ:face,id=12] <whisper>今天好开心呀</whisper>（歪头）[barely holding it together, forcing a smile] 没事的！';
+  const nonFishClean = cleanTextForTts(rawDrama, 180, false);
+  assert.equal(nonFishClean.includes('[笑]'), false);
+  assert.equal(nonFishClean.includes('<whisper>'), false);
+  assert.equal(nonFishClean.includes('barely holding'), false);
+  assert.equal(nonFishClean, '今天好开心呀 没事的！');
+
+  const fishClean = cleanTextForTts(rawDrama, 180, true);
+  assert.equal(fishClean.includes('[CQ:'), false);
+  assert.equal(fishClean.includes('歪头'), false);
+  assert.ok(fishClean.includes('[笑]'));
+  assert.ok(fishClean.includes('<whisper>今天好开心呀</whisper>'));
+  assert.ok(fishClean.includes('[barely holding it together, forcing a smile]'));
+  assert.equal(stripTtsPerformanceMarkup(fishClean), '今天好开心呀 没事的！');
+
+  const truncatedXml = cleanTextForTts('[笑] <whisper>今天真是超级无敌开心的一天呀我们一起去吃好吃的吧</whisper>', 24, true);
+  assert.ok(truncatedXml.startsWith('[笑] <whisper>'), `unexpected truncatedXml: ${truncatedXml}`);
+  assert.ok(truncatedXml.endsWith('</whisper>'), `unclosed tag after slice: ${truncatedXml}`);
+  const truncatedBracket = cleanTextForTts('你好呀这是一句刚好在二十多字后面跟着未闭合 [barely holding it together]', 26, true);
+  assert.equal(truncatedBracket.includes('['), false);
+
+  assert.equal(cleanTextForTts('[笑] <whisper>   </whisper>', 180, true), '');
+
+  const fakeMp3 = Buffer.concat([Buffer.from([0x49, 0x44, 0x33, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10]), Buffer.alloc(400, 0x55)]);
+  let capturedUrl = '';
+  let capturedInit = null;
+  const fishDirect = await synthesizeFishDrama3('<whisper>晚安喵</whisper>', norm1, async (u, init) => {
+    capturedUrl = String(u);
+    capturedInit = init;
+    return {
+      ok: true,
+      status: 200,
+      headers: new Map([['content-type', 'audio/mpeg']]),
+      arrayBuffer: async () => fakeMp3.buffer.slice(fakeMp3.byteOffset, fakeMp3.byteOffset + fakeMp3.byteLength),
+    };
+  });
+  assert.equal(capturedUrl, 'https://api.fish.audio/v1/tts');
+  assert.equal(capturedInit.redirect, 'error');
+  assert.equal(capturedInit.headers.Authorization, `Bearer ${sampleKey}`);
+  assert.equal(capturedInit.headers.model, 'drama-3');
+  const parsedReq = JSON.parse(capturedInit.body);
+  assert.deepEqual(parsedReq, {
+    text: '[温柔带笑地小声说] <whisper>晚安喵</whisper>',
+    reference_id: 'voice_drama_01',
+    format: 'mp3',
+  });
+  assert.equal(fishDirect.ext, '.mp3');
+
+  await assert.rejects(
+    () => synthesizeFishDrama3('你好', { ...norm1, fishVoiceId: 'bad voice id!' }, async () => { throw new Error('should not fetch'); }),
+    /reference_id/,
+  );
+  await assert.rejects(
+    () => synthesizeFishDrama3('你好', norm1, async () => ({ ok: false, status: 302, headers: new Map() })),
+    /拒绝重定向响应/,
+  );
+  await assert.rejects(
+    async () => {
+      await synthesizeFishDrama3('你好', norm1, async () => ({
+        ok: false,
+        status: 401,
+        headers: new Map([['content-type', 'application/json']]),
+        text: async () => '{"detail":"UPSTREAM_RAW_DETAIL_BODY"}',
+      }));
+    },
+    (err) => err.message.includes('401') && !err.message.includes('UPSTREAM_RAW_DETAIL_BODY'),
+  );
+  await assert.rejects(
+    () => synthesizeFishDrama3('你好', norm1, async () => ({
+      ok: true,
+      status: 200,
+      headers: new Map([['content-type', 'audio/mpeg']]),
+      arrayBuffer: async () => Buffer.alloc(320, 0x41).buffer,
+    })),
+    /有效音频格式签名/,
+  );
+
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-fish-tts-test-'));
+  try {
+    let speechBody = null;
+    const synthAnon = await synthesizeSpeech({
+      text: '[笑] <whisper>爱音酱登场啦</whisper>',
+      config: norm1,
+      roleName: '千早爱音',
+      instructions: '超级自信地宣布',
+      cacheDir: outDir,
+      fetchImpl: async (_u, init) => {
+        speechBody = JSON.parse(init.body);
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([['content-type', 'audio/mpeg']]),
+          arrayBuffer: async () => fakeMp3.buffer.slice(fakeMp3.byteOffset, fakeMp3.byteOffset + fakeMp3.byteLength),
+        };
+      },
+    });
+    assert.equal(synthAnon.engineUsed, 'fish');
+    assert.equal(synthAnon.hasRoleBinding, true);
+    assert.equal(speechBody.reference_id, 'anon_ref_99');
+    assert.equal(speechBody.text, '[超级自信地宣布] [笑] <whisper>爱音酱登场啦</whisper>');
+    assert.equal(synthAnon.displayText, '爱音酱登场啦');
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-v2cfg-mask-test-'));
+  try {
+    const runtimeCfg = {
+      agy: { maxConcurrentTurns: 2 },
+      slang: { enabled: true },
+      socialV2: {
+        voice: {
+          enabled: true,
+          tts: { ...norm1 },
+        },
+      },
+    };
+    fs.writeFileSync(path.join(tmpRoot, 'config.json'), JSON.stringify(runtimeCfg, null, 2));
+    const handleCore = createSocialV2CoreRoutes({
+      ROOT: tmpRoot,
+      cfg: runtimeCfg,
+      socialV2: { conversations: new Map() },
+      readConfigObject: (f) => JSON.parse(fs.readFileSync(f, 'utf8')),
+      atomicWriteJson: (f, data) => fs.writeFileSync(f, JSON.stringify(data, null, 2)),
+      saveSocialV2State: () => {},
+      log: () => {},
+    });
+    let getResp = null;
+    await handleCore(
+      { method: 'GET', headers: {} },
+      {},
+      { pathname: '/api/socialV2/config' },
+      {
+        readBody: async () => ({}),
+        sendJson: (payload) => { getResp = payload; },
+      },
+    );
+    assert.equal(getResp?.ok, true);
+    assert.equal(getResp?.config?.voice?.tts?.hasFishApiKey, true);
+    assert.equal('fishApiKey' in (getResp?.config?.voice?.tts || {}), false);
+    assert.equal(runtimeCfg.socialV2.voice.tts.fishApiKey, sampleKey);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
