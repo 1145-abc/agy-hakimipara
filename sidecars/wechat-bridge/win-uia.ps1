@@ -702,7 +702,7 @@ function Read-WxAttachPreview($winEl, $editEl, $Ops = $null) {
     if ($null -eq $node) { return @() }
     try {
       if ($node.PSObject.Methods['FindAllChildren']) {
-        return @($node.FindAllChildren())
+        return @($node.FindAllChildren() | Where-Object { $null -ne $_ })
       }
       $combined = New-Object System.Collections.ArrayList
       foreach ($childCt in @([WxWin32Native]::CtPane, [WxWin32Native]::CtList, [WxWin32Native]::CtImage, [WxWin32Native]::CtListItem, [WxWin32Native]::CtButton, [WxWin32Native]::CtText, [WxWin32Native]::CtDocument, [WxWin32Native]::CtEdit)) {
@@ -726,7 +726,7 @@ function Read-WxAttachPreview($winEl, $editEl, $Ops = $null) {
     if ($nm -match '^发送\((\d+)\)$') {
       $acc.hasPreviewControl = $true
       $acc.attachmentCount = [int]$Matches[1]
-    } elseif ($nm -match '图片预览|附件预览|已选择\s*\d+\s*张') {
+    } elseif ($nm -match '图片预览|附件预览|附件栏|待发送|已选择\s*\d+\s*张' -or $ht -match '图片预览|附件预览|附件栏|待发送') {
       $acc.hasPreviewControl = $true
     } elseif ($ct -in @([WxWin32Native]::CtImage, [WxWin32Native]::CtListItem, [WxWin32Native]::CtButton, [WxWin32Native]::CtText, [WxWin32Native]::CtDocument)) {
       if ($ct -eq [WxWin32Native]::CtImage -or $nm -match '图片|附件|预览|发送\(' -or $ht -match '图片|附件|预览') {
@@ -752,8 +752,8 @@ function Read-WxAttachPreview($winEl, $editEl, $Ops = $null) {
     $acc.attachmentCount = $previewFiles.Count
   }
   return @{
-    hasPreviewControl = [bool]$acc.hasPreviewControl
-    previewFileNames = @($previewFiles)
+    hasPreviewControl = [bool]($acc.hasPreviewControl -or $previewFiles.Count -gt 0)
+    previewFileNames = [string[]]$previewFiles.ToArray()
     attachmentCount = $acc.attachmentCount
   }
 }

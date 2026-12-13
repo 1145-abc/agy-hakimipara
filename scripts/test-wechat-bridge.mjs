@@ -19,6 +19,22 @@ async function run() {
   assert.equal(preset.mode, 'ws-reverse');
   assert.equal(preset.reversePath, '/onebot/v11/ws');
 
+  // 0. 静态 BOM 与 PowerShell 5.1 附件栏契约校验（跨平台必跑，防止无 BOM 导致 Windows CP1252 中文乱码）
+  const winUiaStaticPath = path.join(__dirname, '..', 'sidecars', 'wechat-bridge', 'win-uia.ps1');
+  const winUiaRawBuf = fs.readFileSync(winUiaStaticPath);
+  assert.equal(
+    winUiaRawBuf[0] === 0xef && winUiaRawBuf[1] === 0xbb && winUiaRawBuf[2] === 0xbf,
+    true,
+    'win-uia.ps1 必须以 UTF-8 BOM (EF BB BF) 开头以兼容 Windows PowerShell 5.1',
+  );
+  const winUiaStaticHeadSrc = winUiaRawBuf.toString('utf8');
+  assert.match(winUiaStaticHeadSrc, /\$readEditValueFocused\s*=\s*\{/, 'win-uia.ps1 应包含聚焦回读辅助逻辑');
+  assert.match(winUiaStaticHeadSrc, /& \$submitWxInput \$false/, 'win-uia.ps1 文字发送应统一走 $submitWxInput 回读补回车兜底');
+  assert.match(winUiaStaticHeadSrc, /\$isExcludedHistoryOrSessionNode\s*=\s*\{/, 'win-uia.ps1 Read-WxAttachPreview 必须递归跳过嵌套的消息与会话列表子树');
+  assert.match(winUiaStaticHeadSrc, /\$nm\s*-eq\s*'消息'\s*-or\s*\$nm\s*-eq\s*'会话'/, 'win-uia.ps1 必须同时屏蔽消息历史与左侧会话列表的文件名误命中');
+  assert.match(winUiaStaticHeadSrc, /hasPreviewControl\s*=\s*\[bool\]\(\$acc\.hasPreviewControl\s*-or\s*\$previewFiles\.Count\s*-gt\s*0\)/, 'win-uia.ps1 提取到有效输入区附件文件名或附件栏时必须置位 hasPreviewControl');
+  assert.match(winUiaStaticHeadSrc, /previewFileNames\s*=\s*\[string\[\]\]\$previewFiles\.ToArray\(\)/, 'win-uia.ps1 附件文件名列表应强类型输出 string[] 以防 PowerShell 5.1 ConvertTo-Json 单元素塌缩');
+
   // 1. --check-env 应零 Python 依赖直接通过 Node 返回原生环境检测结果
   const envRaw = execFileSync(process.execPath, [BRIDGE_SCRIPT, '--check-env'], {
     encoding: 'utf8',
@@ -852,8 +868,23 @@ async function run() {
             ))
           ))
         )
+        $emptyWinTree = New-FakeTreeEl -name '微信' -ct ([WxWin32Native]::CtPane) -children @(
+          (New-FakeTreeEl -name '左侧容器' -ct ([WxWin32Native]::CtPane) -children @(
+            (New-FakeTreeEl -name '会话' -ct ([WxWin32Native]::CtList) -children @(
+              (New-FakeTreeEl -name 'session_leak.png' -ct ([WxWin32Native]::CtListItem))
+            ))
+          )),
+          (New-FakeTreeEl -name '右侧聊天主面板' -ct ([WxWin32Native]::CtPane) -children @(
+            (New-FakeTreeEl -name '消息' -ct ([WxWin32Native]::CtList) -children @(
+              (New-FakeTreeEl -name 'history_leak.png' -ct ([WxWin32Native]::CtListItem)),
+              (New-FakeTreeEl -name '发送(9)' -ct ([WxWin32Native]::CtButton))
+            )),
+            (New-FakeTreeEl -name '输入区' -ct ([WxWin32Native]::CtPane))
+          ))
+        )
         $fakeEditNode = New-FakeTreeEl -name '群A' -ct ([WxWin32Native]::CtEdit)
         $treePreview = Read-WxAttachPreview -winEl $fakeWinTree -editEl $fakeEditNode
+        $emptyTreePreview = Read-WxAttachPreview -winEl $emptyWinTree -editEl $fakeEditNode
 
         $imgOk = @('${fakeImg1.replace(/'/g, "''")}')
         $out = @{
@@ -867,6 +898,7 @@ async function run() {
           partialTextOkImgFail = (Run-Scenario @{ scenario = 'no_attachment'; initialDraft = ''; text = '先发这条文字'; images = $imgOk })
           existingDraft = (Run-Scenario @{ scenario = 'ok'; initialDraft = '用户没发出去的草稿'; text = '想发文字'; images = $imgOk })
           treePreview = $treePreview
+          emptyTreePreview = $emptyTreePreview
         }
         Write-Output ($out | ConvertTo-Json -Compress -Depth 6)
       `;
@@ -899,10 +931,13 @@ async function run() {
       assert.match(String(sm.stuckAttach.error || ''), /提交发送后输入框仍未清空/);
       assert.equal(sm.stuckAttach.pendingAttachFinal, false, '抛错前应执行 ^a + BACKSPACE 清理残留附件');
 
-      // 1d) 嵌套在 CtPane 内部的“消息”与“会话” CtList 绝不能污染附件预览文件名
+      // 1d) 嵌套在 CtPane 内部的“消息”与“会话” CtList 绝不能污染附件预览文件名，同时真实输入区附件栏应标记 hasPreviewControl=true
       assert.equal(sm.treePreview.hasPreviewControl, true);
       assert.deepEqual(sm.treePreview.previewFileNames, ['real_draft.png'], 'Read-WxAttachPreview 必须排除嵌套的消息/会话列表历史文件名');
       assert.equal(sm.treePreview.attachmentCount, 1);
+      assert.equal(sm.emptyTreePreview.hasPreviewControl, false, '无待发附件时历史消息与会话列表不得误置 hasPreviewControl');
+      assert.deepEqual(sm.emptyTreePreview.previewFileNames, []);
+      assert.equal(sm.emptyTreePreview.attachmentCount, null);
 
       // 2) 粘贴无附件 → 禁止 Enter
       assert.equal(sm.noAttach.threw, true);
@@ -1078,6 +1113,7 @@ async function run() {
     assert.match(winUiaStaticSrc, /& \$submitWxInput \$false/, 'win-uia.ps1 文字发送应统一走 $submitWxInput 回读补回车兜底');
     assert.match(winUiaStaticSrc, /\$isExcludedHistoryOrSessionNode\s*=\s*\{/, 'win-uia.ps1 Read-WxAttachPreview 必须递归跳过嵌套的消息与会话列表子树');
     assert.match(winUiaStaticSrc, /\$nm\s*-eq\s*'消息'\s*-or\s*\$nm\s*-eq\s*'会话'/, 'win-uia.ps1 必须同时屏蔽消息历史与左侧会话列表的文件名误命中');
+    assert.match(winUiaStaticSrc, /hasPreviewControl\s*=\s*\[bool\]\(\$acc\.hasPreviewControl\s*-or\s*\$previewFiles\.Count\s*-gt\s*0\)/, 'win-uia.ps1 提取到有效输入区附件文件名或附件栏时必须置位 hasPreviewControl');
 
     if (process.platform === 'win32') {
       const winUiaPath = path.join(__dirname, '..', 'sidecars', 'wechat-bridge', 'win-uia.ps1');
