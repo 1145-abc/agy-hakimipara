@@ -2661,6 +2661,13 @@
     if (sb && window.getComputedStyle(sb).position === 'fixed' && sb.getClientRects().length > 0) {
       panels.push({ el: sb, rad: 28, mag: 0.26 });
     }
+    var dockHost = document.getElementById('lgBottomDockHost');
+    if (dockHost && !dockHost.hidden) {
+      var activeDock = dockHost.querySelector('.lg-bottom-dock');
+      if (activeDock && !activeDock.hidden && activeDock.getClientRects().length > 0) {
+        panels.push({ el: activeDock, rad: 22, mag: 0.22 });
+      }
+    }
     var extraFixed = document.querySelectorAll ? document.querySelectorAll('.lg-fixed-lens') : [];
     for (var fi = 0; fi < extraFixed.length && panels.length < 4; fi++) {
       var fxEl = extraFixed[fi];

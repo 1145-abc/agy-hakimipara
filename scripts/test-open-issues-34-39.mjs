@@ -4517,3 +4517,49 @@ test('Liquid Glass v3.5.0-beta.61: 桌宠悬浮窗拖动零块状分块边框（
   assert.match(routerJs, /hEl\.classList\?\.add\(['"]is-dock-compact['"]\)/, 'router.js 必须在向下滚动时自动切换 is-dock-compact');
   assert.match(routerJs, /host\.addEventListener\(['"]pointerenter['"],\s*wakeCompactDock/, '鼠标移入底部胶囊 Dock 时必须立即恢复 1.0 标准尺寸');
 });
+
+test('47. v3.5.0-beta.63: Bottom floating capsule dock uses true translucent Apple Liquid Glass optics & WebGL Snell refraction', () => {
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const lgJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
+
+  // 1) No milky 52px bottom fog curtain behind #lgBottomDockHost and no opaque 0.76/0.58 frosted fills on .lg-bottom-dock
+  assert.ok(
+    !lgCss.includes('#lgBottomDockHost::before'),
+    '#lgBottomDockHost::before milky bottom fog curtain must be removed so scrolling content refracts directly through the glass dock'
+  );
+  const dockStart = lgCss.indexOf('html:not([data-theme-variant^="google-"]) .lg-bottom-dock.v2-main-tabs {');
+  assert.ok(dockStart !== -1, '.lg-bottom-dock.v2-main-tabs rule must exist');
+  const dockSlice = lgCss.slice(dockStart);
+  assert.ok(
+    !dockSlice.includes('rgba(250, 252, 255, 0.76)') && !dockSlice.includes('rgba(16, 23, 42, 0.76)') && !dockSlice.includes('rgba(252, 254, 255, 0.58)'),
+    '.lg-bottom-dock must not use opaque 0.76 / 0.58 frosted plastic fills'
+  );
+  assert.ok(
+    dockSlice.includes('var(--topbar-bg,') && dockSlice.includes('var(--lg-bar-filter,') && dockSlice.includes('border: 1px solid transparent !important'),
+    '.lg-bottom-dock must sync with translucent --topbar-bg, low-haze vibrancy --lg-bar-filter, and border-color: transparent'
+  );
+
+  // 2) 135deg conic Fresnel plus-lighter specular rim (::before), 5.5px 3D curved meniscus prism bevel (::after), and --lg-disp-gain lateral dispersion
+  assert.ok(
+    dockSlice.includes('.lg-bottom-dock.v2-main-tabs:not([data-lg-hscroll-mask])::before') &&
+    dockSlice.includes('mix-blend-mode: plus-lighter') &&
+    dockSlice.includes('.lg-bottom-dock.v2-main-tabs:not([data-lg-hscroll-mask])::after') &&
+    dockSlice.includes('var(--lg-disp-gain, 1)'),
+    '.lg-bottom-dock must carry 135deg Fresnel plus-lighter rim, 3D curved meniscus bevel ring, and cyan/magenta dispersion shadows'
+  );
+
+  // 3) Inner sliding water-bead (.lg-seg-thumb) & exact magnifying droplet cloned label geometry (.lg-droplet-item.lg-di-seg)
+  assert.ok(
+    dockSlice.includes('.lg-bottom-dock .lg-droplet-item.lg-di-seg') &&
+    dockSlice.includes('.lg-bottom-dock:not(.is-pressing):not(.is-dragging):not(.is-droplet-live) .lg-seg-thumb::before'),
+    '.lg-bottom-dock must align cloned droplet lens typography and translucent resting water-bead thumb'
+  );
+
+  // 4) WebGL 7-wavelength BK7 Snell lens pass includes active #lgBottomDockHost .lg-bottom-dock
+  assert.ok(
+    lgJs.includes("getElementById('lgBottomDockHost')") &&
+    lgJs.includes("dockHost.querySelector('.lg-bottom-dock')") &&
+    lgJs.includes('rad: 22, mag: 0.22'),
+    'liquid-glass.js WebGL Snell refraction pass must track active visible .lg-bottom-dock capsule'
+  );
+});
