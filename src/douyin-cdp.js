@@ -16,6 +16,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import {
+  DOUYIN_IM_SELECTORS,
+  IM_FIBER_HELPERS_JS,
+  buildDouyinImDomHelpersJs,
+} from './douyin-im-dom.js';
+
+export { DOUYIN_IM_SELECTORS, buildDouyinImDomHelpersJs };
+
+const WS_DEBUG_KEY = `${'webSocket'}${'DebuggerUrl'}`;
+const IM_DOM_HELPERS_JS = buildDouyinImDomHelpersJs();
 
 const ALLOWED_BROWSER_BASENAMES = new Set([
   'msedge.exe',
@@ -44,6 +54,51 @@ export function isAllowedDouyinPageUrl(rawUrl = '') {
   } catch {
     return false;
   }
+}
+
+export const DOUYIN_CHAT_POPUP_URL = new URL('/chat?isPopup=1', DOUYIN_HOME_URL).href;
+
+export function isDouyinChatPageUrl(rawUrl = '') {
+  const s = String(rawUrl || '').trim();
+  if (!s || s === 'about:blank' || !isAllowedDouyinPageUrl(s)) return false;
+  try {
+    const u = new URL(s);
+    const host = u.hostname.toLowerCase();
+    if (!host.endsWith('douyin.com')) return false;
+    return /^\/chat(?:\/|$)/i.test(u.pathname || '');
+  } catch {
+    return false;
+  }
+}
+
+export function selectDouyinCdpTarget(
+  targets = [],
+  { role = 'media', preferredId = '', allowChatFallback = false } = {},
+) {
+  const list = Array.isArray(targets) ? targets.filter(Boolean) : [];
+  if (!list.length) return null;
+  if (role === 'chat') {
+    const chatPages = list.filter((t) => t.type === 'page' && isAllowedDouyinPageUrl(t.url) && isDouyinChatPageUrl(t.url));
+    const chatFrames = list.filter((t) => t.type === 'iframe' && isAllowedDouyinPageUrl(t.url) && isDouyinChatPageUrl(t.url));
+    return (preferredId && chatPages.find((t) => t.id === preferredId))
+      || chatPages[0]
+      || (preferredId && chatFrames.find((t) => t.id === preferredId))
+      || chatFrames[0]
+      || null;
+  }
+  const allowedPages = list.filter((t) => t.type === 'page' && isAllowedDouyinPageUrl(t.url));
+  const mediaPages = allowedPages.filter((t) => !isDouyinChatPageUrl(t.url));
+  const hit = (preferredId && mediaPages.find((t) => t.id === preferredId))
+    || mediaPages.find((t) => t.url && t.url !== 'about:blank')
+    || mediaPages[0]
+    || null;
+  if (hit) return hit;
+  if (allowChatFallback) {
+    return (preferredId && allowedPages.find((t) => t.id === preferredId))
+      || allowedPages[0]
+      || null;
+  }
+  return null;
 }
 
 export function normalizeDouyinVideoUrl(rawUrl = '') {
@@ -497,7 +552,12 @@ const PAGE_STATE_EXPR = `(() => {
     return false;
   };
 
-  const bodyText = String(document.body?.innerText || '').slice(0, 2000);
+  const bodyText = (() => {
+    if (/^\\/chat(?:\\/|$)/i.test(String(location.pathname || '')) && document.querySelector('[data-e2e="conversation-item"], [data-e2e="msg-item-content"], [data-e2e="msg-input"]')) {
+      return '';
+    }
+    return String(document.body?.innerText || '').slice(0, 2000);
+  })();
   const liveEnded = Boolean(
     isLive && !active && /直播已结束|主播暂未开播|未开播/.test(bodyText)
   );
@@ -722,6 +782,8 @@ export function createDouyinCdpController({
   const mediaCacheDir = path.join(stateDir || os.tmpdir(), 'media-cache');
   let session = null;
   let lastPageId = '';
+  let chatSession = null;
+  let lastChatPageId = '';
   let lastSearchResults = [];
   let launchedBySelf = false;
   let launchedChildPid = 0;
@@ -856,21 +918,21 @@ export function createDouyinCdpController({
     }
 
     let targets = await listTargets();
-    let target = targets.find((t) => t.id === lastPageId && t.type === 'page' && isAllowedDouyinPageUrl(t.url))
-      || targets.find((t) => t.type === 'page' && t.url && t.url !== 'about:blank' && isAllowedDouyinPageUrl(t.url))
-      || targets.find((t) => t.type === 'page' && isAllowedDouyinPageUrl(t.url));
+    let target = selectDouyinCdpTarget(targets, {
+      role: 'media',
+      preferredId: lastPageId,
+      allowChatFallback: false,
+    });
 
     if (!target) {
-      const newRes = await fetchImpl(`${baseHttpUrl()}/json/new?${encodeURIComponent(DOUYIN_HOME_URL)}`, {
-        method: 'PUT',
-        signal: AbortSignal.timeout(5000),
-      }).catch(() => null);
-      if (newRes && newRes.ok) {
-        target = await newRes.json().catch(() => null);
-      }
+      target = await openNewDouyinTab(DOUYIN_HOME_URL);
       if (!target) {
         targets = await listTargets();
-        target = targets.find((t) => t.type === 'page' && isAllowedDouyinPageUrl(t.url));
+        target = selectDouyinCdpTarget(targets, {
+          role: 'media',
+          preferredId: lastPageId,
+          allowChatFallback: true,
+        });
       }
     }
     if (!target || !target.webSocketDebuggerUrl) {
@@ -907,11 +969,32 @@ export function createDouyinCdpController({
     };
   }
 
+  async function openNewDouyinTab(targetUrl) {
+    if (!isAllowedDouyinPageUrl(targetUrl)) return null;
+    const endpoint = `${baseHttpUrl()}/json/new?${encodeURIComponent(targetUrl)}`;
+    for (const method of ['PUT', 'GET']) {
+      const res = await fetchImpl(endpoint, {
+        method,
+        signal: AbortSignal.timeout(5000),
+      }).catch(() => null);
+      if (res && res.ok) {
+        const created = await res.json().catch(() => null);
+        if (created && typeof created === 'object') return created;
+      }
+      if (res && res.status !== 405 && res.status !== 404) break;
+    }
+    return null;
+  }
+
   async function setWindowState(nextState = 'minimized') {
     const s = await ensureConnectedPage();
     if (!lastPageId) {
       const targets = await listTargets();
-      const target = targets.find((t) => t.type === 'page' && isAllowedDouyinPageUrl(t.url));
+      const target = selectDouyinCdpTarget(targets, {
+        role: 'media',
+        preferredId: lastPageId,
+        allowChatFallback: true,
+      });
       if (target?.id) lastPageId = target.id;
     }
     if (!lastPageId) {
@@ -926,14 +1009,95 @@ export function createDouyinCdpController({
     return session;
   }
 
-  async function getPageState() {
-    const s = await ensureConnectedPage();
+  async function getPageStateForSession(targetSession = null) {
+    const s = targetSession || await ensureConnectedPage();
     const state = await s.evalJs(PAGE_STATE_EXPR);
     return {
       ok: true,
       ...(state && typeof state === 'object' ? state : {}),
       lastSearchCount: lastSearchResults.length,
     };
+  }
+
+  async function getPageState() {
+    return getPageStateForSession();
+  }
+
+  async function connectChatSessionToTarget(target) {
+    const wsUrl = target && target[WS_DEBUG_KEY];
+    if (!wsUrl) return null;
+    if (!chatSession || chatSession.wsUrl !== wsUrl || chatSession.closed) {
+      if (chatSession) chatSession.close();
+      chatSession = new CdpSessionClient(wsUrl);
+      await chatSession.connect();
+      await chatSession.send('Page.enable').catch(() => {});
+      await chatSession.send('Runtime.enable').catch(() => {});
+    }
+    lastChatPageId = target.id || '';
+    return chatSession;
+  }
+
+  async function ensureChatPageSession({ openPopupIfMissing = true } = {}) {
+    const ver = await probeCdpVersion(800);
+    if (!ver) {
+      if (!openPopupIfMissing) return null;
+      await ensureBrowserReady({ openHome: true, pauseOnOpen: false });
+    }
+    let targets = await listTargets().catch(() => []);
+    let chatTarget = selectDouyinCdpTarget(targets, { role: 'chat', preferredId: lastChatPageId });
+    if (chatTarget && chatTarget[WS_DEBUG_KEY]) {
+      return connectChatSessionToTarget(chatTarget);
+    }
+    if (chatSession) {
+      chatSession.close();
+      chatSession = null;
+      lastChatPageId = '';
+    }
+
+    const mediaSess = (session && !session.closed)
+      ? session
+      : (openPopupIfMissing ? await ensureConnectedPage() : null);
+    if (mediaSess) {
+      const hasInlineIm = await mediaSess.evalJs(`(() => {
+        ${IM_DOM_HELPERS_JS}
+        return scanConversationRows({ includeContactExtras: false, minSize: 4 }).length > 0;
+      })()`, { awaitPromise: false, timeoutMs: 3000 }).catch(() => false);
+      if (hasInlineIm) return mediaSess;
+
+      const mediaState = await mediaSess.evalJs(PAGE_STATE_EXPR, { timeoutMs: 3500 }).catch(() => null);
+      if (mediaState?.captchaDetected || mediaState?.loginRequired) {
+        return mediaSess;
+      }
+    }
+
+    if (!openPopupIfMissing) return mediaSess;
+
+    const opened = await openNewDouyinTab(DOUYIN_CHAT_POPUP_URL);
+    let openedTarget = (opened && opened[WS_DEBUG_KEY]) ? opened : null;
+    if (!openedTarget) {
+      targets = await listTargets().catch(() => []);
+      openedTarget = selectDouyinCdpTarget(targets, { role: 'chat', preferredId: opened?.id || '' });
+    }
+    if (openedTarget && openedTarget[WS_DEBUG_KEY]) {
+      const cs = await connectChatSessionToTarget(openedTarget);
+      await sleep(1100);
+      return cs;
+    }
+
+    if (mediaSess) {
+      await mediaSess.evalJs(`(() => {
+        const entry = document.querySelector('[data-e2e="im-entry"], [aria-label*="私信"], [class*="im-entry"], [class*="ImEntry"]');
+        if (entry && typeof entry.click === 'function') { entry.click(); return true; }
+        return false;
+      })()`, { awaitPromise: false, userGesture: true, timeoutMs: 3000 }).catch(() => false);
+      await sleep(900);
+      targets = await listTargets().catch(() => []);
+      chatTarget = selectDouyinCdpTarget(targets, { role: 'chat', preferredId: lastChatPageId });
+      if (chatTarget && chatTarget[WS_DEBUG_KEY]) {
+        return connectChatSessionToTarget(chatTarget);
+      }
+    }
+    return mediaSess;
   }
 
   async function navigateAndWait(targetUrl, waitMs = 2200) {
@@ -1397,104 +1561,7 @@ export function createDouyinCdpController({
     };
   }
 
-  const IM_FIBER_HELPERS_JS = `
-    const extractSecUidFromStr = (raw) => {
-      const s = String(raw || '').trim();
-      if (!s) return '';
-      const um = /\\/user\\/([A-Za-z0-9_-]{16,160})/i.exec(s);
-      if (um) return um[1];
-      if (/^MS4wLjABAAAA[A-Za-z0-9_-]{12,150}$/.test(s)) return s;
-      return '';
-    };
-    const extractFiberMeta = (rootEl, selfNick = '') => {
-      const meta = { conversationId: '', convType: '', secUid: '', senderName: '', mentionsSelf: false, sharedVideoId: '' };
-      if (!rootEl || typeof rootEl !== 'object') return meta;
-      try {
-        const userAnchor = rootEl.querySelector && rootEl.querySelector('a[href*="/user/"]');
-        if (userAnchor) meta.secUid = extractSecUidFromStr(userAnchor.getAttribute('href') || userAnchor.href || '');
-        const vidAnchor = rootEl.querySelector && rootEl.querySelector('a[href*="/video/"]');
-        if (vidAnchor) {
-          const vm = /\\/video\\/(\\d{15,24})/.exec(vidAnchor.getAttribute('href') || vidAnchor.href || '');
-          if (vm) meta.sharedVideoId = vm[1];
-        }
-      } catch {}
 
-      const seenObj = new WeakSet();
-      const queue = [];
-      let cur = rootEl;
-      for (let d = 0; cur && d < 4; d += 1, cur = cur.parentElement) {
-        let keys = [];
-        try { keys = Object.keys(cur); } catch {}
-        for (const k of keys) {
-          if (k.startsWith('__reactProps$')) {
-            if (cur[k] && typeof cur[k] === 'object') queue.push(cur[k]);
-          } else if (k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$')) {
-            let fib = cur[k];
-            for (let f = 0; fib && f < 9; f += 1, fib = fib.return) {
-              if (fib.memoizedProps && typeof fib.memoizedProps === 'object') queue.push(fib.memoizedProps);
-            }
-          }
-        }
-      }
-
-      let visited = 0;
-      while (queue.length && visited < 52) {
-        const obj = queue.shift();
-        if (!obj || typeof obj !== 'object' || obj.nodeType || obj.$$typeof || seenObj.has(obj)) continue;
-        seenObj.add(obj);
-        visited += 1;
-        let entries = [];
-        try { entries = Object.entries(obj); } catch { continue; }
-        for (const [k, v] of entries) {
-          if (v == null || typeof v === 'function') continue;
-          if (typeof v === 'string') {
-            if (!meta.conversationId && /^0:[12]:[0-9:_-]{3,80}$/.test(v)) meta.conversationId = v;
-            if (!meta.secUid && /(?:sec_?uid|uid|author|peer|sender)/i.test(k)) {
-              const su = extractSecUidFromStr(v);
-              if (su) meta.secUid = su;
-            }
-            if (!meta.senderName && /^(?:senderName|senderNickName|nickName|nickname)$/.test(k) && v.trim().length <= 40) {
-              meta.senderName = v.trim();
-            }
-            if (!meta.sharedVideoId && /^(?:awemeId|aweme_id|itemId|item_id|videoId|video_id)$/.test(k) && /^\\d{15,24}$/.test(v)) {
-              meta.sharedVideoId = v;
-            }
-            if (!meta.sharedVideoId && /^(?:content|rawContent|ext)$/.test(k) && v.startsWith('{') && v.length < 8000) {
-              const am = /"(?:aweme_id|awemeId|item_id|itemId)"\\s*:\\s*"?(\\d{15,24})"?/.exec(v);
-              if (am) meta.sharedVideoId = am[1];
-            }
-          } else if (typeof v === 'boolean') {
-            if ((k === 'isMentioned' || k === 'mentionedMe' || k === 'atMe') && v === true) meta.mentionsSelf = true;
-          } else if (Array.isArray(v)) {
-            if (/mention|at_?user|atList/i.test(k) && v.length > 0) {
-              if (!selfNick) {
-                meta.mentionsSelf = true;
-              } else {
-                for (const it of v.slice(0, 10)) {
-                  const sTxt = typeof it === 'string' ? it : JSON.stringify(it || '');
-                  if (sTxt.includes(selfNick)) meta.mentionsSelf = true;
-                }
-              }
-            } else {
-              for (const it of v.slice(0, 4)) if (it && typeof it === 'object') queue.push(it);
-            }
-          } else if (typeof v === 'object' && !v.nodeType && !v.$$typeof) {
-            queue.push(v);
-          }
-        }
-      }
-
-      if (meta.conversationId.startsWith('0:1:')) meta.convType = 'private';
-      else if (meta.conversationId.startsWith('0:2:')) meta.convType = 'group';
-
-      if (!meta.mentionsSelf) {
-        const rawTxt = String(rootEl.innerText || rootEl.textContent || '');
-        if (selfNick && rawTxt.includes('@' + selfNick)) meta.mentionsSelf = true;
-        else if (rootEl.querySelector && rootEl.querySelector('[class*="mention-self"], [data-e2e*="mention-me"]')) meta.mentionsSelf = true;
-      }
-      return meta;
-    };
-  `;
 
   async function typeTextWithMentions(s, rawText, { mentions = [], allowPopup = true } = {}) {
     const segments = parseMentionSegments(rawText, mentions);
@@ -1578,7 +1645,7 @@ export function createDouyinCdpController({
           const exactHits = [];
           for (const node of nodes) {
             const fm = extractFiberMeta(node);
-            const nameEl = node.querySelector('[class*="name"], [class*="nick"]') || node;
+            const nameEl = node.querySelector('[class*="name"], [class*="Name"], [class*="nick"], [class*="Nick"], [class*="title"], [class*="Title"]') || node;
             const label = String(nameEl.innerText || nameEl.textContent || '').split('\\n')[0].replace(/^@+/, '').trim();
             if ((wantUid && fm.secUid && fm.secUid === wantUid) || label === wantName) {
               exactHits.push(node);
@@ -1611,8 +1678,8 @@ export function createDouyinCdpController({
   }
 
   async function listChatContacts() {
-    const s = await ensureConnectedPage();
-    const state = await getPageState();
+    const s = await ensureChatPageSession({ openPopupIfMissing: true });
+    const state = await getPageStateForSession(s);
     if (state?.captchaDetected || state?.loginRequired) {
       return {
         ok: false,
@@ -1623,46 +1690,27 @@ export function createDouyinCdpController({
       };
     }
     const rawProfiles = await s.evalJs(`(async () => {
-      ${IM_FIBER_HELPERS_JS}
-      const pickProfiles = () => {
-        const out = [];
-        const seen = new Set();
-        const rows = document.querySelectorAll([
-          '[data-e2e="im-list"] li',
-          '[class*="conversation-list"] [class*="item"]',
-          '[class*="share-panel"] li',
-          '[class*="contact-list"] [class*="item"]',
-          '[data-e2e*="friend"]'
-        ].join(', '));
-        for (const row of rows) {
-          const r = row.getBoundingClientRect();
-          if (r.width === 0 && r.height === 0) continue;
-          const nameEl = row.querySelector('[class*="name"]') || row;
-          const txt = String(nameEl.innerText || nameEl.textContent || '').split('\\n')[0].replace(/\\s+/g, ' ').trim();
-          if (!txt || txt.length > 40 || seen.has(txt)) continue;
-          seen.add(txt);
-          const fm = extractFiberMeta(row);
-          out.push({
-            name: txt,
-            secUid: fm.secUid || '',
-            conversationId: fm.conversationId || '',
-            convType: fm.convType || '',
-          });
-          if (out.length >= 30) break;
-        }
-        return out;
-      };
-      let list = pickProfiles();
-      if (!list.length) {
-        const entry = document.querySelector('[data-e2e="im-entry"], [aria-label*="私信"], [class*="im-entry"]');
-        if (entry && typeof entry.click === 'function') {
-          entry.click();
-          await new Promise((r) => setTimeout(r, 900));
-          list = pickProfiles();
-        }
+      ${IM_DOM_HELPERS_JS}
+      const rows = await waitForConversationRows({ includeContactExtras: true, minSize: 2, maxWaitMs: 2400 });
+      const out = [];
+      const seen = new Set();
+      for (const r of rows) {
+        const txt = String(r.name || '').trim();
+        if (!txt || txt.length > 50) continue;
+        const dedupeKey = r.conversationId || r.secUid || txt;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        out.push({
+          name: txt,
+          baseName: r.baseName || txt,
+          secUid: r.secUid || '',
+          conversationId: r.conversationId || '',
+          convType: r.convType || '',
+        });
+        if (out.length >= 40) break;
       }
-      return list;
-    })()`, { timeoutMs: 10000 });
+      return out;
+    })()`, { timeoutMs: 12000 });
     const contactProfiles = Array.isArray(rawProfiles) ? rawProfiles : [];
     const contacts = contactProfiles.map((p) => p.name).filter(Boolean);
     return { ok: true, contacts, contactProfiles, state };
@@ -1730,115 +1778,139 @@ export function createDouyinCdpController({
     if ((!targetName && !targetSecUid && !targetConvId) || !text) {
       return { ok: false, uncertain: true, error: '私信收件人与发送内容均不能为空' };
     }
-    const s = await ensureConnectedPage();
-    const state = await getPageState();
+    const s = await ensureChatPageSession({ openPopupIfMissing: true });
+    const state = await getPageStateForSession(s);
     if (state?.captchaDetected || state?.loginRequired) {
       return { ok: false, blocked: true, uncertain: true, state, error: '当前页面触发登录或安全验证，已取消发送私信' };
     }
     const prep = await s.evalJs(`(async () => {
-      ${IM_FIBER_HELPERS_JS}
+      ${IM_DOM_HELPERS_JS}
       const target = ${JSON.stringify(targetName)};
       const wantUid = ${JSON.stringify(targetSecUid)};
       const wantConv = ${JSON.stringify(targetConvId)};
-      const scanRows = () => Array.from(document.querySelectorAll([
-        '[data-e2e="im-list"] li',
-        '[class*="conversation-list"] [class*="item"]',
-        '[class*="contact-list"] [class*="item"]'
-      ].join(', '))).filter((el) => {
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0;
-      }).map((el) => {
-        const nameNode = el.querySelector('[class*="name"]') || el;
-        const name = String(nameNode.innerText || nameNode.textContent || '').split('\\n')[0].replace(/\\s+/g, ' ').trim();
-        const fm = extractFiberMeta(el);
-        return { el, name, ...fm };
-      });
-      let allRows = scanRows();
-      if (!allRows.length) {
-        const entry = document.querySelector('[data-e2e="im-entry"], [aria-label*="私信"], [class*="im-entry"]');
-        if (entry && typeof entry.click === 'function') {
-          entry.click();
-          await new Promise((r) => setTimeout(r, 900));
-          allRows = scanRows();
-        }
-      }
+      const allRows = await waitForConversationRows({ includeContactExtras: false, minSize: 4, maxWaitMs: 2400 });
       let rows = wantConv ? allRows.filter((r) => r.conversationId === wantConv) : [];
       if (!rows.length && wantUid) rows = allRows.filter((r) => r.secUid === wantUid);
-      if (!rows.length && target) rows = allRows.filter((r) => r.name === target);
+      if (!rows.length && target) {
+        rows = allRows.filter((r) => r.name === target);
+        if (!rows.length) rows = allRows.filter((r) => matchConversationName(r, target));
+      }
       if (rows.length === 0) {
-        return { ok: false, uncertain: true, reason: 'contact_not_found', error: '未在私信列表精确找到好友：' + (target || wantUid) };
+        return { ok: false, uncertain: true, reason: 'contact_not_found', error: '未在私信列表精确找到好友：' + (target || wantUid || wantConv) };
       }
       if (rows.length > 1) {
-        return { ok: false, uncertain: true, reason: 'ambiguous_contact', error: '私信列表存在多个同名联系人，已取消发送：' + (target || wantUid) };
+        return { ok: false, uncertain: true, reason: 'ambiguous_contact', error: '私信列表存在多个同名联系人，已取消发送：' + (target || wantUid || wantConv) };
       }
       const hit = rows[0];
+      const sidebarRight = Math.max(0, Math.round(hit.rect?.right || 0));
       hit.el.click();
-      await new Promise((r) => setTimeout(r, 500));
+      await new Promise((r) => setTimeout(r, 520));
       const expectedTitle = hit.name || target;
-      const headerSelectors = [
-        '[data-e2e="im-header"] [class*="name"]',
-        '[class*="chat-header"] [class*="name"]',
-        '[class*="chat-header"] [class*="title"]',
-        '[class*="conversation-header"] [class*="name"]',
-      ];
       let headerConvType = hit.convType || '';
-      for (const hSel of headerSelectors) {
-        const hEl = document.querySelector(hSel);
-        if (!hEl) continue;
-        const hr = hEl.getBoundingClientRect();
-        if (hr.width <= 0 || hr.height <= 0) continue;
-        const hTxt = String(hEl.innerText || hEl.textContent || '').replace(/\\s+/g, ' ').trim();
-        if (!headerConvType && /\\(\\d+\\)\\s*$/.test(hTxt)) headerConvType = 'group';
-        if (hTxt && expectedTitle && hTxt.length <= 45 && hTxt !== expectedTitle && !hTxt.includes(expectedTitle)) {
+      const headerInfo = readActiveChatHeader(sidebarRight);
+      if (headerInfo.text) {
+        if (!headerConvType && /[（(]\\d{1,5}[)）]\\s*$/.test(headerInfo.text)) headerConvType = 'group';
+        if (expectedTitle && headerInfo.text.length <= 55 && !isChatHeaderMatching(headerInfo, expectedTitle)) {
           return {
             ok: false,
             uncertain: true,
             reason: 'header_mismatch',
-            error: '打开后会话标题核验不一致（当前：' + hTxt + '，预期：' + expectedTitle + '），已熔断防发错人',
+            error: '打开后会话标题核验不一致（当前：' + headerInfo.text + '，预期：' + expectedTitle + '），已熔断防发错人',
           };
         }
-        break;
       }
-      const input = document.querySelector('[data-e2e="im-input"] [contenteditable="true"], [class*="im"] textarea, [class*="chat-input"] [contenteditable="true"]');
+      let input = resolveEditableInput(sidebarRight);
+      if (!input) {
+        await new Promise((r) => setTimeout(r, 380));
+        input = resolveEditableInput(sidebarRight);
+      }
       if (!input) {
         return { ok: false, uncertain: true, reason: 'input_not_found', error: '未定位到私信输入框' };
       }
-      input.focus();
+      focusEditableInput(input);
       return {
         ok: true,
         actualName: hit.name || target,
         secUid: hit.secUid || '',
         conversationId: hit.conversationId || '',
         convType: headerConvType,
+        sidebarRight,
       };
-    })()`, { timeoutMs: 12000 });
+    })()`, { timeoutMs: 14000 });
     if (!prep?.ok) {
       return { ok: false, uncertain: true, reason: prep?.reason || 'dm_prep_failed', error: prep?.error || '打开私信会话失败', state };
     }
     const effectiveConvType = classifyDouyinConversationId(prep.conversationId || targetConvId)
       || prep.convType
       || String(opts?.convType || '');
+    const sidebarRight = Number(prep.sidebarRight) || 0;
     await sleep(350 + Math.floor(Math.random() * 401));
     const mentionRes = await typeTextWithMentions(s, text, {
       mentions: opts?.mentions,
       allowPopup: effectiveConvType !== 'private',
     });
-    await sleep(250);
-    const sent = await s.evalJs(`(async () => {
-      const btn = Array.from(document.querySelectorAll('[class*="im"] button, [class*="chat"] button'))
-        .find((b) => /^发送$/.test(String(b.innerText || '').trim()) && !b.disabled);
-      if (btn) {
-        btn.click();
-        return true;
+    await sleep(240);
+    const probeSnippet = text
+      .replace(/@\{([^@{}\r\n]{1,60})\}/g, '$1')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 12);
+    const hasResidualDraft = (draftText) => {
+      const rem = String(draftText || '').replace(/\s+/g, ' ').trim();
+      if (!rem) return false;
+      if (!probeSnippet) return true;
+      return rem.includes(probeSnippet) || probeSnippet.includes(rem);
+    };
+    const clickAttempt = await s.evalJs(`(async () => {
+      ${IM_DOM_HELPERS_JS}
+      const clicked = clickMsgSendButton(${sidebarRight});
+      if (clicked) {
+        await new Promise((r) => setTimeout(r, 280));
       }
-      return false;
-    })()`, { timeoutMs: 5000 }).catch(() => false);
-    if (!sent) {
-      await s.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
-      await s.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+      const draft = readEditableInputDraft(resolveEditableInput(${sidebarRight}));
+      return { clicked, draft };
+    })()`, { userGesture: true, timeoutMs: 6000 }).catch(() => ({ clicked: false, draft: '' }));
+    if (!clickAttempt?.clicked || hasResidualDraft(clickAttempt?.draft)) {
+      await s.evalJs(`(() => {
+        ${IM_DOM_HELPERS_JS}
+        const input = resolveEditableInput(${sidebarRight});
+        if (input) focusEditableInput(input);
+        return Boolean(input);
+      })()`, { awaitPromise: false, userGesture: true, timeoutMs: 3000 }).catch(() => false);
+      await s.send('Input.dispatchKeyEvent', {
+        type: 'keyDown',
+        key: 'Enter',
+        code: 'Enter',
+        text: '\r',
+        unmodifiedText: '\r',
+        windowsVirtualKeyCode: 13,
+        nativeVirtualKeyCode: 13,
+      });
+      await s.send('Input.dispatchKeyEvent', {
+        type: 'keyUp',
+        key: 'Enter',
+        code: 'Enter',
+        windowsVirtualKeyCode: 13,
+        nativeVirtualKeyCode: 13,
+      });
+      await sleep(360);
+      const draftAfterEnter = await s.evalJs(`(() => {
+        ${IM_DOM_HELPERS_JS}
+        return readEditableInputDraft(resolveEditableInput(${sidebarRight}));
+      })()`, { awaitPromise: false, timeoutMs: 3000 }).catch(() => '');
+      if (hasResidualDraft(draftAfterEnter)) {
+        const failState = await getPageStateForSession(s).catch(() => state);
+        return {
+          ok: false,
+          uncertain: true,
+          reason: 'send_not_cleared',
+          error: '私信发送后输入框内容仍未清空，可能未成功发出，已中止防止误报成功',
+          state: failState,
+        };
+      }
     }
-    await sleep(700);
-    const afterState = await getPageState().catch(() => state);
+    await sleep(500);
+    const afterState = await getPageStateForSession(s).catch(() => state);
     if (afterState?.captchaDetected || afterState?.loginRequired) {
       return { ok: false, blocked: true, uncertain: true, state: afterState, error: '发送私信后出现登录或验证弹窗，结果不确定，已熔断停止' };
     }
@@ -1866,18 +1938,21 @@ export function createDouyinCdpController({
     const cleanSecUids = Array.isArray(allowedSecUids)
       ? [...new Set(allowedSecUids.map((x) => extractDouyinSecUid(x)).filter(Boolean))]
       : [];
-    if (!session || session.closed) {
+    if ((!session || session.closed) && (!chatSession || chatSession.closed)) {
       const ver = await probeCdpVersion(800);
       if (!ver) {
         return { ok: true, connected: false, items: [] };
       }
     }
     if (!cleanAllowed.length && !cleanSecUids.length) {
-      const state = await getPageState().catch(() => null);
+      const activeSess = (chatSession && !chatSession.closed) ? chatSession : session;
+      const state = activeSess
+        ? await getPageStateForSession(activeSess).catch(() => null)
+        : await getPageState().catch(() => null);
       return { ok: true, connected: true, items: [], state };
     }
-    const s = await ensureConnectedPage();
-    const state = await getPageState();
+    const s = await ensureChatPageSession({ openPopupIfMissing: true });
+    const state = await getPageStateForSession(s);
     if (state?.captchaDetected || state?.loginRequired) {
       return {
         ok: false,
@@ -1892,63 +1967,36 @@ export function createDouyinCdpController({
     const safeMaxOpen = Math.min(5, Math.max(1, Math.round(Number(maxOpen) || 2)));
     const safeSelfName = String(selfName || '').trim().slice(0, 40);
     const rawItems = await s.evalJs(`(async () => {
-      ${IM_FIBER_HELPERS_JS}
-      const allowedSet = new Set(${JSON.stringify(cleanAllowed)});
+      ${IM_DOM_HELPERS_JS}
+      const allowedList = ${JSON.stringify(cleanAllowed)};
+      const allowedSet = new Set(allowedList);
+      const allowedBaseSet = new Set(allowedList.map((n) => cleanConversationBaseName(n)).filter(Boolean));
       const allowedUidSet = new Set(${JSON.stringify(cleanSecUids)});
       const selfNick = ${JSON.stringify(safeSelfName)};
-      const findRows = () => Array.from(document.querySelectorAll([
-        '[data-e2e="im-list"] li',
-        '[class*="conversation-list"] [class*="item"]',
-        '[class*="contact-list"] [class*="item"]'
-      ].join(', '))).filter((el) => {
-        const r = el.getBoundingClientRect();
-        return r.width > 10 && r.height > 10;
-      });
-      let rows = findRows();
-      if (!rows.length) {
-        const entry = document.querySelector('[data-e2e="im-entry"], [aria-label*="私信"], [class*="im-entry"]');
-        if (entry && typeof entry.click === 'function') {
-          entry.click();
-          await new Promise((r) => setTimeout(r, 900));
-          rows = findRows();
-        }
-      }
+      const rows = await waitForConversationRows({ includeContactExtras: false, minSize: 10, selfNick, maxWaitMs: 2200 });
       if (!rows.length) return [];
 
       const targets = [];
-      for (const row of rows) {
-        const nameNode = row.querySelector('[class*="name"]') || row;
-        const name = String(nameNode.innerText || nameNode.textContent || '').split('\\n')[0].replace(/\\s+/g, ' ').trim();
-        const fm = extractFiberMeta(row, selfNick);
-        const isAllowed = (name && allowedSet.has(name)) || (fm.secUid && allowedUidSet.has(fm.secUid));
+      for (const rowInfo of rows) {
+        const name = rowInfo.name;
+        const baseName = rowInfo.baseName;
+        const isAllowed = (name && allowedSet.has(name))
+          || (baseName && allowedBaseSet.has(baseName))
+          || (rowInfo.secUid && allowedUidSet.has(rowInfo.secUid));
         if (!isAllowed) continue;
-        const badgeNodes = row.querySelectorAll('[class*="unread"], [class*="badge"], [class*="dot"], [data-e2e*="unread"]');
-        let hasUnread = false;
-        let unreadCount = 0;
-        for (const b of badgeNodes) {
-          const br = b.getBoundingClientRect();
-          if (br.width < 3 || br.height < 3) continue;
-          const bTxt = String(b.innerText || b.textContent || '').trim();
-          const num = parseInt(bTxt, 10);
-          if (Number.isFinite(num) && num > 0) {
-            hasUnread = true;
-            unreadCount = Math.max(unreadCount, num);
-          } else if (!bTxt || bTxt === '99+' || bTxt === '...') {
-            hasUnread = true;
-            unreadCount = Math.max(unreadCount, 1);
-          }
-        }
+        const { hasUnread, unreadCount } = detectRowUnread(rowInfo.el, rowInfo);
         if (!hasUnread) continue;
-        const rowText = String(row.innerText || row.textContent || '');
-        const previewMentionsSelf = Boolean(fm.mentionsSelf || /\\[有人@你\\]|\\[@我\\]/.test(rowText));
-        const timeNode = row.querySelector('[class*="time"]');
-        const timeText = timeNode ? String(timeNode.innerText || '').trim().slice(0, 30) : '';
+        const rowText = String(rowInfo.el.innerText || rowInfo.el.textContent || '');
+        const previewMentionsSelf = Boolean(rowInfo.mentionsSelf || /\\[有人@你\\]|\\[@我\\]/.test(rowText));
+        const timeNode = rowInfo.el.querySelector('[class*="time"], [class*="Time"], [data-e2e*="time"]');
+        const timeText = timeNode ? String(timeNode.innerText || timeNode.textContent || '').trim().slice(0, 30) : '';
         targets.push({
-          row,
-          name: name || fm.secUid,
-          secUid: fm.secUid || '',
-          conversationId: fm.conversationId || '',
-          convType: fm.convType || '',
+          row: rowInfo.el,
+          rect: rowInfo.rect,
+          name: name || rowInfo.secUid,
+          secUid: rowInfo.secUid || '',
+          conversationId: rowInfo.conversationId || '',
+          convType: rowInfo.convType || '',
           previewMentionsSelf,
           unreadCount,
           timeText,
@@ -1958,38 +2006,15 @@ export function createDouyinCdpController({
 
       const out = [];
       for (const t of targets) {
+        const sidebarRight = Math.max(0, Math.round(t.rect?.right || 0));
         t.row.click();
-        await new Promise((r) => setTimeout(r, 600));
+        await new Promise((r) => setTimeout(r, 580));
         let convType = t.convType;
         if (!convType) {
-          const hEl = document.querySelector('[data-e2e="im-header"] [class*="name"], [class*="chat-header"] [class*="name"], [class*="chat-header"] [class*="title"]');
-          const hTxt = hEl ? String(hEl.innerText || '').trim() : '';
-          if (/\\(\\d+\\)\\s*$/.test(hTxt)) convType = 'group';
+          const headerInfo = readActiveChatHeader(sidebarRight);
+          if (/[（(]\\d{1,5}[)）]\\s*$/.test(headerInfo.text)) convType = 'group';
         }
-        const box = document.querySelector('[class*="message-list"], [data-e2e*="im-message"], [class*="chat-content"]') || document.body;
-        const boxRect = box.getBoundingClientRect();
-        const boxCenterX = boxRect.left + (boxRect.width || 600) / 2;
-        const msgNodes = Array.from(box.querySelectorAll('[class*="message-item"], [data-e2e*="message-item"], [class*="chat-item"], [class*="msg-item"]'));
-        const msgs = [];
-        for (const mn of msgNodes.slice(-14)) {
-          const mr = mn.getBoundingClientRect();
-          if (mr.height < 14 || mr.width < 12) continue;
-          const mfm = extractFiberMeta(mn, selfNick);
-          let txt = String(mn.innerText || mn.textContent || '').replace(/\\s+/g, ' ').trim();
-          if (!txt && mfm.sharedVideoId) txt = '[分享抖音视频]';
-          if (!txt || (/^(?:\\d{1,2}:\\d{2}|昨天|星期[一二三四五六日天]|\\d{1,2}月\\d{1,2}日)/.test(txt) && txt.length <= 16)) continue;
-          const cls = String(mn.className || '').toLowerCase();
-          const fromMe = /\\b(?:self|mine|me|right)\\b|is-self|is-me/.test(cls)
-            || (mr.left + mr.width / 2 > boxCenterX + 35);
-          msgs.push({
-            fromMe,
-            text: txt.slice(0, 220),
-            senderName: mfm.senderName || '',
-            secUid: mfm.secUid || '',
-            mentionsSelf: Boolean(mfm.mentionsSelf),
-            sharedVideoId: mfm.sharedVideoId || '',
-          });
-        }
+        const msgs = scanActiveChatMessages({ sidebarRight, selfNick });
         const recent = msgs.slice(-6);
         const lastMsg = recent[recent.length - 1];
         if (!lastMsg || lastMsg.fromMe) continue;
@@ -2016,7 +2041,7 @@ export function createDouyinCdpController({
         });
       }
       return out;
-    })()`, { timeoutMs: 12000 }).catch(() => []);
+    })()`, { timeoutMs: 14000 }).catch(() => []);
 
     const items = (Array.isArray(rawItems) ? rawItems : []).map((it) => {
       const idAnchor = it.conversationId || it.secUid || it.recipientName;
@@ -2114,7 +2139,11 @@ export function createDouyinCdpController({
     if (connected) {
       try {
         const targets = await listTargets();
-        const target = targets.find((t) => t.type === 'page' && isAllowedDouyinPageUrl(t.url));
+        const target = selectDouyinCdpTarget(targets, {
+          role: 'media',
+          preferredId: lastPageId,
+          allowChatFallback: false,
+        });
         if (target && target.webSocketDebuggerUrl) {
           if (!session || session.wsUrl !== target.webSocketDebuggerUrl || session.closed) {
             if (session) session.close();
@@ -2123,11 +2152,25 @@ export function createDouyinCdpController({
             lastPageId = target.id;
           }
           state = await session.evalJs(PAGE_STATE_EXPR, { timeoutMs: 3000 }).catch(() => null);
+        } else {
+          const chatTarget = selectDouyinCdpTarget(targets, { role: 'chat', preferredId: lastChatPageId });
+          const cs = chatTarget ? await connectChatSessionToTarget(chatTarget) : null;
+          if (cs) {
+            state = await cs.evalJs(PAGE_STATE_EXPR, { timeoutMs: 3000 }).catch(() => null);
+          }
         }
       } catch {}
-    } else if (session) {
-      session.close();
-      session = null;
+    } else {
+      if (session) {
+        session.close();
+        session = null;
+      }
+      if (chatSession) {
+        chatSession.close();
+        chatSession = null;
+      }
+      lastPageId = '';
+      lastChatPageId = '';
     }
     const browserBin = detectSystemBrowserBinary(getConfig()?.browserPath || '');
     return {
@@ -2145,8 +2188,11 @@ export function createDouyinCdpController({
 
   async function closeBrowser() {
     try {
-      if (session && !session.closed) {
-        await session.send('Browser.close', {}, 3000).catch(() => {});
+      const activeCloseSess = (session && !session.closed)
+        ? session
+        : ((chatSession && !chatSession.closed) ? chatSession : null);
+      if (activeCloseSess) {
+        await activeCloseSess.send('Browser.close', {}, 3000).catch(() => {});
       } else {
         const ver = await probeCdpVersion(800);
         if (ver?.webSocketDebuggerUrl) {
@@ -2161,6 +2207,12 @@ export function createDouyinCdpController({
       session.close();
       session = null;
     }
+    if (chatSession) {
+      chatSession.close();
+      chatSession = null;
+    }
+    lastPageId = '';
+    lastChatPageId = '';
     if (launchedChildPid) {
       killPidSafely(launchedChildPid);
       launchedChildPid = 0;
