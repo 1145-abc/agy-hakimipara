@@ -10340,3 +10340,113 @@
     border: 0.5px solid rgba(255, 255, 255, 0.10);
     box-shadow: inset 0 0.75px 0.5px rgba(255, 255, 255, 0.12);
   }
+
+  /* ═══════════════════════════════════════════════════════════════════════════
+     v3.5.0-beta.48 — Apple 五项原生流体动效收官：
+     <details> 平滑高度插值 + View Transition 主题交叉溶解 + 自动保存静默导光微回执 + 一级切页焦平面凝结
+     ═══════════════════════════════════════════════════════════════════════════ */
+
+  /* 1) <details> 披露组原生平滑高度展开与可打断收拢（零 JS 测量重排，配合 router.js .is-closing） */
+  @supports (interpolate-size: allow-keywords) {
+    html:not(.spring-reduced-motion):not([data-theme-variant^="google-"]) {
+      interpolate-size: allow-keywords;
+    }
+    html:not(.spring-reduced-motion):not([data-theme-variant^="google-"]) details::details-content {
+      display: block;
+      overflow: clip;
+      block-size: 0;
+      opacity: 0;
+      transition:
+        block-size 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+        content-visibility 0.24s allow-discrete;
+    }
+    html:not(.spring-reduced-motion):not([data-theme-variant^="google-"]) details[open]:not(.is-closing)::details-content {
+      block-size: auto;
+      opacity: 1;
+    }
+    html:not(.spring-reduced-motion):not([data-theme-variant^="google-"]) details.is-closing::details-content {
+      block-size: 0;
+      opacity: 0;
+      transition:
+        block-size 0.165s cubic-bezier(0.32, 0, 0.67, 0),
+        opacity 0.13s ease-out,
+        content-visibility 0.165s allow-discrete;
+    }
+  }
+
+  /* 2) View Transitions API 主题与光学档位切换：整窗 GPU 合成器 165ms 光学交叉溶解，屏蔽零散子元素过渡竞争 */
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: 165ms;
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+    mix-blend-mode: normal;
+  }
+  html.is-lg-view-transition *,
+  html.is-lg-view-transition *::before,
+  html.is-lg-view-transition *::after {
+    transition-duration: 0s !important;
+  }
+
+  /* 3) 即时自动保存（Instant Auto-Apply）卡片标题旁静默导光微回执 (.lg-autosave-whisper) */
+  @keyframes lgWhisperBloomIn {
+    0% {
+      opacity: 0;
+      transform: translate3d(0, 2px, 0) scale(0.92);
+    }
+    100% {
+      opacity: 1;
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+  }
+  .lg-autosave-whisper {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-left: 8px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 560;
+    line-height: 1.35;
+    vertical-align: middle;
+    color: var(--ok, #10b981);
+    background: rgba(16, 185, 129, 0.12);
+    box-shadow:
+      inset 0 0.75px 0.5px rgba(255, 255, 255, 0.42),
+      inset 0 0 0 0.5px rgba(16, 185, 129, 0.28);
+    pointer-events: none;
+    user-select: none;
+    animation: lgWhisperBloomIn 0.18s cubic-bezier(0.22, 1.08, 0.36, 1) both;
+    transition: opacity 0.2s ease, transform 0.2s ease;
+  }
+  html[data-theme="dark"] .lg-autosave-whisper {
+    color: #6ee7b7;
+    background: rgba(16, 185, 129, 0.16);
+    box-shadow:
+      inset 0 0.75px 0.5px rgba(255, 255, 255, 0.14),
+      inset 0 0 0 0.5px rgba(52, 211, 153, 0.32);
+  }
+  .lg-autosave-whisper.is-fading {
+    opacity: 0;
+    transform: translate3d(0, -1px, 0) scale(0.95);
+  }
+  .lg-autosave-whisper .lg-sf-ico {
+    width: 12px;
+    height: 12px;
+  }
+
+  /* 4) 一级侧边栏切页 135ms 焦平面柔和凝结（仅在主动跨一级页切换时触发，动画结束归零零残留 transform） */
+  @keyframes lgPrimaryPageFocalIn {
+    0% {
+      opacity: 0.01;
+      transform: translate3d(0, 5px, 0);
+    }
+    100% {
+      opacity: 1;
+      transform: translate3d(0, 0, 0);
+    }
+  }
+  html:not(.spring-reduced-motion):not([data-theme-variant^="google-"]) .is-lg-page-entering {
+    animation: lgPrimaryPageFocalIn 0.135s cubic-bezier(0.22, 1, 0.36, 1);
+  }

@@ -3725,7 +3725,11 @@
       autoSaveTimers.delete(saveBtnId);
       var liveBtn = document.getElementById(saveBtnId);
       if (liveBtn && !liveBtn.disabled && typeof liveBtn.click === "function") {
+        window.__lgSilentAutoSaveCtx = { sectionId: sectionId, saveBtnId: saveBtnId, expiresAt: Date.now() + 2200 };
         liveBtn.click();
+        if (window.__lgAppleMotion && typeof window.__lgAppleMotion.showAutoSaveWhisper === "function") {
+          window.__lgAppleMotion.showAutoSaveWhisper(sectionId);
+        }
       }
     }, wait);
     autoSaveTimers.set(saveBtnId, timer);
@@ -3760,5 +3764,178 @@
     scheduleSectionAutoSave: scheduleSectionAutoSave,
     resolveAutoSaveButtonId: resolveAutoSaveButtonId,
     autoSaveSections: AUTO_SAVE_SECTIONS
+  };
+
+  // 8) v3.5.0-beta.48: 五项苹果流体动效控制器
+  var whisperTimers = new Map();
+
+  function showAutoSaveWhisper(sectionId) {
+    if (isGoogleVariantMode() || !sectionId) return false;
+    var sec = document.getElementById(sectionId);
+    if (!sec || typeof sec.querySelector !== "function") return false;
+    var host = sec.querySelector("h2, h3, .card-head-unified h2, summary") || sec;
+    var badge = sec.querySelector(".lg-autosave-whisper");
+    if (!badge && typeof document.createElement === "function") {
+      badge = document.createElement("span");
+      badge.className = "lg-autosave-whisper";
+      badge.setAttribute("role", "status");
+      badge.setAttribute("aria-live", "polite");
+      badge.innerHTML = '<svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.2 4.2L19 7"/></svg><span>已保存</span>';
+      if (host && typeof host.appendChild === "function") {
+        host.appendChild(badge);
+      }
+    }
+    if (!badge) return false;
+    if (badge.classList) badge.classList.remove("is-fading");
+
+    var prev = whisperTimers.get(sectionId);
+    var setTimer = (typeof window !== "undefined" && typeof window.__lgSetTimeout === "function") ? window.__lgSetTimeout : setTimeout;
+    var clearTimer = (typeof window !== "undefined" && typeof window.__lgClearTimeout === "function") ? window.__lgClearTimeout : clearTimeout;
+    if (prev) {
+      if (prev.fadeId) clearTimer(prev.fadeId);
+      if (prev.removeId) clearTimer(prev.removeId);
+    }
+    var fadeId = setTimer(function () {
+      if (badge && badge.classList) badge.classList.add("is-fading");
+    }, 1050);
+    var removeId = setTimer(function () {
+      whisperTimers.delete(sectionId);
+      if (badge && badge.parentNode && typeof badge.parentNode.removeChild === "function") {
+        badge.parentNode.removeChild(badge);
+      }
+    }, 1280);
+    whisperTimers.set(sectionId, { fadeId: fadeId, removeId: removeId });
+    return true;
+  }
+
+  function runThemeViewTransition(mutatorFn) {
+    if (typeof mutatorFn !== "function") return false;
+    var rootEl = document.documentElement;
+    var reduced = Boolean(rootEl && rootEl.classList && rootEl.classList.contains("spring-reduced-motion"));
+    var vtFn = (!reduced && typeof document.startViewTransition === "function")
+      ? document.startViewTransition.bind(document)
+      : null;
+    if (!vtFn) {
+      mutatorFn();
+      return false;
+    }
+    if (rootEl && rootEl.classList) rootEl.classList.add("is-lg-view-transition");
+    var cleanUp = function () {
+      if (rootEl && rootEl.classList) rootEl.classList.remove("is-lg-view-transition");
+    };
+    try {
+      var vt = vtFn(function () {
+        mutatorFn();
+      });
+      if (vt && vt.finished && typeof vt.finished.then === "function") {
+        vt.finished.then(cleanUp, cleanUp);
+      } else {
+        setTimeout(cleanUp, 180);
+      }
+      return true;
+    } catch (_) {
+      cleanUp();
+      mutatorFn();
+      return false;
+    }
+  }
+
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("click", function (ev) {
+      if (!ev || !ev.isTrusted || ev.__lgVtWrapped) return;
+      if (typeof document.startViewTransition !== "function") return;
+      var t = ev.target && typeof ev.target.closest === "function"
+        ? ev.target.closest("#themeToggle, #bgModeLight, #bgModeDark, [data-bg-variant], [data-lg-preset]")
+        : null;
+      if (!t) return;
+      var rootEl = document.documentElement;
+      if (rootEl && rootEl.classList && rootEl.classList.contains("spring-reduced-motion")) return;
+      ev.stopImmediatePropagation();
+      ev.preventDefault();
+      runThemeViewTransition(function () {
+        if (typeof MouseEvent === "function" && typeof t.dispatchEvent === "function") {
+          var synth = new MouseEvent("click", { bubbles: true, cancelable: true, view: window });
+          synth.__lgVtWrapped = true;
+          t.dispatchEvent(synth);
+        } else if (typeof t.click === "function") {
+          t.click();
+        }
+      });
+    }, true);
+  }
+
+  var activePageEnterTimer = null;
+  var lastEnteredPrimaryPage = "";
+
+  function triggerPrimaryPageFocalEntrance(pageKey) {
+    if (isGoogleVariantMode() || !pageKey || pageKey === lastEnteredPrimaryPage) return 0;
+    var rootEl = document.documentElement;
+    if (rootEl && rootEl.classList && rootEl.classList.contains("spring-reduced-motion")) return 0;
+    lastEnteredPrimaryPage = String(pageKey);
+
+    var setTimer = (typeof window !== "undefined" && typeof window.__lgSetTimeout === "function") ? window.__lgSetTimeout : setTimeout;
+    var clearTimer = (typeof window !== "undefined" && typeof window.__lgClearTimeout === "function") ? window.__lgClearTimeout : clearTimeout;
+    if (activePageEnterTimer) {
+      clearTimer(activePageEnterTimer);
+      activePageEnterTimer = null;
+    }
+    if (typeof document.querySelectorAll !== "function") return 0;
+    var prevNodes = document.querySelectorAll(".is-lg-page-entering");
+    for (var p = 0; p < prevNodes.length; p++) {
+      if (prevNodes[p].classList) prevNodes[p].classList.remove("is-lg-page-entering");
+    }
+
+    var allCards = document.querySelectorAll('section, .card, [data-page]');
+    var cards = [];
+    for (var ci = 0; ci < allCards.length; ci++) {
+      var cand = allCards[ci];
+      var dp = (cand && cand.dataset && cand.dataset.page) || (cand && typeof cand.getAttribute === "function" && cand.getAttribute("data-page")) || "";
+      if (dp === pageKey) cards.push(cand);
+    }
+    var count = 0;
+    for (var i = 0; i < cards.length; i++) {
+      var c = cards[i];
+      if (!c || c.hidden) continue;
+      if (c.classList) {
+        c.classList.add("is-lg-page-entering");
+        count += 1;
+      }
+    }
+    if (count > 0) {
+      activePageEnterTimer = setTimer(function () {
+        activePageEnterTimer = null;
+        var liveNodes = document.querySelectorAll(".is-lg-page-entering");
+        for (var j = 0; j < liveNodes.length; j++) {
+          if (liveNodes[j].classList) liveNodes[j].classList.remove("is-lg-page-entering");
+        }
+      }, 150);
+    }
+    return count;
+  }
+
+  if (typeof document.addEventListener === "function") {
+    if (typeof document.querySelector === "function") {
+      var initNav = document.querySelector(".sidebar [data-page].active, .nav-item[data-page].active");
+      if (initNav && initNav.dataset && initNav.dataset.page) {
+        lastEnteredPrimaryPage = initNav.dataset.page;
+      }
+    }
+    document.addEventListener("click", function (ev) {
+      var navBtn = ev && ev.target && typeof ev.target.closest === "function"
+        ? ev.target.closest(".sidebar [data-page], .nav-item[data-page]")
+        : null;
+      if (!navBtn || !navBtn.dataset || !navBtn.dataset.page) return;
+      var targetPage = navBtn.dataset.page;
+      if (targetPage === lastEnteredPrimaryPage) return;
+      Promise.resolve().then(function () {
+        triggerPrimaryPageFocalEntrance(targetPage);
+      });
+    });
+  }
+
+  window.__lgAppleMotion = {
+    showAutoSaveWhisper: showAutoSaveWhisper,
+    runThemeViewTransition: runThemeViewTransition,
+    triggerPrimaryPageFocalEntrance: triggerPrimaryPageFocalEntrance
   };
 })();

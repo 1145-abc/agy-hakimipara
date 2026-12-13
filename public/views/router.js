@@ -23,6 +23,13 @@ function showConsoleToast(message) {
   clearTimeout(toastHideTimer);
   toast.classList.remove('is-toast-closing');
   const kind = inferConsoleToastKind(message);
+  const __lgAutoCtx = typeof window !== 'undefined' && window.__lgSilentAutoSaveCtx;
+  if (__lgAutoCtx && Date.now() < __lgAutoCtx.expiresAt && kind !== 'error' && kind !== 'warn') {
+    if (window.__lgAppleMotion && typeof window.__lgAppleMotion.showAutoSaveWhisper === 'function') {
+      window.__lgAppleMotion.showAutoSaveWhisper(__lgAutoCtx.sectionId);
+      return;
+    }
+  }
   if (toast.dataset) toast.dataset.toastKind = kind;
   toast.textContent = stripLeadingToastEmoji(message);
   toast.hidden = false;

@@ -195,6 +195,22 @@
     }
     .pet-chat-send:active:not(:disabled) { transform: scale(0.96); }
     .pet-chat-send:disabled { opacity: 0.52; cursor: wait; }
+  
+    /* v3.5.0-beta.48: 内嵌桌宠舞台气泡非对称弹簧 */
+    @media (prefers-reduced-motion: no-preference) {
+      @keyframes petStageBubbleSpring {
+        0% { opacity: 0; transform: translate3d(0, 7px, 0) scale(0.91); }
+        100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+      }
+      .pet-bubble, .speech-bubble, #petBubble, #petSpeechBubble {
+        transform-origin: 50% 100%;
+        animation: petStageBubbleSpring 0.23s cubic-bezier(0.22, 1.11, 0.36, 1) both;
+      }
+      .pet-btn:active {
+        transform: scale(0.94);
+        transition-duration: 0.095s;
+      }
+    }
   </style>
 </head>
 <body>

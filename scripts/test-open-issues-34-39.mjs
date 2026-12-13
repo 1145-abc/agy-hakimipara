@@ -3442,3 +3442,110 @@ test('Liquid Glass v3.5.0-beta.47: 弹窗按钮 macOS 右主左消语序、catMo
   assert.equal(consoleHtml.includes('#252527'), false, 'console.html 不得残留浅色模式突兀的 #252527 硬编码黑底');
   assert.match(consoleHtml, /id="feedbackQrThumbBtn"[^>]*aria-label="/, '#feedbackQrThumbBtn 必须具备无障碍 aria-label');
 });
+
+test('Liquid Glass v3.5.0-beta.48: 五项苹果流体动效收官 — <details> 平滑高度插值、View Transition 主题交叉溶解、自动保存静默微回执、一级切页焦平面凝结与悬浮桌宠气泡弹簧', () => {
+  const repoDir = fs.existsSync(path.join(process.cwd(), 'public', 'console.html'))
+    ? process.cwd()
+    : path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const liquidCss = fs.readFileSync(path.join(repoDir, 'public', 'styles', 'liquid-glass.css'), 'utf8');
+  const routerJs = fs.readFileSync(path.join(repoDir, 'public', 'views', 'router.js'), 'utf8');
+  const petSidecarCss = fs.readFileSync(path.join(repoDir, 'sidecars', 'pet', 'renderer', 'styles.js'), 'utf8');
+
+  // 1) CSS 花括号严格配平
+  const stripped = liquidCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  let depth = 0;
+  for (const ch of stripped) {
+    if (ch === '{') depth += 1;
+    else if (ch === '}') depth -= 1;
+    assert.ok(depth >= 0);
+  }
+  assert.equal(depth, 0, 'liquid-glass.css 花括号必须严格配平');
+
+  // 2) <details> ::details-content 平滑高度、::view-transition-new(root)、Toast 静默分流与桌宠 .bubble.show 弹簧校验
+  assert.match(liquidCss, /interpolate-size:\s*allow-keywords/, '必须声明 interpolate-size: allow-keywords 解锁原生 <details> 高度平滑插值');
+  assert.match(liquidCss, /details::details-content[\s\S]*?block-size:\s*0/, '<details> 折叠内容必须具备 ::details-content 高度与透明度平滑过渡');
+  assert.match(liquidCss, /::view-transition-new\(root\)[\s\S]*?165ms/, '主题切换必须配置 165ms View Transition 合成器交叉溶解');
+  assert.match(liquidCss, /\.lg-autosave-whisper/, '必须提供 .lg-autosave-whisper 静默导光微回执胶囊样式');
+  assert.match(routerJs, /__lgSilentAutoSaveCtx[\s\S]*?kind !== 'error' && kind !== 'warn'/, 'showConsoleToast 必须在自动保存期间分流普通成功提示并保留错误/警告弹窗');
+  assert.match(petSidecarCss, /\.bubble\.show[\s\S]*?cubic-bezier\(0\.22,\s*1\.12,\s*0\.36,\s*1\)/, '桌面独立悬浮桌宠窗 .bubble.show 必须配备尖角锚定非对称弹簧');
+
+  // 3) 运行时验证：View Transition 包装、自动保存静默微回执生成/淡出卸除、以及一级切页 135ms 焦平面凝结与静止态卸除
+  const virtualTimers = new Map();
+  let nextId = 1;
+  let nowMs = 0;
+  let secEl = null;
+  let headEl = null;
+  let overviewCard = null;
+  let personaCard = null;
+  let vtCalls = 0;
+
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    document.startViewTransition = (cb) => {
+      vtCalls += 1;
+      cb();
+      return { finished: Promise.resolve() };
+    };
+
+    secEl = attach(makeElement('section', { id: 'section-security', classes: ['card'] }));
+    headEl = attach(makeElement('h2'));
+    headEl.textContent = '安全设置';
+    secEl.appendChild(headEl);
+
+    overviewCard = attach(makeElement('section', { id: 'section-overview', classes: ['card'] }));
+    overviewCard.setAttribute('data-page', 'overview');
+    overviewCard.dataset.page = 'overview';
+    overviewCard.hidden = true;
+
+    personaCard = attach(makeElement('section', { id: 'section-persona', classes: ['card'] }));
+    personaCard.setAttribute('data-page', 'persona');
+    personaCard.dataset.page = 'persona';
+    personaCard.hidden = false;
+
+    body.appendChild(secEl);
+    body.appendChild(overviewCard);
+    body.appendChild(personaCard);
+  });
+
+  h.window.__lgSetTimeout = (fn, delay) => {
+    const id = nextId++;
+    virtualTimers.set(id, { fn, due: nowMs + (Number(delay) || 0) });
+    return id;
+  };
+  h.window.__lgClearTimeout = (id) => virtualTimers.delete(id);
+  const advance = (ms) => {
+    nowMs += ms;
+    for (const [id, entry] of Array.from(virtualTimers.entries())) {
+      if (entry.due <= nowMs) { virtualTimers.delete(id); entry.fn(); }
+    }
+  };
+
+  assert.ok(h.window.__lgAppleMotion, 'liquid-glass.js 必须暴露 __lgAppleMotion 流体动效控制器');
+
+  // a) View Transition 主题切换包装与 is-lg-view-transition 保护类生命周期
+  let mutated = false;
+  const usedVt = h.window.__lgAppleMotion.runThemeViewTransition(() => {
+    mutated = true;
+    assert.equal(h.document.documentElement.classList.contains('is-lg-view-transition'), true, '快照切换期间应临时屏蔽零散子元素过渡');
+  });
+  assert.equal(usedVt, true);
+  assert.equal(mutated, true);
+  assert.equal(vtCalls, 1);
+
+  // b) 自动保存静默导光微回执：注入标题旁 -> 1050ms 柔和淡出 -> 1280ms 自动移除零 DOM 残留
+  assert.equal(h.window.__lgAppleMotion.showAutoSaveWhisper('section-security'), true);
+  const whisper = secEl.querySelector('.lg-autosave-whisper');
+  assert.ok(whisper, '自动保存后应在对应卡片标题旁挂载 .lg-autosave-whisper 微回执');
+  advance(1060);
+  assert.equal(whisper.classList.contains('is-fading'), true, '1050ms 后微回执应平滑进入 is-fading 消散态');
+  advance(260);
+  assert.equal(secEl.querySelector('.lg-autosave-whisper'), null, '1280ms 后微回执应彻底从 DOM 移除');
+
+  // c) 一级切页焦平面凝结：仅激活目标可见卡片，150ms 后自动卸除类名保持静止态零 transform
+  const entered = h.window.__lgAppleMotion.triggerPrimaryPageFocalEntrance('persona');
+  assert.equal(entered, 1);
+  assert.equal(personaCard.classList.contains('is-lg-page-entering'), true);
+  assert.equal(overviewCard.classList.contains('is-lg-page-entering'), false);
+  advance(160);
+  assert.equal(personaCard.classList.contains('is-lg-page-entering'), false, '动画结束后必须卸除 is-lg-page-entering 保持静止态零 transform');
+});

@@ -248,4 +248,97 @@ HAGEMI.css = `
 @media (prefers-reduced-motion: reduce) {
   .chat.show, .menu.show, .chat-empty canvas, .typing span, .look[aria-pressed="true"], .desk-progress > span, .chat-dot[data-busy="true"], .tab[data-news="true"]::after, .tab-icon { animation: none; }
 }
+
+/* v3.5.0-beta.48 — 悬浮桌宠气泡尖角锚定非对称弹簧与浮层绽放 */
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes hagemiBubbleSpringIn {
+    0% {
+      opacity: 0;
+      transform: translate3d(0, 7px, 0) scale(0.90);
+    }
+    100% {
+      opacity: 1;
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+  }
+  @keyframes hagemiPopoverSpringIn {
+    0% {
+      opacity: 0;
+      transform: translate3d(0, 6px, 0) scale(0.94);
+    }
+    100% {
+      opacity: 1;
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+  }
+  @keyframes hagemiMsgSlideIn {
+    0% {
+      opacity: 0;
+      transform: translate3d(0, 4px, 0);
+    }
+    100% {
+      opacity: 1;
+      transform: translate3d(0, 0, 0);
+    }
+  }
+  .bubble {
+    transform-origin: var(--tail-x, 50%) calc(100% + 5px);
+    transform: translate3d(0, 7px, 0) scale(0.90);
+    transition:
+      opacity 0.14s ease,
+      transform 0.14s cubic-bezier(0.32, 0, 0.67, 0),
+      visibility 0s linear 0.14s;
+  }
+  .bubble.show {
+    transform: translate3d(0, 0, 0) scale(1);
+    transition:
+      opacity 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+      transform 0.24s cubic-bezier(0.22, 1.12, 0.36, 1),
+      visibility 0s;
+  }
+  .hud {
+    transform-origin: 50% 100%;
+    transform: translate3d(0, 5px, 0) scale(0.95);
+    transition:
+      opacity 0.135s ease,
+      transform 0.135s cubic-bezier(0.32, 0, 0.67, 0),
+      visibility 0s linear 0.135s;
+  }
+  .hud.show {
+    transform: translate3d(0, 0, 0) scale(1);
+    transition:
+      opacity 0.17s cubic-bezier(0.22, 1, 0.36, 1),
+      transform 0.21s cubic-bezier(0.22, 1.09, 0.36, 1),
+      visibility 0s;
+  }
+  .menu.show,
+  .panel.show,
+  .chat.show {
+    animation: hagemiPopoverSpringIn 0.21s cubic-bezier(0.22, 1.09, 0.36, 1) both;
+  }
+  .msg {
+    animation: hagemiMsgSlideIn 0.165s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .item,
+  .seg button,
+  .chip,
+  .look,
+  .send,
+  .update-button {
+    transition:
+      transform 0.21s cubic-bezier(0.22, 1.08, 0.36, 1),
+      background-color 0.15s ease,
+      color 0.15s ease,
+      box-shadow 0.15s ease;
+  }
+  .item:active,
+  .seg button:active,
+  .chip:active,
+  .look:active:not(:disabled),
+  .send:active:not(:disabled),
+  .update-button:active:not(:disabled) {
+    transform: scale(0.95);
+    transition-duration: 0.095s;
+  }
+}
 `;
