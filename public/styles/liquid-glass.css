@@ -10807,3 +10807,385 @@
   html:not([data-theme-variant^="google-"]) .lg-capsule-group.is-capsule-hover > .update-pill-btn + .icon-button::before {
     opacity: 0;
   }
+
+
+  /* ==========================================================================
+     v3.5.0-beta.51 — Apple HIG 全站子页面去套娃边框与空间减噪升级：
+     1) 6 类内嵌无框/语义小按钮（.mem-sub-tab / .v2-hub-tabs > button / .mem-tag-chip > button /
+        .text-button / .bg-slider-inline-reset / button.lg-qr-frame / .role-filter-item）高权重豁免与同心零位移锁定
+     2) 「猫的记忆」工作台 (#section-sqlite-memory.mem-shell) 去 5 层盒子套娃，重构为 macOS Notes/Contacts 一体双栏分割线规范
+     3) 「发言模式」与「语音合成」去大框套小框（剥离 .wake-slider-item 内层盒与 .v2-hub 冗余中层框，补齐全站 .v2-hub-tabs 选中态）
+     4) 「机器人接入」向导 (#section-onboarding-step2) 与群唤醒监控去三层套娃（剥离监控列表外包框、拍平 .wake-group-tune 细线展开区、拉开 16px 呼吸间距）
+     ========================================================================== */
+
+  /* 1-A) 内嵌分段子标签 (.mem-sub-tab / .v2-hub-tabs > button / .bg-tone-tab / .bg-fit-tab)：未激活 100% 无框透明，激活态呈现同心浮起小胶囊 */
+  html:not([data-theme-variant^="google-"]) :is(.mem-sub-tabs, .v2-hub-tabs) {
+    border: 0 !important;
+    border-color: transparent !important;
+    padding: 3.5px !important;
+    gap: 3px !important;
+    border-radius: 12px !important;
+    background: rgba(15, 23, 42, 0.055) !important;
+    box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.045) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(.mem-sub-tabs, .v2-hub-tabs) {
+    background: rgba(255, 255, 255, 0.055) !important;
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28) !important;
+  }
+  html:not([data-theme-variant^="google-"]) :is(
+    .mem-sub-tab:not(.is-active):not(.active),
+    .v2-hub-tabs > button:not(.is-active):not(.active),
+    .bg-tone-tab:not(.is-active):not(.active),
+    .bg-fit-tab:not(.is-active):not(.active)
+  ) {
+    background: transparent !important;
+    background-color: transparent !important;
+    border: 1px solid transparent !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+    border-radius: 9px !important;
+    color: var(--text-secondary) !important;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(
+    .mem-sub-tab:not(.is-active):not(.active),
+    .v2-hub-tabs > button:not(.is-active):not(.active),
+    .bg-tone-tab:not(.is-active):not(.active),
+    .bg-fit-tab:not(.is-active):not(.active)
+  ):hover:not(:disabled) {
+    background: rgba(15, 23, 42, 0.05) !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+    color: var(--text-strong) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(
+    .mem-sub-tab:not(.is-active):not(.active),
+    .v2-hub-tabs > button:not(.is-active):not(.active),
+    .bg-tone-tab:not(.is-active):not(.active),
+    .bg-fit-tab:not(.is-active):not(.active)
+  ):hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.07) !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+    color: var(--text-strong) !important;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(
+    .mem-sub-tab.is-active,
+    .mem-sub-tab.active,
+    .v2-hub-tabs > button.is-active,
+    .v2-hub-tabs > button.active,
+    .bg-tone-tab.is-active,
+    .bg-fit-tab.is-active
+  ) {
+    background: rgba(255, 255, 255, 0.88) !important;
+    border: 1px solid transparent !important;
+    border-color: transparent !important;
+    border-radius: 9px !important;
+    color: var(--accent) !important;
+    font-weight: 640 !important;
+    box-shadow:
+      inset 0 1px 0.6px rgba(255, 255, 255, 0.96),
+      inset 0 0 0 0.5px rgba(15, 23, 42, 0.11),
+      0 1px 3px rgba(15, 23, 42, 0.07) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(
+    .mem-sub-tab.is-active,
+    .mem-sub-tab.active,
+    .v2-hub-tabs > button.is-active,
+    .v2-hub-tabs > button.active,
+    .bg-tone-tab.is-active,
+    .bg-fit-tab.is-active
+  ) {
+    background: rgba(96, 165, 250, 0.22) !important;
+    border: 1px solid rgba(147, 197, 253, 0.28) !important;
+    border-radius: 9px !important;
+    color: #c2ddff !important;
+    font-weight: 640 !important;
+    box-shadow:
+      inset 0 1px 0.6px rgba(255, 255, 255, 0.18),
+      0 2px 6px rgba(0, 0, 0, 0.28) !important;
+  }
+
+  /* 1-B) 标签胶囊内删除微钮 (.mem-tag-chip > button)、纯文本动作钮 (.text-button) 与行内重置微胶囊 (.bg-slider-inline-reset) 豁免 */
+  html:not([data-theme-variant^="google-"]) .mem-tag-chip > button {
+    background: transparent !important;
+    border: 0 !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+    padding: 0 3px !important;
+    min-height: 0 !important;
+    height: auto !important;
+    border-radius: 999px !important;
+    color: var(--muted) !important;
+  }
+  html:not([data-theme-variant^="google-"]) .mem-tag-chip > button:hover:not(:disabled) {
+    background: rgba(239, 68, 68, 0.13) !important;
+    color: #ef4444 !important;
+    box-shadow: none !important;
+  }
+  html:not([data-theme-variant^="google-"]) :is(button.text-button, .text-button) {
+    background: transparent !important;
+    border: 0 !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+    border-radius: 6px !important;
+    min-height: 0 !important;
+    color: var(--accent) !important;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(button.text-button, .text-button):hover:not(:disabled) {
+    background: rgba(37, 99, 235, 0.08) !important;
+    color: var(--accent-hover) !important;
+    box-shadow: none !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(button.text-button, .text-button):hover:not(:disabled) {
+    background: rgba(96, 165, 250, 0.14) !important;
+    color: var(--accent-hover) !important;
+    box-shadow: none !important;
+  }
+  html:not([data-theme-variant^="google-"]) button.bg-slider-inline-reset {
+    background: rgba(148, 163, 184, 0.14) !important;
+    border: 0 !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+    border-radius: 999px !important;
+    min-height: 19px !important;
+    padding: 1px 7px !important;
+  }
+  html:not([data-theme-variant^="google-"]) button.bg-slider-inline-reset:hover:not(:disabled) {
+    background: rgba(37, 99, 235, 0.14) !important;
+    color: var(--accent) !important;
+    box-shadow: none !important;
+  }
+
+  /* 1-C) 反馈二维码相框按钮 (button.lg-qr-frame) 与人设诊断定位条目 (.role-filter-item) 语义形态保护 */
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) button.lg-qr-frame {
+    border-radius: 14px !important;
+    background: rgba(255, 255, 255, 0.84) !important;
+    border: 0 !important;
+    border-color: transparent !important;
+    box-shadow:
+      inset 0 1px 0.6px rgba(255, 255, 255, 0.96),
+      inset 0 0 0 0.5px rgba(15, 23, 42, 0.12),
+      0 4px 12px -4px rgba(15, 23, 42, 0.10) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) button.lg-qr-frame {
+    border-radius: 14px !important;
+    background: rgba(15, 23, 42, 0.56) !important;
+    border: 1px solid rgba(255, 255, 255, 0.14) !important;
+    box-shadow:
+      inset 0 1px 0.6px rgba(255, 255, 255, 0.16),
+      0 6px 16px -4px rgba(0, 0, 0, 0.42) !important;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(button.role-filter-item, .role-filter-item) {
+    border-radius: 10px !important;
+    background: rgba(254, 242, 242, 0.78) !important;
+    border: 0 !important;
+    border-color: transparent !important;
+    box-shadow: inset 0 0 0 0.5px rgba(239, 68, 68, 0.26) !important;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(button.role-filter-item, .role-filter-item):hover:not(:disabled) {
+    background: rgba(254, 226, 226, 0.90) !important;
+    box-shadow: inset 0 0 0 0.75px rgba(239, 68, 68, 0.44) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(button.role-filter-item, .role-filter-item) {
+    border-radius: 10px !important;
+    background: rgba(239, 68, 68, 0.12) !important;
+    border: 0 !important;
+    border-color: transparent !important;
+    box-shadow: inset 0 0 0 0.5px rgba(248, 113, 113, 0.28) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(button.role-filter-item, .role-filter-item):hover:not(:disabled) {
+    background: rgba(239, 68, 68, 0.20) !important;
+    box-shadow: inset 0 0 0 0.75px rgba(248, 113, 113, 0.46) !important;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .role-filter-panel.is-info :is(button.role-filter-item, .role-filter-item) {
+    background: rgba(238, 242, 255, 0.82) !important;
+    box-shadow: inset 0 0 0 0.5px rgba(99, 102, 241, 0.26) !important;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .role-filter-panel.is-info :is(button.role-filter-item, .role-filter-item):hover:not(:disabled) {
+    background: rgba(224, 231, 255, 0.92) !important;
+    box-shadow: inset 0 0 0 0.75px rgba(99, 102, 241, 0.45) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .role-filter-panel.is-info :is(button.role-filter-item, .role-filter-item) {
+    background: rgba(99, 102, 241, 0.14) !important;
+    box-shadow: inset 0 0 0 0.5px rgba(129, 140, 248, 0.28) !important;
+  }
+  html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) :is(
+    .mem-sub-tab,
+    .v2-hub-tabs > button,
+    .mem-tag-chip > button,
+    .bg-tone-tab,
+    .bg-fit-tab,
+    .text-button,
+    button.bg-slider-inline-reset
+  ):not(:disabled):hover {
+    transform: none !important;
+  }
+  html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) :is(
+    .mem-sub-tab,
+    .v2-hub-tabs > button,
+    .mem-tag-chip > button,
+    .bg-tone-tab,
+    .bg-fit-tab,
+    .text-button,
+    button.bg-slider-inline-reset
+  ):not(:disabled):active {
+    transform: scale(0.95) !important;
+  }
+
+  /* 2) 「猫的记忆」工作台 (#section-sqlite-memory.mem-shell) 去 5 层盒子套娃：macOS Notes / Contacts 一体双栏分割线架构 */
+  html:not([data-theme-variant^="google-"]) .mem-shell > .mem-topbar {
+    background: transparent !important;
+    border: 0 !important;
+    border-bottom: 0.5px solid rgba(15, 23, 42, 0.11) !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    padding: 2px 4px 14px !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .mem-shell > .mem-topbar {
+    border-bottom-color: rgba(255, 255, 255, 0.10) !important;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .mem-shell .mem-split {
+    gap: 0 !important;
+    border-radius: 16px;
+    overflow: hidden;
+    background: rgba(255, 255, 255, 0.26);
+    box-shadow: inset 0 0 0 0.5px rgba(15, 23, 42, 0.095);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .mem-shell .mem-split {
+    gap: 0 !important;
+    border-radius: 16px;
+    overflow: hidden;
+    background: rgba(10, 15, 30, 0.26);
+    box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.085);
+  }
+  html:not([data-theme-variant^="google-"]) .mem-shell .mem-split > :is(.mem-sidebar-pane, .mem-detail-pane) {
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .mem-shell .mem-split > .mem-sidebar-pane {
+    background: rgba(15, 23, 42, 0.026) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .mem-shell .mem-split > .mem-sidebar-pane {
+    background: rgba(255, 255, 255, 0.022) !important;
+  }
+  @media (min-width: 981px) {
+    html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .mem-shell .mem-split > .mem-sidebar-pane {
+      border-right: 0.5px solid rgba(15, 23, 42, 0.105) !important;
+    }
+    html[data-theme="dark"]:not([data-theme-variant^="google-"]) .mem-shell .mem-split > .mem-sidebar-pane {
+      border-right: 0.5px solid rgba(255, 255, 255, 0.095) !important;
+    }
+  }
+  @media (max-width: 980px) {
+    html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .mem-shell .mem-split > .mem-sidebar-pane {
+      border-bottom: 0.5px solid rgba(15, 23, 42, 0.105) !important;
+    }
+    html[data-theme="dark"]:not([data-theme-variant^="google-"]) .mem-shell .mem-split > .mem-sidebar-pane {
+      border-bottom: 0.5px solid rgba(255, 255, 255, 0.095) !important;
+    }
+  }
+  html:not([data-theme-variant^="google-"]) .mem-shell .mem-split > .mem-detail-pane {
+    background: transparent !important;
+    padding: 18px 20px !important;
+  }
+  html:not([data-theme-variant^="google-"]) .mem-detail-pane .mem-sub-section:not(.mem-public-section):not(.mem-dm-section) {
+    background: transparent !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    padding: 4px 0 !important;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .mem-detail-pane .mem-sub-section.mem-public-section {
+    border: 0 !important;
+    border-radius: 14px !important;
+    padding: 14px 16px !important;
+    background: rgba(59, 102, 245, 0.055) !important;
+    box-shadow: inset 0 0 0 0.5px rgba(59, 102, 245, 0.16) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .mem-detail-pane .mem-sub-section.mem-public-section {
+    border: 0 !important;
+    border-radius: 14px !important;
+    padding: 14px 16px !important;
+    background: rgba(96, 165, 250, 0.08) !important;
+    box-shadow: inset 0 0 0 0.5px rgba(147, 197, 253, 0.18) !important;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .mem-detail-pane .mem-sub-section.mem-dm-section {
+    border: 0 !important;
+    border-radius: 14px !important;
+    padding: 14px 16px !important;
+    background: rgba(168, 85, 247, 0.055) !important;
+    box-shadow: inset 0 0 0 0.5px rgba(168, 85, 247, 0.18) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .mem-detail-pane .mem-sub-section.mem-dm-section {
+    border: 0 !important;
+    border-radius: 14px !important;
+    padding: 14px 16px !important;
+    background: rgba(168, 85, 247, 0.09) !important;
+    box-shadow: inset 0 0 0 0.5px rgba(192, 132, 252, 0.20) !important;
+  }
+
+  /* 3) 「发言模式」与「语音合成」去大框套小框：剥离 .wake-slider-item 内层盒 + 剥离 .v2-hub 冗余中层框 */
+  html:not([data-theme-variant^="google-"]) .wake-slider-bar {
+    gap: 14px 18px;
+    padding: 14px 18px;
+  }
+  html:not([data-theme-variant^="google-"]) .wake-slider-bar > .wake-slider-item {
+    background: transparent !important;
+    border: 0 !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    padding: 2px 4px !important;
+  }
+  @media (min-width: 1101px) {
+    html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .wake-slider-bar > .wake-slider-item + .wake-slider-item:not(.wake-slider-footer) {
+      border-left: 0.5px solid rgba(15, 23, 42, 0.10) !important;
+      padding-left: 16px !important;
+    }
+    html[data-theme="dark"]:not([data-theme-variant^="google-"]) .wake-slider-bar > .wake-slider-item + .wake-slider-item:not(.wake-slider-footer) {
+      border-left: 0.5px solid rgba(255, 255, 255, 0.10) !important;
+      padding-left: 16px !important;
+    }
+  }
+  html:not([data-theme-variant^="google-"]) section.card .v2-hub {
+    background: transparent !important;
+    border: 0 !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    padding: 6px 0 4px !important;
+    margin: 12px 0 4px !important;
+  }
+
+  /* 4) 「机器人接入」向导 (#section-onboarding-step2) 与群唤醒监控去三层套娃 + 16px 空间呼吸节奏 */
+  html:not([data-theme-variant^="google-"]) :is(#v2WakeMonitorPanel.wake-monitor-panel, .wake-monitor-panel:has(> .wake-monitor-list)) {
+    background: transparent !important;
+    border: 0 !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    padding: 4px 0 !important;
+    margin: 14px 0 !important;
+  }
+  html:not([data-theme-variant^="google-"]) .wake-monitor-item .wake-group-tune {
+    background: transparent !important;
+    border: 0 !important;
+    border-top: 0.5px solid rgba(148, 163, 184, 0.24) !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    padding: 9px 2px 2px !important;
+    margin-top: 6px !important;
+  }
+  html:not([data-theme-variant^="google-"]) #section-onboarding-step2 > :is(.ob-import-hero, details.settings-group, .ob-mode-tabs) {
+    margin-top: 12px !important;
+    margin-bottom: 16px !important;
+  }
+  html:not([data-theme-variant^="google-"]) #section-onboarding-step2 :is(#obReverseBox, #obForwardBox) {
+    margin-top: 4px;
+    margin-bottom: 16px;
+  }
+  html:not([data-theme-variant^="google-"]) #section-onboarding-step2 .ob-preset-grid {
+    gap: 12px;
+    margin-bottom: 16px;
+  }

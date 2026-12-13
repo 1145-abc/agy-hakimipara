@@ -1047,9 +1047,17 @@
   var pressAfterglowTimers = new WeakMap();
   var capsuleGlowTimers = new WeakMap();
 
+  var CONCENTRIC_INLINE_BTN_SEL = '.mem-sub-tab, .v2-hub-tabs > button, .mem-tag-chip > button, .bg-tone-tab, .bg-fit-tab, .text-button, .bg-slider-inline-reset';
+
   function resolveParentCapsuleGroup(el) {
     var p = el && el.parentElement;
     return (p && p.classList && p.classList.contains('lg-capsule-group')) ? p : null;
+  }
+
+  function isConcentricInlineControl(el) {
+    if (!el) return false;
+    if (resolveParentCapsuleGroup(el)) return true;
+    return Boolean(el.matches && el.matches(CONCENTRIC_INLINE_BTN_SEL));
   }
 
   function setPressSpecularCoords(el, clientX, clientY) {
@@ -1133,7 +1141,7 @@
   }
 
   function getSpringProfile(el) {
-    if (resolveParentCapsuleGroup(el)) {
+    if (isConcentricInlineControl(el)) {
       return {
         k: 580, c: 42.0,
         hover: { tx: 0, ty: 0, sx: 1.0, sy: 1.0, magX: 0, magY: 0 },
@@ -1357,7 +1365,7 @@
   document.addEventListener('pointerover', function (ev) {
     if (reducedMotion || isMagneticDisabled() || ev.pointerType === 'touch' || !ev.target || !ev.target.closest) return;
     var btn = ev.target.closest(SPRING_SEL);
-    if (!btn || isCardEaseElement(btn) || resolveParentCapsuleGroup(btn)) return;
+    if (!btn || isCardEaseElement(btn) || isConcentricInlineControl(btn)) return;
     if (ev.relatedTarget && btn.contains(ev.relatedTarget)) return;
     hoveredSpringEl = btn;
     btn.classList.remove('is-stagger-pop');

@@ -3658,3 +3658,129 @@ test('Liquid Glass v3.5.0-beta.50: Apple HIG 顶栏操作区去套娃描边、�
   h.window.dispatch('blur', {});
   assert.equal(standaloneBtn.style.transform || '', '', '窗口失焦（如呼出系统截图工具）时必须立即清空残留悬停弹簧形变');
 });
+
+test('Liquid Glass v3.5.0-beta.51: 全站 6 类内嵌小按钮豁免与同心中轴锁定、猫的记忆双栏去 5 层套娃、发言模式去框中框与机器人接入 16px 呼吸节奏', () => {
+  const liquidCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  const pluginJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'plugin.json'), 'utf8'));
+  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+
+  assert.equal(pkg.version, '3.5.0-beta.51');
+  assert.equal(pluginJson.version, '3.5.0-beta.51');
+  assert.match(consoleHtml, /id="updateBtnLabel">v3\.5\.0-beta\.51</);
+
+  // CSS 花括号严格平衡 + 零 iOS 绿 / 零 dashed 虚线回归护栏
+  checkBalancedCssBraces(liquidCss, 'liquid-glass.css');
+  const stripped = liquidCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.ok(!/#34c759|#30d158/i.test(stripped), 'liquid-glass.css 严禁引入刺眼荧光绿');
+  assert.ok(!/\bdashed\b/i.test(stripped), 'liquid-glass.css 严禁出现任何 dashed 虚线边框');
+
+  // 1) 6 类内嵌无框/语义小按钮高权重豁免契约
+  assert.match(
+    liquidCss,
+    /\.mem-sub-tab:not\(\.is-active\):not\(\.active\),[\s\S]*?\.v2-hub-tabs\s*>\s*button:not\(\.is-active\):not\(\.active\)[\s\S]*?background:\s*transparent\s*!important;/,
+    '内嵌分段子标签 (.mem-sub-tab / .v2-hub-tabs > button) 未激活态必须强制豁免次级按钮背景框'
+  );
+  assert.match(
+    liquidCss,
+    /\.mem-tag-chip\s*>\s*button\s*\{[\s\S]*?background:\s*transparent\s*!important;[\s\S]*?box-shadow:\s*none\s*!important;/,
+    '标签胶囊内删除微钮 (.mem-tag-chip > button) 必须无框透明'
+  );
+  assert.match(
+    liquidCss,
+    /:is\(button\.text-button,\s*\.text-button\)\s*\{[\s\S]*?background:\s*transparent\s*!important;/,
+    '纯文本动作按钮 (.text-button) 必须豁免按钮边框与底色'
+  );
+  assert.match(
+    liquidCss,
+    /button\.lg-qr-frame\s*\{[\s\S]*?border-radius:\s*14px\s*!important;/,
+    '反馈二维码相框按钮 (button.lg-qr-frame) 必须锁定 14px 方圆角相框，不被药丸圆角污染'
+  );
+  assert.match(
+    liquidCss,
+    /:is\(button\.role-filter-item,\s*\.role-filter-item\)\s*\{[\s\S]*?border-radius:\s*10px\s*!important;/,
+    '人设诊断定位条目 (.role-filter-item) 必须保护 10px 语义底衬'
+  );
+
+  // 2) 猫的记忆 (.mem-shell) 去 5 层盒子套娃契约
+  assert.match(
+    liquidCss,
+    /\.mem-shell\s*>\s*\.mem-topbar\s*\{[\s\S]*?background:\s*transparent\s*!important;[\s\S]*?border-bottom:\s*0\.5px\s+solid/,
+    '.mem-topbar 必须剥离独立圆角盒外框，退居为 0.5px 底部分割线标题栏'
+  );
+  assert.match(
+    liquidCss,
+    /\.mem-shell\s+\.mem-split\s*>\s*:is\(\.mem-sidebar-pane,\s*\.mem-detail-pane\)\s*\{[\s\S]*?border:\s*0\s*!important;[\s\S]*?box-shadow:\s*none\s*!important;/,
+    '.mem-sidebar-pane 与 .mem-detail-pane 必须剥离双卡独立粗边框与外投影，合为一体双栏'
+  );
+
+  // 3) 发言模式 (.wake-slider-item / .v2-hub) 去框中框契约
+  assert.match(
+    liquidCss,
+    /\.wake-slider-bar\s*>\s*\.wake-slider-item\s*\{[\s\S]*?background:\s*transparent\s*!important;[\s\S]*?border:\s*0\s*!important;/,
+    '.wake-slider-item 必须剥离内层独立小方框，统一由 .wake-slider-bar 单层承载'
+  );
+  assert.match(
+    liquidCss,
+    /section\.card\s+\.v2-hub\s*\{[\s\S]*?background:\s*transparent\s*!important;[\s\S]*?border:\s*0\s*!important;[\s\S]*?box-shadow:\s*none\s*!important;/,
+    'section.card 内的 .v2-hub 必须剥离冗余中层包装框'
+  );
+
+  // 4) 机器人接入与群唤醒监控去三层套娃 + 16px 纵向呼吸间距契约
+  assert.match(
+    liquidCss,
+    /#v2WakeMonitorPanel\.wake-monitor-panel[\s\S]*?background:\s*transparent\s*!important;[\s\S]*?border:\s*0\s*!important;/,
+    '群唤醒监控面板 (#v2WakeMonitorPanel) 必须剥离外层冗余包裹盒'
+  );
+  assert.match(
+    liquidCss,
+    /\.wake-monitor-item\s+\.wake-group-tune\s*\{[\s\S]*?background:\s*transparent\s*!important;[\s\S]*?border-top:\s*0\.5px\s+solid/,
+    '.wake-group-tune 必须拍平为 0.5px 顶部分割线内联展开区'
+  );
+  assert.match(
+    liquidCss,
+    /#section-onboarding-step2\s*>\s*:is\(\.ob-import-hero,\s*details\.settings-group,\s*\.ob-mode-tabs\)\s*\{[\s\S]*?margin-bottom:\s*16px\s*!important;/,
+    '#section-onboarding-step2 核心分区纵向呼吸间距必须拉开至 16px'
+  );
+
+  // 5) 运行时物理弹簧契约：内嵌子标签与无框小按钮悬停零越界位移，按压保持同心 0.94 缩放
+  let subTab; let hubBtn; let chipCloseBtn; let textBtn;
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    subTab = attach(makeElement('button', { classes: ['mem-sub-tab'], width: 88, height: 30, rect: { left: 100, top: 100, width: 88, height: 30 } }));
+
+    const hubTabs = attach(makeElement('div', { classes: ['v2-hub-tabs'], width: 220, height: 36, rect: { left: 100, top: 150, width: 220, height: 36 } }));
+    hubBtn = attach(makeElement('button', { classes: ['is-active'], width: 92, height: 30, rect: { left: 103, top: 153, width: 92, height: 30 } }));
+    const origHubMatches = hubBtn.matches.bind(hubBtn);
+    hubBtn.matches = (sel) => (String(sel).includes('.v2-hub-tabs > button') && hubBtn.parentElement === hubTabs) || origHubMatches(sel);
+    hubTabs.appendChild(hubBtn);
+
+    const tagChip = attach(makeElement('span', { classes: ['mem-tag-chip'], width: 70, height: 24, rect: { left: 100, top: 200, width: 70, height: 24 } }));
+    chipCloseBtn = attach(makeElement('button', { width: 16, height: 16, rect: { left: 150, top: 204, width: 16, height: 16 } }));
+    const origChipMatches = chipCloseBtn.matches.bind(chipCloseBtn);
+    chipCloseBtn.matches = (sel) => (String(sel).includes('.mem-tag-chip > button') && chipCloseBtn.parentElement === tagChip) || origChipMatches(sel);
+    tagChip.appendChild(chipCloseBtn);
+
+    textBtn = attach(makeElement('button', { classes: ['text-button'], width: 120, height: 22, rect: { left: 100, top: 240, width: 120, height: 22 } }));
+
+    body.appendChild(subTab);
+    body.appendChild(hubTabs);
+    body.appendChild(tagChip);
+    body.appendChild(textBtn);
+  });
+
+  for (const el of [subTab, hubBtn, chipCloseBtn, textBtn]) {
+    const prof = h.window.__lgCapsuleHover.getSpringProfile(el);
+    assert.equal(prof.hover.tx, 0);
+    assert.equal(prof.hover.ty, 0, '内嵌子标签/文本按钮悬停纵向位移必须锁定为 0');
+    assert.equal(prof.hover.magX, 0);
+    assert.equal(prof.hover.magY, 0, '内嵌子标签/文本按钮磁吸横向牵引必须锁定为 0');
+    assert.equal(prof.hoverKick.vy, 0);
+    assert.equal(prof.press.sx, 0.94);
+
+    el.dispatch('pointerover', { target: el, pointerType: 'mouse', clientX: 110, clientY: 110 });
+    h.document.dispatch('pointermove', { target: el, clientX: 125, clientY: 106 });
+    h.stepFrames(3, 16);
+    assert.equal(el.style.transform || '', '', '鼠标扫过内嵌子标签或文本按钮时严禁产生悬浮跳动位移');
+  }
+});
