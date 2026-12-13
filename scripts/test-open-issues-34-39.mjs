@@ -2271,23 +2271,23 @@ test('Liquid Glass v3.5.0-beta.30 (P5-1 ~ P5-4): 光学实验室三档官方材�
   assert.equal(btnRegular.classList.contains('is-active'), true);
   assert.equal(btnClear.classList.contains('is-active'), false);
 
-  // 点击「清透 Clear」胶囊
+  // 点击「清透 Clear」胶囊（第 2 档柔透半玻）
   btnClear.dispatch('click', { target: btnClear });
   assert.equal(h.window.__lgOptics.getActivePreset(), 'clear');
   assert.equal(btnClear.classList.contains('is-active'), true);
   assert.equal(btnClear.getAttribute('aria-pressed'), 'true');
   assert.equal(btnRegular.classList.contains('is-active'), false);
-  assert.equal(vRef.textContent, '0.95');
-  assert.equal(vDisp.textContent, '0.18');
-  assert.equal(vSvg.textContent, '16');
+  assert.equal(vRef.textContent, '1.45');
+  assert.equal(vDisp.textContent, '0.46');
+  assert.equal(vSvg.textContent, '28');
 
-  // 点击「棱镜 Prism」胶囊
+  // 点击「棱镜 Prism」胶囊（第 3 档高透棱镜）
   btnPrism.dispatch('click', { target: btnPrism });
   assert.equal(h.window.__lgOptics.getActivePreset(), 'prism');
   assert.equal(btnPrism.classList.contains('is-active'), true);
-  assert.equal(vRef.textContent, '1.75');
-  assert.equal(vDisp.textContent, '0.72');
-  assert.equal(vCurv.textContent, '1.40');
+  assert.equal(vRef.textContent, '1.72');
+  assert.equal(vDisp.textContent, '0.64');
+  assert.equal(vCurv.textContent, '1.38');
 
   // 手动拖动任意单根滑块偏离预设值 -> 自动解除三档预设高亮
   inDisp.value = '0.50';
@@ -2396,8 +2396,8 @@ test('Liquid Glass v3.5.0-beta.32: 「去白雾 · 真水晶折射」光学重�
   );
   assert.match(
     lgCss,
-    /html\[data-optics-preset="clear"\]:not\(\[data-theme="dark"\]\)[\s\S]*?--card:\s*rgba\(255,\s*255,\s*255,\s*0\.09\);/,
-    '清透 Clear 档必须提供 iOS 26 锁屏 / visionOS 级 9% 超低雾度透明水晶玻璃基底'
+    /html\[data-optics-preset="clear"\]:not\(\[data-theme="dark"\]\)[\s\S]*?--card:\s*rgba\(255,\s*255,\s*255,\s*0\.46\);/,
+    '清透 Clear 档（第 2 档）必须提供 46% 柔透高可读过渡玻璃基底，与 16% Prism 及 2% Crystal 构成单调阶梯'
   );
   assert.match(
     lgCss,
@@ -2435,16 +2435,16 @@ test('Liquid Glass v3.5.0-beta.32: 「去白雾 · 真水晶折射」光学重�
   assert.match(h.docEl.style.getPropertyValue('--lg-bar-filter'), /^blur\(9px\)\s+saturate\(/, 'Regular 档顶栏必须采用零四角外溢的 9px 低雾度硬件柔焦');
   assert.equal(h.docEl.style.getPropertyValue('--lg-rim-gain'), '1.000');
 
-  // 切换至「清透 Clear」预设：data-optics-preset="clear"，中心雾度直降至 blur(3px) / blur(4px) 超清透水晶档
+  // 切换至第 2 档「清透 Clear」预设：data-optics-preset="clear"，柔焦递减至 blur(5px) / blur(6px)
   h.window.__lgOptics.applyPreset('clear', { skipRemote: true });
   assert.equal(h.docEl.dataset.opticsPreset, 'clear');
-  assert.match(h.docEl.style.getPropertyValue('--lg-card-filter'), /^blur\(3px\)\s+saturate\(/, 'Clear 档大卡片必须降至 blur(3px) 超清透水晶档');
-  assert.match(h.docEl.style.getPropertyValue('--lg-bar-filter'), /^blur\(4px\)\s+saturate\(/, 'Clear 档顶栏必须降至 blur(4px) 超清透水晶档');
+  assert.match(h.docEl.style.getPropertyValue('--lg-card-filter'), /^blur\(5px\)\s+saturate\(/, 'Clear 档（第 2 档）大卡片应降至 blur(5px) 柔透玻璃档');
+  assert.match(h.docEl.style.getPropertyValue('--lg-bar-filter'), /^blur\(6px\)\s+saturate\(/, 'Clear 档（第 2 档）顶栏应降至 blur(6px) 柔透玻璃档');
 
-  // 切换至「棱镜 Prism」预设：data-optics-preset="prism"，blur(5px) + 高镜面增益
+  // 切换至第 3 档「棱镜 Prism」预设：data-optics-preset="prism"，进一步降至 blur(3px) 超清透高色散档
   h.window.__lgOptics.applyPreset('prism', { skipRemote: true });
   assert.equal(h.docEl.dataset.opticsPreset, 'prism');
-  assert.match(h.docEl.style.getPropertyValue('--lg-card-filter'), /^blur\(5px\)\s+saturate\(/);
+  assert.match(h.docEl.style.getPropertyValue('--lg-card-filter'), /^blur\(3px\)\s+saturate\(/);
   assert.ok(parseFloat(h.docEl.style.getPropertyValue('--lg-rim-gain')) > 1.35, 'Prism 档应提升双对角菲涅尔镜面增益');
 });
 
@@ -3580,8 +3580,8 @@ test('Liquid Glass v3.5.0-beta.49: 浅色模式五维高可读性光学与排版
   );
 
   // 2) 去蓝深石板墨色令牌、0.22 高透主卡基底、双层微米白芯字影护栏、0.038 负空间微凹暗槽与 0.44/0.76 输入框分层
-  assert.match(liquidCss, /--muted:\s*#334155;/, '浅色辅助文字必须去蓝收敛为高对比深石板墨色 #334155');
-  assert.match(liquidCss, /--card:\s*rgba\(255,\s*255,\s*255,\s*0\.94\);/, '浅色默认 Regular 档主卡必须采用 macOS Tahoe 94% 高可读白瓷标准内容层材质');
+  assert.match(liquidCss, /--muted:\s*#1e293b;/, '浅色辅助文字必须加深为高对比深石板墨色 #1e293b');
+  assert.match(liquidCss, /--card:\s*rgba\(255,\s*255,\s*255,\s*0\.96\);/, '浅色默认 Regular 档主卡必须采用 macOS Tahoe 96% 高可读白瓷标准内容层材质');
   assert.match(liquidCss, /0 0\.75px 1\.5px rgba\(255,\s*255,\s*255,\s*0\.88\)/, '浅色模式必须开启紧贴笔画的 0.88 微米白芯双层字影护栏');
   assert.match(liquidCss, /background:\s*rgba\(255,\s*255,\s*255,\s*0\.44\)\s*!important;/, '浅色输入框静态下应保持 0.44 半透微凹边界且聚焦升至 0.76');
   assert.match(petHtml, /--text-main:\s*#090d16;/, '内嵌桌宠舞台 pet.html 浅色字色必须同步提亮对比度');
@@ -4570,14 +4570,14 @@ test('48. v3.5.0-beta.65: Topbar (.topbar) & Bottom floating capsule dock (.lg-b
 
   // 1) Shared Regular preset ultra-low white haze (--lg-dock-bg: 0.085 light / 0.17 dark) & dedicated 3.5px --lg-dock-filter on BOTH .topbar and .lg-bottom-dock
   assert.ok(
-    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.085)') &&
-    lgCss.includes('--lg-dock-bg: rgba(8, 13, 28, 0.17)') &&
+    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.30)') &&
+    lgCss.includes('--lg-dock-bg: rgba(8, 13, 28, 0.20)') &&
     lgCss.includes(':is(.sidebar, .topbar) {') &&
     lgCss.includes('var(--lg-dock-filter,'),
     'Both .topbar and .lg-bottom-dock must share 8.5% Regular white-haze de-fogging and --lg-dock-filter'
   );
   assert.ok(
-    lgJs.includes("var dockBlurPx = presetKey === 'crystal' ? 0 : (presetKey === 'clear' ? 1.5 : (presetKey === 'prism' ? 2.5 : 3.5));") &&
+    lgJs.includes("var dockBlurPx = tierKey === 'crystal' ? 0 : (tierKey === 'prism' ? 1.5 : (tierKey === 'clear' ? 3 : 4.5));") &&
     lgJs.includes("'--lg-dock-filter'"),
     'liquid-glass.js must compute dedicated 3.5px/2.5px/1.5px/0px --lg-dock-filter blur radii'
   );
@@ -4611,7 +4611,7 @@ test('49. v3.5.0-beta.67: Left sidebar (.sidebar), Topbar (.topbar) & Bottom cap
   // 1) .sidebar shares :is(.sidebar, .topbar) --lg-dock-bg (8.5% Regular / 10% custom wallpaper / 17% dark) & 3.5px --lg-dock-filter, overriding 50%-54% custom-bg whitewash
   assert.ok(
     lgCss.includes(') :is(.sidebar, .topbar) {') &&
-    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.10);') &&
+    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.36);') &&
     lgCss.includes(':is(.sidebar, .topbar, .lg-bottom-dock.v2-main-tabs:not([data-lg-hscroll-mask]))::before'),
     'Left .sidebar must share --lg-dock-bg, --lg-dock-filter, bi-lateral RGB dispersion shadows, and 1.15px plus-lighter Fresnel rim with .topbar and .lg-bottom-dock'
   );
@@ -4642,7 +4642,7 @@ test('50. v3.5.0-beta.68: Four Apple Tahoe true-translucency breakthroughs — 2
 
   // 1) Pillar 1: Eliminated milky contrast(0.92) haze; Clear/Crystal showcase presets preserve translucent cards + negative-space cool recessed sub-wells (0.028/0.020)
   assert.ok(
-    lgCss.includes('--card: rgba(255, 255, 255, 0.14);') &&
+    lgCss.includes('--card: rgba(255, 255, 255, 0.16);') &&
     lgCss.includes('background: rgba(15, 23, 42, 0.028) !important;') &&
     lgCss.includes('background: rgba(15, 23, 42, 0.020) !important;') &&
     !lgCss.includes('contrast(0.92)'),
@@ -4691,45 +4691,107 @@ test('51. v3.5.0-beta.70: Pure macOS Tahoe Two-Layer Architecture (Option A) —
 
   assert.match(pkg.version, /^3\.5\.0-beta\.(?:7\d|[89]\d|\d{3,})$/, 'package.json version must be >= 3.5.0-beta.70');
 
-  // 1) Floating navigation layer (.sidebar, .topbar, .lg-bottom-dock) keeps 8.5% / 10% / 17% true Liquid Glass + #lg-capsule-snell
+  // 1) Floating navigation layer (.sidebar, .topbar, .lg-bottom-dock) keeps readable 30% / 36% / 20% Liquid Glass + #lg-capsule-snell
   assert.ok(
-    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.085);') &&
-    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.10);') &&
-    lgCss.includes('--lg-dock-bg: rgba(8, 13, 28, 0.17);') &&
+    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.30);') &&
+    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.36);') &&
+    lgCss.includes('--lg-dock-bg: rgba(8, 13, 28, 0.20);') &&
     lgCss.includes('.topbar > .lg-topbar-lens') &&
     lgCss.includes('var(--lg-snell-dock-filter,'),
-    'Left sidebar, topbar & bottom capsule dock must preserve 100% high-translucency Liquid Glass and #lg-capsule-snell DOM bending refraction'
+    'Left sidebar, topbar & bottom capsule dock must preserve readable Liquid Glass and #lg-capsule-snell DOM bending refraction'
   );
 
-  // 2) Default Regular content layer switches to high-readability Apple Standard Content Material (Light 94%, Custom-BG 90%, Dark 91%, Dark Custom-BG 89%) with backdrop-filter: none, text-shadow: none & suppressed ::before Fresnel flare
+  // 2) Default Regular content layer switches to high-readability Apple Standard Content Material (Light 96%, Custom-BG 93%, Dark 92%, Dark Custom-BG 90%) with backdrop-filter: none, text-shadow: none & suppressed ::before Fresnel flare
   assert.ok(
-    lgCss.includes('--card: rgba(255, 255, 255, 0.94);') &&
-    lgCss.includes('--card: rgba(255, 255, 255, 0.90);') &&
-    lgCss.includes('--card: rgba(17, 23, 38, 0.91);') &&
-    lgCss.includes('--card: rgba(16, 22, 36, 0.89);') &&
+    lgCss.includes('--card: rgba(255, 255, 255, 0.96);') &&
+    lgCss.includes('--card: rgba(255, 255, 255, 0.93);') &&
+    lgCss.includes('--card: rgba(17, 23, 38, 0.92);') &&
+    lgCss.includes('--card: rgba(16, 22, 36, 0.90);') &&
     lgCss.includes('backdrop-filter: none !important;') &&
     lgCss.includes('text-shadow: none !important;'),
     'Regular content cards must use calm opaque/near-opaque porcelain/obsidian material without backdrop-filter blur or glowing text-shadow halos'
   );
 
-  // 3) Inner grouped rows/sub-cards & form controls adopt Apple System Settings #f4f6fb inset wells and crisp #ffffff / #0d1322 fields while .topbar-search input stays translucent
+  // 3) Inner grouped rows/sub-cards & form controls adopt Apple System Settings #f3f5fa inset wells and crisp #ffffff / #0d1322 fields while .topbar-search input stays translucent
   assert.ok(
-    lgCss.includes('background: #f4f6fb !important;') &&
+    lgCss.includes('background: #f3f5fa !important;') &&
     lgCss.includes('background: #ffffff !important;') &&
     lgCss.includes('background: #0d1322 !important;') &&
-    lgCss.includes('.topbar-search input {\n  background: rgba(255, 255, 255, 0.24) !important;'),
-    'Regular card inner groups and inputs must use #f4f6fb / #ffffff / #0d1322 Apple standard surfaces while keeping .topbar-search input translucent'
+    lgCss.includes('.topbar-search input {\n  background: rgba(255, 255, 255, 0.36) !important;'),
+    'Regular card inner groups and inputs must use #f3f5fa / #ffffff / #0d1322 Apple standard surfaces while keeping .topbar-search input translucent'
   );
 
-  // 4) Clear & Crystal presets retain translucent showcase backdrop-filter on cards
+  // 4) Clear, Prism & Crystal presets retain translucent showcase backdrop-filter on cards
   assert.match(
     lgCss,
-    /html:is\(\[data-optics-preset="clear"\],\s*\[data-optics-preset="crystal"\]\):not\(\[data-theme="dark"\]\)[\s\S]*?:is\(\s*\.card,\s*section\.card,\s*\.overview-summary > \.metric\s*\)\s*\{\s*backdrop-filter:\s*var\(--lg-card-filter,/,
-    'Clear and Crystal presets must retain translucent card backdrop-filter for optical showcase mode'
+    /data-optics-preset="clear"\],\s*\[data-optics-preset="prism"\],\s*\[data-optics-preset="crystal"[\s\S]*?:is\(\s*\.card,\s*section\.card,\s*\.overview-summary > \.metric\s*\)\s*\{\s*backdrop-filter:\s*var\(--lg-card-filter,/,
+    'Clear, Prism and Crystal presets must retain translucent card backdrop-filter for optical showcase modes'
   );
-  assert.match(
-    lgCss,
-    /html\[data-theme="dark"\]:is\(\[data-optics-preset="clear"\],\s*\[data-optics-preset="crystal"\]\)[\s\S]*?:is\(\s*\.card,\s*section\.card,\s*\.overview-summary > \.metric\s*\)\s*\{\s*backdrop-filter:\s*var\(--lg-card-filter,/,
-    'Dark Clear and Crystal presets must retain translucent card backdrop-filter with brightness(0.78)'
+});
+
+test('52. v3.5.0-beta.72: Eliminate topbar click left-cap black cone (xChannelSelector="B" + zero-dx generateCapsuleSnellMapUrl), fortify light-mode readability & align 4 Lab presets monotonically weak-to-strong (regular -> clear -> prism -> crystal)', () => {
+  const html = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const lgJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
+
+  // 1) Zero horizontal X displacement in #lg-capsule-snell eliminating dirty-rect black cone & vertical seam line on click
+  const snellFilterBlock = html.match(/<filter id="lg-capsule-snell"[\s\S]*?<\/filter>/)?.[0] || '';
+  assert.ok(snellFilterBlock.includes('<feFuncB type="linear" slope="1" intercept="-0.0019608"/>'), '#lg-capsule-snell must zero-bias neutral channel B');
+  assert.equal((snellFilterBlock.match(/xChannelSelector="B"/g) || []).length, 3, 'All 3 RGB displacement nodes in #lg-capsule-snell must lock xChannelSelector="B" for zero horizontal out-of-tile sampling');
+  assert.equal(snellFilterBlock.includes('xChannelSelector="R"'), false, '#lg-capsule-snell must never displace X via R channel');
+  assert.ok(lgJs.includes('function generateCapsuleSnellMapUrl(') && lgJs.includes('rawDx[idx] = 0;'), 'generateCapsuleSnellMapUrl must keep rawDx === 0 with smooth end-cap taper');
+
+  // 2) Light-mode readability fortification: darkened #1e293b muted ink, high-contrast breadcrumb/nav-item rules, 30%/36% dock cushion & 96%/93% porcelain cards + non-card solid panels
+  assert.ok(
+    lgCss.includes('--muted: #1e293b;') &&
+    lgCss.includes('.breadcrumb { color: rgba(15, 23, 42, 0.80); font-weight: 530; }') &&
+    lgCss.includes('.sidebar .nav-item:not(.active) { color: #0f172a; font-weight: 520; }') &&
+    lgCss.includes(':is(.mem-shell .mem-split, #section-live .live-turn, .tool-log-table, .slang-scroll, .lg-inset-box)'),
+    'Light mode must fortify floating breadcrumb/sidebar typography and non-card panels (#section-live, .mem-split, .slang-scroll)'
   );
+
+  // 3) Strict weak-to-strong monotonic 4-preset progression (1. regular -> 2. clear -> 3. prism -> 4. crystal) + data-optics-base stability
+  const orderMatch = [...html.matchAll(/class="lg-tuner-preset[^"]*"\s+data-optics-preset="([a-z]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(orderMatch, ['regular', 'clear', 'prism', 'crystal']);
+
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    for (const id of [
+      'lgDispImgThumb', 'lgDispImg', 'lgDispImgBar', 'lgDispImgCard', 'lgDispImgSnellDock',
+      'lgDispThumbR', 'lgDispThumbG', 'lgDispThumbB',
+      'lgDispNodeR', 'lgDispNode', 'lgDispNodeB',
+      'lgDispBarR', 'lgDispBarG', 'lgDispBarB',
+      'lgDispCardR', 'lgDispCardG', 'lgDispCardB',
+      'lgDispSnellDockR', 'lgDispSnellDockG', 'lgDispSnellDockB',
+    ]) {
+      body.appendChild(attach(makeElement('div', { id })));
+    }
+  });
+
+  const orderedKeys = ['regular', 'clear', 'prism', 'crystal'];
+  const presets = h.window.__lgOptics.presets;
+  for (let i = 1; i < orderedKeys.length; i += 1) {
+    const prev = presets[orderedKeys[i - 1]];
+    const curr = presets[orderedKeys[i]];
+    for (const dim of ['refract', 'disp', 'rim', 'curvature', 'vibrancy', 'svgScale']) {
+      assert.ok(curr[dim] > prev[dim], `Expected ${orderedKeys[i]}.${dim} (${curr[dim]}) > ${orderedKeys[i - 1]}.${dim} (${prev[dim]})`);
+    }
+  }
+
+  const expectedCardBlurs = { regular: '8px', clear: '5px', prism: '3px', crystal: '0px' };
+  const expectedDockBlurs = { regular: '4.5px', clear: '3px', prism: '1.5px', crystal: '0px' };
+  for (const k of orderedKeys) {
+    h.window.__lgOptics.applyPreset(k, { skipRemote: true });
+    assert.equal(h.docEl.dataset.opticsPreset, k);
+    assert.equal(h.docEl.dataset.opticsBase, k);
+    assert.ok(h.docEl.style.getPropertyValue('--lg-card-filter').startsWith(`blur(${expectedCardBlurs[k]})`));
+    assert.ok(h.docEl.style.getPropertyValue('--lg-dock-filter').includes(`blur(${expectedDockBlurs[k]})`));
+  }
+
+  // Nudging a slider from prism keeps data-optics-base="prism" and blur(3px) without snapping back to solid regular
+  h.window.__lgOptics.applyPreset('prism', { skipRemote: true });
+  h.window.__lgOptics.apply({ ...presets.prism, disp: 0.72 }, { skipRemote: true });
+  assert.equal(h.docEl.dataset.opticsPreset, 'custom');
+  assert.equal(h.docEl.dataset.opticsBase, 'prism');
+  assert.ok(h.docEl.style.getPropertyValue('--lg-card-filter').startsWith('blur(3px)'));
 });

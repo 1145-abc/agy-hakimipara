@@ -769,7 +769,10 @@ test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二�
   assert.match(panel.win.document.documentElement.style.getPropertyValue('--lg-card-filter'), /^blur\(8px\)\s+saturate\(/, '内嵌面板 Regular 档卡片应降至 8px 低雾度硬件模糊');
   panel.win.__lgOptics.applyPreset('clear', { skipRemote: true });
   assert.equal(panel.win.document.documentElement.dataset.opticsPreset, 'clear');
-  assert.match(panel.win.document.documentElement.style.getPropertyValue('--lg-card-filter'), /^blur\(3px\)\s+saturate\(/, '内嵌面板 Clear 档卡片应切换为 3px 超清透水晶硬件模糊');
+  assert.match(panel.win.document.documentElement.style.getPropertyValue('--lg-card-filter'), /^blur\(5px\)\s+saturate\(/, '内嵌面板 Clear 档（第 2 档）卡片应切换为 5px 柔透硬件模糊');
+  panel.win.__lgOptics.applyPreset('prism', { skipRemote: true });
+  assert.equal(panel.win.document.documentElement.dataset.opticsPreset, 'prism');
+  assert.match(panel.win.document.documentElement.style.getPropertyValue('--lg-card-filter'), /^blur\(3px\)\s+saturate\(/, '内嵌面板 Prism 档（第 3 档）卡片应切换为 3px 高透棱镜硬件模糊');
   panel.win.__lgOptics.applyPreset('crystal', { skipRemote: true });
   assert.equal(panel.win.document.documentElement.dataset.opticsPreset, 'crystal');
   assert.match(panel.win.document.documentElement.style.getPropertyValue('--lg-card-filter'), /^blur\(0px\)\s+saturate\(/, '内嵌面板 Crystal 全透档卡片应切换为 0px 零雾度全透硬件滤镜');

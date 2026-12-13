@@ -195,6 +195,51 @@
     ctx.putImageData(imgData, 0, 0);
     return cvs.toDataURL('image/png');
   }
+  // v3.5.0-beta.72: 顶底胶囊专属零横向越界纯纵向弯月面位移贴图（rawDx 恒为 0 且左右两端圆头平滑余弦归零，彻底根除点击局部脏矩形重绘时的左端黑斑与 qx=0 竖直割线）
+  function generateCapsuleSnellMapUrl(w, h, curvScale) {
+    var cvs = document.createElement('canvas');
+    cvs.width = w; cvs.height = h;
+    var ctx = cvs.getContext('2d');
+    if (!ctx) return '';
+    var imgData = ctx.createImageData(w, h);
+    var curv = Math.max(0.4, Math.min(1.8, Number(curvScale) || 1.0));
+    var by = h * 0.5;
+    var insetY = 1.5;
+    var bandY = Math.max(3.5, (by - insetY) * 0.42 * curv);
+    var curvExp = 1.0 / curv;
+    var rawDx = new Float32Array(w * h);
+    var rawDy = new Float32Array(w * h);
+    var maxAbs = 0.001;
+    var capFadeSpan = Math.max(8, w * 0.14);
+    for (var y = 0; y < h; y++) {
+      var py = (y + 0.5) - by;
+      var sy = py >= 0 ? 1 : -1;
+      var distFromEdgeY = (by - insetY) - Math.abs(py);
+      var uY = Math.max(0, Math.min(1, 1 - distFromEdgeY / bandY));
+      var uCurv = uY > 0 ? Math.pow(uY, curvExp) : 0;
+      var meniscusY = 1 - Math.sqrt(Math.max(0, 1 - uCurv * uCurv));
+      var featherY = 1;
+      if (distFromEdgeY < 0) {
+        var ft = Math.max(0, Math.min(1, 1 + distFromEdgeY / insetY));
+        featherY = ft * ft * (3 - 2 * ft);
+      }
+      var baseDy = -sy * meniscusY * featherY;
+      for (var x = 0; x < w; x++) {
+        var edgeDistX = Math.min(x + 0.5, w - (x + 0.5));
+        var ux = Math.max(0, Math.min(1, (edgeDistX - 1.5) / capFadeSpan));
+        var capTaper = ux * ux * (3 - 2 * ux);
+        var dy = baseDy * capTaper;
+        var idx = y * w + x;
+        rawDx[idx] = 0;
+        rawDy[idx] = dy;
+        var m = Math.abs(dy);
+        if (m > maxAbs) maxAbs = m;
+      }
+    }
+    encodeAspectIsotropicRgba(imgData.data, rawDx, rawDy, w, h, maxAbs);
+    ctx.putImageData(imgData, 0, 0);
+    return cvs.toDataURL('image/png');
+  }
   function setFeImageHref(id, url) {
     if (!url) return;
     var el = document.getElementById(id);
@@ -224,12 +269,15 @@
     setFeNodeScaleCached(idG, gVal.toFixed(3));
     setFeNodeScaleCached(idB, bVal.toFixed(3));
   }
+  // v3.5.0-beta.72: 四档由弱到强严格单调递增光学阶梯（1. 标准 regular -> 2. 清透 clear -> 3. 棱镜 prism -> 4. 全透 crystal）
   var OPTICS_PRESETS = {
     regular: { refract: 1.20, disp: 0.32, rim: 0.82, svgScale: 22, curvature: 1.00, vibrancy: 1.35 },
-    clear:   { refract: 0.95, disp: 0.18, rim: 0.68, svgScale: 16, curvature: 0.85, vibrancy: 1.15 },
-    prism:   { refract: 1.75, disp: 0.72, rim: 1.15, svgScale: 34, curvature: 1.40, vibrancy: 1.75 },
-    crystal: { refract: 1.45, disp: 0.44, rim: 1.08, svgScale: 26, curvature: 1.25, vibrancy: 1.50 }
+    clear:   { refract: 1.45, disp: 0.46, rim: 0.98, svgScale: 28, curvature: 1.18, vibrancy: 1.52 },
+    prism:   { refract: 1.72, disp: 0.64, rim: 1.16, svgScale: 34, curvature: 1.38, vibrancy: 1.72 },
+    crystal: { refract: 2.00, disp: 0.84, rim: 1.35, svgScale: 42, curvature: 1.60, vibrancy: 1.95 }
   };
+  var activeMaterialTier = 'regular';
+  var lastOpticsBaseAttr = null;
   function detectActiveOpticsPreset() {
     var keys = ['regular', 'clear', 'prism', 'crystal'];
     for (var i = 0; i < keys.length; i++) {
@@ -264,10 +312,15 @@
     var rootStyle = rootEl && rootEl.style;
     if (!rootStyle) return;
     var presetKey = detectActiveOpticsPreset();
+    if (presetKey) activeMaterialTier = presetKey;
     var nextAttr = presetKey || 'custom';
     if (rootEl.dataset && lastOpticsPresetAttr !== nextAttr) {
       lastOpticsPresetAttr = nextAttr;
       rootEl.dataset.opticsPreset = nextAttr;
+    }
+    if (rootEl.dataset && lastOpticsBaseAttr !== activeMaterialTier) {
+      lastOpticsBaseAttr = activeMaterialTier;
+      rootEl.dataset.opticsBase = activeMaterialTier;
     }
     var curvStr = opts.curvature.toFixed(2);
     var vibStr = opts.vibrancy.toFixed(2);
@@ -367,27 +420,28 @@
       var satCard = (1.75 * vibRatio).toFixed(2);
       var satFallback = Math.round(192 * vibRatio) + '%';
 
-      // v3.5.0-beta.68: 四档低雾度透光半径（Crystal 0px / Clear 3px / Prism 5px / Regular 8px）+ 顶底胶囊 #lg-capsule-snell 零溢出真实 DOM 弯曲折射
-      var cardBlurPx = presetKey === 'crystal' ? 0 : (presetKey === 'clear' ? 3 : (presetKey === 'prism' ? 5 : 8));
-      var barBlurPx = presetKey === 'crystal' ? 0 : (presetKey === 'clear' ? 4 : (presetKey === 'prism' ? 6 : 9));
-      var dockBlurPx = presetKey === 'crystal' ? 0 : (presetKey === 'clear' ? 1.5 : (presetKey === 'prism' ? 2.5 : 3.5));
+      // v3.5.0-beta.72: 四档由弱到强单调递减雾度半径（Regular 8px/4.5px -> Clear 5px/3px -> Prism 3px/1.5px -> Crystal 0px）+ 零横向越界纯纵向胶囊弯曲折射
+      var tierKey = presetKey || activeMaterialTier || 'regular';
+      var cardBlurPx = tierKey === 'crystal' ? 0 : (tierKey === 'prism' ? 3 : (tierKey === 'clear' ? 5 : 8));
+      var barBlurPx = tierKey === 'crystal' ? 0 : (tierKey === 'prism' ? 4 : (tierKey === 'clear' ? 6 : 9));
+      var dockBlurPx = tierKey === 'crystal' ? 0 : (tierKey === 'prism' ? 1.5 : (tierKey === 'clear' ? 3 : 4.5));
       var satDock = (1.96 * vibRatio).toFixed(2);
-      var pillBlurPx = presetKey === 'crystal' ? 2 : (presetKey === 'clear' ? 5 : (presetKey === 'prism' ? 7 : 8));
-      var capBlurPx = presetKey === 'crystal' ? 4 : (presetKey === 'clear' ? 8 : (presetKey === 'prism' ? 11 : 14));
+      var pillBlurPx = tierKey === 'crystal' ? 2 : (tierKey === 'prism' ? 5 : (tierKey === 'clear' ? 7 : 8));
+      var capBlurPx = tierKey === 'crystal' ? 4 : (tierKey === 'prism' ? 8 : (tierKey === 'clear' ? 11 : 14));
 
       var curvBoost = 0.72 + opts.curvature * 0.28;
       var effScale = baseScale * curvBoost;
-      var edgeBoost = presetKey === 'crystal' ? 1.58 : (presetKey === 'clear' ? 1.46 : (presetKey === 'prism' ? 1.34 : 1.18));
+      var edgeBoost = tierKey === 'crystal' ? 1.64 : (tierKey === 'prism' ? 1.46 : (tierKey === 'clear' ? 1.30 : 1.14));
       var chroma = Math.max(0, Math.min(0.68, opts.disp * 0.78));
       var snellDockNode = document.getElementById('lgDispImgSnellDock');
       if (snellDockNode) {
         if (!cachedSdfMaps || !cachedSdfMaps.snellDock || rebuildMaps) {
           cachedSdfCurvature = opts.curvature;
           if (!cachedSdfMaps) cachedSdfMaps = {};
-          cachedSdfMaps.snellDock = generateAnalyticalSdfMapUrl(160, 40, 0.96, 0.04, opts.curvature);
+          cachedSdfMaps.snellDock = generateCapsuleSnellMapUrl(160, 44, opts.curvature);
           setFeImageHref('lgDispImgSnellDock', cachedSdfMaps.snellDock);
         }
-        setChromaticTripletScale('lgDispSnellDockR', 'lgDispSnellDockG', 'lgDispSnellDockB', (effScale * edgeBoost) / 420, Math.min(0.74, chroma * 1.16));
+        setChromaticTripletScale('lgDispSnellDockR', 'lgDispSnellDockG', 'lgDispSnellDockB', (effScale * edgeBoost) / 360, Math.min(0.72, chroma * 1.12));
       }
       if (cachedBackdropSvgSupport === null) {
         cachedBackdropSvgSupport = Boolean(window.CSS && CSS.supports && CSS.supports('backdrop-filter', 'url(#lg-disp-capsule) blur(4px)'));
@@ -2191,8 +2245,10 @@
       });
     },
     applyPreset: function (presetKey, cfg) {
-      var p = OPTICS_PRESETS[String(presetKey || '').toLowerCase()];
+      var normKey = String(presetKey || '').toLowerCase();
+      var p = OPTICS_PRESETS[normKey];
       if (!p) return false;
+      activeMaterialTier = normKey;
       opticsUserEdited = true;
       window.__lgOptics.apply(p, {
         persistLocal: !cfg || cfg.persistLocal !== false,
@@ -2203,9 +2259,14 @@
     },
     applyFromRemote: function (remoteObj) {
       if (opticsUserEdited || !remoteObj || typeof remoteObj !== 'object') return;
+      var rNum = Number(remoteObj.refract);
+      if (Number.isFinite(rNum)) {
+        activeMaterialTier = rNum < 1.33 ? 'regular' : (rNum < 1.58 ? 'clear' : (rNum < 1.86 ? 'prism' : 'crystal'));
+      }
       window.__lgOptics.apply(remoteObj, { skipRemote: true, persistLocal: true });
     },
     reset: function (cfg) {
+      activeMaterialTier = 'regular';
       assignNormalizedOptics(DEFAULT_OPTICS);
       persistAndRefreshOptics({
         persistLocal: true,
