@@ -4541,9 +4541,9 @@ test('47. v3.5.0-beta.63: Bottom floating capsule dock uses true translucent App
 
   // 2) 135deg conic Fresnel plus-lighter specular rim (::before), 5.5px 3D curved meniscus prism bevel (::after), and --lg-disp-gain lateral dispersion
   assert.ok(
-    dockSlice.includes('.lg-bottom-dock.v2-main-tabs:not([data-lg-hscroll-mask])::before') &&
+    dockSlice.includes('.lg-bottom-dock.v2-main-tabs:not([data-lg-hscroll-mask]))::before') &&
     dockSlice.includes('mix-blend-mode: plus-lighter') &&
-    dockSlice.includes('.lg-bottom-dock.v2-main-tabs:not([data-lg-hscroll-mask])::after') &&
+    dockSlice.includes('.lg-bottom-dock.v2-main-tabs:not([data-lg-hscroll-mask]))::after') &&
     dockSlice.includes('var(--lg-disp-gain, 1)'),
     '.lg-bottom-dock must carry 135deg Fresnel plus-lighter rim, 3D curved meniscus bevel ring, and cyan/magenta dispersion shadows'
   );
@@ -4559,7 +4559,47 @@ test('47. v3.5.0-beta.63: Bottom floating capsule dock uses true translucent App
   assert.ok(
     lgJs.includes("getElementById('lgBottomDockHost')") &&
     lgJs.includes("dockHost.querySelector('.lg-bottom-dock')") &&
-    lgJs.includes('rad: 22, mag: 0.22'),
+    lgJs.includes('rad: 22, mag: 0.34'),
     'liquid-glass.js WebGL Snell refraction pass must track active visible .lg-bottom-dock capsule'
+  );
+});
+
+test('48. v3.5.0-beta.65: Topbar (.topbar) & Bottom floating capsule dock (.lg-bottom-dock) share ultra-clear 8.5% Regular crystal de-fogging, 7.5px curved Snell meniscus refraction & boosted WebGL 7-wavelength RGB dispersion', () => {
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const lgJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
+
+  // 1) Shared Regular preset ultra-low white haze (--lg-dock-bg: 0.085 light / 0.17 dark) & dedicated 3.5px --lg-dock-filter on BOTH .topbar and .lg-bottom-dock
+  assert.ok(
+    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.085)') &&
+    lgCss.includes('--lg-dock-bg: rgba(8, 13, 28, 0.17)') &&
+    lgCss.includes(') .topbar {') &&
+    lgCss.includes('var(--lg-dock-filter,'),
+    'Both .topbar and .lg-bottom-dock must share 8.5% Regular white-haze de-fogging and --lg-dock-filter'
+  );
+  assert.ok(
+    lgJs.includes("var dockBlurPx = presetKey === 'crystal' ? 0 : (presetKey === 'clear' ? 1.5 : (presetKey === 'prism' ? 2.5 : 3.5));") &&
+    lgJs.includes("'--lg-dock-filter'"),
+    'liquid-glass.js must compute dedicated 3.5px/2.5px/1.5px/0px --lg-dock-filter blur radii'
+  );
+
+  // 2) Symmetric 7.5px hollow 3D curved capsule meniscus refraction ring (::after with edge backdrop-filter) + cyan/coral-rose lateral dispersion
+  assert.ok(
+    lgCss.includes(':is(.topbar, .lg-bottom-dock.v2-main-tabs:not([data-lg-hscroll-mask]))::before') &&
+    lgCss.includes(':is(.topbar, .lg-bottom-dock.v2-main-tabs:not([data-lg-hscroll-mask]))::after') &&
+    lgCss.includes('padding: 7.5px;') &&
+    lgCss.includes('backdrop-filter: blur(5.5px) saturate(235%) contrast(1.12) brightness(1.07);') &&
+    lgCss.includes('rgba(0, 214, 255, calc(0.36 * var(--lg-disp-gain, 1)))') &&
+    lgCss.includes('rgba(255, 64, 112, calc(0.32 * var(--lg-disp-gain, 1)))'),
+    'Both .topbar and .lg-bottom-dock must share the 7.5px curved meniscus refraction ring and vivid cyan/coral-rose chromatic dispersion'
+  );
+
+  // 3) WebGL per-panel Snell refraction & 7-wavelength dispersion gain compensation for BOTH .topbar and .lg-bottom-dock
+  assert.ok(
+    lgJs.includes("document.querySelector('.topbar')") &&
+    lgJs.includes('rad: 26, mag: 0.32, refractGain: 1.75, dispGain: 1.90') &&
+    lgJs.includes('rad: 22, mag: 0.34, refractGain: 1.85, dispGain: 1.95') &&
+    lgJs.includes('opts.refract * (item.refractGain || 1.0)') &&
+    lgJs.includes('opts.disp * (item.dispGain || 1.0)'),
+    'WebGL progLens pass must apply per-panel refractGain/dispGain compensation for both .topbar and .lg-bottom-dock'
   );
 });

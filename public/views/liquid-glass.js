@@ -370,6 +370,8 @@
       // v3.5.0-beta.34: 按四档材质动态解耦中心柔焦半径（Crystal 0px 零雾全透水晶 / Clear 3px 清透 / Prism 5px 棱镜 / Regular 8px 标准）
       var cardBlurPx = presetKey === 'crystal' ? 0 : (presetKey === 'clear' ? 3 : (presetKey === 'prism' ? 5 : 8));
       var barBlurPx = presetKey === 'crystal' ? 0 : (presetKey === 'clear' ? 4 : (presetKey === 'prism' ? 6 : 9));
+      var dockBlurPx = presetKey === 'crystal' ? 0 : (presetKey === 'clear' ? 1.5 : (presetKey === 'prism' ? 2.5 : 3.5));
+      var satDock = (1.92 * vibRatio).toFixed(2);
       var pillBlurPx = presetKey === 'crystal' ? 2 : (presetKey === 'clear' ? 5 : (presetKey === 'prism' ? 7 : 8));
       var capBlurPx = presetKey === 'crystal' ? 4 : (presetKey === 'clear' ? 8 : (presetKey === 'prism' ? 11 : 14));
 
@@ -383,6 +385,7 @@
           setRootOpticVar(embRoot, '--lg-capsule-filter', 'blur(' + capBlurPx + 'px) saturate(' + (embActive ? satCap : satFallback) + ')');
           setRootOpticVar(embRoot, '--lg-pill-filter', 'blur(' + pillBlurPx + 'px) saturate(' + (embActive ? satPill : satFallback) + ')');
           setRootOpticVar(embRoot, '--lg-bar-filter', 'blur(' + barBlurPx + 'px) saturate(' + (embActive ? satBar : satFallback) + ')');
+          setRootOpticVar(embRoot, '--lg-dock-filter', 'blur(' + dockBlurPx + 'px) saturate(' + (embActive ? satDock : satFallback) + ')');
           setRootOpticVar(embRoot, '--lg-card-filter', 'blur(' + cardBlurPx + 'px) saturate(' + (embActive ? satCard : satFallback) + ')');
         }
         return;
@@ -446,6 +449,11 @@
           rootStyle,
           '--lg-bar-filter',
           'blur(' + barBlurPx + 'px) saturate(' + (active ? satBar : satFallback) + ')'
+        );
+        setRootOpticVar(
+          rootStyle,
+          '--lg-dock-filter',
+          'blur(' + dockBlurPx + 'px) saturate(' + (active ? satDock : satFallback) + ')'
         );
         setRootOpticVar(
           rootStyle,
@@ -2661,11 +2669,15 @@
     if (sb && window.getComputedStyle(sb).position === 'fixed' && sb.getClientRects().length > 0) {
       panels.push({ el: sb, rad: 28, mag: 0.26 });
     }
+    var tb = document.querySelector('.topbar');
+    if (tb && !tb.hidden && tb.getClientRects().length > 0) {
+      panels.push({ el: tb, rad: 26, mag: 0.32, refractGain: 1.75, dispGain: 1.90 });
+    }
     var dockHost = document.getElementById('lgBottomDockHost');
     if (dockHost && !dockHost.hidden) {
       var activeDock = dockHost.querySelector('.lg-bottom-dock');
       if (activeDock && !activeDock.hidden && activeDock.getClientRects().length > 0) {
-        panels.push({ el: activeDock, rad: 22, mag: 0.22 });
+        panels.push({ el: activeDock, rad: 22, mag: 0.34, refractGain: 1.85, dispGain: 1.95 });
       }
     }
     var extraFixed = document.querySelectorAll ? document.querySelectorAll('.lg-fixed-lens') : [];
@@ -2685,6 +2697,8 @@
       var cy = (rect.top + rect.height * 0.5) * dpr;
       var hx = rect.width * 0.5 * dpr;
       var hy = rect.height * 0.5 * dpr;
+      gl.uniform1f(uLnRefract, opts.refract * (item.refractGain || 1.0));
+      gl.uniform1f(uLnDisp, opts.disp * (item.dispGain || 1.0));
       gl.uniform2f(uLnC, cx, cy);
       gl.uniform2f(uLnH, hx, hy);
       gl.uniform1f(uLnRad, item.rad * dpr);
