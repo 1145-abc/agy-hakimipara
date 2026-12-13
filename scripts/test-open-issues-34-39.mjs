@@ -3903,3 +3903,86 @@ test('Liquid Glass v3.5.0-beta.52: 全站 11 大模块 Apple HIG 收官提纯 �
   }
   assert.equal(petSaveClicks, 1, '修改 #petCustomNameInput 失焦/回车触发 change 后应 320ms 自动落盘');
 });
+
+test('Liquid Glass v3.5.0-beta.53: 全站边角次级危险态降噪、生图/表情内联灰框收拢 .lg-inset-box、残留动态 Emoji 清零与 liquid-glass.css AST 级无损瘦身校验', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  const pkgLock = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package-lock.json'), 'utf8'));
+  const pluginJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'plugin.json'), 'utf8'));
+  const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
+  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const liquidCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const coreJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/core.js'), 'utf8');
+  const personaJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/persona.js'), 'utf8');
+  const memoryJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/memory.js'), 'utf8');
+  const updaterJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/updater-shared.js'), 'utf8');
+  const sessionsJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/sessions.js'), 'utf8');
+  const socialV2Js = fs.readFileSync(path.join(REPO_ROOT, 'public/views/social-v2.js'), 'utf8');
+  const mcpHost = fs.readFileSync(path.join(REPO_ROOT, 'src/mcp-host-server.js'), 'utf8');
+  const mcpSafe = fs.readFileSync(path.join(REPO_ROOT, 'src/mcp-onebot-safe.js'), 'utf8');
+  const webSearch = fs.readFileSync(path.join(REPO_ROOT, 'src/web-search.js'), 'utf8');
+
+  // 1) 8 处版本号一致对齐 >= 3.5.0-beta.53
+  assert.match(pkg.version, /^3\.5\.0-beta\.(?:5[3-9]|[6-9]\d|\d{3,})$/);
+  assert.equal(pkgLock.version, pkg.version);
+  assert.equal(pkgLock.packages[''].version, pkg.version);
+  assert.equal(pluginJson.version, pkg.version);
+  assert.ok(readme.includes(`当前版本：v${pkg.version}`));
+  assert.ok(consoleHtml.includes(`id="brandVerBadge">v${pkg.version}<`));
+  assert.ok(consoleHtml.includes(`id="updateBtnLabel">v${pkg.version}<`));
+  assert.ok(consoleHtml.includes(`id="footerVerBadge">v${pkg.version}<`));
+  assert.ok(mcpHost.includes(`version: '${pkg.version}'`));
+  assert.ok(mcpSafe.includes(`version: '${pkg.version}'`));
+  assert.ok(webSearch.includes(`agy-hakimi-web-search/${pkg.version}`));
+
+  // 2) 第 1 项：常规停止/清空/去重/单行归档删除按钮统一降噪为 .is-subtle-danger，生图与表情内联灰框收拢为 .lg-inset-box，清理 3 处残留动态位图符号
+  for (const btnId of [
+    'obLauncherStopBtn',
+    'wxDualStopBtn',
+    'v2ToolLogClear',
+    'stickerDedupCleanBtn',
+    'smClearBtn',
+    'v2FeedbackClear',
+    'v2FcClearBtn',
+  ]) {
+    const re = new RegExp(`<button[^>]*id="${btnId}"[^>]*>|id="${btnId}"`);
+    const tagMatch = consoleHtml.match(new RegExp(`<button[^>]*\\bid="${btnId}"[^>]*>`));
+    assert.ok(re.test(consoleHtml) && tagMatch, `应找到 #${btnId}`);
+    assert.match(tagMatch[0], /\bis-subtle-danger\b/, `#${btnId} 必须降噪为 .is-subtle-danger`);
+    assert.doesNotMatch(tagMatch[0], /(?<![-\w])danger(?![-\w])/, `#${btnId} 不得再使用高饱和实心红 .danger`);
+  }
+  for (const boxId of [
+    'refImagesPanel',
+    'refOutfitExtractDetails',
+    'refOutfitResultWrap',
+    'agyStudioSettingsDetails',
+    'studioComfyUiFields',
+    'agyDailyScheduleBox',
+    'stickerFfmpegNotice',
+    'officialStickerPacksBox',
+    'stickerDropZone',
+    'stickerBatchBar',
+  ]) {
+    const tagMatch = consoleHtml.match(new RegExp(`<(?:div|details)[^>]*\\bid="${boxId}"[^>]*>`));
+    assert.ok(tagMatch, `应找到容器 #${boxId}`);
+    assert.match(tagMatch[0], /\blg-inset-box\b/, `#${boxId} 必须收拢为标准 .lg-inset-box`);
+    assert.doesNotMatch(tagMatch[0], /border:\s*1px\s+solid\s+var\(--border-subtle\)/, `#${boxId} 不得残留旧版内联 1px 硬描边`);
+  }
+  assert.equal(consoleHtml.includes('❤️ 偏好与约定'), false, '共享记忆分类下拉框不得残留 ❤️ 位图符号');
+  assert.equal(personaJs.includes('⚡ 启用此人格'), false, 'persona.js 启用按钮不得残留 ⚡ 位图符号');
+  assert.equal(/🔄 原地加载新版|🌐 在浏览器打开新版/.test(coreJs), false, 'core.js 热重载提示条按钮不得残留 🔄 / 🌐 位图符号');
+  assert.equal(memoryJs.includes('📦 归档'), false, 'memory.js 喵星图谱归档按钮不得残留 📦 位图符号');
+  assert.doesNotMatch(memoryJs, /data-fact-archive=[^>]*class="small danger"|class="small danger"[^>]*data-fact-archive=/, 'memory.js 单行归档必须降噪为 .is-subtle-danger');
+  assert.equal(updaterJs.includes("className = 'small danger'"), false, 'updater-shared.js 单项卡片移除/卸载按钮必须降噪为 .is-subtle-danger');
+  assert.equal(sessionsJs.includes("className = 'small danger'"), false, 'sessions.js 提醒列表单行删除按钮必须降噪为 .is-subtle-danger');
+  assert.equal(socialV2Js.includes("className = 'small danger'"), false, 'social-v2.js 跑团人物卡单行删除按钮必须降噪为 .is-subtle-danger');
+
+  // 3) 第 2 项：liquid-glass.css AST 级无损去重瘦身契约（<= 9,000 行、花括号严格配平、零 <11px 微字、零荧光绿、零 dashed）
+  checkBalancedCssBraces(liquidCss, 'liquid-glass.css');
+  const cssLineCount = liquidCss.split('\n').length;
+  assert.ok(cssLineCount <= 9000, `liquid-glass.css 无损合并瘦身后行数应控制在 9,000 行以内（当前 ${cssLineCount} 行）`);
+  const strippedCss = liquidCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.equal(/font-size\s*:\s*(?:[0-9]|10)(?:\.[0-9]+)?px/.test(strippedCss), false, '瘦身后不得出现 < 11px 字号');
+  assert.equal(/#34c759|#30d158/i.test(strippedCss), false, '瘦身后不得出现刺眼荧光绿');
+  assert.equal(/(?<![-\w])dashed(?![-\w])/i.test(strippedCss), false, '瘦身后不得出现静态 dashed 虚线');
+});
+

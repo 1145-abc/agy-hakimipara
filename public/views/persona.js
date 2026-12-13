@@ -496,7 +496,7 @@ async function refreshRoles({ force = false } = {}) {
       const applyBtn = document.createElement('button');
       applyBtn.type = 'button';
       applyBtn.className = isCurrent ? 'small' : 'small primary';
-      applyBtn.textContent = isCurrent ? '停用此人格' : '⚡ 启用此人格';
+      applyBtn.textContent = isCurrent ? '停用此人格' : '启用此人格';
       applyBtn.addEventListener('click', (ev) => {
         ev.stopPropagation();
         applyActiveRole(isCurrent ? null : role.name);
@@ -899,15 +899,15 @@ function renderGroupStyles(data) {
   }
   box.innerHTML = items.map((it) => {
     const statusPill = it.status === 'approved'
-      ? '<span class="pill g">✅ 已批准</span>'
-      : (it.status === 'rejected' ? '<span class="pill r">❌ 已拒绝</span>' : '<span class="pill y">⏳ 待审核</span>');
+      ? '<span class="pill g">已批准</span>'
+      : (it.status === 'rejected' ? '<span class="pill r">已拒绝</span>' : '<span class="pill y">待审核</span>');
     const btns = [];
-    if (it.status !== 'approved') btns.push(`<button type="button" class="small primary" data-gs-act="approve" data-gs-id="${esc(it.id)}">✅ 批准</button>`);
-    if (it.status !== 'rejected') btns.push(`<button type="button" class="small" data-gs-act="reject" data-gs-id="${esc(it.id)}">❌ 拒绝</button>`);
-    if (it.status !== 'pending') btns.push(`<button type="button" class="small" data-gs-act="pending" data-gs-id="${esc(it.id)}">↩ 撤回待审</button>`);
-    btns.push(`<button type="button" class="small danger" data-gs-act="delete" data-gs-id="${esc(it.id)}">🗑️</button>`);
+    if (it.status !== 'approved') btns.push(`<button type="button" class="small primary" data-gs-act="approve" data-gs-id="${esc(it.id)}">批准</button>`);
+    if (it.status !== 'rejected') btns.push(`<button type="button" class="small" data-gs-act="reject" data-gs-id="${esc(it.id)}">拒绝</button>`);
+    if (it.status !== 'pending') btns.push(`<button type="button" class="small" data-gs-act="pending" data-gs-id="${esc(it.id)}">撤回待审</button>`);
+    btns.push(`<button type="button" class="small is-subtle-danger" data-gs-act="delete" data-gs-id="${esc(it.id)}">删除</button>`);
     return (
-      `<div style="padding:10px 12px;border-radius:10px;border:1px solid rgba(148,163,184,0.18);background:rgba(148,163,184,0.06);display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center">` +
+      `<div class="lg-inset-box" style="padding:10px 12px;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center">` +
       `<div style="flex:1;min-width:min(220px,100%)">` +
       `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${statusPill}<code>${esc(it.scope)}</code><strong>${esc(it.situation)}</strong> → <span>${esc(it.expression)}</span></div>` +
       (it.sample ? `<div class="meta" style="margin-top:4px">群友原话参考：${esc(it.sample)}</div>` : '') +

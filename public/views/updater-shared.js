@@ -1915,7 +1915,7 @@ async function refreshSharedMemory({ fillForm = false } = {}) {
 
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
-      delBtn.className = 'small danger';
+      delBtn.className = 'small is-subtle-danger';
       delBtn.textContent = '删除';
       delBtn.addEventListener('click', async () => {
         await api('/api/shared-memory/admin/delete', 'POST', { id: it.id });
@@ -2895,8 +2895,8 @@ function renderStickerManageGrid(data) {
 
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
-      delBtn.className = 'small danger';
-      delBtn.textContent = item.origin === 'builtin' ? '🙈 隐藏' : '🗑';
+      delBtn.className = 'small is-subtle-danger';
+      delBtn.textContent = item.origin === 'builtin' ? '隐藏' : '删除';
       delBtn.title = item.origin === 'builtin' ? '内置表情不可删源文件，点击转为持久化隐藏' : '删除此表情';
       delBtn.addEventListener('click', async () => {
         const msg = item.origin === 'builtin'
@@ -3078,9 +3078,9 @@ function renderOfficialStickerPacks(data) {
 
       const rmBtn = document.createElement('button');
       rmBtn.type = 'button';
-      rmBtn.className = 'small danger';
+      rmBtn.className = 'small is-subtle-danger';
       rmBtn.disabled = isBusy;
-      rmBtn.textContent = '🗑 卸载扩展包';
+      rmBtn.textContent = '卸载扩展包';
       rmBtn.addEventListener('click', async () => {
         if (!(await uiConfirm(`确定从本地独立数据目录卸载扩展表情包「${pack.name} (${pack.installedCount} 张)」吗？卸载后随时可重新一键下载。`))) return;
         rmBtn.disabled = true;
@@ -3589,8 +3589,8 @@ function renderRefImages(items, stats = {}) {
 
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
-    delBtn.className = 'small danger';
-    delBtn.textContent = '🗑';
+    delBtn.className = 'small is-subtle-danger';
+    delBtn.textContent = '删除';
     delBtn.title = '删除此参考图';
     delBtn.addEventListener('click', async () => {
       if (!(await uiConfirm(`确定删除画图参考图「${item.name || item.id}」吗？`))) return;

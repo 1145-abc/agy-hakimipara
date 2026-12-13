@@ -3794,7 +3794,7 @@ async function refreshTrpgSheets() {
       title.textContent = `${s.name || s.userId} (${s.sessionKey})`;
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
-      delBtn.className = 'small danger';
+      delBtn.className = 'small is-subtle-danger';
       delBtn.textContent = '删除';
       delBtn.addEventListener('click', async () => {
         await api('/api/trpg/sheets/delete', 'POST', { sessionKey: s.sessionKey, userId: s.userId });

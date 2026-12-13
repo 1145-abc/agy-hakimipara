@@ -2003,8 +2003,8 @@ function renderRemindersList() {
 
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
-    delBtn.className = 'small danger';
-    delBtn.textContent = '🗑 删除';
+    delBtn.className = 'small is-subtle-danger';
+    delBtn.textContent = '删除';
     delBtn.addEventListener('click', async () => {
       delBtn.disabled = true;
       try {

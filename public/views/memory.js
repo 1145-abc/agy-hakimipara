@@ -670,7 +670,7 @@ function renderFactRowHtml(f, { allowArchive = true } = {}) {
       <div class="row" style="gap:4px;flex-shrink:0">
         <button type="button" class="small" data-fact-noinject="${f.id}" data-noinject="${isNoInject ? '1' : '0'}" title="${isNoInject ? '恢复允许按相关度自动注入上下文' : '设为永久记忆卡：永不清理且绝不自动注入（0 Token）'}">${isNoInject ? '📤 恢复注入' : '📌 不注入'}</button>
         <button type="button" class="small" data-fact-meta-toggle="${f.id}">元信息</button>
-        ${allowArchive ? `<button type="button" class="small danger" data-fact-archive="${f.id}">归档</button>` : ''}
+        ${allowArchive ? `<button type="button" class="small is-subtle-danger" data-fact-archive="${f.id}">归档</button>` : ''}
       </div>
     </div>
     <div class="mem-fact-meta-box" data-fact-meta-box="${f.id}" hidden>
@@ -805,7 +805,7 @@ function renderArchivedFactRowHtml(f) {
   const undoBtn = supId > 0
     ? `<button type="button" class="small primary" data-fact-undo-supersede="${f.id}" title="恢复此旧记忆，并自动归档取代它的新记忆 #${supId}">⏪ 撤销取代</button>`
     : '';
-  return `<div class="mem-fact-item"><div class="mem-fact-main"><div style="flex:1;min-width:0"><div><span class="mem-cat-pill">${esc(f.category || '其他')}</span>${supBadge}${esc(f.content)}</div><div class="meta">#${f.id} 已归档${keyMeta} · 更新于 ${formatMemTime(f.updated_at)}</div></div><div class="row" style="gap:4px;flex-shrink:0">${undoBtn}<button type="button" class="small" data-fact-restore="${f.id}">↺ 恢复</button><button type="button" class="small danger" data-mem-del-fact="${f.id}">彻底删除</button></div></div></div>`;
+  return `<div class="mem-fact-item"><div class="mem-fact-main"><div style="flex:1;min-width:0"><div><span class="mem-cat-pill">${esc(f.category || '其他')}</span>${supBadge}${esc(f.content)}</div><div class="meta">#${f.id} 已归档${keyMeta} · 更新于 ${formatMemTime(f.updated_at)}</div></div><div class="row" style="gap:4px;flex-shrink:0">${undoBtn}<button type="button" class="small" data-fact-restore="${f.id}">↺ 恢复</button><button type="button" class="small is-subtle-danger" data-mem-del-fact="${f.id}">彻底删除</button></div></div></div>`;
 }
 
 function renderRecallExplainBoxHtml(title, exp, openByDefault = true) {
@@ -899,7 +899,7 @@ async function runSelectedMemberPreview(p) {
 
 function renderJokeRowsHtml(jokes = []) {
   return Array.isArray(jokes) && jokes.length
-    ? jokes.map((j, idx) => `<div class="mem-joke-row"><span>${esc(j)}</span><button type="button" class="small danger" data-joke-rm="${idx}" style="white-space:nowrap;flex-shrink:0">移除</button></div>`).join('')
+    ? jokes.map((j, idx) => `<div class="mem-joke-row"><span>${esc(j)}</span><button type="button" class="small is-subtle-danger" data-joke-rm="${idx}" style="white-space:nowrap;flex-shrink:0">移除</button></div>`).join('')
     : '<div class="meta">暂无共同梗记录</div>';
 }
 
@@ -1166,7 +1166,7 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
       </div>`;
   } else if (memUiState.innerTab === 'archive') {
     const relRows = relations.length
-      ? relations.map((r) => `<div class="mem-joke-row"><div style="min-width:0"><b>${esc(r.relation)}</b> → ${esc(r.target_name || r.target_uid)} ${r.target_uid ? `<span class="meta">(${esc(r.target_uid)})</span>` : ''}${r.note ? `<div class="meta">${esc(r.note)}</div>` : ''}</div><button type="button" class="small danger" data-rel-del="${r.id}" style="white-space:nowrap;flex-shrink:0">删除</button></div>`).join('')
+      ? relations.map((r) => `<div class="mem-joke-row"><div style="min-width:0"><b>${esc(r.relation)}</b> → ${esc(r.target_name || r.target_uid)} ${r.target_uid ? `<span class="meta">(${esc(r.target_uid)})</span>` : ''}${r.note ? `<div class="meta">${esc(r.note)}</div>` : ''}</div><button type="button" class="small is-subtle-danger" data-rel-del="${r.id}" style="white-space:nowrap;flex-shrink:0">删除</button></div>`).join('')
       : '<div class="meta">暂无人物关系图谱记录，可在上方添加 TA 与其他群友的关系。</div>';
     const archRows = archivedFacts.length
       ? archivedFacts.map((f) => renderArchivedFactRowHtml(f)).join('')
@@ -1920,7 +1920,7 @@ async function loadMemConflictsTab() {
           <button type="button" class="small" data-conf-id="${c.id}" data-conf-res="keep_left">保留左侧</button>
           <button type="button" class="small" data-conf-id="${c.id}" data-conf-res="keep_right">保留右侧</button>
           <button type="button" class="small primary" data-conf-id="${c.id}" data-conf-res="keep_both">两者并存</button>
-          <button type="button" class="small danger" data-conf-id="${c.id}" data-conf-res="archive_both">全部归档</button>
+          <button type="button" class="small is-subtle-danger" data-conf-id="${c.id}" data-conf-res="archive_both">全部归档</button>
         </div>
       </div>`;
     }).join('');
@@ -3863,7 +3863,7 @@ function renderMemStarmapInspector(nd) {
         <button type="button" class="small${isStar5 ? '' : ' primary'}" id="memStarFactToggleStar5Btn">${isStar5 ? '☆ 取消 ★5 核心' : '⭐ 设为 ★5 核心'}</button>
         <button type="button" class="small" id="memStarFactTogglePinBtn">${nd.noInject ? '📤 恢复自动注入' : '📌 设为永久卡'}</button>
         <button type="button" class="small" id="memStarFactEditToggleBtn">✏️ 编辑</button>
-        <button type="button" class="small danger" id="memStarFactArchiveBtn">📦 归档</button>
+        <button type="button" class="small is-subtle-danger" id="memStarFactArchiveBtn">归档</button>
       </div>
       <div id="memStarFactEditBox" hidden style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:10px;background:rgba(148,163,184,0.09)">
         <input type="text" id="memStarFactKeyInp" value="${esc(nd.factKey || '')}" placeholder="属性键（可选，如 居住城市）">
@@ -4429,7 +4429,7 @@ function renderMemIdentityLinksPanel(data = memIdentityLinksCache) {
       + `<div style="min-width:200px;flex:1">${titleLabel}QQ <code>${esc(item.qq)}</code> &lt;-&gt; 微信 <code>${wxInfo}</code></div>`
       + `<div class="row" style="gap:6px;flex:0 0 auto">`
       + `<button type="button" class="small" data-id-link-edit="${esc(item.id)}">填入编辑</button>`
-      + `<button type="button" class="small danger" data-id-link-del="${esc(item.id)}">解除绑定</button>`
+      + `<button type="button" class="small is-subtle-danger" data-id-link-del="${esc(item.id)}">解除绑定</button>`
       + `</div>`
       + `</div>`;
   }).join('');

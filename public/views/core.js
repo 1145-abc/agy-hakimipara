@@ -323,8 +323,8 @@ function showUiStaleBanner() {
   bar.style.cssText = 'position:sticky;top:0;z-index:9999;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 14px;background:linear-gradient(90deg,#1d4ed8,#4f46e5);color:#fff;font-size:12.5px;box-shadow:0 4px 16px rgba(0,0,0,.28)';
   const msg = document.createElement('span');
   msg.textContent = typeof window.__catMcpReloadInPlace === 'function'
-    ? '✨ 控制台前端代码已更新，当前标签页仍运行旧版缓存；可点击右侧「🔄 原地加载新版」直接刷新界面，或重开控制台标签页。'
-    : '✨ 控制台前端代码已更新，当前标签页仍运行旧版缓存；请关闭并重开左侧栏「AGY哈基米控制台」标签页（或点右侧在浏览器打开新版）。';
+    ? '控制台前端代码已更新，当前标签页仍运行旧版缓存；可点击右侧「原地加载新版」直接刷新界面，或重开控制台标签页。'
+    : '控制台前端代码已更新，当前标签页仍运行旧版缓存；请关闭并重开左侧栏「AGY哈基米控制台」标签页（或点右侧在浏览器打开新版）。';
   const actions = document.createElement('div');
   actions.style.cssText = 'display:inline-flex;gap:8px;align-items:center;flex-wrap:wrap';
   if (typeof window.__catMcpReloadInPlace === 'function') {
@@ -333,17 +333,17 @@ function showUiStaleBanner() {
     reloadBtn.id = 'catUiReloadInPlaceBtn';
     reloadBtn.className = 'small';
     reloadBtn.style.cssText = 'background:#fff;color:#1e293b;border:0;font-weight:600';
-    reloadBtn.textContent = '🔄 原地加载新版';
+    reloadBtn.textContent = '原地加载新版';
     reloadBtn.addEventListener('click', async () => {
       reloadBtn.disabled = true;
-      reloadBtn.textContent = '⏳ 正在热载新版…';
+      reloadBtn.textContent = '正在热载新版…';
       try {
         await window.__catMcpReloadInPlace();
       } catch (err) {
         reloadBtn.disabled = false;
-        reloadBtn.textContent = '🔄 原地加载新版';
+        reloadBtn.textContent = '原地加载新版';
         if (typeof showConsoleToast === 'function') {
-          showConsoleToast('⚠️ 原地加载失败，请关闭并重开左侧「AGY哈基米控制台」标签页：' + (err?.message ?? err));
+          showConsoleToast('原地加载失败，请关闭并重开左侧「AGY哈基米控制台」标签页：' + (err?.message ?? err));
         }
       }
     });
@@ -356,7 +356,7 @@ function showUiStaleBanner() {
     openBtn.style.cssText = typeof window.__catMcpReloadInPlace === 'function'
       ? 'background:rgba(255,255,255,.2);color:#fff;border:1px solid rgba(255,255,255,.4);font-weight:600'
       : 'background:#fff;color:#1e293b;border:0;font-weight:600';
-    openBtn.textContent = '🌐 在浏览器打开新版';
+    openBtn.textContent = '在浏览器打开新版';
     openBtn.addEventListener('click', () => {
       const topBtn = document.getElementById('openExternalBrowser');
       if (topBtn && typeof topBtn.click === 'function') {
