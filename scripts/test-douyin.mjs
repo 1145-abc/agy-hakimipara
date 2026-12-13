@@ -4,12 +4,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import vm from 'node:vm';
 import { readBridgeSourceTree } from './helpers/read-bridge-source.mjs';
 import {
+  DOUYIN_CHAT_POPUP_URL,
+  buildDouyinImDomHelpersJs,
+  createDouyinCdpController,
   isAllowedBrowserBinaryPath,
   isAllowedDouyinPageUrl,
+  isDouyinChatPageUrl,
   normalizeDouyinVideoUrl,
   normalizeLiveRoomUrl,
+  selectDouyinCdpTarget,
 } from '../src/douyin-cdp.js';
 import {
   DEFAULT_DOUYIN_CONFIG,
@@ -659,4 +665,622 @@ test('douyin live-room: 只读看直播 URL 校验、路由接线、护栏拦截
   assert.match(htmlSrc, /id="dyLiveUrlInput"/);
   assert.match(htmlSrc, /id="dyOpenLiveBtn"/);
   assert.match(viewSrc, /open_live/);
+});
+
+test('douyin /chat?isPopup=1 target routing: 视频流标签页与独立私信弹窗双会话互不抢占', () => {
+  const dyHome = ['ht' + 'tps:', '', 'www.douyin.com', '?recommend=1'].join('/');
+  const dyChat = DOUYIN_CHAT_POPUP_URL;
+  assert.equal(isDouyinChatPageUrl(dyChat), true);
+  assert.equal(isDouyinChatPageUrl(['ht' + 'tps:', '', 'www.douyin.com', 'chat'].join('/')), true);
+  assert.equal(isDouyinChatPageUrl(dyHome), false);
+  assert.equal(isDouyinChatPageUrl('about:blank'), false);
+
+  const wsProp = `${'webSocket'}${'DebuggerUrl'}`;
+  const targetsChatFirst = [
+    { id: 'tab_chat', type: 'page', url: dyChat, [wsProp]: 'ws://mock/chat' },
+    { id: 'tab_feed', type: 'page', url: dyHome, [wsProp]: 'ws://mock/feed' },
+  ];
+  assert.equal(selectDouyinCdpTarget(targetsChatFirst, { role: 'media' })?.id, 'tab_feed');
+  assert.equal(selectDouyinCdpTarget(targetsChatFirst, { role: 'chat' })?.id, 'tab_chat');
+
+  const targetsOnlyChat = [
+    { id: 'tab_chat', type: 'page', url: dyChat, [wsProp]: 'ws://mock/chat' },
+  ];
+  assert.equal(selectDouyinCdpTarget(targetsOnlyChat, { role: 'media', allowChatFallback: false }), null);
+  assert.equal(selectDouyinCdpTarget(targetsOnlyChat, { role: 'media', allowChatFallback: true })?.id, 'tab_chat');
+  assert.equal(selectDouyinCdpTarget(targetsOnlyChat, { role: 'chat' })?.id, 'tab_chat');
+});
+
+function createMockImElement({
+  tagName = 'DIV',
+  attrs = {},
+  rect = { left: 0, top: 0, width: 120, height: 32 },
+  text = '',
+  style = {},
+  fiberProps = null,
+  children = [],
+  onClick = null,
+} = {}) {
+  const fullRect = {
+    left: rect.left,
+    top: rect.top,
+    width: rect.width,
+    height: rect.height,
+    right: rect.right ?? (rect.left + rect.width),
+    bottom: rect.bottom ?? (rect.top + rect.height),
+  };
+  const el = {
+    tagName: String(tagName).toUpperCase(),
+    className: attrs.class || '',
+    disabled: Boolean(attrs.disabled),
+    isContentEditable: attrs.contenteditable === 'true' || attrs.contenteditable === 'plaintext-only',
+    _attrs: { ...attrs },
+    _style: { display: 'block', visibility: 'visible', opacity: '1', ...style },
+    _text: text,
+    value: attrs.value ?? '',
+    parentElement: null,
+    ownerDocument: null,
+    children: [],
+    get innerText() {
+      if (this.children.length === 0) return this._text;
+      return [this._text, ...this.children.map((c) => c.innerText)].filter(Boolean).join('\n');
+    },
+    set innerText(v) {
+      this._text = String(v ?? '');
+      this.children = [];
+    },
+    get textContent() {
+      return this.innerText;
+    },
+    set textContent(v) {
+      this.innerText = v;
+    },
+    getAttribute(k) {
+      return Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null;
+    },
+    hasAttribute(k) {
+      return Object.prototype.hasOwnProperty.call(this._attrs, k);
+    },
+    getBoundingClientRect() {
+      return { ...fullRect };
+    },
+    contains(target) {
+      if (target === this) return true;
+      return this.children.some((c) => c.contains(target));
+    },
+    remove() {
+      if (!this.parentElement) return;
+      const idx = this.parentElement.children.indexOf(this);
+      if (idx >= 0) this.parentElement.children.splice(idx, 1);
+      this.parentElement = null;
+    },
+    cloneNode(deep = false) {
+      const clonedChildren = deep ? this.children.map((c) => c.cloneNode(true)) : [];
+      return createMockImElement({
+        tagName: this.tagName,
+        attrs: { ...this._attrs, class: this.className, value: this.value },
+        rect: fullRect,
+        text: this._text,
+        style: { ...this._style },
+        children: clonedChildren,
+      });
+    },
+    click() {
+      if (typeof onClick === 'function') onClick(this);
+    },
+    focus() {
+      if (this.ownerDocument) this.ownerDocument.activeElement = this;
+    },
+    dispatchEvent() {
+      return true;
+    },
+    closest(selStr) {
+      let cur = this;
+      while (cur) {
+        if (matchesCompoundSelectorList(cur, selStr)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    },
+    querySelectorAll(selStr) {
+      const acc = [];
+      const walk = (node) => {
+        for (const ch of node.children) {
+          if (matchesCompoundSelectorList(ch, selStr)) acc.push(ch);
+          walk(ch);
+        }
+      };
+      walk(this);
+      return acc;
+    },
+    querySelector(selStr) {
+      return this.querySelectorAll(selStr)[0] || null;
+    },
+  };
+  if (fiberProps) {
+    el.__reactProps$dy2026 = fiberProps;
+  }
+  for (const ch of children) {
+    ch.parentElement = el;
+    el.children.push(ch);
+  }
+  return el;
+}
+
+function splitSelectorList(selStr) {
+  const out = [];
+  let depth = 0;
+  let cur = '';
+  for (const ch of String(selStr || '')) {
+    if (ch === '[' || ch === '(') depth += 1;
+    else if (ch === ']' || ch === ')') depth = Math.max(0, depth - 1);
+    if (ch === ',' && depth === 0) {
+      if (cur.trim()) out.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+function matchesSingleSimpleSelector(el, rawSimple) {
+  let s = rawSimple.trim();
+  if (!s) return false;
+  const notMatches = [...s.matchAll(/:not\(([^)]+)\)/g)];
+  for (const nm of notMatches) {
+    if (matchesSingleSimpleSelector(el, nm[1])) return false;
+  }
+  s = s.replace(/:not\([^)]+\)/g, '').trim();
+  if (!s) return true;
+
+  const attrRe = /\[([a-zA-Z0-9_-]+)(?:([*^$]?=)"([^"]*)")?\]/g;
+  let am;
+  while ((am = attrRe.exec(s)) !== null) {
+    const [, attrName, op, want] = am;
+    const actual = attrName === 'class' ? String(el.className || '') : el.getAttribute(attrName);
+    if (!op) {
+      if (actual === null) return false;
+    } else if (actual === null) {
+      return false;
+    } else if (op === '=' && actual !== want) {
+      return false;
+    } else if (op === '*=' && !String(actual).includes(want)) {
+      return false;
+    }
+  }
+  const rest = s.replace(attrRe, '').trim();
+  if (!rest) return true;
+  if (rest.startsWith('.')) {
+    const cls = rest.slice(1);
+    return String(el.className || '').split(/\s+/).includes(cls);
+  }
+  if (rest.startsWith('#')) {
+    return el.getAttribute('id') === rest.slice(1);
+  }
+  return el.tagName.toLowerCase() === rest.toLowerCase();
+}
+
+function matchesCompoundSelector(el, sel) {
+  const parts = [];
+  let depth = 0;
+  let cur = '';
+  for (const ch of sel.trim()) {
+    if (ch === '[' || ch === '(') depth += 1;
+    else if (ch === ']' || ch === ')') depth = Math.max(0, depth - 1);
+    if (/\s/.test(ch) && depth === 0) {
+      if (cur) { parts.push(cur); cur = ''; }
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur) parts.push(cur);
+  if (!parts.length) return false;
+  if (!matchesSingleSimpleSelector(el, parts[parts.length - 1])) return false;
+  let anc = el.parentElement;
+  for (let i = parts.length - 2; i >= 0; i -= 1) {
+    while (anc && !matchesSingleSimpleSelector(anc, parts[i])) {
+      anc = anc.parentElement;
+    }
+    if (!anc) return false;
+    anc = anc.parentElement;
+  }
+  return true;
+}
+
+function matchesCompoundSelectorList(el, selStr) {
+  return splitSelectorList(selStr).some((s) => matchesCompoundSelector(el, s));
+}
+
+test('douyin-im-dom: 新版驼峰类名 + data-e2e 选择器、Semi 头像徽标防误判、右栏宽消息 fromMe 与 Slate 占位符过滤', async () => {
+  const convRowCls = ['conversation', 'ConversationItemwrapper'].join('');
+  const convTitleCls = ['conversation', 'ConversationItemtitle'].join('');
+  const uidPrefix = ['MS4wLj', 'ABAAAA'].join('');
+  const rowReadWithSemiAvatar = createMockImElement({
+    attrs: { 'data-e2e': 'conversation-item', class: convRowCls },
+    rect: { left: 0, top: 60, width: 296, height: 68 },
+    fiberProps: { conversationId: '0:1:100:201', peerSecUid: `${uidPrefix}_read_friend_0001` },
+    children: [
+      createMockImElement({
+        tagName: 'SPAN',
+        attrs: { class: 'semi-badge avatarWrap' },
+        rect: { left: 12, top: 72, width: 44, height: 44 },
+        children: [
+          createMockImElement({ tagName: 'IMG', attrs: { class: 'avatarImg' }, rect: { left: 12, top: 72, width: 44, height: 44 } }),
+        ],
+      }),
+      createMockImElement({
+        attrs: { class: convTitleCls },
+        rect: { left: 68, top: 74, width: 140, height: 22 },
+        text: '已读老友',
+      }),
+    ],
+  });
+
+  const rowUnreadFriend = createMockImElement({
+    attrs: { 'data-e2e': 'conversation-item', class: convRowCls },
+    rect: { left: 0, top: 130, width: 296, height: 68 },
+    fiberProps: { conversationId: '0:1:100:202', secUid: `${uidPrefix}_unread_friend_02` },
+    children: [
+      createMockImElement({
+        attrs: { class: convTitleCls },
+        rect: { left: 68, top: 144, width: 140, height: 22 },
+        text: '小橘猫',
+      }),
+      createMockImElement({
+        tagName: 'SUP',
+        attrs: { class: 'semi-badge-count unreadBadge' },
+        rect: { left: 262, top: 146, width: 18, height: 18 },
+        text: '2',
+      }),
+    ],
+  });
+
+  const rowUnreadGroupDot = createMockImElement({
+    attrs: { 'data-e2e': 'conversation-item', class: convRowCls },
+    rect: { left: 0, top: 200, width: 296, height: 68 },
+    fiberProps: { conversationId: '0:2:900800' },
+    children: [
+      createMockImElement({
+        attrs: { class: convTitleCls },
+        rect: { left: 68, top: 214, width: 160, height: 22 },
+        text: '喵星车队群 (8)',
+      }),
+      createMockImElement({
+        tagName: 'SPAN',
+        attrs: { class: 'convUnreadDot' },
+        rect: { left: 268, top: 218, width: 8, height: 8 },
+        text: '',
+      }),
+    ],
+  });
+
+  // 右侧消息区 x=300..960：己方消息靠右 (row-reverse)，对方长消息虽跨过全窗口中线 480 (x=352..748) 但在右栏内仍靠左！
+  const selfMsgRow = createMockImElement({
+    attrs: { class: 'msgRowWrapper_f1' },
+    rect: { left: 310, top: 120, width: 630, height: 48 },
+    style: { flexDirection: 'row-reverse' },
+    children: [
+      createMockImElement({
+        attrs: { 'data-e2e': 'msg-item-content', class: 'msgItemContent_g1' },
+        rect: { left: 720, top: 124, width: 170, height: 36 },
+        text: '在吗？刚看到一个好玩的猫片',
+      }),
+    ],
+  });
+  const widePeerMsgRow = createMockImElement({
+    attrs: { class: 'msgRowWrapper_f1' },
+    rect: { left: 310, top: 180, width: 630, height: 64 },
+    style: { flexDirection: 'row' },
+    children: [
+      createMockImElement({ tagName: 'IMG', attrs: { class: 'peerAvatar_h1' }, rect: { left: 314, top: 184, width: 32, height: 32 } }),
+      createMockImElement({
+        attrs: { 'data-e2e': 'msg-item-content', class: 'msgItemContent_g1' },
+        rect: { left: 354, top: 184, width: 396, height: 52 },
+        text: '在的在的！我刚扫码登录完电脑端，快发给我看看是什么神仙小猫咪！',
+      }),
+    ],
+  });
+
+  const slateInput = createMockImElement({
+    attrs: { 'data-e2e': 'msg-input', contenteditable: 'true', class: 'msgInputEditor_i1' },
+    rect: { left: 320, top: 520, width: 540, height: 56 },
+    children: [
+      createMockImElement({
+        tagName: 'SPAN',
+        attrs: { 'data-slate-placeholder': 'true', contenteditable: 'false', class: 'slatePlaceholder' },
+        rect: { left: 324, top: 528, width: 120, height: 20 },
+        text: '发送消息...',
+      }),
+    ],
+  });
+
+  const chatHeader = createMockImElement({
+    attrs: { class: 'chatHeaderTitle_j1' },
+    rect: { left: 330, top: 16, width: 220, height: 26 },
+    text: '小橘猫',
+  });
+
+  const bodyEl = createMockImElement({
+    tagName: 'BODY',
+    rect: { left: 0, top: 0, width: 960, height: 640 },
+    children: [rowReadWithSemiAvatar, rowUnreadFriend, rowUnreadGroupDot, chatHeader, selfMsgRow, widePeerMsgRow, slateInput],
+  });
+
+  const doc = {
+    title: '抖音私信',
+    body: bodyEl,
+    documentElement: bodyEl,
+    activeElement: null,
+    defaultView: {
+      innerWidth: 960,
+      innerHeight: 640,
+      getComputedStyle: (el) => el?._style || {},
+      getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+    },
+    createRange: () => ({ selectNodeContents() {}, collapse() {} }),
+    querySelectorAll: (s) => bodyEl.querySelectorAll(s),
+    querySelector: (s) => bodyEl.querySelector(s),
+  };
+  const attachDoc = (node) => {
+    node.ownerDocument = doc;
+    for (const c of node.children) attachDoc(c);
+  };
+  attachDoc(bodyEl);
+
+  const sandbox = {
+    document: doc,
+    window: doc.defaultView,
+    innerWidth: 960,
+    innerHeight: 640,
+    location: { href: DOUYIN_CHAT_POPUP_URL, hostname: 'www.douyin.com', pathname: '/chat' },
+    getComputedStyle: doc.defaultView.getComputedStyle,
+    setTimeout,
+    clearTimeout,
+  };
+
+  const rawRes = await vm.runInNewContext(`(async () => {
+    ${buildDouyinImDomHelpersJs()}
+    const rows = scanConversationRows({ includeContactExtras: false, minSize: 4 });
+    const unreadFlags = rows.map((r) => ({ name: r.name, baseName: r.baseName, convType: r.convType, ...detectRowUnread(r.el, r) }));
+    const msgs = scanActiveChatMessages({ sidebarRight: 296, selfNick: '哈基米' });
+    const input = resolveEditableInput(296);
+    const emptyDraft = readEditableInputDraft(input);
+    return { unreadFlags, msgs, foundInput: Boolean(input), emptyDraft };
+  })()`, sandbox);
+  const res = JSON.parse(JSON.stringify(rawRes));
+
+  assert.equal(res.unreadFlags.length, 3);
+  assert.deepEqual(res.unreadFlags[0], { name: '已读老友', baseName: '已读老友', convType: 'private', hasUnread: false, unreadCount: 0 });
+  assert.deepEqual(res.unreadFlags[1], { name: '小橘猫', baseName: '小橘猫', convType: 'private', hasUnread: true, unreadCount: 2 });
+  assert.deepEqual(res.unreadFlags[2], { name: '喵星车队群 (8)', baseName: '喵星车队群', convType: 'group', hasUnread: true, unreadCount: 1 });
+
+  assert.equal(res.msgs.length, 2);
+  assert.equal(res.msgs[0].fromMe, true);
+  assert.equal(res.msgs[1].fromMe, false);
+  assert.match(res.msgs[1].text, /神仙小猫咪/);
+
+  assert.equal(res.foundInput, true);
+  assert.equal(res.emptyDraft, '');
+});
+
+test('douyin-cdp dual-session e2e: /chat?isPopup=1 独立会话读取联系人、巡检未读、发送回读补 Enter 与残留熔断', async () => {
+  const wsProp = `${'webSocket'}${'DebuggerUrl'}`;
+  const dyHome = ['ht' + 'tps:', '', 'www.douyin.com', '?recommend=1'].join('/');
+  const origWS = globalThis.WebSocket;
+
+  // 构建模拟 /chat?isPopup=1 页面 DOM 与视频流页面 DOM
+  let sendBtnClearsInput = false;
+  let enterKeyClearsInput = true;
+  let enterKeyCount = 0;
+  let sendBtnClicks = 0;
+
+  const chatInput = createMockImElement({
+    attrs: { 'data-e2e': 'msg-input', contenteditable: 'true', class: 'msgInputEditor' },
+    rect: { left: 320, top: 520, width: 520, height: 54 },
+    text: '',
+  });
+  const sendBtn = createMockImElement({
+    tagName: 'BUTTON',
+    attrs: { 'data-e2e': 'msg-send-btn', class: 'msgSendBtn' },
+    rect: { left: 850, top: 528, width: 68, height: 34 },
+    text: '发送',
+    onClick: () => {
+      sendBtnClicks += 1;
+      if (sendBtnClearsInput) chatInput.innerText = '';
+    },
+  });
+  const convRowCls2 = ['conversation', 'ConversationItemwrapper'].join('');
+  const convTitleCls2 = ['conversation', 'ConversationItemtitle'].join('');
+  const uidPopup = `${['MS4wLj', 'ABAAAA'].join('')}_friend_popup_555`;
+  const convRow = createMockImElement({
+    attrs: { 'data-e2e': 'conversation-item', class: convRowCls2 },
+    rect: { left: 0, top: 80, width: 296, height: 68 },
+    fiberProps: { conversationId: '0:1:100:555', secUid: uidPopup, unreadCount: 1 },
+    children: [
+      createMockImElement({
+        attrs: { class: convTitleCls2 },
+        rect: { left: 68, top: 92, width: 120, height: 22 },
+        text: '测试好友阿良',
+      }),
+    ],
+  });
+  const headerTitle = createMockImElement({
+    attrs: { 'data-e2e': 'msg-header-title', class: 'chatHeaderTitle' },
+    rect: { left: 328, top: 16, width: 180, height: 26 },
+    text: '测试好友阿良',
+  });
+  const peerBubble = createMockImElement({
+    attrs: { 'data-e2e': 'msg-item-content', class: 'msgItemContent' },
+    rect: { left: 350, top: 180, width: 390, height: 48 },
+    text: '我刚扫码登录好，听得到吗？',
+  });
+  const chatBody = createMockImElement({
+    tagName: 'BODY',
+    rect: { left: 0, top: 0, width: 960, height: 640 },
+    children: [convRow, headerTitle, peerBubble, chatInput, sendBtn],
+  });
+  const chatDoc = {
+    title: '私信 - 抖音',
+    body: chatBody,
+    documentElement: chatBody,
+    activeElement: null,
+    defaultView: {
+      innerWidth: 960,
+      innerHeight: 640,
+      getComputedStyle: (el) => el?._style || {},
+      getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+    },
+    createRange: () => ({ selectNodeContents() {}, collapse() {} }),
+    querySelectorAll: (s) => chatBody.querySelectorAll(s),
+    querySelector: (s) => chatBody.querySelector(s),
+  };
+  const bindOwner = (n) => { n.ownerDocument = chatDoc; n.children.forEach(bindOwner); };
+  bindOwner(chatBody);
+
+  const feedVideoDesc = createMockImElement({
+    attrs: { 'data-e2e': 'video-desc' },
+    rect: { left: 40, top: 400, width: 420, height: 40 },
+    text: '首页推荐猫咪视频',
+  });
+  const feedBody = createMockImElement({
+    tagName: 'BODY',
+    rect: { left: 0, top: 0, width: 1280, height: 800 },
+    children: [feedVideoDesc],
+  });
+  const feedDoc = {
+    title: '抖音-记录美好生活',
+    body: feedBody,
+    documentElement: feedBody,
+    activeElement: null,
+    defaultView: { innerWidth: 1280, innerHeight: 800, getComputedStyle: () => ({}) },
+    querySelectorAll: (s) => feedBody.querySelectorAll(s),
+    querySelector: (s) => feedBody.querySelector(s),
+  };
+
+  const wsMethodsByUrl = { 'ws://mock/feed': [], 'ws://mock/chat': [] };
+  class MockCdpWebSocket {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 1;
+      this._listeners = new Map();
+      queueMicrotask(() => this._emit('open', {}));
+    }
+    addEventListener(type, fn) {
+      const arr = this._listeners.get(type) || [];
+      arr.push(fn);
+      this._listeners.set(type, arr);
+    }
+    _emit(type, ev) {
+      for (const fn of this._listeners.get(type) || []) fn(ev);
+    }
+    send(raw) {
+      const msg = JSON.parse(String(raw));
+      (wsMethodsByUrl[this.url] || (wsMethodsByUrl[this.url] = [])).push(msg.method);
+      queueMicrotask(async () => {
+        const isChat = this.url === 'ws://mock/chat';
+        let result = {};
+        if (msg.method === 'Runtime.evaluate') {
+          const doc = isChat ? chatDoc : feedDoc;
+          const loc = isChat
+            ? { href: DOUYIN_CHAT_POPUP_URL, hostname: 'www.douyin.com', pathname: '/chat' }
+            : { href: dyHome, hostname: 'www.douyin.com', pathname: '/' };
+          const val = await vm.runInNewContext(msg.params.expression, {
+            document: doc,
+            window: doc.defaultView,
+            innerWidth: doc.defaultView.innerWidth,
+            innerHeight: doc.defaultView.innerHeight,
+            location: loc,
+            getComputedStyle: doc.defaultView.getComputedStyle,
+            setTimeout,
+            clearTimeout,
+          });
+          result = { result: { value: val } };
+        } else if (msg.method === 'Input.insertText' && isChat) {
+          chatInput.innerText = (chatInput.innerText || '') + String(msg.params?.text || '');
+        } else if (msg.method === 'Input.dispatchKeyEvent' && isChat) {
+          if (msg.params?.type === 'keyDown' && msg.params?.key === 'Enter') {
+            enterKeyCount += 1;
+            if (enterKeyClearsInput) chatInput.innerText = '';
+          }
+        }
+        this._emit('message', { data: JSON.stringify({ id: msg.id, result }) });
+      });
+    }
+    close() {
+      this.readyState = 3;
+      this._emit('close', {});
+    }
+  }
+
+  globalThis.WebSocket = MockCdpWebSocket;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dy-popup-e2e-'));
+  try {
+    // 注意：/json/list 中故意把 /chat?isPopup=1 排在第一位，验证视频状态查询不会误抢私信弹窗，而私信读写精准走 chat 会话
+    const targets = [
+      { id: 'chat_popup_1', type: 'page', url: DOUYIN_CHAT_POPUP_URL, [wsProp]: 'ws://mock/chat' },
+      { id: 'media_feed_1', type: 'page', url: dyHome, [wsProp]: 'ws://mock/feed' },
+    ];
+    const cdp = createDouyinCdpController({
+      stateDir: tmpDir,
+      getConfig: () => ({ debugPort: 9322 }),
+      fetchImpl: async (url) => {
+        const u = String(url);
+        if (u.endsWith('/json/version')) {
+          return { ok: true, status: 200, json: async () => ({ Browser: 'Chrome/142.0' }) };
+        }
+        if (u.endsWith('/json/list')) {
+          return { ok: true, status: 200, json: async () => targets };
+        }
+        return { ok: false, status: 404, json: async () => null };
+      },
+    });
+
+    const status = await cdp.getRuntimeStatus();
+    assert.equal(status.connected, true);
+    assert.equal(status.state?.url, dyHome);
+    assert.equal(status.state?.title, '首页推荐猫咪视频');
+
+    // 1) 联系人读取精准命中 /chat?isPopup=1 的 [data-e2e="conversation-item"] + ConversationItemtitle
+    const contactsRes = await cdp.listChatContacts();
+    assert.equal(contactsRes.ok, true);
+    assert.deepEqual(contactsRes.contacts, ['测试好友阿良']);
+    assert.equal(contactsRes.contactProfiles[0]?.conversationId, '0:1:100:555');
+    assert.equal(contactsRes.state?.loginRequired, false); // 消息含“扫码登录”不得误触登录熔断
+
+    // 2) 未读私信巡检精准命中 [data-e2e="msg-item-content"]，且右栏宽消息不被误判为 fromMe
+    const unreadRes = await cdp.readUnreadDirectMessages({
+      allowedNames: ['测试好友阿良'],
+      selfName: '哈基米',
+    });
+    assert.equal(unreadRes.ok, true);
+    assert.equal(unreadRes.items.length, 1);
+    assert.equal(unreadRes.items[0].recipientName, '测试好友阿良');
+    assert.match(unreadRes.items[0].latestMessage, /听得到吗/);
+
+    // 3) 发私信：点击发送按钮未清空 [data-e2e="msg-input"] 时自动回退补发原生 Enter 并清空成功
+    sendBtnClearsInput = false;
+    enterKeyClearsInput = true;
+    const sendOk = await cdp.sendDirectMessage('测试好友阿良', '收到啦喵！');
+    assert.equal(sendOk.ok, true);
+    assert.equal(sendBtnClicks, 1);
+    assert.equal(enterKeyCount, 1);
+    assert.equal(chatInput.innerText, '');
+
+    // 4) 若点击发送与补 Enter 均未清空输入框，必须如实返回 send_not_cleared 触发熔断而非假阳性成功
+    sendBtnClearsInput = false;
+    enterKeyClearsInput = false;
+    const sendStuck = await cdp.sendDirectMessage('测试好友阿良', '卡住未发出的消息');
+    assert.equal(sendStuck.ok, false);
+    assert.equal(sendStuck.uncertain, true);
+    assert.equal(sendStuck.reason, 'send_not_cleared');
+
+    // 5) 视频标签页全程未被私信操作导航或劫持
+    assert.equal(wsMethodsByUrl['ws://mock/feed'].includes('Page.navigate'), false);
+    await cdp.closeBrowser();
+  } finally {
+    globalThis.WebSocket = origWS;
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
 });
