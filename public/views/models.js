@@ -356,6 +356,9 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
         const changedModel = msSelectedBaseId !== fam.baseId;
         msSelectedBaseId = fam.baseId;
         renderModelStudioUI({ reason: changedModel ? 'select-model' : 'reselect-model' });
+        if (changedModel && typeof window.autoSaveModelSelection === 'function') {
+          window.autoSaveModelSelection();
+        }
       });
       grid.appendChild(btn);
     }
@@ -444,8 +447,12 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
           return;
         }
         if (pill.disabled) return;
+        const changedEffort = msSelectedEffort !== def.id;
         msSelectedEffort = def.id;
         renderModelStudioUI({ reason: 'select-effort' });
+        if (changedEffort && typeof window.autoSaveModelSelection === 'function') {
+          window.autoSaveModelSelection();
+        }
       });
       track.appendChild(pill);
     }
@@ -971,6 +978,7 @@ function syncLiquidEffortThumb({ immediate = false } = {}) {
         syncLiquidEffortThumb({ immediate: false });
         const prevEl = document.getElementById('msResolvedIdPreview');
         if (prevEl && typeof window.animateSubPanel === 'function') window.animateSubPanel(prevEl);
+        if (typeof window.autoSaveModelSelection === 'function') window.autoSaveModelSelection();
       } else if (!__lgSlider.isBypassed()) {
         wakeLiquidEffortThumb();
       }
@@ -1338,7 +1346,7 @@ async function refreshDshModel(force = false, opts = {}) {
     populateDshModelSelect(models, r.model);
     updateLiveModelChip(r.model || '', normalizedEff);
 
-    document.getElementById('dshEffortNote').textContent = `已聚合 ${msFamilies.length} 款基座模型 · 应用后自动热同步全部活跃会话（右侧可按群聊或私聊独立覆盖）`;
+    document.getElementById('dshEffortNote').textContent = `已聚合 ${msFamilies.length} 款基座模型 · 选择后自动保存并热同步`;
     document.getElementById('dshEffortSideEffect').textContent = '';
 
     if (!opts.keepMsg && msgEl) {

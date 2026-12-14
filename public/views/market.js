@@ -1050,11 +1050,15 @@ function getMarketModulesMeta() {
 function setMarketModuleFilter(nextMod, sc) {
   const normalized = String(nextMod || '').trim();
   const changed = marketFilterMod !== normalized;
+  if (!changed) return;
   marketFilterMod = normalized;
   const targetSc = sc || document.getElementById('marketBody')?.__mktScaffold;
   if (targetSc) {
-    renderMarketBrowseChips(targetSc, { animate: changed });
-    if (changed) renderMarketBrowseGrid(targetSc);
+    renderMarketBrowseChips(targetSc, { animate: true });
+    renderMarketBrowseGrid(targetSc);
+    if (typeof window.animateSubPanel === 'function' && targetSc.browseGridWrap) {
+      window.animateSubPanel(targetSc.browseGridWrap);
+    }
   }
 }
 
@@ -1269,8 +1273,16 @@ function setMarketTab(targetTab, { animate = true } = {}) {
     || Boolean(marketSec && !marketSec.hidden);
   const canAnimate = Boolean(animate && motion.changed && onMarketPage && sc);
 
+  // 同一点击会先由 pointerup(onPick) 触发切换再冒泡到 click，未变更且面板已就位时直接跳过，避免掐断滑块与切页过渡动画
+  if (!motion.changed && sc) {
+    const curPanel = [sc.panelBrowse, sc.panelInstalled, sc.panelSource].find((el) => el.dataset?.marketPanel === nextTab);
+    if (curPanel && !curPanel.hidden) return;
+  }
+
   // Read-Before-Write：先测量轨道按钮并启动水滴滑块弹簧，再更新分栏内容与空间切换动画
-  track?.__lgSeg?.sync?.({ immediate: !canAnimate });
+  if (motion.changed || !track?.__lgSeg) {
+    track?.__lgSeg?.sync?.({ immediate: !canAnimate });
+  }
 
   if (!sc) return;
   renderMarketPanelsContent(sc);
@@ -1533,6 +1545,13 @@ document.getElementById('extOpenMarketBtn')?.addEventListener('click', () => {
 document.getElementById('marketRefreshBtn')?.addEventListener('click', () => {
   void refreshExtensionMarket({ force: true });
 });
+const __marketSourcePill = document.getElementById('marketSourcePill');
+if (__marketSourcePill) {
+  if (__marketSourcePill.style) __marketSourcePill.style.cursor = 'pointer';
+  __marketSourcePill.addEventListener?.('click', () => {
+    void refreshExtensionMarket({ force: true });
+  });
+}
 document.getElementById('marketUpdateAllBtn')?.addEventListener('click', updateAllMarketExtensions);
 document.getElementById('marketMainTabs')?.addEventListener('click', (ev) => {
   const track = document.getElementById('marketMainTabs');

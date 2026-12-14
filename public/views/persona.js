@@ -1154,6 +1154,7 @@ function renderPetFloatStatus(fl) {
     b.classList.toggle('primary', on);
     b.classList.toggle('is-active', on);
   });
+  document.getElementById('petFloatSizeGroup')?.__lgSeg?.sync?.({ immediate: true });
 
   if (installing) {
     const prog = desk.progress || {};
@@ -1494,7 +1495,9 @@ async function loadDesktopPetConsolePanel() {
     const size = btn.dataset.petSize;
     document.querySelectorAll('#petFloatSizeGroup [data-pet-size]').forEach((b) => {
       b.classList.toggle('primary', b === btn);
+      b.classList.toggle('is-active', b === btn);
     });
+    document.getElementById('petFloatSizeGroup')?.__lgSeg?.sync?.();
     void runFloatAction('patch_settings', { patch: { size } }, `📏 已将桌面悬浮桌宠大小切换为 ${size.toUpperCase()}`);
   });
 

@@ -1830,9 +1830,9 @@ const memStarmapState = {
   nebulae: [],
   panX: 0,
   panY: 0,
-  scale: 1,
+  scale: 0.65,
   camMode: 'idle',
-  targetScale: 1,
+  targetScale: 0.65,
   logScaleVel: 0,
   zoomAnchorSx: 0,
   zoomAnchorSy: 0,
@@ -2082,11 +2082,11 @@ function computeMemStarmapFitBox(padding = 44) {
     count += 1;
   }
   if (!count || !Number.isFinite(minX)) {
-    return { scale: 1, panX: 0, panY: 0 };
+    return { scale: 0.65, panX: 0, panY: 0 };
   }
   const boxW = Math.max(120, maxX - minX);
   const boxH = Math.max(120, maxY - minY);
-  const fitScale = Math.min(1.12, Math.max(0.36, Math.min((w - padding * 2) / boxW, (h - padding * 2) / boxH)));
+  const fitScale = Math.min(0.65, Math.max(0.36, Math.min((w - padding * 2) / boxW, (h - padding * 2) / boxH)));
   return {
     scale: fitScale,
     panX: w * 0.5 - ((minX + maxX) * 0.5) * fitScale,

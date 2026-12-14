@@ -855,6 +855,9 @@
       }
     }
     modal.hidden = false;
+    if (kindTabs && kindTabs.__lgSeg && typeof kindTabs.__lgSeg.sync === 'function') {
+      requestAnimationFrame(function () { kindTabs.__lgSeg.sync({ immediate: true }); });
+    }
     void refreshStatus(false);
     void loadLibrary(false);
   }
@@ -940,6 +943,7 @@
       for (var i = 0; i < allBtns.length; i += 1) {
         allBtns[i].classList.toggle('is-active', allBtns[i] === btn);
       }
+      if (kindTabs.__lgSeg && typeof kindTabs.__lgSeg.sync === 'function') kindTabs.__lgSeg.sync();
       void loadLibrary(false);
     });
   }

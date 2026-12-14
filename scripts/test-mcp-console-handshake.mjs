@@ -774,8 +774,8 @@ test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二�
   assert.equal(panel.win.document.documentElement.dataset.opticsPreset, 'prism');
   assert.match(panel.win.document.documentElement.style.getPropertyValue('--lg-card-filter'), /^blur\(3px\)\s+saturate\(/, '内嵌面板 Prism 档（第 3 档）卡片应切换为 3px 高透棱镜硬件模糊');
   panel.win.__lgOptics.applyPreset('crystal', { skipRemote: true });
-  assert.equal(panel.win.document.documentElement.dataset.opticsPreset, 'crystal');
-  assert.match(panel.win.document.documentElement.style.getPropertyValue('--lg-card-filter'), /^blur\(0px\)\s+saturate\(/, '内嵌面板 Crystal 全透档卡片应切换为 0px 零雾度全透硬件滤镜');
+  assert.equal(panel.win.document.documentElement.dataset.opticsPreset, 'prism');
+  assert.match(panel.win.document.documentElement.style.getPropertyValue('--lg-card-filter'), /^blur\(3px\)\s+saturate\(/, '内嵌面板旧 crystal 预设应平滑回落至 3px 棱镜档');
   panel.win.__lgOptics.applyPreset('regular', { skipRemote: true });
 
   // 21) v3.5.0-beta.36 主题设置面板「背景虚化」与「背景遮罩浓度」分项及一键恢复默认校验
@@ -826,28 +826,17 @@ test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二�
     /:is\(#bgSettingsPopover,\s*\.lg-tuner-pop\)\s*\{[\s\S]*?border-radius:\s*24px;[\s\S]*?border-color:\s*transparent\s*!important;/,
     '主题与界面设置浮层必须与光学实验室同步升级为 24px 无白边真液态玻璃浮层'
   );
-  const tunerBtnEl = panel.getEl('lgTunerBtn');
-  const tunerPopEl = panel.getEl('lgTunerPop');
-  const tunerCloseEl = panel.getEl('lgTunerClose');
   const themeBtnEl = panel.getEl('simpleModeToggle');
   const bgPopEl = panel.getEl('bgSettingsPopover');
-  assert.ok(tunerBtnEl && tunerPopEl && tunerCloseEl && themeBtnEl && bgPopEl);
+  const bgCloseEl = panel.getEl('bgSettingsClose');
+  assert.ok(themeBtnEl && bgPopEl && bgCloseEl, '大一统外观控制中心按钮与浮层必须完整存在');
 
-  // 先打开 💧 液态光学实验室，再点 🎨 主题按钮（内含 stopPropagation）：光学实验室必须自动收起，严禁双面板叠压
-  await tunerBtnEl.click();
-  assert.equal(panel.win.__lgPopover.isOpen(tunerPopEl), true, '点击 💧 应打开光学实验室');
-  assert.equal(tunerBtnEl.classList.contains('is-active'), true);
+  // 点击外观控制中心按钮展开，点击右上角 ✕ 立即收起（已移除旧独立 #lgTunerPop 双弹窗，彻底杜绝双浮层叠压）
   await themeBtnEl.click();
-  assert.equal(panel.win.__lgPopover.isOpen(bgPopEl), true, '点击 🎨 应打开主题设置浮层');
-  assert.equal(panel.win.__lgPopover.isOpen(tunerPopEl), false, '打开主题设置时 💧 光学实验室必须自动互斥收起');
-  assert.equal(tunerBtnEl.classList.contains('is-active'), false);
-
-  // 反向点击 💧 按钮：主题设置浮层必须自动收起，随后点击 ✕ 关闭光学实验室
-  await tunerBtnEl.click();
-  assert.equal(panel.win.__lgPopover.isOpen(tunerPopEl), true);
-  assert.equal(panel.win.__lgPopover.isOpen(bgPopEl), false, '打开光学实验室时 🎨 主题设置浮层必须自动互斥收起');
-  await tunerCloseEl.click();
-  assert.equal(panel.win.__lgPopover.isOpen(tunerPopEl), false, '点击右上角 ✕ 必须立即收起光学实验室');
+  assert.equal(panel.win.__lgPopover.isOpen(bgPopEl), true, '点击外观按钮应打开大一统控制中心浮层');
+  assert.equal(themeBtnEl.classList.contains('is-active'), true);
+  await bgCloseEl.click();
+  assert.equal(panel.win.__lgPopover.isOpen(bgPopEl), false, '点击右上角 ✕ 必须立即收起控制中心浮层');
 });
 
 test('mcp-console-app 版本漂移自愈：面板活跃期延迟退出防 mcpc 断连，面板空闲/断联 >=12s 自动回收旧进程', async () => {

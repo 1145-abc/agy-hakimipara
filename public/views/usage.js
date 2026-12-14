@@ -510,6 +510,7 @@ document.getElementById('usageChartControls').addEventListener('click', async (e
     usageScrubPinnedTs = null;
     usageScrubHoverTs = null;
     document.querySelectorAll('#usageChartControls [data-usage-hours]').forEach((b) => b.classList.toggle('active', b === hoursBtn));
+    hoursBtn.closest('.lg-tag-seg')?.__lgSeg?.sync?.();
     await refreshUsageChart();
     if (typeof window.animateSubPanel === 'function') {
       window.animateSubPanel(document.getElementById('usageChart'));
@@ -517,6 +518,7 @@ document.getElementById('usageChartControls').addEventListener('click', async (e
   } else if (metricBtn) {
     usageChartMetric = metricBtn.dataset.usageMetric === 'tokens' ? 'tokens' : 'cost';
     document.querySelectorAll('#usageChartControls [data-usage-metric]').forEach((b) => b.classList.toggle('active', b === metricBtn));
+    metricBtn.closest('.lg-tag-seg')?.__lgSeg?.sync?.();
     // 只换纵轴：不重新请求，直接重画现有数据。
     if (usageChartData) renderUsageChart(usageChartData);
     if (typeof window.animateSubPanel === 'function') {

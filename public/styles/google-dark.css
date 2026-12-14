@@ -868,6 +868,29 @@
     left: 3px;
     width: 14px;
   }
+  /* 紧凑型芯片内嵌开关在 Material / 磨砂主题下的同心对齐 */
+  html[data-theme][data-theme-variant^="google-"] .apple-check-chip > input[type="checkbox"] {
+    width: 30px !important;
+    min-width: 30px !important;
+    height: 18px !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .apple-check-chip > input[type="checkbox"]::after {
+    top: 1px !important;
+    left: 1px !important;
+    width: 12px !important;
+    height: 12px !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .apple-check-chip > input[type="checkbox"]:active::after {
+    width: 12px !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .apple-check-chip > input[type="checkbox"]:checked::after {
+    left: 1px !important;
+    transform: translateX(12px) !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .apple-check-chip > input[type="checkbox"]:checked:active::after {
+    left: 1px !important;
+    width: 12px !important;
+  }
   html[data-theme][data-theme-variant^="google-"] .v2-switch span {
     background: var(--m3-switch-track) !important;
     border: 2px solid var(--m3-switch-outline) !important;
