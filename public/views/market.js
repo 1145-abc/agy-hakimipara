@@ -1169,6 +1169,7 @@ function renderPluginDiagnostics(stats) {
     <div><strong>插件运行诊断</strong> · ${labels[d.state] || '未知'}
       <button type="button" class="small" data-refresh-diagnostics>刷新诊断</button></div>
     <div class="meta">在途 ${Number(d.pending)} · 宿主超时 ${Number(d.timeouts)} · 自动恢复 ${Number(d.recoveries)} · 恢复失败 ${Number(d.failures)}</div>
+    ${d.preparing || d.draining ? `<div class="meta">新进程准备中 ${Number(d.preparing || 0)} · 等待旧进程完成请求 ${Number(d.draining || 0)}</div>` : ''}
     ${hostRows ? `<table><thead><tr><th>进程</th><th>状态</th><th>PID</th><th>在途</th><th>超时 / 恢复</th><th>内存与累计 CPU</th></tr></thead>
       <tbody>${hostRows}</tbody></table>
       <div class="meta">最近一次调用返回时采样，仅统计宿主进程，不含外部渲染程序。</div>` : ''}

@@ -699,7 +699,17 @@ export function createExtensionMarket({
 
   // 已停用的插件不会执行入口，宿主也可能沿用旧显示版本；以本次读取的来源记录校验。
   async function reloadAndVerify(id, expected) {
-    await extensionManager.reload();
+    await extensionManager.reload({
+      changedEntry: id,
+      validate(manifests) {
+        const rec = manifests.find(item => item.id === id);
+        if (!expected && !rec) return;
+        if (!expected || !rec || rec.loadFailed || rec.marketSource?.version !== expected.version
+          || rec.marketSource?.sha256 !== expected.sha256) {
+          throw new Error(rec?.loadError || '候选宿主的插件来源与预期不一致');
+        }
+      },
+    });
     const rec = extensionManager.list().find((item) => item.id === id);
     if (!expected) {
       if (rec) throw new Error('卸载失败版本后仍有注册记录');
@@ -781,7 +791,7 @@ export function createExtensionMarket({
           keepBackup = true;
           throw new Error(`安装失败：${detail}；目录回滚失败：${restoreErr.message}。已保留 ${path.basename(work)}`);
         }
-        if (swapped) {
+        if (swapped && !err.retainedHost) {
           try {
             await reloadAndVerify(entry.id, previous);
           } catch (reloadErr) {
@@ -885,7 +895,7 @@ export function createExtensionMarket({
     const files = readZipBuffer(zipBuf);
 
     progress = { ...(progress || {}), id: entry.id, name: entry.name, stage: 'install', received: zipBuf.length, total: zipBuf.length };
-    extensionManager.pauseWatch?.();
+    extensionManager.pauseWatch?.(entry.id);
     try {
       await placePackageAtomic(entry, files, {
         id: entry.id,
@@ -1006,7 +1016,7 @@ export function createExtensionMarket({
     const archiveAbs = path.join(trashRoot, archiveName);
     const archiveRel = `extensions/.trash/${archiveName}`;
 
-    extensionManager.pauseWatch?.();
+    extensionManager.pauseWatch?.(id);
     try {
       renameWithWinRetry(targetDir, archiveAbs);
       if (purge) {
@@ -1016,7 +1026,7 @@ export function createExtensionMarket({
       extensionManager.resumeWatch?.();
     }
 
-    await extensionManager.reload();
+    await extensionManager.reload({ changedEntry: id, warm: false });
     log(`[market] 已卸载市场插件「${id}」，源码已归档至 ${archiveRel}${purge ? '（已清理设置）' : ''}`);
     return {
       ok: true,

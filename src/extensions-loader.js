@@ -15,7 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runObservation } from './plugin-host.js';
-import { createPluginHosts } from './plugin-hosts.js';
+import { createPluginHosts, hostForEntry } from './plugin-hosts.js';
 import { normalizeCapabilities, normalizeExtensionModule } from './extension-modules.js';
 
 const HOOK_TIMEOUT_MS = 3000;
@@ -458,8 +458,23 @@ export function createExtensionManager({
   const registry = new Map(); // id -> record
   let watcher = null;
   let reloadTimer = null;
-  let watchPaused = false;
+  const pausedEntries = [];
+  const watchedChanges = new Map();
+  const pendingReloads = new Map();
+
+  function waitForPlugin(id) {
+    const rec = registry.get(String(id || '').trim());
+    if (!rec || !useSandbox || !pendingReloads.size) return reloadChain;
+    const scope = hostForEntry(rec.fileName);
+    // 全量重载、同宿主重载仍需等待。不同宿主的已注册动作可以继续。
+    let barrier;
+    for (const [job, affected] of pendingReloads) {
+      if (!affected || affected === scope) barrier = job;
+    }
+    return barrier;
+  }
   let reloadChain = Promise.resolve();
+  let servingBarrier = reloadChain;
   let closed = false;
   const observers = new Map();
   const busyObservers = new WeakSet();
@@ -554,8 +569,8 @@ export function createExtensionManager({
     return { ...observation, stages };
   }
 
-  function pauseWatch() {
-    watchPaused = true;
+  function pauseWatch(entry = '') {
+    pausedEntries.push(entry);
     if (reloadTimer) {
       clearTimeout(reloadTimer);
       reloadTimer = null;
@@ -563,7 +578,19 @@ export function createExtensionManager({
   }
 
   function resumeWatch() {
-    watchPaused = false;
+    pausedEntries.pop();
+    if (!pausedEntries.length && watchedChanges.size) scheduleWatchReload();
+  }
+
+  function scheduleWatchReload() {
+    if (reloadTimer) clearTimeout(reloadTimer);
+    reloadTimer = setTimeout(() => {
+      reloadTimer = null;
+      const changedEntry = watchedChanges.size === 1 ? watchedChanges.values().next().value : null;
+      watchedChanges.clear();
+      void reload({ changedEntry }).catch(err => log('[extensions] 自动重载失败 ' + err.message));
+    }, 200);
+    reloadTimer.unref?.();
   }
 
   function loadDisabledState() {
@@ -695,10 +722,14 @@ export function createExtensionManager({
     }
   }
 
-  async function doReloadSandboxed(prevStats) {
+  async function doReloadSandboxed(prevStats, scope, warm, validate) {
     const nextMap = new Map();
-    const manifests = await sandboxHost.reload({ disabledIds: [...disabledIds] });
+    const manifests = await sandboxHost.reload({ scope, warm, validate, disabledIds: [...disabledIds] });
     for (const m of manifests) {
+      if (scope && hostForEntry(m.fileName) !== scope && registry.has(m.id)) {
+        nextMap.set(m.id, registry.get(m.id));
+        continue;
+      }
       const prev = prevStats.get(m.id);
       const modNorm = normalizeExtensionModule(m.module);
       const caps = normalizeCapabilities(m.capabilities);
@@ -1117,8 +1148,12 @@ export function createExtensionManager({
     return nextMap;
   }
 
-  async function doReload() {
-    for (const id of observers.keys()) discardObservations(id);
+  async function doReload(scope, warm, validate) {
+    if (!warm) {
+      for (const [id, rec] of registry) {
+        if (!scope || hostForEntry(rec.fileName) === scope) discardObservations(id);
+      }
+    }
     ensureDirAndTemplate();
     loadDisabledState();
     loadConfigStore();
@@ -1139,9 +1174,19 @@ export function createExtensionManager({
     }
 
     const nextMap = useSandbox
-      ? await doReloadSandboxed(prevStats)
+      ? await doReloadSandboxed(prevStats, scope, warm, validate)
       : await doReloadInProcess(prevStats);
 
+    for (const [id, rec] of registry) {
+      if (nextMap.get(id) === rec) continue;
+      discardObservations(id);
+      const next = nextMap.get(id);
+      if (warm && next && !next.loadFailed) {
+        next.hitCount = rec.hitCount;
+        next.errorCount = rec.errorCount;
+        next.lastError = rec.lastError;
+      }
+    }
     registry.clear();
     for (const [k, v] of nextMap.entries()) {
       registry.set(k, v);
@@ -1149,9 +1194,23 @@ export function createExtensionManager({
     return list();
   }
 
-  async function reload() {
-    reloadChain = reloadChain.then(() => doReload(), () => doReload());
-    return reloadChain;
+  let initialized = false;
+  async function reload({ changedEntry, warm = true, validate } = {}) {
+    const scope = useSandbox && initialized && changedEntry ? hostForEntry(changedEntry) : null;
+    const rolling = Boolean(scope && warm);
+    const run = async () => {
+      const result = await doReload(scope, rolling, validate);
+      initialized = true;
+      return result;
+    };
+    const job = reloadChain.then(run, run);
+    reloadChain = job.catch(() => {});
+    if (!rolling) servingBarrier = reloadChain;
+    // 只有重载发起者接收失败，等候调用继续使用保留下来的注册表。
+    const barrier = reloadChain;
+    pendingReloads.set(barrier, scope);
+    try { return await job; }
+    finally { pendingReloads.delete(barrier); }
   }
 
   async function init() {
@@ -1163,15 +1222,11 @@ export function createExtensionManager({
     ensureDirAndTemplate();
     try {
       watcher = fs.watch(extDir, (_eventType, fileName) => {
-        if (watchPaused) return;
         const fn = String(fileName || '');
+        if (pausedEntries.some(entry => !entry || entry === fn)) return;
         if (fn && (fn.startsWith('_') || fn.startsWith('.') || /\.example\./i.test(fn))) return;
-        if (reloadTimer) clearTimeout(reloadTimer);
-        reloadTimer = setTimeout(() => {
-          reloadTimer = null;
-          void reload().catch(() => {});
-        }, 200);
-        reloadTimer.unref?.();
+        watchedChanges.set(fn ? hostForEntry(fn) : '*', fn);
+        if (!pausedEntries.length) scheduleWatchReload();
       });
       watcher.on('error', (err) => {
         log(`[extensions] 热监听降级关闭: ${err?.message ?? err}`);
@@ -1184,6 +1239,7 @@ export function createExtensionManager({
   }
 
   function stopWatch() {
+    watchedChanges.clear();
     if (reloadTimer) {
       clearTimeout(reloadTimer);
       reloadTimer = null;
@@ -1358,7 +1414,7 @@ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
 `;
 
-    pauseWatch();
+    pauseWatch(cleanId);
     try {
       fs.mkdirSync(targetDir, { recursive: true });
       fs.writeFileSync(path.join(targetDir, 'extension.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
@@ -1368,7 +1424,7 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
     } finally {
       resumeWatch();
     }
-    const nextList = await reload();
+    const nextList = await reload({ changedEntry: cleanId });
     return {
       ok: true,
       id: cleanId,
@@ -1389,16 +1445,17 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
       disabledIds.add(clean);
       discardObservations(clean);
     }
+    const wasEnabled = rec.enabled;
     rec.enabled = Boolean(enabled) && !rec.loadFailed;
     saveDisabledState();
-    if (enabled && rec.skippedDisabled) {
-      void reload().catch(() => {});
+    if ((enabled && rec.skippedDisabled) || (wasEnabled !== rec.enabled && useSandbox && hostForEntry(rec.fileName) !== 'shared')) {
+      void reload({ changedEntry: rec.fileName, warm: false }).catch(() => {});
     }
     return { ok: true, id: clean, enabled: rec.enabled };
   }
 
   async function updateConfig(id, patch = {}, { clearSecrets = [], replaceAll = false } = {}) {
-    await reloadChain;
+    await waitForPlugin(id);
     const clean = String(id || '').trim();
     const rec = registry.get(clean);
     if (!rec) return { ok: false, status: 404, error: '扩展不存在' };
@@ -1472,7 +1529,7 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
   }
 
   async function runAction(id, actionId, payload = {}) {
-    await reloadChain;
+    await waitForPlugin(id);
     const clean = String(id || '').trim();
     const actKey = String(actionId || '').trim();
     const rec = registry.get(clean);
@@ -1564,7 +1621,7 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
   }
 
   async function getSetupGuide(id) {
-    await reloadChain;
+    await waitForPlugin(id);
     const clean = String(id || '').trim();
     const rec = registry.get(clean);
     if (!rec) return { ok: false, status: 404, error: '扩展不存在' };
@@ -1622,7 +1679,7 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
   }
 
   async function testCommand(id, rawText, ctx = {}) {
-    await reloadChain;
+    await waitForPlugin(id);
     const clean = String(id || '').trim();
     const rec = registry.get(clean);
     if (!rec) return { ok: false, status: 404, error: '扩展不存在' };
@@ -1731,14 +1788,18 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
   }
 
   async function dispatchCommand(text, ctx) {
-    await reloadChain;
+    await servingBarrier;
     const raw = String(text ?? '').trim();
     if (!raw.startsWith('/')) return { handled: false };
     const [cmdToken, ...restParts] = raw.split(/\s+/);
-    const hasActiveCandidate = [...registry.values()].some(
+    const hasActiveCandidate = () => [...registry.values()].some(
       (rec) => !rec.loadFailed && !disabledIds.has(rec.id) && Boolean(rec.commands?.[cmdToken]),
     );
-    if (!hasActiveCandidate) return { handled: false };
+    if (!hasActiveCandidate()) {
+      if (!pendingReloads.size) return { handled: false };
+      await reloadChain;
+      if (!hasActiveCandidate()) return { handled: false };
+    }
 
     if (useSandbox) {
       try {
@@ -1817,7 +1878,7 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
 
   function runHook(hookName, ctx = {}) {
     const dispatch = async () => {
-      await reloadChain;
+      await servingBarrier;
       if (hookName === 'onMessage') enqueueObservations(ctx);
       return dispatchHook(hookName, ctx);
     };
@@ -1933,7 +1994,7 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
     runCommand,
     runHook,
     async hasHook(name) {
-      await reloadChain;
+      await servingBarrier;
       return hasActiveHook(name);
     },
     getStats,

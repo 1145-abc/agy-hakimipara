@@ -586,12 +586,14 @@ for (const sandbox of [true, false]) {
     const id = 'restore-me';
     publish(id, '1.0.0');
     assert.equal((await post('install', { id })).status, 200);
+    const servingPid = sandbox && mgr.getStats().diagnostics.hosts[0].pid;
     const source = path.join(dir, id, SOURCE_FILE);
     const original = fs.readFileSync(source, 'utf8');
     publish(id, '2.0.0', { broken: true });
     const failed = await post('install', { id });
     assert.equal(failed.status, 500);
     assert.match(failed.payload.error, /已回滚/);
+    if (sandbox) assert.equal(mgr.getStats().diagnostics.hosts[0].pid, servingPid);
     assert.equal(fs.readFileSync(source, 'utf8'), original);
     assert.equal((await mgr.runCommand('/restore-me')).reply, '1.0.0');
 
@@ -1007,7 +1009,7 @@ test('本地安装关键词哨兵 1.1.0 后异步命中，不产生聊天回复'
 });
 
 test('编曲进程同步阻塞时普通命令仍可执行，跨进程钩子按原顺序执行', async t => {
-  const { mgr, dir } = await mockMarketRoutes(t, true);
+  const { mgr, dir, publish, post } = await mockMarketRoutes(t, true);
   const id = 'fluidsynth-composer';
   const folder = path.join(dir, id);
   const marker = path.join(dir, '.started');
@@ -1049,13 +1051,19 @@ test('编曲进程同步阻塞时普通命令仍可执行，跨进程钩子按�
     while (!fs.existsSync(marker) && Date.now() < until) await new Promise(r=>setTimeout(r,10));
     assert.ok(fs.existsSync(marker));
     assert.equal((await mgr.runCommand('/aaa')).reply, String(shared.pid));
+    publish('extra', '1.0.0');
+    assert.equal((await post('install', { id:'extra' })).status, 200);
+    publish('extra', '2.0.0', { broken:true });
+    assert.equal((await post('install', { id:'extra' })).status, 500);
+    assert.equal((await mgr.runCommand('/extra')).reply, '1.0.0');
+    assert.equal(hosts()[1].pid, composer.pid);
     assert.equal(hosts()[1].pending, 1);
   } finally {
     fs.writeFileSync(release, 'go');
   }
   assert.deepEqual((await rendering).result, {pid:composer.pid,released:true,last:'fixture'});
   mgr.setEnabled(id, false);
-  await mgr.reload();
+  await mgr.hasHook('onMessage');
   assert.equal(hosts()[1].pid, 0);
   assert.equal((await mgr.runCommand('/middle')).handled, false);
 });
@@ -1089,7 +1097,11 @@ test('编曲动作超时只恢复编曲宿主，共享宿主状态不丢失', as
 });
 
 test('本地编曲工坊安装后可在独立宿主读取提示词，卸载后释放专用进程', async t => {
-  const { mgr } = await mockMarketRoutes(t, true);
+  const { mgr, dir } = await mockMarketRoutes(t, true);
+  fs.writeFileSync(path.join(dir,'keep.mjs'), "let n=0; export default {id:'keep',name:'keep',commands:{'/keep':()=>String(++n)}}");
+  await mgr.reload();
+  const pid = mgr.getStats().diagnostics.hosts[0].pid;
+  assert.equal((await mgr.runCommand('/keep')).reply, '1');
   const market = createExtensionMarket({
     extensionManager: mgr, localCatalogDir: path.join(ROOT, 'market-catalog'), pluginVersion: '3.5.0-beta.80',
     getConfig: () => ({ extensions: { market: { sourceMode: 'local' } } }),
@@ -1100,12 +1112,107 @@ test('本地编曲工坊安装后可在独立宿主读取提示词，卸载后�
   const installed = await market.install(id, { confirmCapabilities:true, approvalId:approval.approvalId });
   assert.ok(installed.ok, installed.error);
   const hosts = () => mgr.getStats().diagnostics.hosts;
-  assert.equal(hosts()[0].pid, 0);
+  assert.equal(hosts()[0].pid, pid);
   assert.ok(hosts()[1].pid);
   const rule = await mgr.runAction(id, 'getScorePromptRule');
   assert.ok(rule.ok, rule.error);
   assert.match(rule.result.promptSnippet, /HAKIMI_SCORE/);
   assert.equal((await market.remove(id)).ok, true);
+  assert.equal((await mgr.runCommand('/keep')).reply, '2');
   assert.equal(hosts().length, 1);
-  assert.equal(hosts()[0].pid, 0);
+  assert.equal(hosts()[0].pid, pid);
+});
+
+test('文件监听合并普通插件变动，加载期间编曲动作可立即返回', async t => {
+  const { mgr, dir } = await mockMarketRoutes(t, true);
+  const id = 'fluidsynth-composer';
+  const folder = path.join(dir, id);
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, 'extension.json'), JSON.stringify({id, version:'1.0.0'}));
+  fs.writeFileSync(path.join(folder, 'index.mjs'), `
+    export default {id:'${id}',name:'composer',actions:{ping:{label:'ping',run:()=>process.pid}}};`);
+  await mgr.reload();
+  const pid = mgr.getStats().diagnostics.hosts[1].pid;
+  const marker = path.join(dir, '.loading');
+  const release = path.join(dir, '.continue');
+  mgr.startWatch();
+  mgr.pauseWatch(id);
+  try {
+    fs.writeFileSync(path.join(dir,'slow.mjs'), `
+      import fs from 'node:fs';
+      fs.appendFileSync(${JSON.stringify(marker)}, 'x');
+      const until = Date.now()+3500;
+      while (!fs.existsSync(${JSON.stringify(release)}) && Date.now()<until)
+        await new Promise(r=>setTimeout(r,10));
+      export default {id:'slow',name:'slow',commands:{'/slow':()=> 'loaded'}};`);
+    fs.writeFileSync(path.join(dir,'other.mjs'), "export default {id:'other',name:'other'}");
+    await new Promise(resolve => setTimeout(resolve, 60));
+    mgr.resumeWatch();
+    const until = Date.now()+4000;
+    while (!fs.existsSync(marker) && Date.now()<until) await new Promise(r=>setTimeout(r,10));
+    assert.ok(fs.existsSync(marker));
+    const ping = await mgr.runAction(id,'ping');
+    assert.equal(ping.result, pid);
+    assert.equal(mgr.getStats().diagnostics.preparing, 1);
+  } finally {
+    mgr.stopWatch();
+    fs.writeFileSync(release, 'ok');
+  }
+  assert.equal((await mgr.runCommand('/slow')).reply, 'loaded');
+  assert.equal(fs.readFileSync(marker,'utf8'), 'x');
+});
+
+test('同宿主热切换期间旧命令可用，切换后旧动作完成再退出', async t => {
+  const { mgr, dir } = await mockMarketRoutes(t, true);
+  const entry = 'rolling.mjs';
+  const source = path.join(dir, entry);
+  const gate = name => path.join(dir, '.' + name);
+  const release = name => fs.writeFileSync(gate(name), 'ok');
+  async function waitFor(check) {
+    const until = Date.now() + 3000;
+    while (!check() && Date.now() < until) await new Promise(r => setTimeout(r, 10));
+    assert.ok(check());
+  }
+  function write(version) {
+    fs.writeFileSync(source, `
+      import fs from 'node:fs';
+      async function hold(name) {
+        const file = ${JSON.stringify(dir)} + '/.' + name;
+        fs.writeFileSync(file, 'started');
+        const until = Date.now()+5000;
+        while (!fs.existsSync(file+'-go') && Date.now()<until) await new Promise(r=>setTimeout(r,10));
+      }
+      if (${version} === 2) await hold('init');
+      export default {id:'rolling',name:'rolling',commands:{'/version':()=> '${version}'},
+        actions:{long:{label:'long',async run(){await hold('action');return process.pid}}}};
+    `);
+  }
+  write(1);
+  await mgr.reload();
+  const stats = () => mgr.getStats().diagnostics;
+  const pid = stats().hosts[0].pid;
+  const action = mgr.runAction('rolling','long');
+  try {
+    await waitFor(()=>fs.existsSync(gate('action')));
+    write(2);
+    const reload = mgr.reload({changedEntry:entry});
+    await waitFor(()=>fs.existsSync(gate('init')));
+    assert.equal((await mgr.runCommand('/version')).reply,'1');
+    release('init-go');
+    await reload;
+    assert.equal((await mgr.runCommand('/version')).reply,'2');
+    assert.notEqual(stats().hosts[0].pid,pid);
+    assert.equal(stats().draining,1);
+  } finally {
+    release('init-go');
+    release('action-go');
+  }
+  assert.equal((await action).result,pid);
+  await waitFor(()=>stats().draining===0);
+  fs.writeFileSync(source, "throw new Error('broken update')");
+  const failed = mgr.reload({changedEntry:entry});
+  const pending = mgr.testCommand('rolling','/version');
+  await assert.rejects(failed);
+  assert.equal((await pending).reply, '2');
+  assert.equal(stats().preparing, 0);
 });
