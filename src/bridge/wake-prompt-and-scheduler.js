@@ -596,7 +596,14 @@ export function createWakePromptAndScheduler(deps) {
       isGroupSession: isGroupSessionKey(key),
       contextQuery,
     });
+    if (isFreshRotation || reason === 'bootstrap') {
+      sqliteMemory.clearRecentInjections?.(key);
+    }
     const lastIncomingMsg = [...(Array.isArray(st.recentMessages) ? st.recentMessages : [])].reverse().find((m) => m && !m.isSelf);
+    const recentHumanLines = (Array.isArray(st.recentMessages) ? st.recentMessages : [])
+      .filter((m) => m && !m.isSelf)
+      .slice(-4)
+      .map((m) => String(m.plain || m.text || ''));
     const sqliteMemText = (cfg.socialV2?.memoryV2?.enabled !== false)
       ? sqliteMemory.buildPromptInjection({
         scope: key,
@@ -606,6 +613,8 @@ export function createWakePromptAndScheduler(deps) {
         maxChars: Number(cfg.socialV2?.memoryV2?.injectMaxChars) || 420,
         recordTrace: true,
         precomputedFacts,
+        recentContext: recentHumanLines,
+        suppressRecentRepeats: Boolean(useDiet && cfg.socialV2?.memoryV2?.suppressRecentRepeats !== false),
       })
       : '';
     const sqliteMemLine = sqliteMemText ? `${sqliteMemText}\n\n` : '';

@@ -44,6 +44,23 @@ import {
   roundAffectionScore,
   roundDimensionScore,
 } from './affection-system.js';
+import {
+  buildFactHooks,
+  computeMoodCongruentBoost,
+  createRecentInjectionTracker,
+  expandQueryWithRecentContext,
+  extractPromisesFromText,
+  extractSelfFactsFromReply,
+  formatSelfFactLine,
+  getOppositeSelfCategory,
+  groundSleepFact,
+  hasPromiseCompletionCue,
+  inferFactValence,
+  isAskingAboutCatSelf,
+  matchCompletedPromises,
+  needsContextCorefExpansion,
+  scoreDormantCandidate,
+} from './cat-memory-v20.js';
 
 export const MEMORY_SCHEMA_VERSION = 3;
 
@@ -591,6 +608,7 @@ export function createSqliteMemoryEngine({
   getOwnerWechatId = null,
   getIdentityLinks = null,
   getMoodState = null,
+  getRoleText = null,
   log = () => {},
 } = {}) {
   fs.mkdirSync(stateDir, { recursive: true });
@@ -598,6 +616,8 @@ export function createSqliteMemoryEngine({
   const db = new DatabaseSync(dbPath);
   let closed = false;
   let affCfg = normalizeAffectionConfig(affectionConfig);
+  const recentInjectionTracker = createRecentInjectionTracker();
+  let hasSupersededFactsCache = null;
 
   function resolveOwnerQq() {
     try {
@@ -972,6 +992,11 @@ export function createSqliteMemoryEngine({
     ['first_era', 'INTEGER NOT NULL DEFAULT 0'],
     ['archived', 'INTEGER NOT NULL DEFAULT 0'],
     ['superseded_by', 'INTEGER NOT NULL DEFAULT 0'],
+    ['hooks', "TEXT NOT NULL DEFAULT ''"],
+    ['quote', "TEXT NOT NULL DEFAULT ''"],
+    ['intrinsic_weight', 'INTEGER NOT NULL DEFAULT 0'],
+    ['valence', 'REAL NOT NULL DEFAULT 0'],
+    ['rolled_into', 'INTEGER NOT NULL DEFAULT 0'],
   ]);
 
   try {
@@ -1030,6 +1055,37 @@ export function createSqliteMemoryEngine({
       meta_value TEXT NOT NULL DEFAULT '',
       updated_at INTEGER NOT NULL DEFAULT 0
     );
+    CREATE TABLE IF NOT EXISTS cat_self_facts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      scope TEXT NOT NULL DEFAULT 'global',
+      category TEXT NOT NULL,
+      subject_key TEXT NOT NULL,
+      value TEXT NOT NULL,
+      statement TEXT NOT NULL DEFAULT '',
+      was_value TEXT NOT NULL DEFAULT '',
+      hits INTEGER NOT NULL DEFAULT 1,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      UNIQUE(scope, category, subject_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_cat_self_facts_scope ON cat_self_facts(scope, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS cat_promises (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      scope TEXT NOT NULL,
+      owner_uid TEXT NOT NULL DEFAULT '',
+      actor TEXT NOT NULL DEFAULT 'owner',
+      content TEXT NOT NULL,
+      source_quote TEXT NOT NULL DEFAULT '',
+      due_at INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'open',
+      notified_at INTEGER NOT NULL DEFAULT 0,
+      completed_at INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_cat_promises_open ON cat_promises(status, due_at ASC, scope);
+
     CREATE INDEX IF NOT EXISTS idx_facts_active_vis ON memory_facts(archived, scope, visibility, owner_uid);
     CREATE INDEX IF NOT EXISTS idx_facts_recall_rank
       ON memory_facts(scope, importance DESC, updated_at DESC, visibility, owner_uid) WHERE archived = 0;
@@ -1116,9 +1172,9 @@ export function createSqliteMemoryEngine({
           if (terms) insRawSeg.run(ev.id, terms);
         }
         const insFactSeg = db.prepare('INSERT INTO memory_facts_seg_fts(rowid, terms) VALUES (?, ?)');
-        const allFacts = db.prepare('SELECT id, fact_key, content FROM memory_facts').all();
+        const allFacts = db.prepare('SELECT id, fact_key, hooks, content FROM memory_facts').all();
         for (const fc of allFacts) {
-          const terms = buildCjkFtsTerms(`${fc.fact_key || ''} ${fc.content || ''}`);
+          const terms = buildCjkFtsTerms(`${fc.fact_key || ''} ${fc.hooks || ''} ${fc.content || ''}`);
           if (terms) insFactSeg.run(fc.id, terms);
         }
         db.exec(`PRAGMA user_version = ${MEMORY_SCHEMA_VERSION};`);
@@ -1396,21 +1452,42 @@ export function createSqliteMemoryEngine({
       updated_at = excluded.updated_at
   `);
   const stmtSelectScopeFacts = db.prepare(`
-    SELECT id, scope, kind, category, fact_key, event_date, owner_uid, visibility, no_inject, COALESCE(first_era, 0) AS first_era, superseded_by, content, importance, hits, created_at, updated_at
+    SELECT id, scope, kind, category, fact_key, event_date, owner_uid, visibility, no_inject, COALESCE(first_era, 0) AS first_era, superseded_by, content, hooks, quote, importance, COALESCE(intrinsic_weight, 0) AS intrinsic_weight, COALESCE(valence, 0) AS valence, COALESCE(rolled_into, 0) AS rolled_into, hits, created_at, updated_at
     FROM memory_facts WHERE scope = ? AND archived = 0 ORDER BY updated_at DESC LIMIT 150
   `);
   const stmtInsertFact = db.prepare(`
-    INSERT INTO memory_facts(scope, kind, category, fact_key, event_date, owner_uid, visibility, no_inject, first_era, archived, content, importance, hits, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 1, ?, ?)
+    INSERT INTO memory_facts(scope, kind, category, fact_key, event_date, owner_uid, visibility, no_inject, first_era, archived, content, hooks, quote, importance, intrinsic_weight, valence, hits, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, 1, ?, ?)
   `);
   const stmtBumpFact = db.prepare(`
-    UPDATE memory_facts SET hits = hits + 1, importance = MAX(importance, ?), no_inject = MAX(COALESCE(no_inject, 0), ?), first_era = MAX(COALESCE(first_era, 0), ?), updated_at = ? WHERE id = ?
+    UPDATE memory_facts
+    SET hits = hits + 1,
+        importance = MAX(importance, ?),
+        intrinsic_weight = MAX(COALESCE(intrinsic_weight, 0), importance, ?),
+        no_inject = MAX(COALESCE(no_inject, 0), ?),
+        first_era = MAX(COALESCE(first_era, 0), ?),
+        hooks = CASE WHEN COALESCE(hooks, '') = '' AND ? <> '' THEN ? ELSE hooks END,
+        quote = CASE WHEN COALESCE(quote, '') = '' AND ? <> '' THEN ? ELSE quote END,
+        updated_at = ?
+    WHERE id = ?
   `);
   const stmtDeleteFact = db.prepare(`DELETE FROM memory_facts WHERE id = ?`);
   const stmtDelRawSegFts = db.prepare(`DELETE FROM raw_events_seg_fts WHERE rowid = ?`);
   const stmtInsRawSegFts = db.prepare(`INSERT INTO raw_events_seg_fts(rowid, terms) VALUES (?, ?)`);
   const stmtDelFactSegFts = db.prepare(`DELETE FROM memory_facts_seg_fts WHERE rowid = ?`);
   const stmtInsFactSegFts = db.prepare(`INSERT INTO memory_facts_seg_fts(rowid, terms) VALUES (?, ?)`);
+
+  function checkHasSupersededFacts() {
+    if (closed) return false;
+    if (hasSupersededFactsCache !== null) return hasSupersededFactsCache;
+    try {
+      const row = db.prepare('SELECT 1 AS ok FROM memory_facts WHERE superseded_by > 0 LIMIT 1').get();
+      hasSupersededFactsCache = Boolean(row?.ok);
+    } catch {
+      hasSupersededFactsCache = false;
+    }
+    return hasSupersededFactsCache;
+  }
 
   function upsertRawEventSegFts(rowId, nickname, text) {
     const id = Number(rowId);
@@ -1422,12 +1499,12 @@ export function createSqliteMemoryEngine({
     } catch {}
   }
 
-  function upsertMemoryFactSegFts(rowId, content, factKey = '') {
+  function upsertMemoryFactSegFts(rowId, content, factKey = '', hooks = '') {
     const id = Number(rowId);
     if (!Number.isSafeInteger(id) || id <= 0) return;
     try {
       stmtDelFactSegFts.run(id);
-      const terms = buildCjkFtsTerms(`${factKey || ''} ${content || ''}`);
+      const terms = buildCjkFtsTerms(`${factKey || ''} ${hooks || ''} ${content || ''}`);
       if (terms) stmtInsFactSegFts.run(id, terms);
     } catch {}
   }
@@ -1598,10 +1675,280 @@ export function createSqliteMemoryEngine({
     const res = db.prepare(`
       UPDATE memory_facts
       SET hits = COALESCE(hits, 1) + 1,
+          importance = MAX(importance, MIN(COALESCE(NULLIF(intrinsic_weight, 0), importance), 4)),
           updated_at = MAX(COALESCE(updated_at, 0), ?)
       WHERE id IN (${holders}) AND archived = 0
     `).run(ts, ...ids);
     return { ok: true, touched: Number(res.changes) || 0, ids };
+  }
+
+  function clearRecentInjections() {
+    recentInjectionTracker.clear();
+  }
+
+  function recordSelfFactsFromReply(replyText = '', { scope = 'global', roleText = '', nowMs = Date.now() } = {}) {
+    if (closed) return { ok: false, added: 0, updated: 0, items: [] };
+    const sc = String(scope || 'global').trim() || 'global';
+    const effRole = roleText || (typeof getRoleText === 'function' ? String(getRoleText(sc) || '') : '');
+    const extracted = extractSelfFactsFromReply(replyText, { roleText: effRole });
+    if (!extracted.length) return { ok: true, added: 0, updated: 0, items: [] };
+    const ts = Number(nowMs) || Date.now();
+    let added = 0;
+    let updated = 0;
+    const savedItems = [];
+    for (const item of extracted) {
+      let wasValue = '';
+      const oppCat = getOppositeSelfCategory(item.category);
+      if (oppCat) {
+        const oppRow = db.prepare(`
+          SELECT id, category, value, statement FROM cat_self_facts
+          WHERE scope = ? AND category = ? AND subject_key = ?
+        `).get(sc, oppCat, item.subjectKey);
+        if (oppRow) {
+          wasValue = oppRow.statement || `${oppCat === 'like' ? '喜欢' : '讨厌'}${oppRow.value}`;
+          db.prepare('DELETE FROM cat_self_facts WHERE id = ?').run(oppRow.id);
+        }
+      }
+      const curRow = db.prepare(`
+        SELECT id, value, statement, was_value FROM cat_self_facts
+        WHERE scope = ? AND category = ? AND subject_key = ?
+      `).get(sc, item.category, item.subjectKey);
+      if (curRow) {
+        const nextWas = (item.singleValued && curRow.value !== item.value)
+          ? (curRow.statement || curRow.value)
+          : (wasValue || curRow.was_value || '');
+        db.prepare(`
+          UPDATE cat_self_facts
+          SET value = ?, statement = ?, was_value = ?, hits = hits + 1, updated_at = ?
+          WHERE id = ?
+        `).run(item.value, item.statement, nextWas, ts, curRow.id);
+        updated += 1;
+        savedItems.push({ id: curRow.id, ...item, wasValue: nextWas });
+      } else {
+        const ins = db.prepare(`
+          INSERT INTO cat_self_facts(scope, category, subject_key, value, statement, was_value, hits, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+        `).run(sc, item.category, item.subjectKey, item.value, item.statement, wasValue, ts, ts);
+        added += 1;
+        savedItems.push({ id: Number(ins.lastInsertRowid), ...item, wasValue });
+      }
+    }
+    try {
+      const cnt = Number(db.prepare('SELECT COUNT(*) AS c FROM cat_self_facts WHERE scope = ?').get(sc)?.c) || 0;
+      if (cnt > 60) {
+        db.prepare('DELETE FROM cat_self_facts WHERE scope = ? AND id NOT IN (SELECT id FROM cat_self_facts WHERE scope = ? ORDER BY hits DESC, updated_at DESC LIMIT 60)').run(sc, sc);
+      }
+    } catch {}
+    return { ok: true, added, updated, items: savedItems };
+  }
+
+  function listSelfFacts({ scope = 'global', category = '', limit = 30 } = {}) {
+    if (closed) return [];
+    const sc = String(scope || 'global').trim() || 'global';
+    const scopes = sc === 'global' ? ['global'] : [...new Set([...expandQqCompatibleScopes(sc), 'global'])];
+    const holders = scopes.map(() => '?').join(', ');
+    const lim = Math.min(80, Math.max(1, Math.round(Number(limit) || 30)));
+    const cat = String(category || '').trim();
+    if (cat) {
+      return db.prepare(`
+        SELECT * FROM cat_self_facts
+        WHERE scope IN (${holders}) AND category = ?
+        ORDER BY hits DESC, updated_at DESC LIMIT ?
+      `).all(...scopes, cat, lim);
+    }
+    return db.prepare(`
+      SELECT * FROM cat_self_facts
+      WHERE scope IN (${holders})
+      ORDER BY hits DESC, updated_at DESC LIMIT ?
+    `).all(...scopes, lim);
+  }
+
+  function deleteSelfFact(id) {
+    if (closed) return false;
+    const numId = Number(id);
+    if (!Number.isSafeInteger(numId) || numId <= 0) return false;
+    return db.prepare('DELETE FROM cat_self_facts WHERE id = ?').run(numId).changes > 0;
+  }
+
+  function addPromise({
+    scope = 'global',
+    ownerUid = '',
+    actor = 'owner',
+    content = '',
+    sourceQuote = '',
+    dueAt = 0,
+    nowMs = Date.now(),
+  } = {}) {
+    if (closed) return { ok: false, reason: 'closed' };
+    const cleanContent = String(content ?? '').trim().slice(0, 140);
+    if (cleanContent.length < 3 || SENSITIVE_RE.test(cleanContent)) {
+      return { ok: false, reason: 'rejected_by_quality_gate' };
+    }
+    const sc = String(scope || 'global').trim() || 'global';
+    const privM = /^(?:(?:qq|wechat):)?private:(\d+)$/i.exec(sc);
+    const cleanOwner = (String(ownerUid || '').trim() || (privM ? privM[1] : '')).slice(0, 48);
+    const cleanActor = actor === 'bot' ? 'bot' : 'owner';
+    const cleanQuote = String(sourceQuote || '').trim().slice(0, 120);
+    const cleanDue = Math.max(0, Math.round(Number(dueAt) || 0));
+    const ts = Number(nowMs) || Date.now();
+    const compatScopes = expandQqCompatibleScopes(sc);
+    const holders = compatScopes.map(() => '?').join(', ');
+    const openRows = db.prepare(`
+      SELECT * FROM cat_promises
+      WHERE status = 'open' AND scope IN (${holders})
+      ORDER BY updated_at DESC LIMIT 30
+    `).all(...compatScopes);
+    for (const row of openRows) {
+      if ((row.owner_uid || '') === cleanOwner && row.actor === cleanActor && (row.content === cleanContent || jaccardBigram(row.content, cleanContent) >= 0.72)) {
+        const nextDue = cleanDue > 0 ? cleanDue : (Number(row.due_at) || 0);
+        db.prepare('UPDATE cat_promises SET due_at = ?, updated_at = ? WHERE id = ?').run(nextDue, ts, row.id);
+        return { ok: true, id: Number(row.id), merged: true, dueAt: nextDue };
+      }
+    }
+    const res = db.prepare(`
+      INSERT INTO cat_promises(scope, owner_uid, actor, content, source_quote, due_at, status, notified_at, completed_at, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 'open', 0, 0, ?, ?)
+    `).run(sc, cleanOwner, cleanActor, cleanContent, cleanQuote, cleanDue, ts, ts);
+    return { ok: true, id: Number(res.lastInsertRowid), merged: false, dueAt: cleanDue };
+  }
+
+  function completePromise(id, { nowMs = Date.now() } = {}) {
+    if (closed) return false;
+    const numId = Number(id);
+    if (!Number.isSafeInteger(numId) || numId <= 0) return false;
+    const ts = Number(nowMs) || Date.now();
+    return db.prepare(`UPDATE cat_promises SET status = 'done', completed_at = ?, updated_at = ? WHERE id = ? AND status = 'open'`).run(ts, ts, numId).changes > 0;
+  }
+
+  function cancelPromise(id, { nowMs = Date.now() } = {}) {
+    if (closed) return false;
+    const numId = Number(id);
+    if (!Number.isSafeInteger(numId) || numId <= 0) return false;
+    const ts = Number(nowMs) || Date.now();
+    return db.prepare(`UPDATE cat_promises SET status = 'cancelled', updated_at = ? WHERE id = ? AND status = 'open'`).run(ts, numId).changes > 0;
+  }
+
+  function markPromiseNotified(id, { nowMs = Date.now() } = {}) {
+    if (closed) return false;
+    const numId = Number(id);
+    if (!Number.isSafeInteger(numId) || numId <= 0) return false;
+    const ts = Number(nowMs) || Date.now();
+    return db.prepare(`UPDATE cat_promises SET notified_at = ?, updated_at = ? WHERE id = ?`).run(ts, ts, numId).changes > 0;
+  }
+
+  function listPromises({ scope = '', ownerUid = '', status = 'open', limit = 20 } = {}) {
+    if (closed) return [];
+    const clauses = [];
+    const args = [];
+    if (status && status !== 'all') {
+      clauses.push('status = ?');
+      args.push(String(status));
+    }
+    const sc = String(scope || '').trim();
+    if (sc) {
+      const compat = expandQqCompatibleScopes(sc);
+      clauses.push(`scope IN (${compat.map(() => '?').join(', ')})`);
+      args.push(...compat);
+    }
+    const cleanOwner = String(ownerUid || '').trim();
+    if (cleanOwner) {
+      clauses.push("(owner_uid = ? OR owner_uid = '')");
+      args.push(cleanOwner);
+    }
+    const whereSql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const lim = Math.min(100, Math.max(1, Math.round(Number(limit) || 20)));
+    return db.prepare(`
+      SELECT * FROM cat_promises ${whereSql}
+      ORDER BY CASE WHEN due_at > 0 THEN 0 ELSE 1 END ASC, due_at ASC, updated_at DESC
+      LIMIT ?
+    `).all(...args, lim);
+  }
+
+  function listDuePromises({
+    scope = '',
+    ownerUid = '',
+    nowMs = Date.now(),
+    includeUnscheduledAfterMs = 0,
+    onlyUnnotified = true,
+    limit = 10,
+  } = {}) {
+    if (closed) return [];
+    const ts = Number(nowMs) || Date.now();
+    const clauses = ["status = 'open'"];
+    const args = [];
+    if (onlyUnnotified) {
+      clauses.push('COALESCE(notified_at, 0) = 0');
+    }
+    if (Number(includeUnscheduledAfterMs) > 0) {
+      clauses.push('((due_at > 0 AND due_at <= ?) OR (due_at = 0 AND created_at <= ?))');
+      args.push(ts, ts - Number(includeUnscheduledAfterMs));
+    } else {
+      clauses.push('(due_at > 0 AND due_at <= ?)');
+      args.push(ts);
+    }
+    const sc = String(scope || '').trim();
+    if (sc) {
+      const compat = expandQqCompatibleScopes(sc);
+      clauses.push(`scope IN (${compat.map(() => '?').join(', ')})`);
+      args.push(...compat);
+    }
+    const cleanOwner = String(ownerUid || '').trim();
+    if (cleanOwner) {
+      clauses.push("(owner_uid = ? OR owner_uid = '')");
+      args.push(cleanOwner);
+    }
+    const lim = Math.min(30, Math.max(1, Math.round(Number(limit) || 10)));
+    return db.prepare(`
+      SELECT * FROM cat_promises
+      WHERE ${clauses.join(' AND ')}
+      ORDER BY CASE WHEN due_at > 0 THEN due_at ELSE created_at END ASC
+      LIMIT ?
+    `).all(...args, lim);
+  }
+
+  function pickDormantFact({
+    scope = '',
+    ownerUid = '',
+    minIdleDays = 7,
+    includeDm = false,
+    ownerInterop = null,
+    nowMs = Date.now(),
+  } = {}) {
+    if (closed) return null;
+    const ts = Number(nowMs) || Date.now();
+    const cutoff = ts - Math.max(1, Number(minIdleDays) || 7) * 86_400_000;
+    const sc = String(scope || '').trim() || 'global';
+    const isPrivate = isPrivateMemoryScope(sc);
+    const allowDm = Boolean(includeDm || isPrivate);
+    const cleanOwner = String(ownerUid || '').trim();
+    const isWc = /^wechat:/i.test(sc);
+    const plan = buildOwnerInteropPlan(sc, isPrivate, cleanOwner, isWc, ownerInterop);
+    const holders = plan.scopes.map(() => '?').join(', ');
+    const visSql = allowDm
+      ? '1 = 1'
+      : "(COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%' AND LOWER(scope) <> 'desktop:pet')";
+    const rows = db.prepare(`
+      SELECT * FROM memory_facts
+      WHERE archived = 0 AND COALESCE(no_inject, 0) = 0 AND updated_at <= ?
+        AND (importance >= 3 OR COALESCE(intrinsic_weight, 0) >= 3 OR COALESCE(first_era, 0) = 1)
+        AND ${visSql}
+        AND (scope IN (${holders})${plan.crossScopeOwnerPlain})
+      ORDER BY importance DESC, updated_at ASC
+      LIMIT 40
+    `).all(cutoff, ...plan.scopes, ...plan.crossOwnerArgs);
+    if (!rows.length) return null;
+    const alive = rows.filter((r) => !isShortTermStateFact(r.content));
+    if (!alive.length) return null;
+    let best = alive[0];
+    let bestScore = -Infinity;
+    for (const r of alive) {
+      const s = scoreDormantCandidate(r, ts, `${sc}|${cleanOwner}`);
+      if (s > bestScore) {
+        bestScore = s;
+        best = r;
+      }
+    }
+    return best;
   }
 
   function formatHistoryRow(row) {
@@ -1903,6 +2250,26 @@ export function createSqliteMemoryEngine({
     try {
       const evRes = stmtInsertEvent.run(sc, profileGid, uid, cleanName, cleanText, isSelf ? 1 : 0, now);
       upsertRawEventSegFts(evRes.lastInsertRowid, cleanName, cleanText);
+      if (isSelf) {
+        recordSelfFactsFromReply(cleanText, { scope: 'global', nowMs: now });
+        const botPromises = extractPromisesFromText(cleanText, { isSelf: true, nowMs: now });
+        for (const bp of botPromises) {
+          addPromise({ scope: sc, ownerUid: uid, actor: 'bot', content: bp.content, sourceQuote: bp.sourceQuote, dueAt: bp.dueAt, nowMs: now });
+        }
+      } else {
+        if (hasPromiseCompletionCue(cleanText)) {
+          const openList = listPromises({ scope: sc, ownerUid: uid, status: 'open', limit: 15 });
+          if (openList.length > 0) {
+            for (const pid of matchCompletedPromises(cleanText, openList)) {
+              completePromise(pid, { nowMs: now });
+            }
+          }
+        }
+        const ownerPromises = extractPromisesFromText(cleanText, { isSelf: false, nowMs: now });
+        for (const opItem of ownerPromises) {
+          addPromise({ scope: sc, ownerUid: uid, actor: 'owner', content: opItem.content, sourceQuote: opItem.sourceQuote, dueAt: opItem.dueAt, nowMs: now });
+        }
+      }
       if (!isSelf && uid) {
         const curOwnerQq = resolveOwnerQq();
         const curOwnerWx = resolveOwnerWechatId();
@@ -2100,7 +2467,11 @@ export function createSqliteMemoryEngine({
     visibility = 'public',
     noInject = false,
     content = '',
+    hooks = null,
+    quote = '',
     importance = 3,
+    intrinsicWeight = undefined,
+    valence = undefined,
     nowMs = Date.now(),
     source = '',
     autoSupersede = undefined,
@@ -2128,6 +2499,12 @@ export function createSqliteMemoryEngine({
     const fallbackOwner = privM ? privM[1] : (isDesktopPet ? resolveOwnerQq() : '');
     const cleanOwner = (rawOwner || fallbackOwner).slice(0, 48);
     const imp = Math.min(5, Math.max(1, Math.round(Number(importance) || 3)));
+    const cleanIntrinsic = Math.min(5, Math.max(imp, Math.round(Number(intrinsicWeight) || imp)));
+    const cleanHooks = buildFactHooks(clean, hooks);
+    const cleanQuote = String(quote || '').trim().slice(0, 120);
+    const cleanValence = (valence !== undefined && Number.isFinite(Number(valence)))
+      ? Math.max(-1, Math.min(1, Number(valence)))
+      : inferFactValence(clean);
     const compatScopes = expandQqCompatibleScopes(sc);
     const existingRows = compatScopes.length === 1
       ? stmtSelectScopeFacts.all(compatScopes[0])
@@ -2157,7 +2534,10 @@ export function createSqliteMemoryEngine({
     );
     for (const row of existing) {
       if (row.content === clean || jaccardBigram(row.content, clean) >= 0.78) {
-        stmtBumpFact.run(imp, noInj, firstEraFlag, nowMs, row.id);
+        stmtBumpFact.run(imp, cleanIntrinsic, noInj, firstEraFlag, cleanHooks, cleanHooks, cleanQuote, cleanQuote, nowMs, row.id);
+        if (!row.hooks && cleanHooks) {
+          upsertMemoryFactSegFts(row.id, row.content, row.fact_key || '', cleanHooks);
+        }
         return {
           ok: true,
           id: row.id,
@@ -2166,9 +2546,12 @@ export function createSqliteMemoryEngine({
         };
       }
     }
-    const res = stmtInsertFact.run(sc, cleanKind, cleanCat, cleanKey, cleanDate, cleanOwner, vis, noInj, firstEraFlag, clean, imp, nowMs, nowMs);
+    const res = stmtInsertFact.run(
+      sc, cleanKind, cleanCat, cleanKey, cleanDate, cleanOwner, vis, noInj, firstEraFlag,
+      clean, cleanHooks, cleanQuote, imp, cleanIntrinsic, cleanValence, nowMs, nowMs,
+    );
     const newId = Number(res.lastInsertRowid);
-    upsertMemoryFactSegFts(newId, clean, cleanKey);
+    upsertMemoryFactSegFts(newId, clean, cleanKey, cleanHooks);
 
     // 猫的记忆同 fact_key 即时新替旧（Supersede）：Agent / Sleep / LLM 画像归纳或显式 autoSupersede=true 时当场软归档旧条
     const shouldAutoSupersede = autoSupersede === true || (
@@ -2190,6 +2573,7 @@ export function createSqliteMemoryEngine({
             WHERE id = ? AND archived = 0
           `).run(newId, nowMs, oldRow.id);
           if (archRes.changes > 0) {
+            hasSupersededFactsCache = true;
             supersededIds.push(oldRow.id);
             try {
               db.prepare(`
@@ -2231,6 +2615,9 @@ export function createSqliteMemoryEngine({
       conflictCreated: conflictCount > 0,
       supersededIds,
       firstEraProtected: Boolean(firstEraFlag),
+      hooks: cleanHooks,
+      quote: cleanQuote,
+      valence: cleanValence,
     };
   }
 
@@ -2244,6 +2631,9 @@ export function createSqliteMemoryEngine({
     eventDate,
     visibility,
     noInject,
+    hooks,
+    quote,
+    valence,
     nowMs = Date.now(),
   } = {}) {
     if (closed) return { ok: false, reason: 'closed' };
@@ -2256,19 +2646,31 @@ export function createSqliteMemoryEngine({
     const nextCat = category !== undefined ? (String(category).trim().slice(0, 16) || '其他') : (cur.category || '其他');
     const nextKind = kind !== undefined ? (String(kind).trim().slice(0, 24) || 'fact') : (cur.kind || 'fact');
     const nextImp = importance !== undefined ? Math.min(5, Math.max(1, Math.round(Number(importance) || 3))) : cur.importance;
+    const nextIntrinsic = importance !== undefined
+      ? Math.max(nextImp, Number(cur.intrinsic_weight) || 0)
+      : Math.max(Number(cur.intrinsic_weight) || 0, nextImp);
     const nextKey = factKey !== undefined ? String(factKey).trim().slice(0, 48) : (cur.fact_key || '');
     const nextDate = eventDate !== undefined ? String(eventDate).trim().slice(0, 24) : (cur.event_date || '');
+    const nextHooks = hooks !== undefined
+      ? buildFactHooks(nextContent, hooks)
+      : (nextContent !== cur.content ? buildFactHooks(nextContent, cur.hooks) : String(cur.hooks || ''));
+    const nextQuote = quote !== undefined ? String(quote || '').trim().slice(0, 120) : String(cur.quote || '');
+    const nextValence = valence !== undefined
+      ? Math.max(-1, Math.min(1, Number(valence) || 0))
+      : (nextContent !== cur.content ? inferFactValence(nextContent) : (Number(cur.valence) || 0));
     const isCurPriv = /^(?:(?:qq|wechat):)?private:/i.test(String(cur.scope || ''));
     const nextVis = isCurPriv
       ? 'dm'
       : (visibility !== undefined ? (String(visibility) === 'dm' ? 'dm' : 'public') : (cur.visibility || 'public'));
     const nextNoInject = noInject !== undefined ? (noInject ? 1 : 0) : (Number(cur.no_inject) ? 1 : 0);
     db.prepare(`
-      UPDATE memory_facts SET content = ?, category = ?, kind = ?, importance = ?, fact_key = ?, event_date = ?, visibility = ?, no_inject = ?, updated_at = ?
+      UPDATE memory_facts
+      SET content = ?, category = ?, kind = ?, importance = ?, intrinsic_weight = ?, fact_key = ?, event_date = ?,
+          visibility = ?, no_inject = ?, hooks = ?, quote = ?, valence = ?, updated_at = ?
       WHERE id = ?
-    `).run(nextContent, nextCat, nextKind, nextImp, nextKey, nextDate, nextVis, nextNoInject, nowMs, numId);
-    if (nextContent !== cur.content || nextKey !== (cur.fact_key || '')) {
-      upsertMemoryFactSegFts(numId, nextContent, nextKey);
+    `).run(nextContent, nextCat, nextKind, nextImp, nextIntrinsic, nextKey, nextDate, nextVis, nextNoInject, nextHooks, nextQuote, nextValence, nowMs, numId);
+    if (nextContent !== cur.content || nextKey !== (cur.fact_key || '') || nextHooks !== (cur.hooks || '')) {
+      upsertMemoryFactSegFts(numId, nextContent, nextKey, nextHooks);
       if (nextContent !== cur.content) {
         try { db.prepare(`DELETE FROM memory_embeddings WHERE fact_id = ?`).run(numId); } catch {}
       }
@@ -3453,11 +3855,15 @@ export function createSqliteMemoryEngine({
     ownerUid = '',
     ownerInterop = null,
     minEvidenceC = undefined,
+    recentContext = null,
     nowMs = Date.now(),
   } = {}) {
     if (closed) return [];
     const lim = Math.min(20, Math.max(1, Number(limit) || 6));
-    const q = String(query ?? '').trim();
+    const rawQ = String(query ?? '').trim();
+    const q = (rawQ && Array.isArray(recentContext) && recentContext.length > 0)
+      ? expandQueryWithRecentContext(rawQ, recentContext)
+      : rawQ;
     const isPrivate = isPrivateMemoryScope(scope);
     const allowDm = Boolean(includeDm || isPrivate);
     const cleanOwner = String(ownerUid || '').trim();
@@ -3500,11 +3906,12 @@ export function createSqliteMemoryEngine({
         .all(...scopes.flatMap(sc => [sc, ...recentOwnerArgs]), take);
     }
 
-    if (q && !includeNoInject && !passesMemoryQueryGate(q)) {
+    if (rawQ && !includeNoInject && !passesMemoryQueryGate(q)) {
       return rankedRows({ pinned: true, take: lim });
     }
 
     const pool = new Map();
+    const archivedSupPool = new Map();
     if (q) {
       const tokens = [...new Set(tokenizeMultilingual(q).filter((t) => t.length >= 2))].slice(0, 8);
       if (tokens.length > 0) {
@@ -3551,9 +3958,9 @@ export function createSqliteMemoryEngine({
         } catch {}
 
         const likeTokens = tokens.slice(0, 6).map((t) => `%${t.replace(/[\\%_]/g, '\\$&')}%`);
-        const likeOrSql = likeTokens.map(() => "(content LIKE ? ESCAPE '\\' OR fact_key LIKE ? ESCAPE '\\')").join(' OR ');
+        const likeOrSql = likeTokens.map(() => "(content LIKE ? ESCAPE '\\' OR fact_key LIKE ? ESCAPE '\\' OR hooks LIKE ? ESCAPE '\\')").join(' OR ');
         const likePairArgs = [];
-        for (const lt of likeTokens) likePairArgs.push(lt, lt);
+        for (const lt of likeTokens) likePairArgs.push(lt, lt, lt);
         try {
           const likeRows = db.prepare(`
             SELECT * FROM memory_facts
@@ -3567,6 +3974,21 @@ export function createSqliteMemoryEngine({
             if (!pool.has(r.id)) pool.set(r.id, r);
           }
         } catch {}
+
+        // v20 旧说法链式追新（superseded_by 最多 6 跳）：当对方按旧记忆提问（如“你不是在杭州吗”），顺着取代链把最新现行事实拉入召回
+        if (checkHasSupersededFacts()) {
+          try {
+            const supRows = db.prepare(`
+              SELECT f.* FROM memory_facts f
+              JOIN memory_facts_seg_fts seg ON f.id = seg.rowid
+              WHERE memory_facts_seg_fts MATCH ? AND f.archived = 1 AND f.superseded_by > 0 AND ${visClause}
+                AND (f.scope IN (${placeholders})${crossScopeOwnerFts})
+              ORDER BY f.updated_at DESC
+              LIMIT 16
+            `).all(orExpr, ...scopes, ...crossOwnerArgs);
+            for (const sr of supRows) archivedSupPool.set(sr.id, sr);
+          } catch {}
+        }
       }
     }
 
@@ -3576,15 +3998,67 @@ export function createSqliteMemoryEngine({
       if (!pool.has(r.id)) pool.set(r.id, r);
     }
 
+    const evalNow = Number(nowMs) || Date.now();
+    let currentMoodValence = 0;
+    if (typeof getMoodState === 'function') {
+      try { currentMoodValence = Number(getMoodState()?.valence) || 0; } catch {}
+    }
+    const factDecay = (row) => {
+      const baseDecay = computeMemoryDecayFactor(
+        Number(row.updated_at) || Number(row.created_at) || 0,
+        evalNow,
+        { isTransient: isShortTermStateFact(row.content), importance: Number(row.importance) || 3 },
+      );
+      if (baseDecay <= 0) return 0;
+      return baseDecay * computeMoodCongruentBoost(row.valence, currentMoodValence);
+    };
+
+    const effMinC = Number.isFinite(Number(minEvidenceC))
+      ? Math.max(0, Number(minEvidenceC))
+      : (includeNoInject ? DEFAULT_EXPLICIT_LOOKUP_MIN_EVIDENCE_C : DEFAULT_AUTO_INJECT_MIN_EVIDENCE_C);
+
+    const supersededChainHits = [];
+    if (q && archivedSupPool.size > 0) {
+      const baseCorpus = [...pool.values()];
+      const supRanked = rankByBm25([...baseCorpus, ...archivedSupPool.values()], q, {
+        getText: (r) => `${r.fact_key ? `${r.fact_key} ` : ''}${r.hooks ? `${r.hooks} ` : ''}${r.content}`,
+        minScore: 0.05,
+        minEvidenceC: effMinC,
+      }).filter((x) => archivedSupPool.has(x.item.id));
+      if (supRanked.length > 0) {
+        const stmtById = db.prepare('SELECT * FROM memory_facts WHERE id = ?');
+        const isRowDmCheck = (r) => (r.visibility || 'public') === 'dm'
+          || /^desktop:pet$/i.test(String(r.scope || ''))
+          || /^private:/i.test(String(r.scope || ''))
+          || /:private:/i.test(String(r.scope || ''));
+        const seenTerminal = new Set();
+        for (const hit of supRanked) {
+          let cur = hit.item;
+          const visited = new Set([cur.id]);
+          let hops = 0;
+          while (cur && Number(cur.superseded_by) > 0 && hops < 6) {
+            const nextId = Number(cur.superseded_by);
+            if (visited.has(nextId)) break;
+            visited.add(nextId);
+            cur = stmtById.get(nextId);
+            hops += 1;
+          }
+          if (!cur || Number(cur.archived) !== 0) continue;
+          if (!allowDm && isRowDmCheck(cur)) continue;
+          if (!includeNoInject && Number(cur.no_inject) === 1) continue;
+          if (factDecay(cur) <= 0) continue;
+          if (!pool.has(cur.id)) pool.set(cur.id, cur);
+          if (!seenTerminal.has(cur.id)) {
+            seenTerminal.add(cur.id);
+            supersededChainHits.push(cur);
+          }
+        }
+      }
+    }
+
     const allCandidates = [...pool.values()];
     if (!allCandidates.length) return [];
 
-    const evalNow = Number(nowMs) || Date.now();
-    const factDecay = (row) => computeMemoryDecayFactor(
-      Number(row.updated_at) || Number(row.created_at) || 0,
-      evalNow,
-      { isTransient: isShortTermStateFact(row.content), importance: Number(row.importance) || 3 },
-    );
     const aliveCandidates = allCandidates.filter((r) => factDecay(r) > 0);
     if (!aliveCandidates.length) return [];
 
@@ -3606,11 +4080,8 @@ export function createSqliteMemoryEngine({
     }
 
     // 2. 猫的记忆「证据门槛只卡 C」：门槛仅校验稀有词证据饱和度 evidenceC，淡忘系数只参与过槛后的最终排序
-    const effMinC = Number.isFinite(Number(minEvidenceC))
-      ? Math.max(0, Number(minEvidenceC))
-      : (includeNoInject ? DEFAULT_EXPLICIT_LOOKUP_MIN_EVIDENCE_C : DEFAULT_AUTO_INJECT_MIN_EVIDENCE_C);
     const bm25Ranked = rankByBm25(aliveCandidates, q, {
-      getText: (r) => `${r.fact_key ? `${r.fact_key} ` : ''}${r.content}`,
+      getText: (r) => `${r.fact_key ? `${r.fact_key} ` : ''}${r.hooks ? `${r.hooks} ` : ''}${r.content}`,
       minScore: 0.05,
       minEvidenceC: effMinC,
     });
@@ -3623,7 +4094,7 @@ export function createSqliteMemoryEngine({
         .filter((r) => Number(r.importance) >= 5 && (isPrivate || !cleanOwner || !r.owner_uid || String(r.owner_uid) === cleanOwner))
         .sort((a, b) => (Number(b.updated_at) || 0) - (Number(a.updated_at) || 0));
 
-    if (bm25Hits.length === 0 && pinnedCore.length === 0) {
+    if (bm25Hits.length === 0 && supersededChainHits.length === 0 && pinnedCore.length === 0) {
       return [];
     }
 
@@ -3635,6 +4106,9 @@ export function createSqliteMemoryEngine({
           || ((Number(b.updated_at) || 0) - (Number(a.updated_at) || 0)),
       );
       rrfChannels.push({ items: hitImportanceOrder, weight: 0.45 });
+    }
+    if (supersededChainHits.length > 0) {
+      rrfChannels.push({ items: supersededChainHits, weight: 1.85 });
     }
     if (pinnedCore.length > 0) {
       rrfChannels.push({ items: pinnedCore, weight: 0.55 });
@@ -3717,12 +4191,19 @@ export function createSqliteMemoryEngine({
       || /^desktop:pet$/i.test(String(r.scope || ''))
       || /^private:/i.test(String(r.scope || ''))
       || /:private:/i.test(String(r.scope || ''));
-    const computeRowDecay = (r) => computeMemoryDecayFactor(
-      Number(r.updated_at) || Number(r.created_at) || 0,
-      nowMs,
-      { isTransient: isShortTermStateFact(r.content), importance: Number(r.importance) || 3 },
-    );
-    const factRankText = (r) => `${r.fact_key ? `${r.fact_key} ` : ''}${r.content}`;
+    let diagMoodValence = 0;
+    if (typeof getMoodState === 'function') {
+      try { diagMoodValence = Number(getMoodState()?.valence) || 0; } catch {}
+    }
+    const computeRowDecay = (r) => {
+      const base = computeMemoryDecayFactor(
+        Number(r.updated_at) || Number(r.created_at) || 0,
+        nowMs,
+        { isTransient: isShortTermStateFact(r.content), importance: Number(r.importance) || 3 },
+      );
+      return base > 0 ? base * computeMoodCongruentBoost(r.valence, diagMoodValence) : 0;
+    };
+    const factRankText = (r) => `${r.fact_key ? `${r.fact_key} ` : ''}${r.hooks ? `${r.hooks} ` : ''}${r.content}`;
     // 仅在与 recall() 完全一致的同场有效候选池上计算 BM25 IDF，杜绝已隔离私聊/归档/no_inject 行稀释词频导致 C 失真
     const eligibleActive = inspectRows.filter((r) => (
       Number(r.archived) === 0
@@ -4231,6 +4712,8 @@ export function createSqliteMemoryEngine({
     maxChars = 640,
     recordTrace = false,
     precomputedFacts = null,
+    recentContext = null,
+    suppressRecentRepeats = false,
     nowMs = Date.now(),
   } = {}) {
     if (closed) return '';
@@ -4242,7 +4725,22 @@ export function createSqliteMemoryEngine({
     const isPrivate = isDesktopPet || Boolean(gm && gm[1].toLowerCase() === 'private');
     const cleanSpeaker = String(speakerId || '').replace(/\D/g, '');
     const resolvedOwnerUid = cleanSpeaker || (gm && gm[1].toLowerCase() === 'private' ? gm[2] : (isDesktopPet ? resolveOwnerQq() : ''));
-    const facts = Array.isArray(precomputedFacts)
+    let effRecentContext = Array.isArray(recentContext) && recentContext.length > 0 ? recentContext : null;
+    if (!effRecentContext && !Array.isArray(precomputedFacts) && sc && needsContextCorefExpansion(query)) {
+      try {
+        const compat = expandQqCompatibleScopes(sc);
+        const holders = compat.map(() => '?').join(', ');
+        const recentEvs = db.prepare(`
+          SELECT text FROM raw_events
+          WHERE scope IN (${holders}) AND is_self = 0 AND created_at >= ?
+          ORDER BY id DESC LIMIT 4
+        `).all(...compat, (Number(nowMs) || Date.now()) - 30 * 60_000);
+        if (recentEvs.length > 0) {
+          effRecentContext = recentEvs.reverse().map((r) => r.text);
+        }
+      } catch {}
+    }
+    const rawFacts = Array.isArray(precomputedFacts)
       ? precomputedFacts.filter((f) => f && !f.no_inject && !f.noInject)
       : recall({
         scope: sc,
@@ -4252,8 +4750,16 @@ export function createSqliteMemoryEngine({
         includeNoInject: false,
         ownerUid: resolvedOwnerUid,
         ownerInterop,
+        recentContext: effRecentContext,
         nowMs,
       });
+    const canonTrackScope = expandQqCompatibleScopes(sc)[0] || sc || 'global';
+    const facts = suppressRecentRepeats
+      ? rawFacts.filter((f) => !recentInjectionTracker.isRecentlyInjected(canonTrackScope, f, nowMs))
+      : rawFacts;
+    if (suppressRecentRepeats && facts.length > 0) {
+      recentInjectionTracker.markInjected(canonTrackScope, facts, nowMs);
+    }
     const speakerLink = resolvedOwnerUid ? findIdentityLink(resolvedOwnerUid, isWechatScope) : null;
     const speakerPeerUid = speakerLink ? (isWechatScope ? speakerLink.qq : speakerLink.wechat) : '';
     const ownerNickCache = new Map();
@@ -4296,6 +4802,46 @@ export function createSqliteMemoryEngine({
       }
       const renderedLine = formatFactByClarity(f, nowMs, { dmTag, ownerTag });
       if (renderedLine) lines.push(renderedLine);
+    }
+    // v20 猫猫自述一致性记忆（SelfFacts）：当被问到自身偏好/身世或当前话题刚好命中猫猫曾立过的人设细节时自动带出
+    const qTrim = String(query || '').trim();
+    if (qTrim) {
+      const selfRows = listSelfFacts({ scope: sc || 'global', limit: 24 });
+      if (selfRows.length > 0) {
+        const askingSelf = isAskingAboutCatSelf(qTrim);
+        const qLow = qTrim.toLowerCase();
+        const matchedSelf = selfRows.filter((sr) => {
+          if (askingSelf) return true;
+          const valLow = String(sr.value || '').toLowerCase();
+          const subLow = String(sr.subject_key || '').toLowerCase();
+          return (valLow.length >= 2 && qLow.includes(valLow)) || (subLow.length >= 2 && subLow !== 'origin:single' && qLow.includes(subLow));
+        }).slice(0, askingSelf ? 3 : 2);
+        for (const sr of matchedSelf) {
+          const sfLine = formatSelfFactLine(sr);
+          if (sfLine) lines.push(sfLine);
+        }
+      }
+    }
+    // v20 未了约定账本（Promises）：到期/临近（12h 内）或与当前话题词重合的开放约定自动提醒
+    if (sc) {
+      const openPromises = listPromises({ scope: sc, ownerUid: isPrivate ? resolvedOwnerUid : cleanSpeaker, status: 'open', limit: 8 });
+      if (openPromises.length > 0) {
+        const qToks = qTrim ? new Set(tokenizeMultilingual(qTrim).filter((t) => t.length >= 2)) : new Set();
+        let shownPromises = 0;
+        for (const p of openPromises) {
+          const dueAt = Number(p.due_at) || 0;
+          const isDueSoon = dueAt > 0 && dueAt <= (Number(nowMs) || Date.now()) + 12 * 3600_000;
+          const hasLexOverlap = qToks.size > 0 && tokenizeMultilingual(p.content).some((t) => t.length >= 2 && qToks.has(t));
+          if (!isDueSoon && !hasLexOverlap) continue;
+          const actorLabel = p.actor === 'bot' ? '你答应过' : '对方约好';
+          const dueNote = dueAt > 0
+            ? (dueAt <= (Number(nowMs) || Date.now()) ? '·已到点' : '·即将到期')
+            : '';
+          lines.push(`- [未了约定${dueNote}] ${actorLabel}：${p.content}`);
+          shownPromises += 1;
+          if (shownPromises >= 2) break;
+        }
+      }
     }
     if ((gm || isDesktopPet) && (speakerId || isPrivate)) {
       const profGid = isDesktopPet
@@ -4686,6 +5232,11 @@ export function createSqliteMemoryEngine({
         const isPriv = Boolean(privM);
         const ownerUid = privM ? privM[1] : '';
         for (const f of (Array.isArray(out?.facts) ? out.facts : [])) {
+          const gCheck = groundSleepFact(f?.content, fw.events);
+          if (!gCheck.ok) {
+            writeAudit('ground_reject', 'fact', sc, '', `${gCheck.reason}: ${String(f?.content || '').slice(0, 72)}`, nowMs);
+            continue;
+          }
           const added = addFact({
             scope: sc,
             kind: 'llm_sleep',
@@ -4695,6 +5246,8 @@ export function createSqliteMemoryEngine({
             ownerUid: f.ownerUid || ownerUid,
             visibility: isPriv ? 'dm' : 'public',
             content: f.content,
+            hooks: f.hooks,
+            quote: gCheck.quote,
             importance: f.importance || 3,
             nowMs,
           });
@@ -4917,7 +5470,7 @@ export function createSqliteMemoryEngine({
   function runSleepConsolidation({ nowMs = Date.now(), maxRawEvents = 8000 } = {}) {
     if (closed) {
       return {
-        mergedFacts: 0, prunedFacts: 0, decayedFacts: 0, resolvedConflicts: 0,
+        mergedFacts: 0, prunedFacts: 0, decayedFacts: 0, habitsRolledUp: 0, resolvedConflicts: 0,
         updatedProfiles: 0, wikiPagesUpdated: 0, trimmedEvents: 0,
       };
     }
@@ -4925,6 +5478,7 @@ export function createSqliteMemoryEngine({
     let mergedFacts = 0;
     let prunedFacts = 0;
     let decayedFacts = 0;
+    let habitsRolledUp = 0;
     let resolvedConflicts = 0;
     let updatedProfiles = 0;
     let wikiPagesUpdated = 0;
@@ -4954,11 +5508,12 @@ export function createSqliteMemoryEngine({
             db.prepare(`
               UPDATE memory_facts
               SET hits = hits + ?,
+                  intrinsic_weight = MAX(COALESCE(intrinsic_weight, 0), importance, COALESCE(?, 0)),
                   first_era = MAX(COALESCE(first_era, 0), ?),
                   created_at = CASE WHEN created_at > 0 AND ? > 0 THEN MIN(created_at, ?) ELSE MAX(created_at, ?) END,
                   updated_at = MAX(updated_at, ?)
               WHERE id = ?
-            `).run(r.hits, Number(r.first_era) || 0, r.created_at, r.created_at, r.created_at, r.updated_at, dup.id);
+            `).run(r.hits, Number(r.intrinsic_weight) || Number(r.importance) || 0, Number(r.first_era) || 0, r.created_at, r.created_at, r.created_at, r.updated_at, dup.id);
             db.prepare(`DELETE FROM memory_facts WHERE id = ?`).run(r.id);
             try { db.prepare(`DELETE FROM memory_embeddings WHERE fact_id = ?`).run(r.id); } catch {}
             mergedFacts += 1;
@@ -4968,11 +5523,68 @@ export function createSqliteMemoryEngine({
         }
       }
 
-      // 阶段 2：初遇 30 天主人记忆保护对齐 + 时间衰减（>21 天未更新且 hits<=1 的中权重事实温和降权 1 档）+ 30 天低价值噪音清理
+      // 阶段 1.5（v20 episodic -> habit 归纳）：超过 7 天且 >=3 条同主题零散近期经历自动压缩为 1 条长期习惯，源经历软归档并标记 rolled_into
+      const episodicCutoff = nowMs - 7 * 24 * 60 * 60 * 1000;
+      const oldEpisodics = db.prepare(`
+        SELECT * FROM memory_facts
+        WHERE archived = 0 AND kind = 'episodic' AND COALESCE(rolled_into, 0) = 0
+          AND importance <= 3 AND COALESCE(no_inject, 0) = 0 AND created_at <= ?
+        ORDER BY created_at ASC
+        LIMIT 200
+      `).all(episodicCutoff);
+      if (oldEpisodics.length >= 3) {
+        const buckets = new Map();
+        for (const ep of oldEpisodics) {
+          const bKey = `${ep.scope}|${ep.visibility || 'public'}|${ep.owner_uid || ''}`;
+          if (!buckets.has(bKey)) buckets.set(bKey, []);
+          buckets.get(bKey).push(ep);
+        }
+        for (const [, epRows] of buckets.entries()) {
+          if (epRows.length < 3) continue;
+          const tokenToRows = new Map();
+          for (const ep of epRows) {
+            const toks = [...new Set(tokenizeMultilingual(ep.content).filter((t) => isCleanTagToken(t) && t.length >= 2))];
+            for (const tk of toks) {
+              if (!tokenToRows.has(tk)) tokenToRows.set(tk, []);
+              tokenToRows.get(tk).push(ep);
+            }
+          }
+          const sortedThemes = [...tokenToRows.entries()]
+            .filter(([, list]) => list.length >= 3)
+            .sort((a, b) => b[1].length - a[1].length || b[0].length - a[0].length);
+          const consumedIds = new Set();
+          for (const [themeTok, list] of sortedThemes) {
+            const avail = list.filter((x) => !consumedIds.has(x.id));
+            if (avail.length < 3) continue;
+            const sampleSnips = avail.slice(-2).map((x) => x.content.slice(0, 26)).join('；');
+            const base = avail[avail.length - 1];
+            const habitContent = `长期习惯：多次出现与「${themeTok}」相关的日常（例如：${sampleSnips}）`.slice(0, 180);
+            const habitHooks = buildFactHooks(habitContent);
+            const habitValence = inferFactValence(habitContent);
+            const insHabit = stmtInsertFact.run(
+              base.scope, 'habit', '生活', '', '', base.owner_uid || '', base.visibility || 'public', 0,
+              avail.some((x) => Number(x.first_era) === 1) ? 1 : 0,
+              habitContent, habitHooks, '', 3, 4, habitValence, nowMs, nowMs,
+            );
+            const habitId = Number(insHabit.lastInsertRowid);
+            upsertMemoryFactSegFts(habitId, habitContent, '', habitHooks);
+            const stmtRoll = db.prepare('UPDATE memory_facts SET archived = 1, rolled_into = ?, updated_at = ? WHERE id = ?');
+            for (const srcRow of avail) {
+              stmtRoll.run(habitId, nowMs, srcRow.id);
+              consumedIds.add(srcRow.id);
+            }
+            habitsRolledUp += 1;
+          }
+        }
+      }
+
+      // 阶段 2：初遇 30 天主人记忆保护对齐 + 双权重解耦时间衰减（保留 intrinsic_weight 供回想解冻）+ 30 天低价值噪音清理
       syncOwnerFirstEraFactsInTx();
       const decayCutoff = nowMs - 21 * 24 * 60 * 60 * 1000;
       const decRes = db.prepare(`
-        UPDATE memory_facts SET importance = importance - 1
+        UPDATE memory_facts
+        SET intrinsic_weight = CASE WHEN COALESCE(intrinsic_weight, 0) > 0 THEN intrinsic_weight ELSE importance END,
+            importance = importance - 1
         WHERE importance BETWEEN 3 AND 4 AND hits <= 1 AND updated_at < ?
           AND archived = 0 AND COALESCE(no_inject, 0) = 0 AND COALESCE(first_era, 0) = 0
       `).run(decayCutoff);
@@ -4981,7 +5593,7 @@ export function createSqliteMemoryEngine({
       const staleCutoff = nowMs - 30 * 24 * 60 * 60 * 1000;
       const delRes = db.prepare(`
         DELETE FROM memory_facts
-        WHERE importance <= 2 AND hits <= 1 AND updated_at < ?
+        WHERE importance <= 2 AND COALESCE(intrinsic_weight, 0) < 4 AND hits <= 1 AND updated_at < ?
           AND archived = 0 AND COALESCE(no_inject, 0) = 0 AND COALESCE(first_era, 0) = 0
       `).run(staleCutoff);
       prunedFacts += Number(delRes.changes) || 0;
@@ -5011,6 +5623,7 @@ export function createSqliteMemoryEngine({
           const resLabel = rNewer ? 'auto_keep_right' : 'auto_keep_left';
           db.prepare(`UPDATE memory_facts SET archived = 1, superseded_by = ?, updated_at = ? WHERE id = ?`).run(keepId, nowMs, dropId);
           db.prepare(`UPDATE memory_conflicts SET status = ?, resolved_at = ? WHERE id = ?`).run(resLabel, nowMs, cf.id);
+          hasSupersededFactsCache = true;
           resolvedConflicts += 1;
         }
       }
@@ -5071,12 +5684,13 @@ export function createSqliteMemoryEngine({
       throw err;
     }
 
-    log(`[memory-sqlite] 夜间 4 阶段 Sleep 整理完成: 合并=${mergedFacts}, 衰减=${decayedFacts}, 清理=${prunedFacts}, 消解冲突=${resolvedConflicts}, 画像=${updatedProfiles}, Wiki=${wikiPagesUpdated}, 裁剪L0=${trimmedEvents}`);
+    log(`[memory-sqlite] 夜间 4 阶段 Sleep 整理完成: 合并=${mergedFacts}, 归纳习惯=${habitsRolledUp}, 衰减=${decayedFacts}, 清理=${prunedFacts}, 消解冲突=${resolvedConflicts}, 画像=${updatedProfiles}, Wiki=${wikiPagesUpdated}, 裁剪L0=${trimmedEvents}`);
     return {
       ranAt: nowMs,
       mergedFacts,
       prunedFacts,
       decayedFacts,
+      habitsRolledUp,
       resolvedConflicts,
       updatedProfiles,
       wikiPagesUpdated,
@@ -5106,6 +5720,7 @@ export function createSqliteMemoryEngine({
         embeddingsSynced: 0,
         dlqEnqueued: 0,
         firewallDropped: 0,
+        groundingDropped: 0,
       };
     }
 
@@ -5115,6 +5730,7 @@ export function createSqliteMemoryEngine({
     let diariesUpdated = 0;
     let dlqEnqueued = 0;
     let firewallDropped = 0;
+    let groundingDropped = 0;
 
     if (typeof llmConsolidate === 'function') {
       const firstRunWindowMs = nowMs - 7 * 24 * 60 * 60 * 1000;
@@ -5206,6 +5822,12 @@ export function createSqliteMemoryEngine({
             const ownerUid = privM ? privM[1] : '';
             const batchFacts = [];
             for (const f of (Array.isArray(out?.facts) ? out.facts : [])) {
+              const gCheck = groundSleepFact(f?.content, events);
+              if (!gCheck.ok) {
+                groundingDropped += 1;
+                writeAudit('ground_reject', 'fact', sc, '', `${gCheck.reason}: ${String(f?.content || '').slice(0, 72)}`, nowMs);
+                continue;
+              }
               const added = addFact({
                 scope: sc,
                 kind: 'llm_sleep',
@@ -5215,6 +5837,8 @@ export function createSqliteMemoryEngine({
                 ownerUid: f.ownerUid || ownerUid,
                 visibility: isPriv ? 'dm' : 'public',
                 content: f.content,
+                hooks: f.hooks,
+                quote: gCheck.quote,
                 importance: f.importance || 3,
                 nowMs,
               });
@@ -5292,6 +5916,7 @@ export function createSqliteMemoryEngine({
       embeddingsSynced,
       dlqEnqueued,
       firewallDropped,
+      groundingDropped,
     };
   }
 
@@ -5728,10 +6353,10 @@ export function createSqliteMemoryEngine({
     const resMode = String(resolution || '').trim();
     if (resMode === 'keep_left') {
       archiveFact(c.right_fact_id, nowMs);
-      try { db.prepare(`UPDATE memory_facts SET superseded_by = ? WHERE id = ?`).run(c.left_fact_id, c.right_fact_id); } catch {}
+      try { db.prepare(`UPDATE memory_facts SET superseded_by = ? WHERE id = ?`).run(c.left_fact_id, c.right_fact_id); hasSupersededFactsCache = true; } catch {}
     } else if (resMode === 'keep_right') {
       archiveFact(c.left_fact_id, nowMs);
-      try { db.prepare(`UPDATE memory_facts SET superseded_by = ? WHERE id = ?`).run(c.right_fact_id, c.left_fact_id); } catch {}
+      try { db.prepare(`UPDATE memory_facts SET superseded_by = ? WHERE id = ?`).run(c.right_fact_id, c.left_fact_id); hasSupersededFactsCache = true; } catch {}
     } else if (resMode === 'archive_both') {
       archiveFact(c.left_fact_id, nowMs);
       archiveFact(c.right_fact_id, nowMs);
@@ -5883,12 +6508,25 @@ export function createSqliteMemoryEngine({
       ...extractMemberFactsFromTexts(msgs, 4),
     ];
     let factsAdded = 0;
+    let groundingDropped = 0;
+    const groundingCorpus = ctxBundle.dialogueEvents.length ? ctxBundle.dialogueEvents : events;
     const seenFactContent = new Set();
     for (const f of candidateFacts) {
       if (factsAdded >= 8) break;
       const content = String(f?.content || '').trim().slice(0, 180);
       if (!content || seenFactContent.has(content)) continue;
       seenFactContent.add(content);
+      const isLlmFact = llmFactSet.has(f);
+      let factQuote = '';
+      if (isLlmFact) {
+        const gCheck = groundSleepFact(content, groundingCorpus);
+        if (!gCheck.ok) {
+          groundingDropped += 1;
+          writeAudit('ground_reject', 'fact', scope, uid, `${gCheck.reason}: ${content.slice(0, 72)}`, nowMs);
+          continue;
+        }
+        factQuote = gCheck.quote;
+      }
       const rawKind = String(f?.kind || 'fact').trim().toLowerCase();
       const factKind = rawKind === 'episodic' ? 'episodic' : 'fact';
       const added = addFact({
@@ -5900,9 +6538,11 @@ export function createSqliteMemoryEngine({
         ownerUid: uid,
         visibility,
         content,
+        hooks: f?.hooks,
+        quote: factQuote,
         importance: Math.min(5, Math.max(1, Math.round(Number(f?.importance) || 3))),
         nowMs,
-        source: llmFactSet.has(f) ? 'member_llm' : 'member_rule',
+        source: isLlmFact ? 'member_llm' : 'member_rule',
       });
       if (added?.ok && added?.id && !added?.merged) {
         factsAdded += 1;
@@ -5995,6 +6635,7 @@ export function createSqliteMemoryEngine({
       aliasesAdded,
       jokesAdded,
       factsAdded,
+      groundingDropped,
       relationsAdded,
       relationUpdated,
       summaryUpdated,
@@ -6846,7 +7487,7 @@ export function createSqliteMemoryEngine({
   function close() {
     if (closed) return;
     closed = true;
-    for (const cache of [pendingQueries, factVectors, recentEmbedQueryCache, profileHints]) cache.clear();
+    for (const cache of [pendingQueries, factVectors, recentEmbedQueryCache, profileHints, recentInjectionTracker]) cache.clear();
     try { db.close(); } catch {}
   }
 
@@ -6858,6 +7499,17 @@ export function createSqliteMemoryEngine({
     getSchemaVersion,
     createHotBackup,
     recordEvent,
+    recordSelfFactsFromReply,
+    listSelfFacts,
+    deleteSelfFact,
+    addPromise,
+    completePromise,
+    cancelPromise,
+    markPromiseNotified,
+    listPromises,
+    listDuePromises,
+    pickDormantFact,
+    clearRecentInjections,
     addFact,
     updateFact,
     archiveFact,

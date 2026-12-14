@@ -369,7 +369,8 @@ export function createSemanticAuxClient({
       '从近期消息切片中提炼最多 4 条稳定客观事实、状态变更或重要约定，不要编造，忽略带 [Bot提问参考-严禁作为群友既定事实提炼] 的内容，严禁包含密码/Token/密钥。',
       'factKey 规范：仅当属于「单值属性或当前主力状态」（未来改状态应自动新替旧）时，填「分类.属性」（如 居住.城市、情感.状态、职业.岗位、外设.键盘、主力.编辑器、作息.习惯）；严禁把具体取值写进 factKey（错误：外设.青轴，正确：外设.键盘）；多值兴趣或一次性事件一律填 ""。',
       'ownerUid 规范：若事实明确归属于某位带 (UID:数字) 的成员则填该数字 UID，属于全群共识/群活动则填 ""。',
-      '返回 JSON：{"summary":"本批对话近况纪要(<=110字)","facts":[{"content":"客观第三人称事实","category":"喜好|生活|事件|技术|身份|关系|共识|其他","importance":1到5整数,"factKey":"分类.属性 或 空串","ownerUid":"数字UID 或 空串"}]}',
+      'hooks 规范：可选填 0~4 个后续聊天可能会怎么问到这件事的关联触发词数组（如减肥填 ["体重","瘦了"]，养猫填 ["毛孩子","猫粮"]；无明显延伸词填 []）。',
+      '返回 JSON：{"summary":"本批对话近况纪要(<=110字)","facts":[{"content":"客观第三人称事实(禁止编造原文未出现的具体数字)","category":"喜好|生活|事件|技术|身份|关系|共识|其他","importance":1到5整数,"factKey":"分类.属性 或 空串","ownerUid":"数字UID 或 空串","hooks":["可选触发词"]}]}',
     ].join('\n');
     const userPrompt = `会话范围: ${scope}\n近期聊天切片:\n${lines}`;
     const parsed = await chatJson({ systemPrompt, userPrompt });
@@ -377,12 +378,16 @@ export function createSemanticAuxClient({
       .slice(0, 4)
       .map((f) => {
         const rawOwner = String(f?.ownerUid || '').replace(/\D/g, '');
+        const rawHooks = Array.isArray(f?.hooks)
+          ? f.hooks.map((h) => String(h || '').trim().slice(0, 10)).filter((h) => h.length >= 2).slice(0, 5)
+          : [];
         return {
           content: String(f?.content || '').trim().slice(0, 200),
           category: String(f?.category || '其他').trim().slice(0, 16) || '其他',
           importance: Math.min(5, Math.max(1, Math.round(Number(f?.importance) || 3))),
           factKey: sanitizeCanonicalFactKey(f?.factKey),
           ownerUid: (rawOwner && (validUids.size === 0 || validUids.has(rawOwner))) ? rawOwner : '',
+          hooks: rawHooks,
         };
       })
       .filter((f) => f.content.length >= 4);
