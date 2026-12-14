@@ -2403,33 +2403,7 @@ button:active:not(:disabled) {
     white-space: nowrap;
   }
   .nav-drag-handle {
-    position: absolute;
-    left: 1px;
-    top: 50%;
-    transform: translateY(-50%);
-    width: 13px;
-    height: 22px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    border-radius: 5px;
-    color: var(--muted-soft);
-    opacity: 0;
-    cursor: grab;
-    transition: opacity 140ms ease, color 140ms ease, background-color 140ms ease;
-    z-index: 2;
-  }
-  .nav-drag-handle.is-disabled {
     display: none !important;
-  }
-  .sidebar:not(.is-reordering) .nav-item:hover .nav-drag-handle:not(.is-disabled),
-  .sidebar:not(.is-reordering) .nav-item:focus-visible .nav-drag-handle:not(.is-disabled) {
-    opacity: 0.56;
-  }
-  .sidebar .nav-drag-handle:hover {
-    opacity: 1 !important;
-    color: var(--text-strong);
-    background: rgba(148, 163, 184, 0.14);
   }
   .nav-drag-placeholder {
     border-radius: 12px;

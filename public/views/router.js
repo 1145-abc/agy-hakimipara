@@ -1481,6 +1481,9 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
       }
     }
   }
+  if (typeof window.onConsolePageChangedForSidebar === 'function') {
+    window.onConsolePageChangedForSidebar(page);
+  }
   if (typeof window.syncPrimaryNavThumb === 'function') {
     window.syncPrimaryNavThumb({ immediate: !window.__allViewsBootstrapped });
   }
@@ -1497,9 +1500,6 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   document.title = pageTitleText + ' · AGY哈基米控制台';
   if (isExtPage && typeof window.renderExtensionCapsulePage === 'function') {
     window.renderExtensionCapsulePage(activeExtId);
-  }
-  if (typeof window.onConsolePageChangedForSidebar === 'function') {
-    window.onConsolePageChangedForSidebar(page);
   }
   if (updateHash && location.hash !== '#' + page) history.pushState({}, '', '#' + page);
   closeConsoleSearch();

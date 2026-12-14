@@ -280,26 +280,20 @@
     return btn;
   }
 
-  function ensureDragHandle(btn) {
-    if (!btn) return null;
-    var handle = btn.querySelector('.nav-drag-handle');
-    if (handle) return handle;
-    handle = document.createElement('span');
-    handle.className = 'nav-drag-handle';
-    handle.setAttribute('data-drag-handle', '1');
-    handle.setAttribute('aria-hidden', 'true');
-    handle.setAttribute('title', '按住拖动排序');
-    handle.innerHTML =
-      '<svg viewBox="0 0 10 14" width="10" height="14" fill="currentColor" aria-hidden="true" focusable="false">' +
-      '<circle cx="3" cy="2.8" r="1.15"/><circle cx="7" cy="2.8" r="1.15"/>' +
-      '<circle cx="3" cy="7" r="1.15"/><circle cx="7" cy="7" r="1.15"/>' +
-      '<circle cx="3" cy="11.2" r="1.15"/><circle cx="7" cy="11.2" r="1.15"/>' +
-      '</svg>';
-    btn.insertBefore(handle, btn.firstChild);
-    return handle;
+  function stripLegacyDragHandle(btn) {
+    if (!btn || typeof btn.querySelector !== 'function') return;
+    var staleHandle = btn.querySelector('.nav-drag-handle');
+    if (staleHandle && staleHandle.parentNode) {
+      staleHandle.parentNode.removeChild(staleHandle);
+    }
   }
 
-  function renderSidebar() {
+  function isPrimaryNavThumbBusy() {
+    var navSt = navEl && navEl.__lgNav && navEl.__lgNav._state;
+    return Boolean(navSt && (navSt.raf || navSt.pressing || navSt.dragging));
+  }
+
+  function renderSidebar(opts) {
     syncModeButtons();
     var groups = getModuleGroups();
 
@@ -334,11 +328,8 @@
         var isFolded = !shownSet.has(id);
         btn.dataset.sidebarFolded = isFolded ? '1' : '0';
         btn.hidden = isFolded;
-        btn.setAttribute('data-nav-draggable', '1');
-        var handle = ensureDragHandle(btn);
-        if (handle) {
-          handle.classList.toggle('is-disabled', !canReorder);
-        }
+        btn.setAttribute('data-nav-draggable', canReorder ? '1' : '0');
+        stripLegacyDragHandle(btn);
       });
 
       var expandBtn = ensureExpandButton(groupEl);
@@ -374,8 +365,12 @@
 
     syncDrawerBar();
     renderHiddenPluginsSection();
-    if (typeof window.syncPrimaryNavThumb === 'function') {
-      requestAnimationFrame(function () { window.syncPrimaryNavThumb({ immediate: true }); });
+    if (!(opts && opts.skipThumbSync) && typeof window.syncPrimaryNavThumb === 'function') {
+      var wantAnim = Boolean(opts && opts.animateThumb);
+      requestAnimationFrame(function () {
+        var keepFlight = wantAnim || isPrimaryNavThumbBusy();
+        window.syncPrimaryNavThumb({ immediate: !keepFlight });
+      });
     }
   }
 
@@ -902,13 +897,11 @@
     state.drag = dragCtx;
 
     if (isHandle) {
-      // Pressing the left grip handle immediately lifts into silky drag (no long-press delay)
       ev.preventDefault();
       activateDrag(dragCtx);
       return;
     }
 
-    btn.classList.add('is-drag-holding');
     dragCtx.timer = setTimeout(function () {
       activateDrag(dragCtx);
     }, LONG_PRESS_MS);
@@ -1236,7 +1229,7 @@
     if (state.mode === 'drawer' && ownerMod) {
       state.activeDrawerModule = ownerMod;
     }
-    renderSidebar();
+    renderSidebar({ skipThumbSync: true });
   };
 
   window.registerSidebarNavCapsule = function registerSidebarNavCapsule(moduleId, buttonEl) {

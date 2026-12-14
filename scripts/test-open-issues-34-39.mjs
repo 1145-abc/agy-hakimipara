@@ -5687,4 +5687,27 @@ test('Test 57: 前端优化批次 A + B + C 全闭环（ext 路由 hashchange、
   h.window.setConsolePage('market');
   h.window.syncPrimaryNavThumb({ immediate: true });
   assert.equal(navThumbEl.style.opacity, '', '.lg-nav-thumb must restore visibility when returning to a visible #mainNav capsule');
+
+  // E) Regression guard: clicking sidebar items after boot MUST preserve multi-frame Liquid Glass droplet flight (never snapped on frame 1 by renderSidebar), and zero .nav-drag-handle hover icons exist
+  assert.equal(mainNavEl.querySelectorAll('.nav-drag-handle').length, 0, 'Sidebar capsules must not inject .nav-drag-handle hover grip icons');
+  const overviewNavBtn = navGroups.daily.querySelectorAll('.nav-item').find((b) => b.dataset?.view === 'overview');
+  overviewNavBtn.offsetTop = 28;
+  overviewNavBtn.offsetLeft = 6;
+  overviewNavBtn.offsetParent = mainNavEl;
+  h.window.__allViewsBootstrapped = true;
+  h.window.setConsolePage('overview');
+  h.window.syncPrimaryNavThumb({ immediate: true });
+  assert.equal(mainNavEl.__lgNav._state.y, 28);
+
+  // Now simulate interactive page switch from overview (y=28) -> market (y=406): frame 1 MUST still be mid-flight (not teleported to 406!)
+  h.window.setConsolePage('market', { focus: true });
+  assert.ok(mainNavEl.__lgNav._state.raf !== 0, 'Interactive page click must launch active requestAnimationFrame spring flight on #mainNav');
+  h.stepFrames(1, 16);
+  assert.ok(
+    mainNavEl.__lgNav._state.y > 28 && mainNavEl.__lgNav._state.y < 406,
+    `Frame 1 after clicking sidebar item must interpolate smoothly mid-flight (got y=${mainNavEl.__lgNav._state.y}), never snapped to 406 by renderSidebar`,
+  );
+  assert.equal(mainNavEl.classList.contains('is-nav-live'), true, 'Mid-flight #mainNav must enter .is-nav-live liquid droplet refraction state');
+  h.stepFrames(60, 16);
+  assert.ok(Math.abs(mainNavEl.__lgNav._state.y - 406) < 0.5, 'Spring flight must converge smoothly onto target capsule at y=406');
 });
