@@ -1,26 +1,26 @@
 // ── 独立一级「插件商店」页面与动态插件胶囊页控制器 (public/views/market.js) ─────
-let marketState = null;
-let marketTab = 'browse';
-let marketFilterMod = '';
-let marketQuery = '';
-let marketBusy = false;
-let marketPollTimer = null;
-let marketHighlightPluginId = '';
+var marketState = null;
+var marketTab = 'browse';
+var marketFilterMod = '';
+var marketQuery = '';
+var marketBusy = false;
+var marketPollTimer = null;
+var marketHighlightPluginId = '';
 
-const HIDDEN_PLUGINS_STORAGE_KEY = 'agy-hakimipara-hidden-plugins';
-const extGuideCache = new Map();
-let __lastExtensionsPayload = null;
+var HIDDEN_PLUGINS_STORAGE_KEY = 'agy-hakimipara-hidden-plugins';
+var extGuideCache = new Map();
+var __lastExtensionsPayload = null;
 window.__installedExtensionsMap = window.__installedExtensionsMap instanceof Map ? window.__installedExtensionsMap : new Map();
 window.__extCapsuleAliases = window.__extCapsuleAliases && typeof window.__extCapsuleAliases === 'object' ? window.__extCapsuleAliases : Object.create(null);
 
-const MARKET_FALLBACK_MODULES = [
+var MARKET_FALLBACK_MODULES = [
   { id: 'daily', label: '日常工作台', description: '运行总览、实时围观、猫猫形象、长期记忆及日常效率类插件胶囊' },
   { id: 'behavior', label: '聊天行为', description: '发言模式、黑话词库、接梗互动与聊天节奏类插件胶囊' },
   { id: 'channels', label: '接入与频道', description: '机器人接入、群聊白名单、多平台频道与外部订阅桥接类插件胶囊' },
   { id: 'ops', label: '管理与运维', description: '令牌与花费、访问与安全、巡检备份、诊断工具及未归类插件胶囊' },
 ];
 
-const MKT_ICO = Object.freeze({
+var MKT_ICO = Object.freeze({
   download: '<svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg>',
   upgrade: '<svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8.5 11.5 3.5-3.5 3.5 3.5M12 8v8"/></svg>',
   refresh: '<svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>',

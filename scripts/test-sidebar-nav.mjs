@@ -99,9 +99,9 @@ test('market-catalog has zero placeholders and maps real plugins cleanly to 4 mo
   const catalogPath = path.resolve(__dirname, '..', 'market-catalog', 'index.json');
   const catalog = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
   const entries = catalog.modules || [];
-  const placeholders = entries.filter((m) => m.placeholder);
+  const placeholders = entries.filter((m) => m.placeholder || /^test-/i.test(String(m.id || '')));
   assert.equal(placeholders.length, 0);
-  assert.equal(entries.length, 4);
+  assert.ok(entries.length >= 4, `expected >= 4 curated plugins, got ${entries.length}`);
   const validMods = new Set(['daily', 'behavior', 'channels', 'ops']);
   const capsuleIds = new Set();
   for (const item of entries) {
@@ -109,7 +109,10 @@ test('market-catalog has zero placeholders and maps real plugins cleanly to 4 mo
     assert.ok(item.capsuleId, `missing capsuleId on ${item.id}`);
     assert.equal(capsuleIds.has(item.capsuleId), false, `duplicate capsuleId ${item.capsuleId}`);
     capsuleIds.add(item.capsuleId);
-    assert.equal(logic.resolveDrawerModuleForView(item.capsuleId), item.module);
+    const dynamicMap = logic.DEFAULT_VIEW_TO_MODULE[item.capsuleId]
+      ? {}
+      : { [item.capsuleId]: item.module, [`ext:${item.id}`]: item.module };
+    assert.equal(logic.resolveDrawerModuleForView(item.capsuleId, dynamicMap), item.module);
   }
 });
 

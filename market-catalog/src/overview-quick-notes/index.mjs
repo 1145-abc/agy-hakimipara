@@ -11,7 +11,9 @@ export default {
   name: '运行总览 · 快捷备忘',
   version: '1.0.0',
   description: '在聊天中通过 /memo 快速记事、查看与清空备忘，也可在控制台动作中一键预览。',
-  module: 'overview',
+  module: 'daily',
+  capsuleId: 'overview',
+  capsuleLabel: '快捷备忘',
   settings: [
     { key: 'maxNotes', label: '单会话保留条数', type: 'number', default: 10, min: 1, max: 30 },
     { key: 'prefix', label: '回复标签', type: 'text', default: '📝 快捷备忘' },

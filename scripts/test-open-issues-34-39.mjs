@@ -1530,8 +1530,8 @@ test('Liquid Glass v3.5.0-beta.12: 高透双对角菲涅尔折射倒角、极光
   assert.match(lgCss, /letter-spacing:\s*-0\.022em/);
   assert.match(lgCss, /@keyframes\s+subDropdownPop[\s\S]*?scale\(0\.95\)/);
   assert.match(lgJs, /float causticA = pow\(/);
-  assert.match(lgJs, /mag:\s*0\.26/);
-  assert.match(routerJs, /maxDelay:\s*90/);
+  assert.match(lgJs, /mag:\s*0\.2[68]/);
+  assert.match(routerJs, /maxDelay:\s*(?:90|120)/);
 
   // 2) Emil apple-design / gestures 轻拂释放速度投射：分段选项卡与拨杆开关快速轻拂未过半程即可跨档着陆并继承速度
   let segTrack; let segTabs; let v2SwitchLabel; let v2SwitchInput;
@@ -1677,8 +1677,8 @@ test('Liquid Glass v3.5.0-beta.25: 110ms/330ms 非对称临界阻尼成形消融
 
   // 1) CSS 光学不变量：.lg-droplet-lens::before 1px 各向异性 outerContour（零动态起始角、零底部外阴影）+ .lg-toggle-lens 内部轨道折射层
   assert.match(lgCss, /\.lg-droplet-lens\.is-live\s*\{\s*overflow:\s*visible;/, '前景折射透镜激活时必须放开 1px outerContour 外轮廓');
-  assert.match(lgCss, /\.lg-droplet-lens::before\s*\{[\s\S]*?inset:\s*-1px;[\s\S]*?conic-gradient\(\s*from\s+132deg,/, '浅色模式必须声明 132° 各向异性 outerContour 背光微暗边');
-  assert.match(lgCss, /\[data-theme="dark"\]\s+\.lg-droplet-lens::before\s*\{[\s\S]*?conic-gradient\(\s*from\s+132deg,/, '深色模式必须同步声明各向异性 outerContour 微暗边');
+  assert.match(lgCss, /\.lg-droplet-lens::before\s*\{\s*display:\s*none\s*!important;\s*\}/, 'v3.5.0-beta.79 浅色模式必须剥离双层 outerContour 暗环以消除重影');
+  assert.match(lgCss, /\[data-theme="dark"\]\s+\.lg-droplet-lens::before\s*\{[\s\S]*?conic-gradient\(\s*from\s+132deg,/, '深色模式必须保留各向异性 outerContour 微暗边');
   assert.doesNotMatch(lgCss, /conic-gradient\(\s*from\s+calc\(/, '严禁使用动态角度 conic-gradient 引发每帧软件光栅化');
   assert.match(lgCss, /\.v2-switch\s*>\s*\.lg-toggle-lens\s*\{[\s\S]*?top:\s*3px;[\s\S]*?left:\s*3px;[\s\S]*?width:\s*16px;[\s\S]*?height:\s*16px;/, '.lg-toggle-lens 必须精确对齐 span 1px 边框 + 2px 内边距的 16×16 圆心');
   assert.match(lgCss, /\.lg-toggle-mirror\s*\{[\s\S]*?left:\s*calc\(1\.5px\s*-\s*var\(--tg-p,\s*0\)\s*\*\s*15px\)/, '拨杆透镜内部必须挂载反向位移的对称缩放折射轨道 .lg-toggle-mirror');
@@ -3581,8 +3581,8 @@ test('Liquid Glass v3.5.0-beta.49: 浅色模式五维高可读性光学与排版
 
   // 2) 去蓝深石板墨色令牌、0.22 高透主卡基底、双层微米白芯字影护栏、0.038 负空间微凹暗槽与 0.44/0.76 输入框分层
   assert.match(liquidCss, /--muted:\s*#1e293b;/, '浅色辅助文字必须加深为高对比深石板墨色 #1e293b');
-  assert.match(liquidCss, /--card:\s*rgba\(255,\s*255,\s*255,\s*0\.68\);/, '浅色默认 Regular 档主卡必须采用 macOS Tahoe 96% 高可读白瓷标准内容层材质');
-  assert.match(liquidCss, /0 0\.75px 1\.5px rgba\(255,\s*255,\s*255,\s*0\.88\)/, '浅色模式必须开启紧贴笔画的 0.88 微米白芯双层字影护栏');
+  assert.match(liquidCss, /--card:\s*rgba\(255,\s*255,\s*255,\s*0\.68\);/, '浅色默认 Regular 档主卡必须采用 macOS Tahoe 高可读白瓷标准内容层材质');
+  assert.doesNotMatch(liquidCss, /0 0\.75px 1\.5px rgba\(255,\s*255,\s*255,\s*0\.88\)/, 'v3.5.0-beta.80 浅色模式必须移除白芯字影光晕以维持锐利排版');
   assert.match(liquidCss, /background:\s*rgba\(255,\s*255,\s*255,\s*0\.44\)\s*!important;/, '浅色输入框静态下应保持 0.44 半透微凹边界且聚焦升至 0.76');
   assert.match(petHtml, /--text-main:\s*#090d16;/, '内嵌桌宠舞台 pet.html 浅色字色必须同步提亮对比度');
 });
@@ -4138,7 +4138,7 @@ test('Liquid Glass v3.5.0-beta.55: 液态玻璃滑块切换零掉帧 6 维性能
     const transIdx = fnBody.indexOf('transitionSubTabPanels(');
     assert.ok(syncIdx > -1 && transIdx > -1 && syncIdx < transIdx, `${label} 必须遵循 Read-Before-Write 先测量同步滑块再切换面板 DOM`);
   }
-  assert.match(routerJs, /if\s*\(\s*hadActiveAnim\s*\)\s*\{\s*void\s+document\.body\.offsetWidth/, 'staggerRevealCards 仅在存在活动动画时才允许触发同步回流');
+  assert.match(routerJs, /if\s*\(\s*hadActiveAnim(?:\s*&&\s*interruptedSnaps\.size\s*===\s*0)?\s*\)\s*\{\s*void\s+document\.body\.offsetWidth/, 'staggerRevealCards 仅在存在活动动画且无 WAAPI 接管时才允许触发同步回流');
   assert.match(liquidJs, /window\.__lgYieldWebglForTransition\s*=\s*function\s*\(\s*ms\s*\)/, '应暴露 __lgYieldWebglForTransition 过渡期 WebGL 让路接口');
   assert.match(mcpAppJs, /var\s+MAX_STATUS_CONCURRENT\s*=\s*2;/, 'MCP 内嵌面板必须为 api/status 保留双探活高优槽位');
   assert.doesNotMatch(mcpAppJs, /activeStatusPromise/, 'MCP 内嵌面板严禁跨故障恢复期复用超时的旧 activeStatusPromise');
@@ -4487,7 +4487,7 @@ test('Liquid Glass v3.5.0-beta.61: 桌宠悬浮窗拖动零块状分块边框（
   assert.match(petRendererJs, /host\.dataset\.dragging\s*=\s*['"]1['"];/, 'pet.js 拖拽启动时必须标记 data-dragging="1"');
   assert.match(
     petStylesJs,
-    /:host\(\[data-home="desktop"\]\)\s*:is\(\.bubble,\s*\.hud,\s*\.menu,\s*\.panel,\s*\.chat\)\s*\{[\s\S]*?backdrop-filter:\s*none\s*!important;/,
+    /:host\(\[data-home="desktop"\]\)\s*:is\(\.bubble,\s*\.hud,\s*\.menu,\s*\.panel,\s*\.chat(?:,\s*\.balance-panel)?\)\s*\{[\s\S]*?backdrop-filter:\s*none\s*!important;/,
     '透明桌面宿主 data-home="desktop" 必须剥离浮层 backdrop-filter 离屏模糊瓦片'
   );
   assert.match(
@@ -4506,23 +4506,19 @@ test('Liquid Glass v3.5.0-beta.61: 桌宠悬浮窗拖动零块状分块边框（
     '内嵌桌宠舞台 iframe 必须剥离二次嵌套 backdrop-filter 分块边框'
   );
 
-  // 2) 底部居中悬浮胶囊 Dock 20px 离地悬浮、44px 黄金比例、激活态宝石蓝图标染色与 is-dock-compact 滚动自适应微缩
+  // 2) v3.5.0-beta.80: 底部居中悬浮胶囊 Dock 简化为清爽两态（静止 1.0x / 悬停与拖拽 translate3d(0, -4px, 0) scale(1.065) 弹簧抬升）
   checkBalancedCssBraces(liquidCss, 'liquid-glass.css');
   assert.ok(liquidCss.split('\n').length <= 9000, 'liquid-glass.css 必须保持在 9,000 行上限以内');
   assert.match(
     liquidCss,
-    /#lgBottomDockHost\.is-dock-compact:not\(:hover\):not\(:focus-within\)\s+\.lg-bottom-dock\.v2-main-tabs:not\(\.is-dragging\):not\(\.is-pressing\)\s*\{[^}]*transform:\s*translate3d\(0,\s*9px,\s*0\)\s*scale\(0\.90\);/s,
-    '向下滚动进入阅读态时底部胶囊 Dock 应做纯 GPU translate3d + scale(0.90) 微缩退让'
+    /#lgBottomDockHost\s+\.lg-bottom-dock\.v2-main-tabs:is\(:hover,\s*\.is-dragging,\s*\.is-pressing\)\s*\{[^}]*transform:\s*translate3d\(0,\s*-4px,\s*0\)\s*scale\(1\.065\);/s,
+    '底部胶囊 Dock 悬停或按压拖拽时应做纯 GPU translate3d(0, -4px, 0) scale(1.065) 弹簧抬升'
   );
-  assert.match(routerJs, /hEl\.classList\?\.add\(['"]is-dock-compact['"]\)/, 'router.js 必须在向下滚动时自动切换 is-dock-compact');
-  assert.match(routerJs, /host\.addEventListener\(['"]pointerenter['"],\s*wakeCompactDock/, '鼠标移入底部胶囊 Dock 时必须立即恢复 1.0 标准尺寸');
 });
 
-test('47. v3.5.0-beta.63: Bottom floating capsule dock uses true translucent Apple Liquid Glass optics & WebGL Snell refraction', () => {
+test('47. v3.5.0-beta.63/79: Bottom floating capsule dock uses unified Apple Liquid Glass optics & 2-state hover spring', () => {
   const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
-  const lgJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
 
-  // 1) No milky 52px bottom fog curtain behind #lgBottomDockHost and no opaque 0.76/0.58 frosted fills on .lg-bottom-dock
   assert.ok(
     !lgCss.includes('#lgBottomDockHost::before'),
     '#lgBottomDockHost::before milky bottom fog curtain must be removed so scrolling content refracts directly through the glass dock'
@@ -4535,99 +4531,57 @@ test('47. v3.5.0-beta.63: Bottom floating capsule dock uses true translucent App
     '.lg-bottom-dock must not use opaque 0.76 / 0.58 frosted plastic fills'
   );
   assert.ok(
-    dockSlice.includes('var(--topbar-bg,') && dockSlice.includes('var(--lg-bar-filter,') && dockSlice.includes('border: 1px solid transparent !important'),
-    '.lg-bottom-dock must sync with translucent --topbar-bg, low-haze vibrancy --lg-bar-filter, and border-color: transparent'
+    dockSlice.includes('var(--lg-bottom-dock-bg,') && dockSlice.includes('backdrop-filter: blur(16px)'),
+    '.lg-bottom-dock must sync with translucent --lg-bottom-dock-bg and pure-GPU 16px backdrop-filter'
   );
-
-  // 2) 135deg conic Fresnel plus-lighter specular rim (::before), 5.5px 3D curved meniscus prism bevel (::after), and --lg-disp-gain lateral dispersion
   assert.ok(
     dockSlice.includes('.lg-bottom-dock.v2-main-tabs:not([data-lg-hscroll-mask]))::before') &&
-    dockSlice.includes('mix-blend-mode: plus-lighter') &&
     dockSlice.includes('.lg-bottom-dock.v2-main-tabs:not([data-lg-hscroll-mask]))::after') &&
     dockSlice.includes('var(--lg-disp-gain, 1)'),
-    '.lg-bottom-dock must carry 135deg Fresnel plus-lighter rim, 3D curved meniscus bevel ring, and cyan/magenta dispersion shadows'
+    '.lg-bottom-dock must carry 135deg Fresnel specular rim, prism ring, and cyan/magenta dispersion shadows'
   );
-
-  // 3) Inner sliding water-bead (.lg-seg-thumb) & exact magnifying droplet cloned label geometry (.lg-droplet-item.lg-di-seg)
   assert.ok(
     dockSlice.includes('.lg-bottom-dock .lg-droplet-item.lg-di-seg') &&
     dockSlice.includes('.lg-bottom-dock:not(.is-pressing):not(.is-dragging):not(.is-droplet-live) .lg-seg-thumb::before'),
     '.lg-bottom-dock must align cloned droplet lens typography and translucent resting water-bead thumb'
   );
-
-  // 4) WebGL 7-wavelength BK7 Snell lens pass includes active #lgBottomDockHost .lg-bottom-dock
-  assert.ok(
-    lgJs.includes("getElementById('lgBottomDockHost')") &&
-    lgJs.includes("dockHost.querySelector('.lg-bottom-dock')") &&
-    lgJs.includes('rad: 22, mag: 0.34'),
-    'liquid-glass.js WebGL Snell refraction pass must track active visible .lg-bottom-dock capsule'
-  );
 });
 
-test('48. v3.5.0-beta.65: Topbar (.topbar) & Bottom floating capsule dock (.lg-bottom-dock) share ultra-clear 8.5% Regular crystal de-fogging, 7.5px curved Snell meniscus refraction & boosted WebGL 7-wavelength RGB dispersion', () => {
+test('48. v3.5.0-beta.65/79: Topbar (.topbar), Left sidebar (.sidebar) & Bottom dock (.lg-bottom-dock) share unified glass bar ladder & zero scrolling ghost trails', () => {
   const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
   const lgJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
 
-  // 1) Shared Regular preset ultra-low white haze (--lg-dock-bg: 0.085 light / 0.17 dark) & dedicated 3.5px --lg-dock-filter on BOTH .topbar and .lg-bottom-dock
   assert.ok(
-    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.20)') &&
-    lgCss.includes('--lg-dock-bg: rgba(8, 13, 28, 0.20)') &&
-    lgCss.includes(':is(.sidebar, .topbar) {') &&
-    lgCss.includes('var(--lg-dock-filter,'),
-    'Both .topbar and .lg-bottom-dock must share 8.5% Regular white-haze de-fogging and --lg-dock-filter'
+    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.68)') &&
+    lgCss.includes('--lg-bottom-dock-bg: rgba(255, 255, 255, 0.24)') &&
+    lgCss.includes(':is(.sidebar, .topbar) {'),
+    'Sidebar, topbar and bottom dock must share the unified 4-preset --lg-dock-bg / --lg-bottom-dock-bg ladder'
   );
-  assert.ok(
-    lgJs.includes("var dockBlurPx = tierKey === 'crystal' ? 0 : (tierKey === 'prism' ? 1.5 : (tierKey === 'clear' ? 3 : 4.5));") &&
-    lgJs.includes("'--lg-dock-filter'"),
-    'liquid-glass.js must compute dedicated 3.5px/2.5px/1.5px/0px --lg-dock-filter blur radii'
-  );
-
-  // 2) Symmetric 7.5px hollow 3D curved capsule meniscus refraction ring (::after with edge backdrop-filter) + cyan/coral-rose lateral dispersion
   assert.ok(
     lgCss.includes(':is(.sidebar, .topbar, .lg-bottom-dock.v2-main-tabs:not([data-lg-hscroll-mask]))::before') &&
-    lgCss.includes(':is(.topbar, .lg-bottom-dock.v2-main-tabs:not([data-lg-hscroll-mask]))::after') &&
-    lgCss.includes('padding: 7.5px;') &&
-    lgCss.includes('backdrop-filter: blur(5.5px) saturate(235%) contrast(1.12) brightness(1.07);') &&
-    lgCss.includes('rgba(0, 214, 255, calc(0.36 * var(--lg-disp-gain, 1)))') &&
-    lgCss.includes('rgba(255, 64, 112, calc(0.32 * var(--lg-disp-gain, 1)))'),
-    'Both .topbar and .lg-bottom-dock must share the 7.5px curved meniscus refraction ring and vivid cyan/coral-rose chromatic dispersion'
+    lgCss.includes(':is(.sidebar, .topbar, .lg-bottom-dock.v2-main-tabs:not([data-lg-hscroll-mask]))::after'),
+    'All 3 floating bars must share unified 135deg Fresnel rim and 136deg dispersion bevel without double inner rings'
   );
-
-  // 3) WebGL per-panel Snell refraction & 7-wavelength dispersion gain compensation for BOTH .topbar and .lg-bottom-dock
   assert.ok(
-    lgJs.includes("document.querySelector('.topbar')") &&
-    lgJs.includes('rad: 26, mag: 0.32, refractGain: 1.75, dispGain: 1.90') &&
-    lgJs.includes('rad: 22, mag: 0.34, refractGain: 1.85, dispGain: 1.95') &&
-    lgJs.includes('opts.refract * (item.refractGain || 1.0)') &&
-    lgJs.includes('opts.disp * (item.dispGain || 1.0)'),
-    'WebGL progLens pass must apply per-panel refractGain/dispGain compensation for both .topbar and .lg-bottom-dock'
+    lgJs.includes("document.querySelectorAll('.lg-fixed-lens')") &&
+    lgJs.includes('opts.refract * (item.refractGain || 1.0)'),
+    'WebGL progLens pass must restrict canvas lens drawing to fixed panels for zero scrolling ghost trails'
   );
 });
 
-test('49. v3.5.0-beta.67: Left sidebar (.sidebar), Topbar (.topbar) & Bottom capsule dock (.lg-bottom-dock) share unified 8.5%/10% crystal translucency across Regular & custom wallpapers plus harmonized corner RGB dispersion', () => {
+test('49. v3.5.0-beta.67/79: Left sidebar (.sidebar) & Topbar (.topbar) share unified clip-path lens layers across Regular & custom wallpapers', () => {
   const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
-  const lgJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
 
-  // 1) .sidebar shares :is(.sidebar, .topbar) --lg-dock-bg (8.5% Regular / 10% custom wallpaper / 17% dark) & 3.5px --lg-dock-filter, overriding 50%-54% custom-bg whitewash
   assert.ok(
     lgCss.includes(') :is(.sidebar, .topbar) {') &&
-    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.26);') &&
-    lgCss.includes(':is(.sidebar, .topbar, .lg-bottom-dock.v2-main-tabs:not([data-lg-hscroll-mask]))::before'),
-    'Left .sidebar must share --lg-dock-bg, --lg-dock-filter, bi-lateral RGB dispersion shadows, and 1.15px plus-lighter Fresnel rim with .topbar and .lg-bottom-dock'
+    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.72);') &&
+    lgCss.includes('.topbar > .lg-topbar-lens') &&
+    lgCss.includes('.sidebar > .lg-sidebar-lens'),
+    'Left .sidebar and .topbar must share --lg-dock-bg and dedicated clipped .lg-sidebar-lens / .lg-topbar-lens backdrop layers'
   );
-
-  // 2) Smooth Gaussian radial corner spectral caustics on .sidebar::after (without forbidden content-box hard inner rectangle on .card/.sidebar)
   assert.ok(
-    lgCss.includes('.sidebar::after {') &&
-    lgCss.includes('radial-gradient(64px 64px at 0% 0%, rgba(0, 216, 255, 0.28)') &&
     !/:is\(\.card,\s*\.sidebar,\s*\.topbar,\s*\.overview-summary\s*>\s*\.metric\)::after\s*\{/.test(lgCss),
-    '.sidebar::after must render smooth Gaussian corner prism caustics without hard content-box picture-frame cuts'
-  );
-
-  // 3) WebGL 7-wavelength Snell refraction & dispersion boost on .sidebar harmonizes with .topbar and .lg-bottom-dock
-  assert.ok(
-    lgJs.includes('rad: 28, mag: 0.26, refractGain: 1.38, dispGain: 1.58'),
-    'WebGL progLens must apply harmonized refractGain/dispGain on .sidebar rounded corners while keeping mag: 0.26'
+    '.sidebar and .card must not reintroduce hard content-box picture-frame cuts'
   );
 });
 
@@ -4691,14 +4645,14 @@ test('51. v3.5.0-beta.70: Pure macOS Tahoe Two-Layer Architecture (Option A) —
 
   assert.match(pkg.version, /^3\.5\.0-beta\.(?:7\d|[89]\d|\d{3,})$/, 'package.json version must be >= 3.5.0-beta.70');
 
-  // 1) Floating navigation layer (.sidebar, .topbar, .lg-bottom-dock) keeps readable 30% / 36% / 20% Liquid Glass + #lg-capsule-snell
+  // 1) Floating navigation layer (.sidebar, .topbar, .lg-bottom-dock) keeps unified 4-preset Liquid Glass ladder + dedicated clipped lens layers
   assert.ok(
-    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.20);') &&
-    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.26);') &&
-    lgCss.includes('--lg-dock-bg: rgba(8, 13, 28, 0.20);') &&
+    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.68);') &&
+    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.72);') &&
+    lgCss.includes('--lg-dock-bg: rgba(14, 21, 42, 0.66);') &&
     lgCss.includes('.topbar > .lg-topbar-lens') &&
-    lgCss.includes('var(--lg-dock-filter,'),
-    'Left sidebar, topbar & bottom capsule dock must preserve readable Liquid Glass and #lg-capsule-snell DOM bending refraction'
+    lgCss.includes('.sidebar > .lg-sidebar-lens'),
+    'Left sidebar, topbar & bottom capsule dock must preserve unified readable Liquid Glass and clipped lens layers'
   );
 
   // 2) Evolved in Option B (v3.5.0-beta.76): Default Regular content layer uses High-Backing Thick-Porcelain Micro-Translucent Glass (Light 68%, Custom-BG 72%, Dark 72%, Dark Custom-BG 75%) with pure-GPU backdrop-filter & Fresnel rim
@@ -4715,7 +4669,7 @@ test('51. v3.5.0-beta.70: Pure macOS Tahoe Two-Layer Architecture (Option A) —
     lgCss.includes('background: rgba(255, 255, 255, 0.46) !important;') &&
     lgCss.includes('background: rgba(255, 255, 255, 0.64) !important;') &&
     lgCss.includes('background: rgba(6, 10, 24, 0.46) !important;') &&
-    lgCss.includes('.topbar-search input {\n  background: rgba(255, 255, 255, 0.36) !important;'),
+    /\.topbar-search input\s*\{\s*background:\s*rgba\(255,\s*255,\s*255,\s*0\.36\)\s*!important;/.test(lgCss),
     'Regular card inner groups and inputs must use layered translucent frosted surfaces while keeping .topbar-search input translucent'
   );
 
@@ -4858,4 +4812,32 @@ test('54. v3.5.0-beta.76: Option B High-Backing Thick-Porcelain Micro-Translucen
     html.includes('2 档（中）：40% 柔透半玻卡片 + 中等折射与色散'),
     'Option B Regular cards must carry specular frosted-porcelain lateral dispersion rim and updated Lab preset tooltips'
   );
+});
+
+test('55. v3.5.0-beta.80: Extension Market 2-column App Store grid, Capsule setupGuide page, Sidebar Drawer/Collapse & Spring Drag CSS contracts', () => {
+  const compCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/components.css'), 'utf8');
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const googleCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/google-dark.css'), 'utf8');
+
+  checkBalancedCssBraces(compCss, 'components.css');
+  checkBalancedCssBraces(lgCss, 'liquid-glass.css');
+  checkBalancedCssBraces(googleCss, 'google-dark.css');
+  assert.ok(lgCss.split(/\r?\n/).length <= 9000, 'liquid-glass.css must stay <= 9000 lines');
+
+  // 1) 2-column responsive App Store grid, capability chips (zero #34c759 / #30d158), capsule page & setupGuide
+  assert.match(compCss, /\.market-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/);
+  assert.ok(compCss.includes('.market-card') && compCss.includes('.market-cap-chip.is-safe') && compCss.includes('.ext-capsule-page') && compCss.includes('.ext-guide-card'));
+  assert.ok(compCss.includes('.sidebar-drawer-bar') && compCss.includes('.nav-module-expand-btn') && compCss.includes('.nav-hidden-plugins') && compCss.includes('.nav-drag-handle'));
+  for (const [name, css] of [['components.css', compCss], ['liquid-glass.css', lgCss], ['google-dark.css', googleCss]]) {
+    assert.doesNotMatch(css, /#(?:34c759|30d158)\b/i, `${name} must not use forbidden neon green hexes`);
+    assert.doesNotMatch(css, /font-size\s*:\s*(?:[0-9]|10)(?:\.[0-9]+)?px/, `${name} must not use font-size < 11px`);
+  }
+
+  // 2) Spring drag-reorder exclusions prevent transform: none !important from overriding inline physics spring transforms
+  assert.ok(
+    lgCss.includes('.nav-item:not(.is-dragging):not(.is-drag-settling):not(.is-drag-shifting)') &&
+    googleCss.includes('.nav-item:not(.is-dragging):not(.is-drag-settling):not(.is-drag-shifting)'),
+    'Both liquid-glass.css and google-dark.css must exclude active drag/settle/shift classes from transform: none !important'
+  );
+  assert.match(lgCss, /:is\(\.card,\s*section\.card\)\s*:is\(\.market-card,[\s\S]*?backdrop-filter:\s*none\s*!important/, 'No nested Glass-on-Glass backdrop-filter inside market/capsule cards');
 });

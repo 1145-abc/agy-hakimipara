@@ -568,3 +568,74 @@ test('setupGuide + capsuleId/capsuleLabel + extensionDir + action timeoutMs work
     }
   }
 });
+
+test('build-mods-registry: deterministic packaging, test-* placeholder pruning, and exact sha256/sizeBytes', async () => {
+  const { buildModsRegistry } = await import('./build-mods-registry.mjs');
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-reg-build-'));
+  const upstreamMock = path.join(tmpRoot, 'upstream');
+  const catalogMock = path.join(tmpRoot, 'market-catalog');
+  try {
+    // 1. 构造含 2 个 test-* 占位包 + 1 个真实 fluidsynth-composer 风格扩展的模拟上游仓库
+    for (const testId of ['test-daily-extra-1', 'test-ops-dummy-2']) {
+      const d = path.join(upstreamMock, 'extensions', testId);
+      fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(d, 'extension.json'), JSON.stringify({ id: testId, name: testId, version: '0.0.1', module: 'ops', api: 1, capabilities: [] }), 'utf8');
+    }
+    const realDir = path.join(upstreamMock, 'extensions', 'fluidsynth-composer');
+    fs.mkdirSync(realDir, { recursive: true });
+    fs.writeFileSync(path.join(realDir, 'README.md'), '# FluidSynth Composer\n', 'utf8');
+    fs.writeFileSync(path.join(realDir, 'LICENSE'), 'MIT\n', 'utf8');
+    fs.writeFileSync(
+      path.join(realDir, 'extension.json'),
+      JSON.stringify({
+        id: 'fluidsynth-composer',
+        name: 'AI 编曲工坊 · FluidSynth',
+        version: '1.0.0',
+        description: '离线 MIDI 合成器与编曲渲染扩展',
+        module: 'daily',
+        capsuleLabel: 'AI 编曲工坊',
+        author: 'Community',
+        license: 'MIT',
+        api: 1,
+        capabilities: ['process', 'filesystem'],
+      }, null, 2),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(realDir, 'index.mjs'),
+      `import fs from 'node:fs';
+import { execFile } from 'node:child_process';
+export default {
+  id: 'fluidsynth-composer',
+  name: 'AI 编曲工坊 · FluidSynth',
+  version: '1.0.0',
+  module: 'daily',
+  capsuleLabel: 'AI 编曲工坊',
+  commands: { '/synth': async () => ({ handled: true, reply: String(Boolean(fs && execFile)) }) },
+};
+`,
+      'utf8',
+    );
+
+    const r1 = await buildModsRegistry({
+      catalogDir: catalogMock,
+      importDirs: [upstreamMock],
+      generatedAt: '2026-12-13T00:00:00.000Z',
+    });
+    assert.deepEqual(r1.modules.map((m) => m.id), ['fluidsynth-composer']);
+    assert.equal(r1.skippedPlaceholders.length, 2);
+    assert.equal(r1.localIndex.assetsBase, '');
+    assert.match(r1.remoteIndex.assetsBase, /LeisureLake\/agy-hakimipara\/mods-registry\/$/);
+
+    // 2. 二次构建字节级 SHA-256 完全一致（100% 确定性 ZIP）
+    const r2 = await buildModsRegistry({
+      catalogDir: catalogMock,
+      generatedAt: '2026-12-13T00:00:00.000Z',
+    });
+    assert.equal(r1.modules[0].sha256, r2.modules[0].sha256);
+    assert.equal(r1.modules[0].sizeBytes, r2.modules[0].sizeBytes);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+

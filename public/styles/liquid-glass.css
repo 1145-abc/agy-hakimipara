@@ -114,6 +114,8 @@ body {
   z-index: 0;
   pointer-events: none;
   display: block;
+  content-visibility: auto;
+  contain-intrinsic-size: 100vw 100vh;
   transform: translateZ(0);
   backface-visibility: hidden;
 }
@@ -4423,19 +4425,19 @@ html.spring-reduced-motion .lg-upd-fill::after, html.spring-reduced-motion .lg-u
   background: var(--accent);
 }
 .motion-toggle-btn.is-off .motion-toggle-dot { background: var(--muted-soft); opacity: 0.65; }
-html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) button:not(.ms-effort-pill),
+html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) button:not(.ms-effort-pill):not(.is-dragging):not(.is-drag-settling):not(.is-drag-shifting),
 html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) .metric-link,
 html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) .persona-item,
 html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) .update-pill-btn,
 html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) .icon-button,
-html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) .nav-item,
+html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) .nav-item:not(.is-dragging):not(.is-drag-settling):not(.is-drag-shifting),
 html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) .tag,
 html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) .card {
   will-change: auto !important;
   transform: none !important;
   transition: transform 140ms cubic-bezier(0.2, 0, 0, 1), background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1), color 140ms cubic-bezier(0.2, 0, 0, 1), box-shadow 140ms cubic-bezier(0.2, 0, 0, 1) !important;
 }
-html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) button:not(.ms-effort-pill):not(:disabled):hover,
+html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) button:not(.ms-effort-pill):not(.is-dragging):not(.is-drag-settling):not(.is-drag-shifting):not(:disabled):hover,
 html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) .update-pill-btn:not(:disabled):hover,
 html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) .icon-button:not(:disabled):hover,
 html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) .tag:hover {
@@ -4444,19 +4446,19 @@ html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) .tag:hover {
 html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) .card:hover,
 html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) .metric-link:hover,
 html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) .persona-item:hover,
-html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) .nav-item:hover,
+html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) .nav-item:not(.is-dragging):not(.is-drag-settling):not(.is-drag-shifting):hover,
 html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) .v2-preset-card:hover,
 html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) .ob-preset-card:hover,
 html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) button.ms-model-card:hover {
   transform: scale(1.02) !important;
 }
-html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) .nav-item:active,
+html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) .nav-item:not(.is-dragging):not(.is-drag-settling):not(.is-drag-shifting):active,
 html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) .metric-link:active,
 html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) .card:active,
 html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) .persona-item:active {
   transform: none !important;
 }
-html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) button:not(.ms-effort-pill):not(:disabled):active,
+html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) button:not(.ms-effort-pill):not(.is-dragging):not(.is-drag-settling):not(.is-drag-shifting):not(:disabled):active,
 html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) .update-pill-btn:not(:disabled):active,
 html[data-no-magnetic="1"]:not([data-theme-variant^="google-"]) .icon-button:not(:disabled):active {
   transform: scale(0.98) !important;
@@ -5217,14 +5219,19 @@ html[data-theme="dark"]:not([data-theme-variant^="google-"]) details.settings-gr
   border-color: rgba(125, 211, 252, 0.24);
   box-shadow: inset 0 1px 0.6px rgba(255, 255, 255, 0.18), 0 8px 22px -8px rgba(0, 0, 0, 0.42);
 }
-html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb .nav-item,
-html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb .nav-item:hover,
-html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb .nav-item:active,
+html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb .nav-item:not(.is-dragging),
+html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb .nav-item:not(.is-dragging):hover,
+html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb .nav-item:not(.is-dragging):active,
 html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb .nav-item[data-spring-pressed="1"] {
   background: transparent !important;
   background-image: none !important;
   border-color: transparent !important;
   box-shadow: none !important;
+}
+html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb .nav-item:not(.is-dragging):not(.is-drag-settling):not(.is-drag-shifting),
+html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb .nav-item:not(.is-dragging):not(.is-drag-settling):not(.is-drag-shifting):hover,
+html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb .nav-item:not(.is-dragging):not(.is-drag-settling):not(.is-drag-shifting):active,
+html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb .nav-item:not(.is-dragging):not(.is-drag-settling):not(.is-drag-shifting)[data-spring-pressed="1"] {
   transform: none !important;
 }
 html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb:not(.is-nav-live) .nav-item:not(.active):hover { color: var(--text-strong); }
@@ -7956,3 +7963,18 @@ section.card h2, .card h2, .modal h3 { letter-spacing: -0.015em; }
 .cat-stale-banner { position: sticky; top: 0; z-index: 9999; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 14px; background: linear-gradient(90deg, #1d4ed8, #4f46e5); color: #ffffff; font-size: 12.5px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.24); }
 .cat-stale-btn-solid { background: #ffffff !important; color: #1e293b !important; border: 0 !important; font-weight: 600 !important; }
 .cat-stale-btn-ghost { background: rgba(255, 255, 255, 0.18) !important; color: #ffffff !important; border: 1px solid rgba(255, 255, 255, 0.36) !important; font-weight: 600 !important; }
+/* v3.5.0-beta.80: 插件商店、胶囊详情页与侧边栏抽屉/弹簧拖拽液态玻璃适配（禁止卡片内嵌套 backdrop-filter） */
+html:not([data-theme-variant^="google-"]) :is(.card, section.card) :is(.market-card, .ext-subpanel, .ext-guide-card, .ext-field-box, .ext-guide-check, .ext-guide-step, .market-progress) { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(.market-card, .ext-subpanel, .ext-guide-card) { background: rgba(255, 255, 255, 0.48); border-color: rgba(15, 23, 42, 0.085); box-shadow: inset 0 1px 0.6px rgba(255, 255, 255, 0.88), 0 2px 8px -3px rgba(15, 23, 42, 0.05); }
+html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(.market-card, .ext-subpanel, .ext-guide-card) { background: rgba(8, 13, 28, 0.44); border-color: rgba(255, 255, 255, 0.095); box-shadow: inset 0 0.75px 0.6px rgba(255, 255, 255, 0.12), 0 4px 14px -4px rgba(0, 0, 0, 0.32); }
+html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .market-card:hover { background: rgba(255, 255, 255, 0.64); border-color: rgba(37, 99, 235, 0.28); }
+html[data-theme="dark"]:not([data-theme-variant^="google-"]) .market-card:hover { background: rgba(14, 21, 42, 0.58); border-color: rgba(96, 165, 250, 0.34); }
+html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(.ext-field-box, .ext-guide-check, .ext-guide-step) { background: rgba(255, 255, 255, 0.60); border-color: rgba(15, 23, 42, 0.07); }
+html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(.ext-field-box, .ext-guide-check, .ext-guide-step) { background: rgba(15, 23, 42, 0.38); border-color: rgba(255, 255, 255, 0.08); }
+html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .sidebar-drawer-bar { background: rgba(15, 23, 42, 0.055); border-color: rgba(15, 23, 42, 0.075); box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.045); }
+html[data-theme="dark"]:not([data-theme-variant^="google-"]) .sidebar-drawer-bar { background: rgba(2, 6, 23, 0.36); border-color: rgba(255, 255, 255, 0.09); box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.32); }
+html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .sidebar-drawer-tab.is-active { background: rgba(255, 255, 255, 0.88) !important; color: var(--accent) !important; box-shadow: inset 0 1px 0.6px rgba(255, 255, 255, 0.96), 0 2px 6px -2px rgba(15, 23, 42, 0.12) !important; }
+html[data-theme="dark"]:not([data-theme-variant^="google-"]) .sidebar-drawer-tab.is-active { background: rgba(59, 130, 246, 0.24) !important; color: #93c5fd !important; box-shadow: inset 0 0.75px 0.6px rgba(255, 255, 255, 0.24), 0 2px 8px -2px rgba(0, 0, 0, 0.38) !important; }
+html[data-sidebar-dragging="1"]:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb .lg-nav-thumb { opacity: 0.22; transition: opacity 140ms ease; }
+html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .sidebar .nav-item.is-dragging { background: rgba(255, 255, 255, 0.90) !important; border: 1px solid rgba(37, 99, 235, 0.32) !important; box-shadow: inset 0 1px 0.8px rgba(255, 255, 255, 0.96), 0 14px 30px -8px rgba(15, 23, 42, 0.22) !important; }
+html[data-theme="dark"]:not([data-theme-variant^="google-"]) .sidebar .nav-item.is-dragging { background: rgba(18, 28, 52, 0.90) !important; border: 1px solid rgba(96, 165, 250, 0.38) !important; box-shadow: inset 0 0.8px 0.6px rgba(255, 255, 255, 0.22), 0 16px 34px -8px rgba(0, 0, 0, 0.62) !important; }
