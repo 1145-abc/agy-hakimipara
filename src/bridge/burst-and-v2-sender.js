@@ -231,6 +231,37 @@ export function createBurstAndV2Sender({
   randInt,
   log,
 }) {
+  // 只有本实例生成的默认 auto 计划可缩短。复制、重填、按字数和固定间隔均保留原样。
+  const automaticPlans = new WeakMap();
+  const pendingTails = new WeakMap();
+  const defaultRhythm = cfg => cfg?.burstEnabled !== false && cfg?.fastReturnAfterFirst !== false
+    && cfg?.burstIntervalMinMs === 350 && cfg.burstIntervalMaxMs === 750
+    && cfg.longGapProbability === 0 && cfg.maxGapMs === 10000;
+
+  function waitTailGap(tail, index, gap) {
+    if (!tail || tail.plan.samples[index] !== gap || !(gap > tail.floor)) return sleep(gap);
+    const canShorten = () => {
+      const cfg = getCfg();
+      return cfg.socialV2?.fastPath?.enabled !== false
+        && cfg.socialV2?.send === tail.plan.send && defaultRhythm(cfg.socialV2.send)
+        && Number(cfg.sendDelayMs ?? 300) <= tail.floor;
+    };
+    if (tail.queued) return sleep(canShorten() ? tail.floor : gap);
+    // 正常只用原时长的一个定时器；晚到的新任务可唤醒当前等待，但不能越过最小间隔。
+    return new Promise(resolve => {
+      const start = performance.now();
+      const timer = setTimeout(() => { tail.expedite = null; resolve(); }, gap);
+      tail.expedite = () => {
+        tail.expedite = null;
+        if (!canShorten()) return;
+        clearTimeout(timer);
+        const left = Math.ceil(tail.floor - (performance.now() - start));
+        if (left > 0) setTimeout(resolve, left);
+        else resolve();
+      };
+    });
+  }
+
   function computeGapsV2(messages, gapMode, gapMs, gaps, sendCfg) {
     const delays = [];
     if (!messages || messages.length <= 1) return delays;
@@ -257,6 +288,10 @@ export function createBurstAndV2Sender({
         const max = useLong ? (Number(sendCfg.longGapMaxMs) || 10000) : (Number(sendCfg.burstIntervalMaxMs) || 900);
         delays.push(clampGapV2(randInt(Math.max(100, min), Math.max(100, max)), sendCfg));
       }
+    }
+    if (gapMode === 'auto' && (gapMs === undefined || Number.isNaN(gapMs))
+        && (gaps === undefined || (Array.isArray(gaps) && !gaps.length)) && defaultRhythm(sendCfg)) {
+      automaticPlans.set(delays, { messages, send: sendCfg, samples: delays.slice() });
     }
     return delays;
   }
@@ -368,6 +403,16 @@ export function createBurstAndV2Sender({
     const partsV2 = parsePlatformKey(key);
     if (!partsV2) return Promise.reject(new Error(`无效会话 key: ${key}`));
     const { kind, id } = partsV2;
+    const previousTail = pendingTails.get(sendChain);
+    function enqueue(chain) {
+      const registered = rememberSendChain(key, chain);
+      // 只有已排在同一发送链之后的真实文字批次才施加压力；嵌套发送不会自唤醒。
+      if (previousTail && previousTail.key === key && messages.length) {
+        previousTail.queued = true;
+        previousTail.expedite?.();
+      }
+      return registered;
+    }
     const handleSendFailure = (error) => {
       recordReceipt?.failed?.(error);
       const errMsg = String(error?.message ?? error);
@@ -430,11 +475,17 @@ export function createBurstAndV2Sender({
           firstError = error;
         });
       const activeKey = sendChainKey(key);
+      const plan = automaticPlans.get(delays);
+      if (plan) automaticPlans.delete(delays);
+      const tail = partsV2.platform === 'qq' && plan?.messages === messages && plan.send === cfg.socialV2?.send
+        && plan.samples.length === delays.length && plan.samples.every((ms, i) => ms === delays[i])
+        ? { key, plan, floor: Math.max(350, Math.ceil(Number(cfg.sendDelayMs ?? 300))), queued: false, expedite: null }
+        : null;
       const tailStep = firstStep.then(() => runInActiveSendChain(activeKey, async () => {
         if (firstError) return;
         for (let i = 1; i < messages.length; i++) {
           const gap = i - 1 < delays.length ? Number(delays[i - 1]) : 0;
-          if (gap > 0) await sleep(gap);
+          if (gap > 0) await waitTailGap(tail, i - 1, gap);
           try {
             const msgIdStr = await sendSingleBubble(messages[i], i);
             await opts?.onTailBubbleSent?.(messages[i], msgIdStr, i);
@@ -451,7 +502,8 @@ export function createBurstAndV2Sender({
           }
         }
       }));
-      rememberSendChain(key, tailStep);
+      if (tail) pendingTails.set(tailStep, tail);
+      enqueue(tailStep);
       return firstStep.then(() => {
         if (firstError) {
           const err = new Error(`QQ 发送失败 1/${messages.length} 条：${firstError?.message ?? '未知错误'}`);
@@ -487,7 +539,7 @@ export function createBurstAndV2Sender({
         sendChain = sendChain.then(() => sleep(d));
       }
     }
-    return rememberSendChain(key, sendChain).then(() => {
+    return enqueue(sendChain).then(() => {
       if (failed.length > 0) {
         const err = new Error(`QQ 发送失败 ${failed.length}/${messages.length} 条：${failed[0]?.message ?? '未知错误'}`);
         sent.messageIds = sentMessageIds;

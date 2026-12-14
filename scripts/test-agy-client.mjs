@@ -16,6 +16,7 @@ import {
   parseAgyModelsOutput,
   normalizeAgyToolName,
 } from '../src/agy-client.js';
+import { TURN_CLOCK } from '../src/turn-performance.js';
 import { evaluateClientHook, resolveNormalSessionPolicy, SANDBOX_PROMPT_MARKER } from '../hooks/client-guard.mjs';
 import {
   buildFirstTurnSystemEnvelope,
@@ -366,6 +367,11 @@ try {
     assert.ok(endedTurn);
     assert.equal(endedTurn.reason.kind, 'completed');
     assert.equal(endedTurn.text, '已回复完毕');
+    const cliClock = muxEvents.find(e => e.type === 'turn/start')?.data?.[TURN_CLOCK];
+    assert.equal(cliClock?.backend, 'agy-cli');
+    assert.equal(cliClock.fresh, true);
+    assert.ok(cliClock.textAt >= cliClock.sentAt && cliClock.sentAt > 0);
+
 
     const toolCallEv = muxEvents.find((e) => e.type === 'tool/call');
     const toolResEv = muxEvents.find((e) => e.type === 'tool/result');
@@ -1505,16 +1511,18 @@ process.stdin.on('end', () => {
       const col = createTurnCollector();
       const ac = new AbortController();
       const usages = [];
+      let clock;
       const waitP = (async () => {
         for await (const env of warmClient.events.mux({}, ac.signal)) {
           if (env.payload?.sessionId === sid && env.payload?.type === 'session/event') {
+            if (env.payload.event.type === 'turn/start') clock = env.payload.event.data?.[TURN_CLOCK];
             if (env.payload.event.type === 'assistant/message' && env.payload.event.data?.usage) {
               usages.push(env.payload.event.data.usage);
             }
             const end = col.push(env.payload.event);
             if (end) {
               ac.abort();
-              return { end, usages };
+              return { end, usages, clock };
             }
           }
         }
@@ -1530,6 +1538,9 @@ process.stdin.on('end', () => {
     assert.equal(stdinLinesReceived[0].event, 'user');
     assert.equal(t1.end.text.trim(), 'warm-reply-1');
     assert.equal(t2.end.text.trim(), 'warm-reply-2');
+    assert.equal(t1.clock?.fresh, true);
+    assert.equal(t2.clock?.fresh, false);
+    assert.ok(t2.clock.textAt >= t2.clock.sentAt && t2.clock.sentAt > 0);
     // Turn 2 delta: total input diff = 1300 - 1000 = 300; cacheRead diff = 1000 - 800 = 200 => uncached inputTokens = 100, outputTokens = 40!
     assert.equal(t2.usages[0]?.cacheReadTokens, 200);
     assert.equal(t2.usages[0]?.outputTokens, 40);

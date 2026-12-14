@@ -34,8 +34,11 @@ import {
 import { pickBackfillableImages } from '../async-vision-backfill.js';
 import { looksLikeUnfinished } from '../v2-wait.js';
 import {
+  DEFAULT_MESSAGE_MERGE_WAIT_MS,
+  DEFAULT_MESSAGE_MERGE_MAX_WAIT_MS,
   DEFAULT_PUNCT_FAST_WAIT_MS,
   DIRECT_CALLOUT_WAKE_REASON_RE,
+  hasTerminalSentencePunctuation,
   canShortenQuestionWindow,
   computeMessageMergeDelay,
   normalizeMessageMergeConfig,
@@ -139,6 +142,7 @@ export function createWakePromptAndScheduler(deps) {
     deliverPrompt,
     ensureWakeableV2,
     resolveSelfAvatarPath = null,
+    isIdleAgyGroup = null,
     prewarmSessionForWake = null,
     prewarmWakeInputs = null,
     scheduleOwnerProactiveV2,
@@ -274,6 +278,7 @@ export function createWakePromptAndScheduler(deps) {
         ts: msg.time,
       });
     }
+    return msg;
   }
 
   function appendSocialV2Poke(key, opts) {
@@ -457,6 +462,7 @@ export function createWakePromptAndScheduler(deps) {
     auditSections = null,
     precomputedFacts = null,
     dietActive = false,
+    compactHistory = false,
     dietCursor = null,
     dietMeta = null,
     maxPromptChars = Infinity,
@@ -485,15 +491,22 @@ export function createWakePromptAndScheduler(deps) {
       ? `【目标会话】${key}（会话身份令牌已由 CLI 进程环境变量安全绑定；调用二代工具时参数 key 请填 "${key}"）\n\n`
       : `【目标会话】${key}\n【会话令牌】${st.agentToken}（调用二代状态/发送工具时请在参数中带上 key="${key}" 与此令牌）\n\n`;
     const contextQuery = extractContextQueryV2(st);
-    const memoryText = formatMemoryV2(st, contextQuery);
+    // 只为可省略的旧条目准备短版，原文仍用于既有指纹去重，完整快照不参与此预算。
+    const shortHistory = compactHistory && useDiet && directSeq > 0 ? {} : null;
+    const memoryText = formatMemoryV2(st, contextQuery, shortHistory);
     // Only ordinary, complete text wakes can reuse the previous topic block.
     // Include the rendered timestamps, pending questions and member traits.
     const legacySig = memoryText && dietMeta
       ? createHash('sha256').update(memoryText).digest('hex') : '';
+    // 短版指纹不能充当全文已送达。已发过全文时沿用原去重，连续短问仍按原周期刷新。
+    const shownMemory = shortHistory?.text ?? memoryText;
+    const shownSig = shortHistory?.text != null
+      ? 'short:' + createHash('sha256').update(shownMemory).digest('hex') : legacySig;
     const legacySkipped = Boolean(useDiet && Number.isSafeInteger(directSeq) && directSeq > 0
-      && legacySig && legacySig === dietCursor?.lastLegacySig && (dietCursor.legacySkips || 0) < 3);
-    if (dietMeta) Object.assign(dietMeta, { legacySig, legacySkipped });
-    const memoryLine = memoryText && !legacySkipped ? `${memoryText}\n\n` : '';
+      && legacySig && (legacySig === dietCursor?.lastLegacySig || shownSig === dietCursor?.lastLegacySig)
+      && (dietCursor.legacySkips || 0) < 3);
+    if (dietMeta) Object.assign(dietMeta, { legacySig: legacySkipped ? dietCursor.lastLegacySig : shownSig, legacySkipped });
+    const memoryLine = shownMemory && !legacySkipped ? `${shownMemory}\n\n` : '';
     const ctxCfg = cfg.socialV2?.context ?? {};
     const isOwnerMemorySession = typeof isOwnerPrivateSessionKey === 'function'
       ? Boolean(isOwnerPrivateSessionKey(key))
@@ -531,6 +544,7 @@ export function createWakePromptAndScheduler(deps) {
         allowCrossPlatformForOwner: Boolean(activeOwnerInterop),
         contextQuery,
         sanitize: sanitizeUntrustedText,
+        firstBlockOnly: !!shortHistory,
         maxGroups: Number(ctxCfg.privateReadGroupMaxGroups) || 3,
         maxMessages: Number(ctxCfg.privateReadGroupMaxMessages) || 4,
         maxChars: Number(ctxCfg.privateReadGroupMaxChars) || 900,
@@ -1457,7 +1471,30 @@ export function createWakePromptAndScheduler(deps) {
     prewarmWakeInputs(key, reason, st, ticket);
   }
 
-  function armPendingWakeTimerV2(key, st, delayMs, fallbackReason) {
+  function canShortenDirectAtV2(key, st, direct) {
+    const fp = cfg.socialV2?.fastPath;
+    const wake = cfg.socialV2?.wake ?? {};
+    if (fp?.directAtTurbo !== true || fp.enabled === false || fp.punctFastDebounce === false
+      || wake.preSleepWaitEnabled === true || wake.messageMergeEnabled === false
+      || wake.punctFastWaitMs !== undefined || Number(wake.directBatchWindowMs ?? 500) !== 500
+      || Number(st.wakeConfig?.directBatchWindowMs ?? 500) !== 500
+      || Number(wake.messageMergeWaitMs ?? DEFAULT_MESSAGE_MERGE_WAIT_MS) !== DEFAULT_MESSAGE_MERGE_WAIT_MS
+      || Number(wake.messageMergeMaxWaitMs ?? DEFAULT_MESSAGE_MERGE_MAX_WAIT_MS) !== DEFAULT_MESSAGE_MERGE_MAX_WAIT_MS) return false;
+    const { msg, text } = direct;
+    if (!/^qq:group:\d+$/.test(key) || !msg || !msg.messageId || msg.isSelf || msg.recalled || msg.quoteTargetIsSelf
+      || msg.hasMedia || msg.hasForward || msg.media?.length || msg.forwardIds?.length
+      || st.unread?.length !== 1 || st.unread[0] !== msg || st.recentMessages?.at(-1) !== msg || st.lastUnreadSeq !== msg.seq
+      || !(msg.receivedAt > 0 && msg.receivedAt <= Date.now()) || text.length > 120 || /[\r\n@]|^[/.。]/u.test(text)
+      || !hasTerminalSentencePunctuation(text) || st.pendingWakeReason !== 'atMention'
+      || st.pendingWakeReasons?.length || st.rateLimitRetryTimer) return false;
+    const previous = st.recentMessages.at(-2);
+    if (previous && !(msg.receivedAt - Number(previous.receivedAt || previous.time) >= 2500)) return false;
+    return isIdleAgyGroup?.(key) === true && getCurrentMode() === 'reserved2'
+      && !isConversationBusyV2(key, st, true) && !isGroupMutedNow(key)
+      && !wakeRateLimitV2(key, 'atMention', st, Date.now()).waitMs;
+  }
+
+  function armPendingWakeTimerV2(key, st, delayMs, fallbackReason, direct = null) {
     if (st.pendingWakeTimer) {
       clearTimeout(st.pendingWakeTimer);
       st.pendingWakeTimer = null;
@@ -1466,7 +1503,7 @@ export function createWakePromptAndScheduler(deps) {
     const scheduledAt = Date.now();
     st.pendingWakeDeadlineAt = scheduledAt + cleanDelay;
     const prepTicket = {};
-    st.pendingWakeTimer = setTimeout(() => {
+    const fire = () => {
       st.pendingWakeTimer = null;
       st.pendingWakeFirstAt = 0;
       st.pendingWakeDeadlineAt = 0;
@@ -1475,7 +1512,29 @@ export function createWakePromptAndScheduler(deps) {
       st.pendingWakeReason = null;
       st.pendingDirectSender = '';
       void sendWakePromptV2(key, finalReason, scheduledAt, null, prepTicket).catch((error) => log(`[reserved2] 计划唤醒异常 ${key}:`, error?.message ?? error));
-    }, cleanDelay);
+    };
+    // 仅提前一次本地检查。正常合并截止时间不变，续发、钩子和模式变化均可撤销加速。
+    const earlyMs = direct ? Math.max(0, direct.msg.receivedAt + 120 - scheduledAt) : cleanDelay;
+    if (earlyMs < cleanDelay && canShortenDirectAtV2(key, st, direct)) {
+      let hooksClear = !extensionManager;
+      if (extensionManager) {
+        // 不等待扩展重载，也不替代 sendWakePromptV2 的正式钩子。
+        void Promise.resolve().then(() => extensionManager.hasHook?.('onBeforeWake'))
+          .then(active => { hooksClear = active === false; }).catch(() => {});
+      }
+      st.pendingWakeTimer = setTimeout(() => {
+        const remaining = Math.max(0, scheduledAt + cleanDelay - Date.now());
+        if (remaining && !(hooksClear && direct.intakeClear() && st === getSocialV2State(key)
+          && canShortenDirectAtV2(key, st, direct))) {
+          st.pendingWakeTimer = setTimeout(fire, remaining);
+          st.pendingWakeTimer.unref?.();
+          return;
+        }
+        fire();
+      }, earlyMs);
+    } else {
+      st.pendingWakeTimer = setTimeout(fire, cleanDelay);
+    }
     st.pendingWakeTimer.unref?.();
     if (typeof prewarmWakeInputs === 'function' && cfg.socialV2?.fastPath?.enabled !== false
       && cfg.socialV2?.fastPath?.debouncePrewarm !== false
@@ -1564,6 +1623,15 @@ export function createWakePromptAndScheduler(deps) {
     return Math.min(mergeCfg.waitMs, clampedPriv);
   }
 
+  function mergeTextV2(key, msg) {
+    // text 是带引用的展示前缀，可能被旧消息占满。实时 QQ 纯文本按本次正文尾部断句，
+    // 与静默时间抵扣使用同一段文字；快照、旧记录与非文字消息的处理不变。
+    if (msg?.receivedAt > 0 && typeof msg.tail === 'string' && !msg.recalled && !msg.hasMedia && !msg.hasForward
+      && cfg.socialV2?.fastPath?.enabled !== false && cfg.socialV2?.fastPath?.punctFastDebounce !== false
+      && parsePlatformKey(key)?.platform === 'qq') return msg.mergeBody ?? msg.tail;
+    return String(msg?.text ?? msg?.plain ?? '');
+  }
+
   // 只抵扣本机收信后经过的时间。半句话仍从解析结束算起，给同一人留出续发窗口。
   function mergeElapsedV2(msg, replay = false) {
     const unfinished = typeof looksLikeUnfinished === 'function'
@@ -1588,7 +1656,7 @@ export function createWakePromptAndScheduler(deps) {
     if (unrelatedGroupReply(st, latest)) return false;
     const effectiveWaitMs = resolveEffectiveMergeWaitMsV2(key, mergeCfg, {
       reason: st.pendingWakeReason || '',
-      lastMessageText: String(latest?.text ?? latest?.plain ?? ''),
+      lastMessageText: mergeTextV2(key, latest),
       directBatchMs,
     });
     const { delayMs, reset } = computeMessageMergeDelay({
@@ -1625,7 +1693,7 @@ export function createWakePromptAndScheduler(deps) {
     log(`[reserved2] 会话繁忙，暂存唤醒原因 ${key}（${reason}@seq${seq}，原因=${busyReasonV2(key, st)}）`);
   }
 
-  function scheduleWakeV2(key, reason, replay = null) {
+  function scheduleWakeV2(key, reason, replay = null, direct = null) {
     if (cfg.socialV2?.enabled === false) {
       rollbackFactCheckAutoCooldown(key, reason);
       return;
@@ -1660,7 +1728,7 @@ export function createWakePromptAndScheduler(deps) {
     const mergeMessage = replay && directSender
       ? st.unread.findLast(m => m && !m.isSelf && String(m.userId) === directSender) ?? latest
       : latest;
-    const latestIncomingText = String(mergeMessage?.text ?? mergeMessage?.plain ?? '');
+    const latestIncomingText = mergeTextV2(key, mergeMessage);
     const isGroupDirectFinished = groupCallout
       && !(typeof looksLikeUnfinished === 'function' && looksLikeUnfinished(latestIncomingText));
     const mergeCfg = normalizeMessageMergeConfig(cfg.socialV2?.wake);
@@ -1754,7 +1822,8 @@ export function createWakePromptAndScheduler(deps) {
     st.pendingWakeReason = reason;
     st.pendingDirectSender = directSender;
     st.pendingWakeFirstAt = useMerge ? firstAt : 0;
-    armPendingWakeTimerV2(key, st, targetBatchMs, reason);
+    armPendingWakeTimerV2(key, st, targetBatchMs, reason,
+      useMerge && !replay && reason === 'atMention' && direct?.msg === latest ? direct : null);
     st.pendingWakeImmediateDeadlineAt = useMerge ? 0 : st.pendingWakeDeadlineAt;
     triggerDebouncePrewarmV2(key);
     log(`[reserved2] 计划唤醒 ${key}（${reason}${useMerge ? '，对话合并中' : ''}），${Math.round(targetBatchMs / 100) / 10}s 后发送`);

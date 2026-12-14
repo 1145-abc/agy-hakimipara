@@ -522,10 +522,12 @@ export function createConfigAndTokenGuard({
           streamFirstBubble: true,
           streamSentenceSplit: true,
           compactGroupLifePrompt: true,
+          simpleQuestionCompact: false,
           promptDiet: true,
           debouncePrewarm: true,
           voiceQueueOverlap: true,
           punctFastDebounce: true,
+          directAtTurbo: false,
           adaptiveQuestions: true,
           adaptiveMerge: true,
           streamClosedShort: true,
@@ -562,6 +564,8 @@ export function createConfigAndTokenGuard({
         adaptiveMerge: true,
         streamClosedShort: true,
         ...file.socialV2.fastPath,
+        directAtTurbo: file.socialV2.fastPath.directAtTurbo === true,
+        simpleQuestionCompact: file.socialV2.fastPath.simpleQuestionCompact === true,
       };
     }
 

@@ -135,6 +135,49 @@ function cacheBucket(t, status) {
   return idle + '_' + hit;
 }
 
+// Keep the matched QQ cohort separate from the more inclusive diagnostic history.
+const qqFirstReplyStages = {
+  inboundMs: ['receivedAt', 'scheduledAt'],
+  mergeMs: ['scheduledAt', 'wakeAt'],
+  wakeToRequestMs: ['wakeAt', 'sentAt'],
+  firstTextMs: ['sentAt', 'textAt'],
+  textToReadyMs: ['textAt', 'qqTextReadyAt'],
+  sendQueueMs: ['qqTextReadyAt', 'sendAt'],
+  oneBotMs: ['sendAt', 'ackAt'],
+  totalMs: ['receivedAt', 'ackAt'],
+};
+
+function qqFirstReplySample(t, status) {
+  if (status !== 'acknowledged' || t.continuationAt || t.retryCount
+    || !['agy-cli', 'client-ls'].includes(t.backend)) return null;
+  const chain = [t.receivedAt, t.scheduledAt, t.wakeAt, t.sentAt, t.qqTextReadyAt, t.sendAt, t.ackAt];
+  if (!chain.every((v, i) => Number.isFinite(v) && v > 0 && (!i || v >= chain[i - 1]))) return null;
+  const hasText = Number.isFinite(t.textAt) && t.textAt >= t.sentAt && t.textAt <= t.qqTextReadyAt;
+  return Object.fromEntries(Object.entries(qqFirstReplyStages)
+    .filter(([, endpoints]) => hasText || !endpoints.includes('textAt'))
+    .map(([key, [a, b]]) => [key, t[b] - t[a]]));
+}
+
+function summarizeQqFirstReply(rows, percentile) {
+  const cohorts = new Map();
+  for (const row of rows) {
+    if (!row.qqFirstReply) continue;
+    const { backend, conversation } = row.labels;
+    const key = backend + ':' + conversation;
+    if (!cohorts.has(key)) cohorts.set(key, { backend, conversation, n: 0, samples: {} });
+    const group = cohorts.get(key);
+    group.n++;
+    for (const [name, value] of Object.entries(row.qqFirstReply)) (group.samples[name] ??= []).push(value);
+  }
+  return [...cohorts.values()].map(({ samples, ...group }) => ({
+    ...group,
+    stages: Object.fromEntries(Object.entries(samples).map(([name, values]) => {
+      values.sort((a, b) => a - b);
+      return [name, { n: values.length, p50: percentile(values, 50), p95: percentile(values, 95) }];
+    })),
+  }));
+}
+
 export function createPerformanceWindow(limit, percentileOfSorted) {
   const rows = [];
   let cached;
@@ -147,6 +190,7 @@ export function createPerformanceWindow(limit, percentileOfSorted) {
     t.refreshStats = () => {
       row.slow = slowSample(t, status);
       row.cacheBucket = cacheBucket(t, status);
+      row.qqFirstReply = qqFirstReplySample(t, status);
       row.durations.length = 0;
       row.counts.length = 0;
       for (const [name, [start, end]] of intervalEntries) {
@@ -209,7 +253,10 @@ export function createPerformanceWindow(limit, percentileOfSorted) {
       const { requestToTextMs, endToEndMs } = summarize(samples).stages;
       cacheLatency[label] = { n: samples.length, requestToTextMs, endToEndMs };
     }
-    cached = { limit, ...overall, groups, slow: rankSlow(rows), cacheLatency };
+    cached = {
+      limit, ...overall, groups, slow: rankSlow(rows), cacheLatency,
+      qqFirstReply: summarizeQqFirstReply(rows, percentileOfSorted),
+    };
     return cached;
   }
   return { record, snapshot };

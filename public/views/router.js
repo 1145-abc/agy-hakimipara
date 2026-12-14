@@ -2119,6 +2119,56 @@ function renderConcurrencyPanel(data, perf) {
   for (const group of top) row('ovLoadGroups', [group.label, group.wait?.p95, group.model?.p95, group.total.p95, group.total.n]);
 }
 
+function renderQqFirstReply(cohorts) {
+  const target = document.getElementById('ovQqFirstReply');
+  if (!target) return;
+  if (!cohorts?.length) {
+    target.textContent = '暂无可比较的首条回复回执。';
+    return;
+  }
+  const sections = [];
+  for (const [backend, mode] of [['agy-cli', 'CLI'], ['client-ls', '免 CLI']]) {
+    for (const [conversation, kind] of [['first', '新会话'], ['continued', '续聊'], ['unknown', '会话状态未知']]) {
+      const cohort = cohorts.find(item => item.backend === backend && item.conversation === conversation);
+      if (!cohort) continue;
+      const block = document.createElement('details');
+      const heading = document.createElement('summary');
+      heading.textContent = mode + ' · ' + kind + ' · ' + cohort.n + ' 条' + (cohort.n < 20 ? '（样本少）' : '');
+      const table = document.createElement('table');
+      table.style.cssText = 'width:100%;text-align:right;font-variant-numeric:tabular-nums';
+      function appendRow(parent, cells, tag) {
+        const tr = document.createElement('tr');
+        for (const value of cells) {
+          const cell = document.createElement(tag);
+          if (!tr.firstChild) cell.style.textAlign = 'left';
+          cell.textContent = value;
+          tr.append(cell);
+        }
+        parent.append(tr);
+      }
+      const header = document.createElement('thead');
+      appendRow(header, ['阶段', 'P50', 'P95', '样本'], 'th');
+      const body = document.createElement('tbody');
+      for (const [key, name] of [
+        ['inboundMs', '接收至调度'], ['mergeMs', '合并等待'], ['wakeToRequestMs', '唤醒至请求'],
+        ['firstTextMs', '请求至首段文本'], ['textToReadyMs', '首段文本至回复就绪'],
+        ['sendQueueMs', '就绪至发送'], ['oneBotMs', 'OneBot 发送至确认'], ['totalMs', '收到至确认'],
+      ]) {
+        const stat = cohort.stages?.[key];
+        appendRow(body, [name, stat?.p50 ?? '—', stat?.p95 ?? '—', stat?.n ?? 0], 'td');
+      }
+      table.append(header, body);
+      block.append(heading, table);
+      sections.push(block);
+    }
+  }
+  const open = [...target.children].filter(el => el.open).map(el => el.firstChild.textContent.split(' · ').slice(0, 2).join(' · '));
+  for (const section of sections) {
+    section.open = open.includes(section.firstChild.textContent.split(' · ').slice(0, 2).join(' · '));
+  }
+  target.replaceChildren(...sections);
+}
+
 function renderClientLsSpeedupPanel(cls, socialV2Cfg) {
   renderConcurrencyPanel(cls?.concurrency, cls?.performance);
   const badgeEl = document.getElementById('ovClsBadge');
@@ -2128,6 +2178,7 @@ function renderClientLsSpeedupPanel(cls, socialV2Cfg) {
     if (el) el.textContent = val;
   };
   const perf = cls?.performance;
+  renderQqFirstReply(perf?.qqFirstReply);
   const rows = document.getElementById('ovChainRows');
   if (rows) {
     const c = perf?.counts || {};
@@ -2196,6 +2247,10 @@ function renderClientLsSpeedupPanel(cls, socialV2Cfg) {
       return tr;
     }));
   }
+  const transcript = cls?.transcriptSource;
+  setChip('ovClsTranscriptSource', transcript?.samples
+    ? '日志 ' + transcript.disk + ' · RPC ' + transcript.trajectory + ' · 无正文 ' + transcript.noText + ' · 监听报错 ' + transcript.watchErrorTurns
+    : '—');
   if (cls && typeof cls === 'object') {
     const stages = cls.stages || {};
     const fmtMs = (ms) => (Number(ms) > 0 ? formatObsMs(Number(ms)) : '—');
@@ -2245,14 +2300,14 @@ function renderClientLsSpeedupPanel(cls, socialV2Cfg) {
   const fp = socialV2Cfg && typeof socialV2Cfg === 'object' && socialV2Cfg.fastPath
     ? socialV2Cfg.fastPath
     : null;
-  if (fp) {
-    document.querySelectorAll('input[data-cls-fp]').forEach((chk) => {
-      const key = chk.getAttribute('data-cls-fp');
-      if (key && !chk.disabled) {
-        chk.checked = fp[key] !== false;
-      }
-    });
-  }
+  setChip('ovClsCompactStatus', fp?.simpleQuestionCompact === true && (fp.enabled === false || fp.promptDiet === false)
+    ? '暂未生效，需开启极速链路和同会话增量瘦身。' : '');
+  document.querySelectorAll('input[data-cls-fp]').forEach((chk) => {
+    const key = chk.getAttribute('data-cls-fp');
+    if (!key || chk.disabled) return;
+    if (key === 'simpleQuestionCompact' || key === 'directAtTurbo') chk.checked = fp?.[key] === true;
+    else if (fp) chk.checked = fp[key] !== false;
+  });
 }
 
 let __ovClsEventsBound = false;
@@ -2273,11 +2328,25 @@ function ensureClientLsSpeedupEventsBound() {
       if (!res || res.ok === false) {
         throw new Error(res?.error || '保存提速开关失败');
       }
+      const compact = key === 'simpleQuestionCompact';
+      const fp = res.config?.fastPath;
+      if (compact && fp?.simpleQuestionCompact !== nextVal) {
+        throw new Error('当前后端未确认 QQ 简单问句设置');
+      }
       if (res?.config) {
         __ovLastSocialV2Config = res.config;
         renderClientLsSpeedupPanel(lastKnownStatus?.observability?.clientLsSpeedup || null, __ovLastSocialV2Config);
       }
-      showConsoleToast(`已${nextVal ? '开启' : '关闭'}免 CLI 提速项：${key}`);
+      if (key === 'directAtTurbo' && nextVal && res?.config?.fastPath?.directAtTurbo !== true) {
+        throw new Error('当前后端未确认开启群聊直接 @ 加速');
+      }
+      const label = compact ? 'QQ 简单问句精简上下文'
+        : key === 'directAtTurbo' ? '群聊直接 @ 加速' : `免 CLI 提速项：${key}`;
+      if (compact && nextVal && (fp.enabled === false || fp.promptDiet === false)) {
+        showConsoleToast('已保存，暂未生效。请开启极速链路和同会话增量瘦身。');
+      } else {
+        showConsoleToast(`已${nextVal ? '开启' : '关闭'}${label}`);
+      }
     } catch (err) {
       chk.checked = !nextVal;
       showConsoleToast(`保存失败：${err?.message || err}`);

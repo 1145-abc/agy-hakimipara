@@ -699,3 +699,43 @@ test('Perf26 后端切换保留单并发、熔断冷却、额外名额暂停及�
     assert.equal(slots._globalRunningSlots, 0);
   }
 });
+
+test('QQ first reply metrics separate backend/conversation and exclude ambiguous paths', () => {
+  const m = createRuntimeMetrics();
+  const seed = {
+    receivedAt: 100, scheduledAt: 110, wakeAt: 160, sentAt: 180, textAt: 230,
+    qqTextReadyAt: 245, sendAt: 260, ackAt: 300,
+  };
+  for (const [backend, fresh] of [['agy-cli', true], ['agy-cli', false], ['client-ls', true], ['client-ls', false]]) {
+    m.recordPerformance({ ...seed, backend, fresh }, 'acknowledged');
+    m.recordPerformance({ ...seed, backend, fresh, ackAt: 340, textAt: undefined }, 'acknowledged');
+    for (const changes of [{ retryCount: 1 }, { continuationAt: 100 }, { qqTextReadyAt: undefined },
+      { receivedAt: undefined }, { ackAt: 200 }]) {
+      m.recordPerformance({ ...seed, backend, fresh, ...changes }, 'acknowledged');
+    }
+    for (const status of ['failed', 'cancelled', 'silent', 'missingReceipt']) {
+      m.recordPerformance({ ...seed, backend, fresh }, status);
+    }
+  }
+  const pairs = m.getSnapshot().clientLsSpeedup.performance.qqFirstReply;
+  assert.equal(pairs.length, 4);
+  for (const cohort of pairs) {
+    assert.equal(cohort.n, 2);
+    assert.deepEqual(cohort.stages.totalMs, { n: 2, p50: 220, p95: 238 });
+    assert.deepEqual(cohort.stages.mergeMs, { n: 2, p50: 50, p95: 50 });
+    assert.deepEqual(cohort.stages.firstTextMs, { n: 1, p50: 50, p95: 50 });
+    assert.deepEqual(cohort.stages.textToReadyMs, { n: 1, p50: 15, p95: 15 });
+  }
+});
+
+test('QQ same-clock durations are valid zeros, later text cannot precede the first send', () => {
+  const m = createRuntimeMetrics();
+  m.recordPerformance({
+    backend: 'agy-cli', fresh: false, receivedAt: 1, scheduledAt: 1, wakeAt: 1, sentAt: 1,
+    qqTextReadyAt: 1, sendAt: 1, ackAt: 1, textAt: 2,
+  }, 'acknowledged');
+  const [single] = m.getSnapshot().clientLsSpeedup.performance.qqFirstReply;
+  assert.equal(single.stages.oneBotMs.p50, 0);
+  assert.equal(single.stages.firstTextMs, undefined);
+  assert.equal(single.stages.textToReadyMs, undefined);
+});

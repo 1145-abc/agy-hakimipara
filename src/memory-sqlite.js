@@ -819,6 +819,7 @@ export function createSqliteMemoryEngine({
       PRIMARY KEY (group_id, user_id)
     );
     CREATE INDEX IF NOT EXISTS idx_profiles_group_aff ON member_profiles(group_id, affinity DESC, last_seen_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_profiles_user_group ON member_profiles(user_id, group_id);
 
     CREATE TABLE IF NOT EXISTS sleep_runs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1229,7 +1230,9 @@ export function createSqliteMemoryEngine({
     if (closed || !isNumericUserUid(cleanUid)) return { ok: true, mergedCount: 0 };
     const { members } = getIdentityCluster(cleanUid, isWechat);
     const where = buildClusterWhereSql(members, 'user_id', 'group_id');
-    const rows = db.prepare(`SELECT * FROM member_profiles WHERE ${where.sql}`).all(...where.args);
+    // 新索引按群号排列。同等条件下仍按原表 rowid 顺序选取锁定值、备注等，
+    // 下方各跨群 LIMIT 1 查询也用相同的末位排序，不改变平台或身份条件。
+    const rows = db.prepare(`SELECT * FROM member_profiles WHERE ${where.sql} ORDER BY rowid ASC`).all(...where.args);
     if (rows.length <= 1) return { ok: true, mergedCount: 0 };
 
     const lockedRows = rows.filter((r) => Boolean(r.affinity_locked));
@@ -1918,7 +1921,7 @@ export function createSqliteMemoryEngine({
             ? db.prepare(`
                 SELECT * FROM member_profiles
                 WHERE ${clusterWhere.sql}
-                ORDER BY affinity_locked DESC, affinity DESC, updated_at DESC LIMIT 1
+                ORDER BY affinity_locked DESC, affinity DESC, updated_at DESC, rowid ASC LIMIT 1
               `).get(...clusterWhere.args)
             : null);
 
@@ -2745,7 +2748,7 @@ export function createSqliteMemoryEngine({
 
     if (!gid && uid) {
       const foundProf = db.prepare(`
-        SELECT group_id FROM member_profiles WHERE user_id = ? ORDER BY updated_at DESC LIMIT 1
+        SELECT group_id FROM member_profiles WHERE user_id = ? ORDER BY updated_at DESC, rowid ASC LIMIT 1
       `).get(uid);
       gid = foundProf?.group_id || 'private';
     }
@@ -2918,7 +2921,7 @@ export function createSqliteMemoryEngine({
       ? db.prepare(`
           SELECT * FROM member_profiles
           WHERE ${cwSet.sql}
-          ORDER BY affinity_locked DESC, affinity DESC, updated_at DESC LIMIT 1
+          ORDER BY affinity_locked DESC, affinity DESC, updated_at DESC, rowid ASC LIMIT 1
         `).get(...cwSet.args)
       : null);
     const beforeScore = roundAffectionScore(authCur?.affinity ?? 0);
@@ -3045,7 +3048,7 @@ export function createSqliteMemoryEngine({
       ? db.prepare(`
           SELECT * FROM member_profiles
           WHERE ${cwApply.sql}
-          ORDER BY affinity_locked DESC, affinity DESC, updated_at DESC LIMIT 1
+          ORDER BY affinity_locked DESC, affinity DESC, updated_at DESC, rowid ASC LIMIT 1
         `).get(...cwApply.args)
       : null);
     const curScore = roundAffectionScore(authCur?.affinity ?? 0);
@@ -4271,7 +4274,7 @@ export function createSqliteMemoryEngine({
         row = db.prepare(`
           SELECT nickname, dm_nickname FROM member_profiles
           WHERE ${cw.sql} AND (nickname <> '' OR dm_nickname <> '')
-          ORDER BY updated_at DESC LIMIT 1
+          ORDER BY updated_at DESC, rowid ASC LIMIT 1
         `).get(...cw.args) || row;
       }
       const linkFallback = findIdentityLink(u, factIsWc)?.label || '';
@@ -4306,7 +4309,7 @@ export function createSqliteMemoryEngine({
         const crossProf = db.prepare(`
           SELECT * FROM member_profiles WHERE user_id = ?
             AND ((? = 1 AND LOWER(group_id) LIKE 'wechat:%') OR (? = 0 AND LOWER(group_id) NOT LIKE 'wechat:%'))
-          ORDER BY (CASE WHEN dm_summary <> '' OR dm_nickname <> '' OR dm_relation <> '' THEN 0 ELSE 1 END), updated_at DESC
+          ORDER BY (CASE WHEN dm_summary <> '' OR dm_nickname <> '' OR dm_relation <> '' THEN 0 ELSE 1 END), updated_at DESC, rowid ASC
           LIMIT 1
         `).get(uid, wcFlag, wcFlag);
         if (crossProf) {
@@ -4332,7 +4335,7 @@ export function createSqliteMemoryEngine({
           SELECT * FROM member_profiles
           WHERE user_id = ?
             AND ((? = 1 AND LOWER(group_id) LIKE 'wechat:%') OR (? = 0 AND LOWER(group_id) NOT LIKE 'wechat:%'))
-          ORDER BY (CASE WHEN group_id IN ('private', 'wechat:private') THEN 0 ELSE 1 END), affinity DESC, updated_at DESC
+          ORDER BY (CASE WHEN group_id IN ('private', 'wechat:private') THEN 0 ELSE 1 END), affinity DESC, updated_at DESC, rowid ASC
           LIMIT 1
         `).get(peerUid, peerWcFlag, peerWcFlag);
         if (peerProf) {

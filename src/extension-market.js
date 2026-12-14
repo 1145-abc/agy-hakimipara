@@ -4,7 +4,7 @@
  * 参考 dsh-aurabot-qq 社区模块市场架构，使用 Node.js 原生内置模块实现：
  * - 支持自动回退（远程源不可达时自动使用随插件附带的本地示例市场）、GitHub、Gitee 镜像与自定义索引源
  * - 纯 Node 实现 ZIP 打包与解包校验（拒绝路径穿越、加密包、符号链接、异常膨胀与 CRC32/SHA-256 不匹配）
- * - 原子落位安装：先解压校验到 `.<id>.installing/` 再交换到 `<id>/`，并写入 `.hakimi-source.json`
+ * - 原子落位安装：在独立暂存目录解包，交换到 `<id>/`；加载校验成功才清理旧版，失败则复原
  * - 绝不覆盖用户手写的同名本地扩展（`.mjs` / `.js` 或无来源标记的目录）
  * - 安全卸载：归档到 `extensions/.trash/`，默认保留设置与状态，仅 `purge: true` 时彻底清理
  */
@@ -34,6 +34,8 @@ const MAX_ZIP_BYTES = 20 * 1024 * 1024;
 const MAX_UNPACKED_BYTES = 50 * 1024 * 1024;
 const MAX_ZIP_ENTRIES = 500;
 const INDEX_TTL_MS = 5 * 60_000;
+const INDEX_MAX_AGE_MS = 60 * 60_000; // 仅远端目录浏览可短暂使用旧索引
+const INDEX_REFRESH_BACKOFF_MS = 30_000;
 const RETRY_MS = 800;
 
 function isPlainObject(v) {
@@ -283,7 +285,7 @@ export function createExtensionMarket({
   const extDir = () => extensionManager.extensionsDir;
   const dirOf = (id) => path.join(extDir(), id);
 
-  let indexCache = null; // { at, cacheKey, data }
+  let indexState = null; // 每次切源另建一代缓存和在途请求
   let busyChain = null;
   let progress = null;
 
@@ -339,7 +341,7 @@ export function createExtensionMarket({
     if (typeof saveMarketConfig === 'function') {
       saveMarketConfig(persisted);
     }
-    indexCache = null;
+    indexState = null;
     return { ok: true, config: getMarketConfig() };
   }
 
@@ -399,37 +401,74 @@ export function createExtensionMarket({
     };
   }
 
-  async function loadIndex({ force = false } = {}) {
-    const mcfg = getMarketConfig();
-    const cacheKey = `${mcfg.sourceMode}:${mcfg.activeUrl}`;
-    if (!force && indexCache && indexCache.cacheKey === cacheKey && Date.now() - indexCache.at < INDEX_TTL_MS) {
-      return indexCache.data;
+  async function readIndex(mcfg) {
+    if (mcfg.sourceMode === 'local') return readLocalCatalogIndex();
+    try {
+      return await loadRemoteIndex(mcfg.activeUrl);
+    } catch (err) {
+      if (mcfg.sourceMode !== 'auto' || !mcfg.hasLocalCatalog) throw err;
+      return {
+        ...readLocalCatalogIndex(),
+        fallbackUsed: true,
+        fallbackReason: err?.message || String(err),
+      };
     }
+  }
 
-    let data;
-    if (mcfg.sourceMode === 'local') {
-      data = readLocalCatalogIndex();
-    } else if (mcfg.sourceMode === 'auto') {
-      try {
-        data = await loadRemoteIndex(mcfg.activeUrl);
-      } catch (err) {
-        if (mcfg.hasLocalCatalog) {
-          const localData = readLocalCatalogIndex();
-          data = {
-            ...localData,
-            fallbackUsed: true,
-            fallbackReason: err?.message || String(err),
-          };
-        } else {
+  function currentIndexState() {
+    const config = getMarketConfig();
+    const key = `${config.sourceMode}:${config.activeUrl}`;
+    if (indexState?.key !== key
+      || indexState.config.registryUrl !== config.registryUrl
+      || indexState.config.hasLocalCatalog !== config.hasLocalCatalog) {
+      indexState = { key, config, cached: null, pending: null, retryAt: 0 };
+    }
+    return indexState;
+  }
+
+  function assertCurrentSource(loaded) {
+    // 比较配置对象身份而不只比较 URL，防止 A → B → A 时旧请求回写。
+    if (loaded.config !== currentIndexState().config) {
+      throw new Error('插件市场源已更改，请刷新后重试');
+    }
+  }
+
+  function refreshIndex(state) {
+    if (!state.pending) {
+      state.pending = readIndex(state.config)
+        .then((data) => {
+          const loaded = { ...data, config: state.config };
+          assertCurrentSource(loaded);
+          state.cached = { at: Date.now(), loaded };
+          state.retryAt = 0;
+          return loaded;
+        })
+        .catch((err) => {
+          state.retryAt = Date.now() + INDEX_REFRESH_BACKOFF_MS;
           throw err;
-        }
-      }
-    } else {
-      data = await loadRemoteIndex(mcfg.activeUrl);
+        })
+        .finally(() => { state.pending = null; });
     }
+    return state.pending;
+  }
 
-    indexCache = { at: Date.now(), cacheKey, data };
-    return data;
+  async function loadIndex({ force = false } = {}) {
+    const state = currentIndexState();
+    const { cached } = state;
+    // 强刷、安装、升级只能共用实际在途的读取，绝不使用已完成的缓存授权。
+    if (force || !cached) return refreshIndex(state);
+    const now = Date.now();
+    const age = now - cached.at;
+    if (age >= 0 && age < INDEX_TTL_MS) return cached.loaded;
+    if (cached.loaded.origin !== 'remote' || age < 0 || age >= INDEX_MAX_AGE_MS) {
+      return refreshIndex(state);
+    }
+    if (!state.pending && now >= state.retryAt) {
+      void refreshIndex(state).catch((err) => {
+        if (state === indexState) log(`[market] 后台刷新索引失败: ${err?.message || String(err)}`);
+      });
+    }
+    return { ...cached.loaded, stale: true, refreshing: Boolean(state.pending) };
   }
 
   function revokedReason(index, id, version) {
@@ -584,7 +623,9 @@ export function createExtensionMarket({
       capabilitiesMeta: EXTENSION_CAPABILITIES,
       requestedModule: requestedMod,
       sourceInfo: {
-        ...getMarketConfig(),
+        ...loaded.config,
+        stale: Boolean(loaded.stale),
+        refreshing: Boolean(loaded.refreshing),
         origin: loaded.origin,
         resolvedUrl: loaded.resolvedUrl,
         fallbackUsed: Boolean(loaded.fallbackUsed),
@@ -646,7 +687,23 @@ export function createExtensionMarket({
     return buf;
   }
 
-  function placePackageAtomic(entry, files, sourceMeta) {
+  // 已停用的插件不会执行入口，宿主也可能沿用旧显示版本；以本次读取的来源记录校验。
+  async function reloadAndVerify(id, expected) {
+    await extensionManager.reload();
+    const rec = extensionManager.list().find((item) => item.id === id);
+    if (!expected) {
+      if (rec) throw new Error('卸载失败版本后仍有注册记录');
+      return;
+    }
+    if (!rec || rec.loadFailed) {
+      throw new Error(rec?.lastError || '未找到已加载的扩展');
+    }
+    if (rec.marketSource?.version !== expected.version || rec.marketSource?.sha256 !== expected.sha256) {
+      throw new Error('重新加载后的来源记录与预期版本不一致');
+    }
+  }
+
+  async function placePackageAtomic(entry, files, sourceMeta) {
     const manifestRaw = files.get('extension.json')?.toString('utf8') || 'null';
     let manifest = null;
     try {
@@ -663,13 +720,14 @@ export function createExtensionMarket({
 
     const rootDir = extDir();
     fs.mkdirSync(rootDir, { recursive: true });
-    const stage = path.join(rootDir, `.${entry.id}.installing`);
-    const old = path.join(rootDir, `.${entry.id}.old`);
-    fs.rmSync(stage, { recursive: true, force: true });
-    fs.rmSync(old, { recursive: true, force: true });
-    fs.mkdirSync(stage, { recursive: true });
-
+    // 与目标同一文件系统；唯一目录避免下次安装误删上一次恢复失败的备份。
+    const work = fs.mkdtempSync(path.join(rootDir, `.${entry.id}.installing-`));
+    const stage = path.join(work, 'candidate');
+    const old = path.join(work, 'previous');
+    const target = dirOf(entry.id);
+    let keepBackup = false;
     try {
+      fs.mkdirSync(stage);
       const stageRoot = path.resolve(stage);
       for (const [name, data] of files.entries()) {
         const dest = path.resolve(stage, name);
@@ -684,21 +742,43 @@ export function createExtensionMarket({
         `${JSON.stringify(sourceMeta, null, 2)}\n`,
         'utf8',
       );
-      const target = dirOf(entry.id);
-      if (fs.existsSync(target)) {
-        renameWithWinRetry(target, old);
+      const previous = readSource(entry.id);
+      if ((previous?.version || '') !== entry.installed || (!previous && hasAnyExtensionTarget(entry.id))) {
+        throw new Error('本地插件在下载期间发生变化，请刷新商店后重试');
       }
+      if (previous) renameWithWinRetry(target, old);
+      let swapped = false;
       try {
         renameWithWinRetry(stage, target);
+        swapped = true;
+        progress.stage = 'start';
+        await reloadAndVerify(entry.id, sourceMeta);
       } catch (err) {
-        if (fs.existsSync(old) && !fs.existsSync(target)) {
-          try { renameWithWinRetry(old, target); } catch {}
+        const detail = err?.message || String(err);
+        try {
+          if (swapped) renameWithWinRetry(target, stage);
+          if (previous) renameWithWinRetry(old, target);
+        } catch (restoreErr) {
+          keepBackup = true;
+          throw new Error(`安装失败：${detail}；目录回滚失败：${restoreErr.message}。已保留 ${path.basename(work)}`);
         }
-        throw err;
+        if (swapped) {
+          try {
+            await reloadAndVerify(entry.id, previous);
+          } catch (reloadErr) {
+            throw new Error(`加载失败：${detail}；目录已复原，但重新加载失败：${reloadErr.message}`);
+          }
+        }
+        throw new Error(`安装失败：${detail}；${previous ? '已回滚到旧版' : '已取消安装'}`);
       }
-      fs.rmSync(old, { recursive: true, force: true });
     } finally {
-      fs.rmSync(stage, { recursive: true, force: true });
+      if (!keepBackup) {
+        try {
+          fs.rmSync(work, { recursive: true, force: true });
+        } catch (cleanupErr) {
+          log(`[market] 暂存目录清理失败 ${path.basename(work)}: ${cleanupErr.message}`);
+        }
+      }
     }
   }
 
@@ -761,13 +841,20 @@ export function createExtensionMarket({
       };
     }
 
+    return installEntry(loaded, entry);
+  }
+
+  // 仅安装已经检查过的条目，批量升级不再重复请求或更换索引。
+  async function installEntry(loaded, entry) {
+    assertCurrentSource(loaded);
     const zipBuf = await fetchPackageBytes(loaded, entry);
+    assertCurrentSource(loaded);
     const files = readZipBuffer(zipBuf);
 
     progress = { ...(progress || {}), id: entry.id, name: entry.name, stage: 'install', received: zipBuf.length, total: zipBuf.length };
     extensionManager.pauseWatch?.();
     try {
-      placePackageAtomic(entry, files, {
+      await placePackageAtomic(entry, files, {
         id: entry.id,
         version: entry.version,
         sha256: entry.sha256,
@@ -778,17 +865,6 @@ export function createExtensionMarket({
       });
     } finally {
       extensionManager.resumeWatch?.();
-    }
-
-    progress = { ...(progress || {}), id: entry.id, name: entry.name, stage: 'start', received: zipBuf.length, total: zipBuf.length };
-    await extensionManager.reload();
-    const rec = extensionManager.list().find((x) => x.id === entry.id);
-    if (!rec || rec.loadFailed) {
-      return {
-        ok: false,
-        status: 500,
-        error: `安装包已写入，但加载失败：${rec?.lastError || '未知错误'}`,
-      };
     }
 
     log(`[market] 已安装市场插件「${entry.name}」v${entry.version}（归属模块：${entry.moduleLabel}）`);
@@ -846,9 +922,21 @@ export function createExtensionMarket({
         total: 0,
         batch: { index: i + 1, total: targets.length },
       };
-      const r = await installNow(entry.id, { confirmCapabilities: true });
-      if (r.ok) updated.push({ id: entry.id, name: entry.name, version: entry.version });
-      else failed.push({ id: entry.id, name: entry.name, message: r.error || r.message || '更新失败' });
+      try {
+        // 远端索引固定，但此前的重载可能改变本机依赖，保留临安装前的依赖复核。
+        if (entry.requires.length) {
+          const current = new Map(extensionManager.list().map((item) => [item.id, item]));
+          const blocked = getBlockedReason(index, entry, current);
+          if (blocked) {
+            skipped.push({ id: entry.id, name: entry.name, message: blocked });
+            continue;
+          }
+        }
+        await installEntry(loaded, entry);
+        updated.push({ id: entry.id, name: entry.name, version: entry.version });
+      } catch (err) {
+        failed.push({ id: entry.id, name: entry.name, message: err?.message || String(err) });
+      }
     }
 
     const parts = [];

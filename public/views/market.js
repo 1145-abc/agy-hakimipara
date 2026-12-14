@@ -6,7 +6,7 @@ var marketQuery;
 var marketSearchComposing;
 var marketLoadError;
 var marketBusy;
-var marketPollTimer;
+var marketListRequest;
 var marketHighlightPluginId;
 var MARKET_TAB_ORDER;
 var HIDDEN_PLUGINS_STORAGE_KEY;
@@ -23,7 +23,6 @@ function ensureMarketVarsInit() {
   if (marketSearchComposing === undefined) marketSearchComposing = false;
   if (marketLoadError === undefined) marketLoadError = '';
   if (marketBusy === undefined) marketBusy = false;
-  if (marketPollTimer === undefined) marketPollTimer = null;
   if (marketHighlightPluginId === undefined) marketHighlightPluginId = '';
   if (!Array.isArray(MARKET_TAB_ORDER)) MARKET_TAB_ORDER = ['browse', 'installed', 'source'];
   if (!HIDDEN_PLUGINS_STORAGE_KEY) HIDDEN_PLUGINS_STORAGE_KEY = 'agy-hakimipara-hidden-plugins';
@@ -547,15 +546,18 @@ async function fetchExtensionSetupGuide(extId, { force = false } = {}) {
   const cur = extGuideCache.get(clean);
   if (cur?.loading) return;
   if (cur?.guide && !force) return;
-  extGuideCache.set(clean, { loading: true, guide: null, error: '' });
+  const request = { loading: true, guide: null, error: '' };
+  extGuideCache.set(clean, request);
   try {
     const r = await api(`/api/extensions/setup-guide?id=${encodeURIComponent(clean)}`);
+    if (extGuideCache.get(clean) !== request) return;
     if (r?.ok) {
       extGuideCache.set(clean, { loading: false, guide: r.guide || null, error: '' });
     } else {
       extGuideCache.set(clean, { loading: false, guide: null, error: r?.error || '读取初始化引导失败' });
     }
   } catch (err) {
+    if (extGuideCache.get(clean) !== request) return;
     extGuideCache.set(clean, { loading: false, guide: null, error: err?.message ?? String(err) });
   }
   const slot = document.querySelector(`#extCapsulePage [data-ext-guide-slot="${cssAttrEsc(clean)}"]`);
@@ -691,9 +693,7 @@ window.renderExtensionCapsulePage = function renderExtensionCapsulePage(extId, {
     try {
       const r = await api('/api/extensions/toggle', 'POST', { id: btn.dataset.extCapToggle, enabled });
       if (r?.ok) {
-        extGuideCache.delete(clean);
-        if (typeof renderExtensionsTable === 'function') renderExtensionsTable(r);
-        void refreshExtensionMarket({ force: false });
+        void refreshAfterMarketChange(r, [clean]);
         showConsoleToast(`扩展 ${clean} 已${enabled ? '启用' : '停用'}`);
       } else {
         await uiAlert(r?.error || '操作失败');
@@ -980,9 +980,7 @@ function ensureMarketBodyScaffold(body) {
         try {
           const r = await api('/api/extensions/toggle', 'POST', { id, enabled });
           if (r?.ok) {
-            extGuideCache.delete(id);
-            if (typeof renderExtensionsTable === 'function') renderExtensionsTable(r);
-            await refreshExtensionMarket({ force: false });
+            await refreshAfterMarketChange(r, [id]);
             showConsoleToast(`扩展 ${id} 已${enabled ? '启用' : '停用'}`);
           } else {
             await uiAlert(r?.error || '操作失败');
@@ -1003,7 +1001,7 @@ function ensureMarketBodyScaffold(body) {
           return;
         }
         if (body.__mktScaffold?.panelSource) body.__mktScaffold.panelSource.__mktSourceSig = '';
-        await refreshExtensionMarket({ force: true });
+        await refreshAfterMarketChange(r, [], { force: true });
         showConsoleToast('已切换插件市场索引源');
         return;
       }
@@ -1023,8 +1021,7 @@ function ensureMarketBodyScaffold(body) {
           }
           return;
         }
-        if (typeof renderExtensionsTable === 'function') renderExtensionsTable(r);
-        await refreshExtensionMarket({ force: false });
+        await refreshAfterMarketChange(r, [r.id]);
         showConsoleToast(`已创建并加载扩展 ${r.id}`);
         setMarketTab('installed', { animate: true });
       }
@@ -1307,13 +1304,18 @@ function renderMarketPage() {
   const pill = document.getElementById('marketSourcePill');
   const revokedEl = document.getElementById('marketRevokedBanner');
   const track = ensureMarketTabsMounted();
+  const source = marketState?.sourceInfo;
+  if (pill && source) {
+    // 后台只更新服务端缓存；当前页面仍显示这次响应的索引，直到下一次读取。
+    const stale = source.stale === true;
+    pill.textContent = marketSourceText(source) + (stale ? ' · 缓存已过期' : '');
+    const hint = source.refreshing && !marketLoadError ? '已请求后台更新。' : '';
+    pill.title = stale ? `${hint}点「刷新索引」重新获取列表。` : '';
+  }
   if (!body) return;
 
   marketTab = normalizeMarketTabKey(marketTab);
 
-  if (pill && marketState?.sourceInfo) {
-    pill.textContent = marketSourceText(marketState.sourceInfo);
-  }
   if (revokedEl) {
     const rev = Array.isArray(marketState?.revoked) ? marketState.revoked : [];
     if (rev.length > 0) {
@@ -1347,19 +1349,69 @@ function renderMarketPage() {
   }
 }
 
-function startMarketProgressPoll() {
-  stopMarketProgressPoll();
+// 列表读取：导航、首屏和同级刷新共用在途请求；写操作后必须重新读一份快照。
+// api 可能走内嵌 MCP 通道，不能依赖 AbortController，只有当前请求可以提交状态。
+function refreshExtensionMarket({ force = false } = {}) {
+  const pending = marketListRequest;
+  if (pending && pending.installed === __lastExtensionsPayload && (!force || pending.force)) {
+    return pending.promise;
+  }
+  const request = { force, installed: __lastExtensionsPayload };
+  marketListRequest = request;
+  request.promise = readMarketSnapshot(request);
+  return request.promise;
+}
+
+async function readMarketSnapshot(request) {
+  try {
+    const r = await api(request.force ? '/api/extensions/market/list?force=1' : '/api/extensions/market/list');
+    if (marketListRequest !== request) return;
+    if (r?.ok) {
+      marketLoadError = '';
+      marketState = r;
+      if (Array.isArray(r.extensions)) window.syncInstalledExtensionsData?.(r);
+      updateSidebarMarketBadge();
+    } else {
+      marketLoadError = r?.error || '读取插件商店失败';
+    }
+  } catch (err) {
+    if (marketListRequest === request) marketLoadError = err?.message || String(err);
+  } finally {
+    if (marketListRequest === request) {
+      marketListRequest = null;
+      if (typeof currentConsolePage === 'string' && currentConsolePage === 'market') renderMarketPage();
+    }
+  }
+}
+
+function refreshAfterMarketChange(result, changedIds = [], { force = false } = {}) {
+  marketListRequest = null;
+  for (const id of changedIds) extGuideCache.delete(id);
+  if (Array.isArray(result?.extensions) && typeof renderExtensionsTable === 'function') {
+    renderExtensionsTable(result);
+  }
+  return refreshExtensionMarket({ force });
+}
+
+// 进度轮询的生命周期只覆盖一次 POST，不跨越确认对话框，也不等待下一次列表刷新。
+async function postMarketWithProgress(path, body) {
   const wrap = document.getElementById('marketProgressWrap');
   const textEl = document.getElementById('marketProgressText');
   const pctEl = document.getElementById('marketProgressPct');
   const fillEl = document.getElementById('marketProgressFill');
+  if (textEl) textEl.textContent = '准备中…';
+  if (pctEl) pctEl.textContent = '0%';
+  if (fillEl) fillEl.style.width = '0%';
   if (wrap) wrap.hidden = false;
 
+  let active = true;
+  let timer;
   const tick = async () => {
+    if (!active) return;
     try {
       const r = await api('/api/extensions/market/progress');
       const p = r?.progress;
-      if (!p) return;
+      if (!active || !p) return;
       const stageMap = { index: '校验索引', download: '下载安装包', install: '校验并解压', start: '热加载插件' };
       const batchTxt = p.batch ? `(${p.batch.index}/${p.batch.total}) ` : '';
       let pct = p.stage === 'index' ? 15 : (p.stage === 'install' ? 75 : (p.stage === 'start' ? 92 : 40));
@@ -1369,109 +1421,91 @@ function startMarketProgressPoll() {
       if (textEl) textEl.textContent = `${batchTxt}${p.name || p.id} · ${stageMap[p.stage] || '处理中'}…`;
       if (pctEl) pctEl.textContent = `${pct}%`;
       if (fillEl) fillEl.style.width = `${pct}%`;
-    } catch {}
+    } catch {
+      // 进度读取失败不应打断安装；等本轮结束后再发下一次请求，避免在慢连接上堆积。
+    } finally {
+      if (active) timer = setTimeout(tick, 350);
+    }
   };
-  void tick();
-  marketPollTimer = setInterval(tick, 350);
-}
-
-function stopMarketProgressPoll() {
-  if (marketPollTimer) {
-    clearInterval(marketPollTimer);
-    marketPollTimer = null;
-  }
-  const wrap = document.getElementById('marketProgressWrap');
-  if (wrap) wrap.hidden = true;
-}
-
-async function installMarketExtension(id, confirmCapabilities = false) {
-  if (!id || marketBusy) return;
-  marketBusy = true;
-  renderMarketPage();
-  startMarketProgressPoll();
+  timer = setTimeout(tick, 350);
   try {
-    const r = await api('/api/extensions/market/install', 'POST', { id, confirmCapabilities });
+    return await api(path, 'POST', body);
+  } finally {
+    active = false;
+    clearTimeout(timer);
+    if (wrap) wrap.hidden = true;
+  }
+}
+
+// 单项安装、卸载、批量更新共用一把操作锁。等待用户确认期间仍保留锁。
+async function runMarketOperation(operation) {
+  if (marketBusy) return;
+  marketBusy = true;
+  const updateBtn = document.getElementById('marketUpdateAllBtn');
+  try {
+    if (updateBtn) updateBtn.disabled = true;
+    renderMarketPage();
+    await operation();
+  } catch (err) {
+    await uiAlert(`商店操作异常：${err?.message || String(err)}`);
+  } finally {
+    marketBusy = false;
+    if (updateBtn) updateBtn.disabled = false;
+    renderMarketPage();
+  }
+}
+
+async function installMarketExtension(id) {
+  if (!id) return;
+  await runMarketOperation(async () => {
+    const install = (confirmCapabilities) => postMarketWithProgress('/api/extensions/market/install', { id, confirmCapabilities });
+    let r = await install(false);
     if (r?.needConfirm) {
-      stopMarketProgressPoll();
       const caps = (r.capabilityDetails || []).map((c) => `• ${c.label}：${c.description}`).join('\n');
       const ok = await uiConfirm(`插件「${r.name || id}」v${r.version} 声明了以下运行权限：\n\n${caps}\n\n确认信任并安装该插件吗？`);
-      if (ok) {
-        marketBusy = false;
-        await installMarketExtension(id, true);
-        return;
-      }
-      return;
+      if (!ok) return;
+      r = await install(true);
     }
     if (!r?.ok) {
       await uiAlert(r?.error || r?.message || '安装失败');
       return;
     }
-    extGuideCache.delete(id);
-    if (typeof renderExtensionsTable === 'function') renderExtensionsTable(r);
-    await refreshExtensionMarket({ force: false });
+    await refreshAfterMarketChange(r, [id]);
     showConsoleToast(r.message || `已安装 ${id}`);
-  } finally {
-    stopMarketProgressPoll();
-    marketBusy = false;
-    renderMarketPage();
-  }
+  });
 }
 
 async function uninstallMarketExtension(id, { purge = false } = {}) {
-  if (!id || marketBusy) return;
-  const shouldPurge = Boolean(purge);
-  const confirmMsg = shouldPurge
-    ? `确认卸载商店插件「${id}」并清除已保存配置？\n\n插件源码将安全归档到 extensions/.trash/，同时清理该插件的配置与启停记录。`
-    : `确认卸载商店插件「${id}」？\n\n插件源码将安全归档到 extensions/.trash/，已保存的配置将保留以便日后重装恢复。`;
-  const ok = await uiConfirm(confirmMsg);
-  if (!ok) return;
-  marketBusy = true;
-  renderMarketPage();
-  try {
+  if (!id) return;
+  await runMarketOperation(async () => {
+    const shouldPurge = Boolean(purge);
+    const confirmMsg = shouldPurge
+      ? `确认卸载商店插件「${id}」并清除已保存配置？\n\n插件源码将安全归档到 extensions/.trash/，同时清理该插件的配置与启停记录。`
+      : `确认卸载商店插件「${id}」？\n\n插件源码将安全归档到 extensions/.trash/，已保存的配置将保留以便日后重装恢复。`;
+    if (!await uiConfirm(confirmMsg)) return;
     const r = await api('/api/extensions/market/remove', 'POST', { id, purge: shouldPurge });
     if (!r?.ok) {
       await uiAlert(r?.error || r?.message || '卸载失败');
       return;
     }
-    extGuideCache.delete(id);
-    if (typeof renderExtensionsTable === 'function') renderExtensionsTable(r);
-    await refreshExtensionMarket({ force: false });
+    await refreshAfterMarketChange(r, [id]);
     if (typeof currentConsolePage === 'string' && currentConsolePage === `ext:${id}` && typeof setConsolePage === 'function') {
       setConsolePage('market', { focus: true });
     }
     showConsoleToast(r.message || `已卸载 ${id}`);
-  } finally {
-    marketBusy = false;
-    renderMarketPage();
-  }
+  });
 }
 
-async function refreshExtensionMarket({ force = false } = {}) {
-  try {
-    const url = force ? '/api/extensions/market/list?force=1' : '/api/extensions/market/list';
-    const r = await api(url);
-    if (r?.ok) {
-      marketLoadError = '';
-      marketState = r;
-      if (Array.isArray(r.extensions) && typeof window.syncInstalledExtensionsData === 'function') {
-        window.syncInstalledExtensionsData(r);
-      }
-      updateSidebarMarketBadge();
-      if (typeof currentConsolePage === 'string' && currentConsolePage === 'market') {
-        renderMarketPage();
-      }
-    } else {
-      marketLoadError = r?.error || '读取插件商店失败';
-      if (typeof currentConsolePage === 'string' && currentConsolePage === 'market') {
-        renderMarketPage();
-      }
-    }
-  } catch (err) {
-    marketLoadError = err?.message || String(err);
-    if (typeof currentConsolePage === 'string' && currentConsolePage === 'market') {
-      renderMarketPage();
-    }
-  }
+async function updateAllMarketExtensions() {
+  await runMarketOperation(async () => {
+    const r = await postMarketWithProgress('/api/extensions/market/update-all', {});
+    // 部分失败时 HTTP 500 仍可能有已成功更新的插件；按响应里的实际结果刷新。
+    const updatedIds = Array.isArray(r?.updated) ? r.updated.map((item) => item.id) : [];
+    await refreshAfterMarketChange(r, updatedIds);
+    const summary = r?.message || r?.error || (r?.ok ? '已完成一键更新' : '部分插件更新失败');
+    const detail = r?.failed?.[0] || r?.skipped?.[0];
+    showConsoleToast(detail ? `${summary} · ${detail.name || detail.id}：${detail.message}` : summary);
+  });
 }
 
 async function openExtensionMarket({ tab = 'browse', module = '', highlightId = '' } = {}) {
@@ -1499,22 +1533,7 @@ document.getElementById('extOpenMarketBtn')?.addEventListener('click', () => {
 document.getElementById('marketRefreshBtn')?.addEventListener('click', () => {
   void refreshExtensionMarket({ force: true });
 });
-document.getElementById('marketUpdateAllBtn')?.addEventListener('click', async () => {
-  if (marketBusy) return;
-  marketBusy = true;
-  renderMarketPage();
-  startMarketProgressPoll();
-  try {
-    const r = await api('/api/extensions/market/update-all', 'POST', {});
-    if (typeof renderExtensionsTable === 'function') renderExtensionsTable(r);
-    await refreshExtensionMarket({ force: false });
-    showConsoleToast(r?.message || (r?.ok ? '已完成一键更新' : '部分插件更新失败'));
-  } finally {
-    stopMarketProgressPoll();
-    marketBusy = false;
-    renderMarketPage();
-  }
-});
+document.getElementById('marketUpdateAllBtn')?.addEventListener('click', updateAllMarketExtensions);
 document.getElementById('marketMainTabs')?.addEventListener('click', (ev) => {
   const track = document.getElementById('marketMainTabs');
   const btn = ev.target?.closest?.('.v2-main-tab')

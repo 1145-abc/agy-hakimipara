@@ -1,3 +1,4 @@
+import { canBudgetHistory } from './simple-question-budget.js';
 import { passesMemoryQueryGate } from '../bm25-search.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { GEN1_ROLE_LINE_RE } from '../role-card.js';
@@ -925,6 +926,9 @@ export function createSendChainAndPromptQueue(deps) {
       }
       dietMeta.episode = episode;
       promptText = buildWakePromptV2(key, opts.wakeReason, {
+        compactHistory: Boolean(cfg.socialV2?.fastPath?.simpleQuestionCompact === true
+          && dietEligible && guidedWake && !activeSessionStats?.running && !episode?.explicit
+          && canBudgetHistory(key, wakeState, wakeSnapshot, dietCursor, opts, getSelfUserId?.())),
         snapshotRecent: wakeSnapshot?.recent,
         episodeLine: episode?.block || '',
         maxPromptChars: isAgyBackend && snapBlock ? promptCharBudget - snapBlock.length : Infinity,

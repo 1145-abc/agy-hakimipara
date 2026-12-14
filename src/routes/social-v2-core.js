@@ -897,9 +897,12 @@ export function createSocialV2CoreRoutes(ctx) {
       if (isPlainObj(body.fastPath)) {
         const prevFp = isPlainObj(current.fastPath) ? current.fastPath : {};
         merged.fastPath = { ...prevFp, ...body.fastPath };
+        // 此项默认关闭，不能用其他提速项的“除 false 外都开启”规则。
+        merged.fastPath.directAtTurbo = merged.fastPath.directAtTurbo === true;
         for (const bk of ['enabled', 'lazyToolGuides', 'asyncVisionBackfill', 'clientLsSlimMcp', 'streamFirstBubble', 'streamSentenceSplit', 'compactGroupLifePrompt', 'promptDiet', 'debouncePrewarm', 'voiceQueueOverlap', 'punctFastDebounce', 'streamClosedShort', 'adaptiveQuestions', 'adaptiveMerge']) {
           if (merged.fastPath[bk] !== undefined) merged.fastPath[bk] = merged.fastPath[bk] !== false;
         }
+        merged.fastPath.simpleQuestionCompact = merged.fastPath.simpleQuestionCompact === true;
       }
       file.socialV2 = merged;
       if (body.maxConcurrentTurns !== undefined) {
@@ -910,7 +913,8 @@ export function createSocialV2CoreRoutes(ctx) {
       }
       ctx.atomicWriteJson(configFile, file);
       ctx.cfg.socialV2 = { ...(ctx.cfg.socialV2 ?? {}), ...merged };
-      if (body.tools !== undefined || body.fastPath !== undefined || body.wake?.preSleepWaitEnabled !== undefined || body.trpg !== undefined) {
+      const timingOnly = isPlainObj(body.fastPath) && Object.keys(body.fastPath).every(k => k === 'directAtTurbo' || k === 'simpleQuestionCompact');
+      if (body.tools !== undefined || (body.fastPath !== undefined && !timingOnly) || body.wake?.preSleepWaitEnabled !== undefined || body.trpg !== undefined) {
         import('../client-ls-runner.js')
           .then((m) => m.refreshClientLsOnebotMcp?.({ log: ctx.log }))
           .catch(() => {});

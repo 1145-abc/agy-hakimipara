@@ -296,6 +296,7 @@
               <div class="ov-stat-bar" style="margin:0;flex-wrap:wrap;gap:6px">
                 <span class="ov-stat-chip" title="SendUserCascadeMessage RPC 投递中位耗时">RPC 投递 <strong id="ovClsRpcMs">—</strong></span>
                 <span class="ov-stat-chip" title="Client-LS 首次观察到思考、工具调用或正文的中位耗时">首次输出 <strong id="ovClsFirstDeltaMs">—</strong></span>
+                <span class="ov-stat-chip" title="最近免 CLI 回合首段文字来自本机日志还是轨迹 RPC；监听报错轮和文字来源可重叠。无落盘的客户端版本也会正常走 RPC。">免 CLI 文字来源 <strong id="ovClsTranscriptSource">—</strong></span>
                 <span class="ov-stat-chip" title="Client-LS 从开始执行到首次观察到非空模型文本，含协议标签，不含思考与纯工具调用">首段文本 P50 / P95 <strong id="ovClsFirstText">—</strong></span>
                 <span class="ov-stat-chip" title="最近有工具统计的回合。一次模型输出可以同时请求多个工具">无工具回合 / 总回合 · 工具轮次 / 调用次数 <strong id="ovClsToolUsage">—</strong></span>
                 <span class="ov-stat-chip" title="从本轮入站消息到首条文字确认，含工具发送、流式回复与整轮直出">收信到首泡 P50 / P95 <strong id="ovDeliveryTotal">—</strong></span>
@@ -330,6 +331,10 @@
                     <input type="checkbox" data-cls-fp="promptDiet" checked />
                     <span>同会话增量瘦身 (-62%)</span>
                   </label>
+                  <label class="apple-check-chip" title="需开启同会话增量瘦身。只减少本轮附带的背景，不删除聊天记录或记忆。">
+                    <input type="checkbox" data-cls-fp="simpleQuestionCompact" aria-describedby="ovClsCompactHelp" />
+                    <span>QQ 简单问句精简上下文</span>
+                  </label>
                   <label class="apple-check-chip" title="私聊和被点名时，完整句末有标点的消息使用短合并窗口，默认 220 毫秒">
                     <input type="checkbox" data-cls-fp="punctFastDebounce" checked />
                     <span>完句极速防抖 (220ms)</span>
@@ -337,6 +342,10 @@
                   <label class="apple-check-chip" title="需开启流式首泡抢发。仅限序号匹配、无需引用或附加动作的完整短句">
                     <input type="checkbox" data-cls-fp="streamClosedShort" checked />
                     <span>完整短句即时发</span>
+                  </label>
+                  <label class="apple-check-chip" title="仅固定免 CLI 或 AGY CLI 模式，不含自动选择。空闲 QQ 群里单独 @ 机器人并以标点结句时，合并等待缩至 120 毫秒。需开启完句极速防抖，自定义等待优先。连续发言可能分成两轮。">
+                    <input type="checkbox" data-cls-fp="directAtTurbo" />
+                    <span>群聊直接 @ 加速（免 CLI / AGY CLI · 120 毫秒）</span>
                   </label>
                   <label class="apple-check-chip" title="需开启完句极速防抖。私聊和点名时，像「晚饭吃什么」这样省略问号的完整问句也用短窗口">
                     <input type="checkbox" data-cls-fp="adaptiveQuestions" checked />
@@ -360,6 +369,7 @@
                   <button type="button" class="small" id="btnOvClsRefreshMcp"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>热刷极速 MCP</button>
                 </div>
               </div>
+              <p class="meta" id="ovClsCompactHelp"><span id="ovClsCompactStatus"></span>QQ 续聊时，只为不依赖上文的简单问句精简旧话题、其他群聊等背景。保留本轮消息、发言人、未读和已选的近期消息及规则。涉及记忆、工具、引用或附件时按原方式处理。</p>
               <div id="ovClsBenchResult" class="meta lg-inset-box" style="padding:8px 12px;font-size:12px" hidden></div>
               <details id="ovConcurrency" class="lg-inset-box">
                 <summary id="ovLoadTitle" style="cursor:pointer;font-weight:600;font-size:12.5px">多群并发 · 等待采样</summary>
@@ -388,6 +398,11 @@
                     <thead><tr><th style="text-align:left">间隔与缓存</th><th>请求至首段 P50 / P95</th><th>收到至确认 P50 / P95</th><th>样本</th></tr></thead>
                     <tbody id="ovCacheLatency"></tbody>
                   </table>
+                </details>
+                <details>
+                  <summary style="cursor:pointer">QQ 首条文字回复 · CLI / 免 CLI</summary>
+                  <p class="meta">P50 / P95（毫秒），按实际后端和新会话／续聊分开。新会话不等于冷进程。只统计有对应 OneBot 发送确认的触发消息；不含重试、代查续答和工具代发。首段指后端首次读到的非空文本，不是模型服务端首 token；确认不等于 QQ 客户端实收。各阶段按有效样本统计，分位数不能直接相加。</p>
+                  <div id="ovQqFirstReply"></div>
                 </details>
                 <p class="meta" id="ovSlowSummary"></p>
                 <ol id="ovSlowRanking" class="meta"></ol>

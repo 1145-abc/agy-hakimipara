@@ -1997,6 +1997,15 @@ export class AgyApiClient {
     return 'client-ls';
   }
 
+  // 调度热路径只查内存，不探测端口或 CLI；auto 在实际投递时仍可能回退，不能提前认定。
+  isIdleFixedBackendSession(sessionId) {
+    if ((this.backendMode !== 'client-ls' && this.backendMode !== 'agy-cli')
+      || (this.backendMode === 'client-ls' && (this._hasCustomSpawn || !this._clientLsStatus?.connected))
+      || this._circuitUntil > Date.now()) return false;
+    const session = this._sessions.get(sessionId);
+    return Boolean(session && session.lastBackend === this.backendMode && !session.running && !session.queue.length);
+  }
+
   getLiveStatus() {
     let activeTurns = 0;
     const sessions = [];
@@ -3320,6 +3329,7 @@ export class AgyApiClient {
     startInputSample(job, session, turnModel, startedAt);
     const promptPreview = summarizePromptForLivePreview(job.promptText, job.promptPreview);
     const usedConversationId = session.conversationId || null;
+    if (job.clock) job.clock.fresh = !usedConversationId;
 
     const MAX_CLI_PROMPT_CHARS = 24000;
     const promptForCli = job.promptText.length > MAX_CLI_PROMPT_CHARS
@@ -3638,6 +3648,12 @@ export class AgyApiClient {
 
       if (msg.event === 'result' && msg.result && typeof msg.result === 'object') {
         finalResult = msg.result;
+        // Some CLI builds return the entire response only in the final frame.
+        if (job.clock && !turnState.aborted && session.activeTurn === turnState
+          && String(finalResult.status || 'SUCCESS').toUpperCase() === 'SUCCESS'
+          && typeof finalResult.response === 'string' && finalResult.response.trim()) {
+          job.clock.textAt ??= Date.now();
+        }
         maybeUpdateConversationId(finalResult.conversation_id || msg.conversation_id);
       }
     };

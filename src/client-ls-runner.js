@@ -1,6 +1,7 @@
 import { loadMonitor } from './load-monitor.js';
 import { archiveWriter, observePendingSubmit } from './client-ls-maintenance.js';
 import { performanceOptions } from './turn-performance.js';
+import { extractSafeSentencePrefix } from './v2-hybrid-speedup.js';
 /**
  * Antigravity 客户端内置 Language Server 原生会话驱动 (src/client-ls-runner.js)
  *
@@ -1022,35 +1023,115 @@ function resolveTranscriptFile(conversationId, homeDir = os.homedir()) {
   return '';
 }
 
-const TRANSCRIPT_TAIL_CACHE = new Map(); // filePath -> { mtimeMs, byteOffset, partialLine, entries }
+const TRANSCRIPT_TAIL_CACHE = new Map();
+const TRANSCRIPT_COLD_READS = new Map(); // 同一文件的续聊基线最多一个异步读
+const TRANSCRIPT_CHUNK_BYTES = 128 * 1024;
 
-function readTranscriptEntries(conversationId, homeDir = os.homedir()) {
+function rememberTranscript(file, state) {
+  TRANSCRIPT_TAIL_CACHE.set(file, state);
+  if (TRANSCRIPT_TAIL_CACHE.size > 48) {
+    const oldest = TRANSCRIPT_TAIL_CACHE.keys().next().value;
+    if (oldest) TRANSCRIPT_TAIL_CACHE.delete(oldest);
+  }
+  return state;
+}
+
+function appendTranscriptChunk(state, bytes, final) {
+  // 只在真实文件尾尝试解析无换行的最后一条。分片可能落在 UTF-8 字符或 JSON 行中间。
+  const lines = state.decoder.write(bytes).split('\n');
+  if (state.fragments.length && (final || lines.length > 1)) {
+    lines[0] = state.fragments.join('') + lines[0];
+    state.fragments.length = 0;
+  }
+  const tail = lines.pop() ?? '';
+  if (final) lines.push(tail);
+  else if (tail) state.fragments.push(tail);
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+    try {
+      const entry = JSON.parse(trimmed);
+      const step = Number(entry?.step_index);
+      state.maxStep = Math.max(state.maxStep, Number.isFinite(step) ? step : state.entries.length);
+      state.entries.push(entry);
+    } catch {
+      if (final && i === lines.length - 1) state.fragments.push(tail);
+    }
+  }
+  state.byteOffset += bytes.length;
+}
+
+function sameTranscript(state, stat) {
+  return state.dev === stat.dev && state.ino === stat.ino;
+}
+
+// 仅冷续聊（含截断或文件轮换）走异步分片，避免一次性在主线程读、解码、解析整份历史。
+// 同步观察器和轮询仍读取原数组；未读完、取消或过期的快照一律不发布。
+async function loadColdTranscript(file, state, size, previous, cancelled) {
+  let handle;
+  try {
+    handle = await fs.promises.open(file, 'r');
+    const buf = Buffer.allocUnsafe(TRANSCRIPT_CHUNK_BYTES);
+    while (state.byteOffset < size) {
+      if (cancelled()) return null;
+      const length = Math.min(buf.length, size - state.byteOffset);
+      const { bytesRead } = await handle.read(buf, 0, length, state.byteOffset);
+      if (cancelled()) return null;
+      if (!bytesRead) return false;
+      appendTranscriptChunk(state, buf.subarray(0, bytesRead), state.byteOffset + bytesRead === size);
+    }
+  } catch {
+    return null;
+  } finally {
+    if (handle) await handle.close().catch(() => {});
+  }
+  if (cancelled()) return null;
+  let latest;
+  try { latest = fs.statSync(file, { throwIfNoEntry: false }); } catch {}
+  if (!latest || !sameTranscript(state, latest) || latest.size !== size
+      || latest.mtimeMs !== state.mtimeMs || latest.ctimeMs !== state.ctimeMs
+      || TRANSCRIPT_TAIL_CACHE.get(file) !== previous) return false;
+  return rememberTranscript(file, state);
+}
+
+function readTranscriptState(conversationId, homeDir, cancelled = null, retry = true) {
   const file = resolveTranscriptFile(conversationId, homeDir);
   // 无磁盘客户端每拍都会探测一次，缺文件是正常结果，无需创建异常栈。
-  if (!file) return [];
+  if (!file) return null;
   let stat;
   try { stat = fs.statSync(file, { throwIfNoEntry: false }); } catch {}
   if (!stat) {
     TRANSCRIPT_TAIL_CACHE.delete(file);
     RESOLVED_TRANSCRIPT_PATHS.delete(`${homeDir}::${conversationId}`);
-    return [];
+    return null;
   }
-  const size = Number(stat.size) || 0;
-  const mtimeMs = Number(stat.mtimeMs) || 0;
-  let state = TRANSCRIPT_TAIL_CACHE.get(file);
+  const { size, mtimeMs, ctimeMs, dev, ino } = stat;
+  const previous = TRANSCRIPT_TAIL_CACHE.get(file);
+  let state = previous;
+  if (state && sameTranscript(state, stat) && size === state.byteOffset
+      && state.mtimeMs === mtimeMs && state.ctimeMs === ctimeMs) return state;
 
-  if (state && state.byteOffset === size && state.mtimeMs === mtimeMs) {
-    return state.entries;
+  if (!state || !sameTranscript(state, stat) || size <= state.byteOffset) {
+    state = { dev, ino, mtimeMs, ctimeMs, byteOffset: 0, decoder: new StringDecoder('utf8'), fragments: [], entries: [], maxStep: -1 };
+    if (cancelled && size >= TRANSCRIPT_CHUNK_BYTES * 2) {
+      const pending = TRANSCRIPT_COLD_READS.get(file);
+      if (pending) {
+        // 不继承另一回合的取消；等待后重新核对最新文件与缓存。
+        return pending.then(() => cancelled() ? null : readTranscriptState(conversationId, homeDir, cancelled, retry));
+      }
+      const load = loadColdTranscript(file, state, size, previous, cancelled)
+        .finally(() => TRANSCRIPT_COLD_READS.delete(file));
+      TRANSCRIPT_COLD_READS.set(file, load);
+      return load.then(result => {
+        if (result !== false || cancelled()) return result || null;
+        // 异步读取期间文件被替换，至多重取一次；不能把旧历史当本轮回复。
+        if (!retry) throw new Error('客户端会话日志正在变化，请稍后重试');
+        return readTranscriptState(conversationId, homeDir, cancelled, false);
+      });
+    }
   }
-
-  // 若文件被截断或同长度被覆写，清空并全量重读；否则仅增量读取新增字节
-  if (!state || size < state.byteOffset || (size === state.byteOffset && mtimeMs !== state.mtimeMs)) {
-    state = { mtimeMs, byteOffset: 0, decoder: new StringDecoder('utf8'), partialLine: '', entries: [] };
-  }
-
   const delta = size - state.byteOffset;
   if (delta > 0) {
-    let chunkStr = '';
     let fd = -1;
     try {
       fd = fs.openSync(file, 'r');
@@ -1061,46 +1142,22 @@ function readTranscriptEntries(conversationId, homeDir = os.homedir()) {
         if (n <= 0) break;
         readTotal += n;
       }
-      // A filesystem notification can arrive halfway through a Chinese character.
-      chunkStr = state.decoder.write(buf.subarray(0, readTotal));
-      state.byteOffset += readTotal;
+      appendTranscriptChunk(state, buf.subarray(0, readTotal), true);
     } catch {
-      return state.entries;
+      return state;
     } finally {
       if (fd >= 0) {
         try { fs.closeSync(fd); } catch {}
       }
     }
-
-    const combined = state.partialLine + chunkStr;
-    const lines = combined.split('\n');
-    const tail = lines.pop() ?? '';
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      try {
-        state.entries.push(JSON.parse(trimmed));
-      } catch {}
-    }
-    const trimmedTail = tail.trim();
-    if (!trimmedTail) {
-      state.partialLine = '';
-    } else {
-      try {
-        state.entries.push(JSON.parse(trimmedTail));
-        state.partialLine = '';
-      } catch {
-        state.partialLine = tail;
-      }
-    }
   }
   state.mtimeMs = mtimeMs;
-  TRANSCRIPT_TAIL_CACHE.set(file, state);
-  if (TRANSCRIPT_TAIL_CACHE.size > 48) {
-    const oldest = TRANSCRIPT_TAIL_CACHE.keys().next().value;
-    if (oldest) TRANSCRIPT_TAIL_CACHE.delete(oldest);
-  }
-  return state.entries;
+  state.ctimeMs = ctimeMs;
+  return rememberTranscript(file, state);
+}
+
+function readTranscriptEntries(conversationId, homeDir = os.homedir()) {
+  return readTranscriptState(conversationId, homeDir)?.entries ?? [];
 }
 
 /**
@@ -1109,11 +1166,11 @@ function readTranscriptEntries(conversationId, homeDir = os.homedir()) {
  */
 export function createTranscriptFileWatcher(conversationId, homeDir = os.homedir()) {
   const cid = String(conversationId || '').trim();
-  const watchers = [];
-  const watchedPaths = new Set();
+  const watched = new Map();
   let closed = false;
   let dirty = false;
   let wakeResolver = null;
+  let errors = 0;
 
   const notifyChange = () => {
     if (closed) return;
@@ -1126,44 +1183,60 @@ export function createTranscriptFileWatcher(conversationId, homeDir = os.homedir
     }
   };
 
-  const watchSingleTarget = (targetPath, isDir = false) => {
-    if (closed || watchedPaths.has(targetPath)) return;
+  const drop = (target, w) => {
+    if (watched.get(target) !== w) return;
+    watched.delete(target);
+    try { w.close(); } catch {}
+  };
+  const watchTarget = (target, filter = null) => {
+    if (closed || watched.has(target)) return watched.has(target);
+    if (!fs.existsSync(target)) return false;
     try {
-      if (!fs.existsSync(targetPath)) return;
-      const w = fs.watch(targetPath, { persistent: false }, (eventType, filename) => {
-        if (isDir) {
-          if (!filename || String(filename).startsWith('transcript')) {
-            tryAttachWatchers();
-            notifyChange();
-          }
-        } else {
-          if (eventType === 'rename') {
-            watchedPaths.delete(targetPath);
-            try { w.close(); } catch {}
-            tryAttachWatchers();
-          }
-          notifyChange();
-        }
+      const w = fs.watch(target, { persistent: false }, (eventType, filename) => {
+        if (closed || watched.get(target) !== w) return;
+        if (filter && filename && !filter(String(filename))) return;
+        if (eventType === 'rename' && !filter) drop(target, w);
+        if (filter || eventType === 'rename') tryAttachWatchers();
+        notifyChange();
       });
-      w.on?.('error', () => {});
+      w.on('error', () => {
+        if (closed || watched.get(target) !== w) return;
+        errors++;
+        // On Windows the OS can invalidate a directory handle. Clear the entry so
+        // the next bounded attach pass can watch the new directory at the same path.
+        drop(target, w);
+      });
+      w.on('close', () => {
+        if (watched.get(target) === w) watched.delete(target);
+      });
       w.unref?.();
-      watchers.push(w);
-      watchedPaths.add(targetPath);
-    } catch {}
+      watched.set(target, w);
+      return true;
+    } catch {
+      errors++;
+      return false;
+    }
   };
 
   const logDirs = resolveGeminiRootDirs(homeDir).flatMap((geminiRoot) =>
     DAEMON_PRODUCT_DIRS.map((prod) => path.join(geminiRoot, prod, 'brain', cid, '.system_generated', 'logs')));
+  const transcriptName = name => /^(?:transcript_full|transcript)\.jsonl$/i.test(name);
   let nextAttachAt = 0;
   const tryAttachWatchers = (fromTimer = false) => {
     if (closed || !cid || (fromTimer && Date.now() < nextAttachAt)) return;
-    // 文件事件立即重挂；仅限制缺失目录的重复探测，实际日志读取仍逐拍进行。
     nextAttachAt = Date.now() + 500;
     for (const dir of logDirs) {
-      watchSingleTarget(dir, true);
-      if (!watchedPaths.has(dir) && !fs.existsSync(dir)) continue;
-      watchSingleTarget(path.join(dir, 'transcript_full.jsonl'), false);
-      watchSingleTarget(path.join(dir, 'transcript.jsonl'), false);
+      if (watchTarget(dir, transcriptName) || fs.existsSync(dir)) {
+        for (const name of ['transcript_full.jsonl', 'transcript.jsonl']) watchTarget(path.join(dir, name));
+        continue;
+      }
+      // During the first reply the log directory may not exist yet. Watch only
+      // this conversation's own parent and only its expected next component.
+      // Do not monitor the brain directory or another conversation.
+      const generated = path.dirname(dir);
+      if (!watchTarget(generated, name => /^logs$/i.test(name))) {
+        watchTarget(path.dirname(generated), name => /^\.system_generated$/i.test(name));
+      }
     }
   };
 
@@ -1172,6 +1245,7 @@ export function createTranscriptFileWatcher(conversationId, homeDir = os.homedir
   return {
     // RPC 完成时仅打断当前等待，不污染下一拍文件变更标记。
     wakeForRpc() { wakeResolver?.('rpc'); },
+    get errorCount() { return errors; },
     wait(timeoutMs = 55) {
       const ms = Math.max(5, Number(timeoutMs) || 55);
       if (closed) return Promise.resolve('closed');
@@ -1203,11 +1277,7 @@ export function createTranscriptFileWatcher(conversationId, homeDir = os.homedir
         wakeResolver = null;
         fn('closed');
       }
-      while (watchers.length > 0) {
-        const w = watchers.pop();
-        try { w.close(); } catch {}
-      }
-      watchedPaths.clear();
+      for (const [target, w] of watched) drop(target, w);
     },
   };
 }
@@ -2028,6 +2098,19 @@ async function createClientConversationWithFallback({
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// 仅判断是否值得继续只读观察。首泡是否真的可发仍由桥接层按本轮水位、权限和正文校验。
+function hasPendingGuidedBubble(text) {
+  if (text.length > 256) return false;
+  const match = /^\s*<cat-reply\s+seq=(["'])(?<seq>\d+)\1(?:\s+reply=(["'])-?[1-9]\d*\3)?>(?<body>[^<>&\x00-\x1f|{}[\]\x60]+)(?<tail>.*)$/u.exec(text);
+  if (!match) return false;
+  const { seq, body, tail } = match.groups;
+  if (!Number.isSafeInteger(Number(seq)) || Number(seq) <= 0) return false;
+  if (body.length > 160 || !body.trim()) return false;
+  // 结束标签或双竖线可能恰好跨帧；已完整分段、闭合或已可按句切分时不再延长。
+  if (tail !== '|' && (tail === '</cat-reply>' || !'</cat-reply>'.startsWith(tail))) return false;
+  return !extractSafeSentencePrefix(body + tail);
+}
+
 /**
  * 在客户端内置 Language Server 上执行一轮猫猫对话。
  */
@@ -2096,6 +2179,14 @@ async function runClientTurn({
 
   let firstDeltaAt = 0;
   let firstTextAt = 0;
+  let firstTextSource = '';
+  let transcriptWatchErrors = 0;
+  const noteFirstText = (value, source) => {
+    if (!firstTextAt && value.trim()) {
+      firstTextAt = Date.now();
+      firstTextSource = source;
+    }
+  };
   let toolSteps = 0;
   let toolCallsTotal = 0;
   let fsWatchWakes = 0;
@@ -2183,10 +2274,14 @@ async function runClientTurn({
       rawTrajBaselineLen = 0;
       maxDiskStepIdx = -1;
     } else {
-      const preDiskEntries = readTranscriptEntries(convId, homeDir);
-      observationBaseline = preDiskEntries;
-      baselineCount = preDiskEntries.length;
-      maxDiskStepIdx = preDiskEntries.reduce((m, e, i) => (Number.isFinite(Number(e?.step_index)) ? Math.max(m, Number(e.step_index)) : Math.max(m, i)), -1);
+      const read = readTranscriptState(convId, homeDir, () => turnState?.aborted);
+      const disk = read?.then ? await read : read;
+      if (turnState?.aborted) {
+        return { conversationId: convId, model: effectiveModel, aborted: true };
+      }
+      observationBaseline = disk?.entries ?? [];
+      baselineCount = observationBaseline.length;
+      maxDiskStepIdx = disk?.maxStep ?? -1;
       if (baselineCount === 0) {
         const trajCacheKey = `${endpoint.address}::${convId}`;
         const cachedBaseline = TRAJECTORY_BASELINE_CACHE.get(trajCacheKey);
@@ -2377,8 +2472,15 @@ async function runClientTurn({
   const streamedThinkingByStep = new Map();
   const streamedResponseByStep = new Map();
   let totalStreamedRespChars = 0;
+  const watchGuidedBubble = guidedWake === true && !rawEnvelope && /^(?:qq:)?(?:group|private):\d+$/.test(sessionKey);
+  let guidedTailProbes = 0;
   const needsFirstBubble = () => {
-    if (totalStreamedRespChars >= 64) return false;
+    if (totalStreamedRespChars >= 64) {
+      // 64 字包含标签，不等于首段已经生成完毕。沿用原有单飞、时间窗及审批/取消判断。
+      if (!watchGuidedBubble || guidedTailProbes >= 4 || streamedResponseByStep.size !== 1
+        || toolSteps || sawPlannerSuccess || lastSystemError || unarchivedForApproval) return false;
+      return hasPendingGuidedBubble(streamedResponseByStep.values().next().value);
+    }
     for (const text of streamedResponseByStep.values()) {
       if (text.includes('||') || text.includes('</cat-reply>')) return false;
     }
@@ -2467,7 +2569,7 @@ async function runClientTurn({
         : (typeof pr.response === 'string' ? pr.response : '');
       if (liveResponse) {
         noteFirstDelta();
-        if (!firstTextAt && liveResponse.trim()) firstTextAt = Date.now();
+        noteFirstText(liveResponse, 'trajectory');
         const prevResp = streamedResponseByStep.get(idx) || '';
         if (!prevResp) {
           streamedResponseByStep.set(idx, liveResponse);
@@ -2499,7 +2601,7 @@ async function runClientTurn({
     }
   };
 
-  const processEntryList = (entries, startIdx) => {
+  const processEntryList = (entries, startIdx, source) => {
     let idx = startIdx;
     while (idx < entries.length) {
       const entry = entries[idx];
@@ -2564,7 +2666,7 @@ async function runClientTurn({
 
         const textContent = typeof entry.content === 'string' ? entry.content : '';
         if (textContent) {
-          if (!firstTextAt && textContent.trim()) firstTextAt = Date.now();
+          noteFirstText(textContent, source);
           finalResponseText = textContent;
           const prevResp = streamedResponseByStep.get(stepNo) || '';
           if (!prevResp) {
@@ -2625,12 +2727,12 @@ async function runClientTurn({
     const diskEntries = readTranscriptEntries(convId, homeDir);
     if (diskEntries.length > 0 || usingDiskTranscript) {
       usingDiskTranscript = true;
-      processedIdx = processEntryList(diskEntries, processedIdx);
+      processedIdx = processEntryList(diskEntries, processedIdx, 'transcript');
       return sawRunningOrNewStep && processedIdx > baselineCount;
     }
     if (Array.isArray(fallbackTrajSteps) && fallbackTrajSteps.length > 0) {
       const delta = trajectoryReader.read(fallbackTrajSteps);
-      if (delta.length) processEntryList(delta, 0);
+      if (delta.length) processEntryList(delta, 0, 'trajectory');
       inFlightMinStepIdx = Math.max(inFlightMinStepIdx, trajectoryReader.next);
       return trajectoryReader.progressed;
     }
@@ -2717,6 +2819,7 @@ async function runClientTurn({
       };
 
       const probeTrajectory = async () => {
+        if (watchGuidedBubble && totalStreamedRespChars >= 64) guidedTailProbes++;
         lastApprovalProbeAt = Date.now();
         let res;
         try {
@@ -2968,6 +3071,7 @@ async function runClientTurn({
     } finally {
       trajectoryReuseHits += probe.hits;
       probe.close();
+      transcriptWatchErrors += transcriptWatcher.errorCount;
       transcriptWatcher.close();
     }
   };
@@ -3109,6 +3213,8 @@ async function runClientTurn({
       toolCallsTotal,
       totalTurnMs: Math.max(0, finishedAt - turnStartedAt),
       fsWatchWakes,
+      firstTextSource,
+      transcriptWatchErrors,
       pollTicks,
       sprintProbes,
       lateMemoryProbes,

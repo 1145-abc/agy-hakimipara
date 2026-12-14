@@ -867,7 +867,7 @@ async function main() {
   });
 
   const {
-    activeSendChainStore, lastSendFailed, sendChainKey, sendChainFor, rememberSendChain,
+    activeSendChainStore, lastSendFailed, sendChains, sendChainKey, sendChainFor, rememberSendChain,
     resetSendChain, redactKnownTokensOnly, trySendGroupForward, sendToQQ, lastSendSucceeded,
     shouldAuditKey, captureSendGuard, shouldBlockSilentReply, reportTurnFailure,
     resolveSessionPromptHintsV2, formatParticipationV2, suggestQuietMsV2, appendMemoryV2,
@@ -1406,6 +1406,9 @@ async function main() {
     disarmPendingWakeLease, clearAllPendingWakeLeases, deliverPrompt, ensureWakeableV2,
     resolveSelfAvatarPath,
     scheduleOwnerProactiveV2, clearOwnerAlarmTimers,
+    isIdleAgyGroup: key => isAgyBackend && dshReady && !queued.has(key) && !pending.has(key)
+      && !sendChains.has(sendChainKey(key)) && !pendingSendToolCalls.get(state.sessions[key])?.size
+      && api.isIdleFixedBackendSession(state.sessions[key]),
     prewarmWakeInputs,
     prewarmSessionForWake: (targetKey) => {
       if (!isAgyBackend || !dshReady || cfg.socialV2?.fastPath?.debouncePrewarm === false) return;

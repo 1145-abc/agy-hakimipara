@@ -428,6 +428,7 @@ export function buildPrivateCrossGroupMemory({
   allowCrossPlatformForOwner = true,
   contextQuery = '',
   sanitize = (s) => String(s ?? ''),
+  firstBlockOnly = false,
   maxGroups = 3,
   maxMessages = 4,
   maxChars = 900,
@@ -590,6 +591,7 @@ export function buildPrivateCrossGroupMemory({
 
   const blocks = [];
   for (const g of pickedGroups) {
+    if (firstBlockOnly && blocks.length) break;
     const age = formatAgeBrief(g.lastActiveAt, nowMs);
     const titlePrefix = g.kind === 'owner_dm'
       ? g.channelLabel

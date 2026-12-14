@@ -1261,6 +1261,11 @@ export function createMuxAndNoticeRuntime({
                 if (clock) {
                   if (receipt?.readyAt) clock.readyAt = Math.min(clock.readyAt || Infinity, receipt.readyAt);
                   if (receipt?.sendAt) clock.sendAt = receipt.sendAt;
+                  // The comparison uses the same successful V2 send for ready/send/ACK.
+                  // A tool hit or optimistic fallback is not a matching OneBot receipt.
+                  if (receipt?.ackAt && !sendToolHit && parsePlatformKey(key)?.platform === 'qq') {
+                    clock.qqTextReadyAt = receipt.readyAt;
+                  }
                   if (firstBubbleAt > 0) clock.ackAt = firstBubbleAt;
                   const reason = ended.reason || {};
                   const message = String(reason.message || reason.error?.message || '');

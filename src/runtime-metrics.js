@@ -104,6 +104,7 @@ export function createRuntimeMetrics({ maxLatencySamples = 120, startedAt = Date
   let streamedFirstBubbleTurns = 0;
   let sentenceSplitStreamTurns = 0;
   let fsWatchWakeTotal = 0;
+  const transcriptSamples = [];
   let onebotConnectCount = 0;
   let onebotReconnects = 0;
   let lastTurnAt = 0;
@@ -165,6 +166,14 @@ export function createRuntimeMetrics({ maxLatencySamples = 120, startedAt = Date
         pushSample(rpcDispatchSamples, stageTimings.rpcDispatchMs);
         pushSample(firstDeltaSamples, stageTimings.firstDeltaMs);
         pushSample(firstTextSamples, stageTimings.firstTextMs);
+        if (backend === 'client-ls' && Number.isSafeInteger(stageTimings.transcriptWatchErrors)) {
+          const source = stageTimings.firstTextSource;
+          transcriptSamples.push({
+            source: source === 'transcript' || source === 'trajectory' ? source : 'none',
+            watchError: stageTimings.transcriptWatchErrors > 0,
+          });
+          if (transcriptSamples.length > cap) transcriptSamples.shift();
+        }
         if (Number.isSafeInteger(stageTimings.toolSteps) && stageTimings.toolSteps >= 0) {
           toolUsage.push({ steps: stageTimings.toolSteps, calls: stageTimings.toolCallsTotal ?? 0 });
           if (toolUsage.length > cap) toolUsage.shift();
@@ -302,6 +311,13 @@ export function createRuntimeMetrics({ maxLatencySamples = 120, startedAt = Date
         streamedFirstBubbleTurns,
         sentenceSplitStreamTurns,
         fsWatchWakeTotal,
+        transcriptSource: {
+          samples: transcriptSamples.length,
+          disk: transcriptSamples.filter(t => t.source === 'transcript').length,
+          trajectory: transcriptSamples.filter(t => t.source === 'trajectory').length,
+          noText: transcriptSamples.filter(t => t.source === 'none').length,
+          watchErrorTurns: transcriptSamples.filter(t => t.watchError).length,
+        },
         streamHitRatePct: repliedTurns > 0 ? Math.round((streamedFirstBubbleTurns / repliedTurns) * 100) : null,
         fastTagRatePct: totalTurns > 0 ? Math.round((fastTagTurns / totalTurns) * 100) : null,
         savedLeadMs,

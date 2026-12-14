@@ -415,6 +415,241 @@ test('extension-market: 完整安装、权限确认、升级、撤回提示、�
   }
 });
 
+async function mockMarketRoutes(t, sandbox, fetcher) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-market-upgrade-'));
+  const dir = path.join(tmp, 'extensions');
+  const mgr = createExtensionManager({ extensionsDir: dir, stateDir: path.join(tmp, 'state'), sandbox });
+  t.after(async () => {
+    await mgr.close();
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
+  });
+  await mgr.init();
+  const packages = new Map();
+  const requests = [];
+  function publish(id, version, { broken = false, unavailable = false, capabilities = [] } = {}) {
+    const files = buildMockExtensionFiles({ id, version, replyPrefix: version, capabilities });
+    if (broken) files.set('index.mjs', Buffer.from("throw new Error('fixture initialization failed');"));
+    const zip = createZipBuffer(files);
+    const entry = { id, version, capabilities, path: id + '.zip', sha256: crypto.createHash('sha256').update(zip).digest('hex') };
+    packages.set(id, { entry, zip, unavailable });
+  }
+  let config = { sourceMode: 'custom', registryUrl: 'https://fixture.invalid/index.json' };
+  const market = createExtensionMarket({
+    extensionManager: mgr,
+    getConfig: () => ({ extensions: { market: config } }),
+    saveMarketConfig: (next) => { config = next; },
+    fetcher: fetcher || (async (url) => {
+      const resource = new URL(url).pathname.slice(1);
+      requests.push(resource);
+      if (resource === 'index.json') {
+        const modules = [...packages.values()].map(({ entry }) => entry);
+        return { ok: true, json: async () => ({ schema: 1, modules }) };
+      }
+      const pkg = packages.get(resource.replace(/\.zip$/, ''));
+      if (!pkg || pkg.unavailable) return { ok: false, status: 503 };
+      return { ok: true, arrayBuffer: async () => pkg.zip };
+    }),
+  });
+  const router = createExtensionsAndStickersRoutes({ extensionManager: mgr, extensionMarket: market });
+  async function request(method, action, body = {}) {
+    let result;
+    await router(
+      { method, headers: {} }, {},
+      new URL('http://127.0.0.1/api/extensions/market/' + action),
+      { readBody: async () => body, sendJson: (payload, status = 200) => { result = { status, payload }; } },
+    );
+    return result;
+  }
+  const post = (action, body) => request('POST', action, body);
+  const list = (force = false) => request('GET', force ? 'list?force=1' : 'list');
+  return { mgr, dir, requests, publish, post, list };
+}
+
+// 手动释放每个网络响应，不用真实网络或依赖机器速度的耗时阈值。
+async function controlledRegistry(t) {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const calls = [];
+  const { list, post } = await mockMarketRoutes(t, false, (url) => {
+    const { promise, resolve } = Promise.withResolvers();
+    calls.push({
+      url,
+      fail: () => resolve({ ok: false, status: 503 }),
+      reply: (generatedAt, revoked = []) => resolve({
+        ok: true,
+        json: async () => ({ schema: 1, generatedAt, modules: [{ id: 'demo', version: '1.0.0' }], revoked }),
+      }),
+    });
+    return promise;
+  });
+  return { calls, list, post, advance: (ms) => { now += ms; } };
+}
+
+const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
+
+test('extension-market: 同源并发只拉一次；过期浏览不等网络，强刷和安装等新撤回清单', async (t) => {
+  const { calls, list, post, advance } = await controlledRegistry(t);
+  const batch = () => Promise.all(Array.from({ length: 12 }, () => list()));
+  const cold = batch();
+  assert.equal(calls.length, 1);
+  calls[0].reply('old');
+  assert.ok((await cold).every((res) => res.payload.sourceInfo.generatedAt === 'old'));
+  await batch();
+  assert.equal(calls.length, 1);
+
+  advance(5 * 60_000 + 1);
+  const stale = await Promise.race([batch(), nextTurn()]);
+  assert.ok(stale?.every((res) => res.payload.sourceInfo.stale && res.payload.sourceInfo.refreshing));
+  assert.equal(calls.length, 2);
+  const fresh = list(true);
+  const install = post('install', { id: 'demo' });
+  assert.equal(await Promise.race([fresh, install, nextTurn()]), undefined);
+  assert.equal(calls.length, 2);
+  calls[1].reply('new', [{ id: 'demo', versions: ['1.0.0'], reason: '撤回测试' }]);
+  assert.match((await install).payload.error, /撤回测试/);
+  assert.equal((await fresh).payload.sourceInfo.generatedAt, 'new');
+  assert.equal((await list()).payload.sourceInfo.stale, false);
+  const update = post('update-all');
+  await nextTurn();
+  assert.equal(calls.length, 3);
+  calls[2].reply('latest');
+  assert.equal((await update).status, 200);
+  assert.equal((await list()).payload.sourceInfo.generatedAt, 'latest');
+});
+
+test('extension-market: A → B → A 不复用旧请求，迟到的响应不能覆盖新索引或授权安装', async (t) => {
+  const { calls, list, post } = await controlledRegistry(t);
+  const old = list();
+  const install = post('install', { id: 'demo' });
+  await nextTurn();
+  await post('config', { registryUrl: 'https://other.invalid/index.json' });
+  const other = list();
+  assert.equal(calls[1].url, 'https://other.invalid/index.json');
+  calls[1].reply('other');
+  assert.equal((await other).payload.sourceInfo.generatedAt, 'other');
+
+  await post('config', { registryUrl: calls[0].url });
+  const current = list();
+  assert.equal(calls.length, 3);
+  calls[2].reply('current');
+  assert.equal((await current).payload.sourceInfo.generatedAt, 'current');
+  calls[0].reply('obsolete');
+  assert.equal((await old).status, 502);
+  assert.match((await install).payload.error, /市场源已更改/);
+  assert.equal((await list()).payload.sourceInfo.generatedAt, 'current');
+  assert.equal(calls.length, 3);
+});
+
+test('extension-market: 下载期间切换市场源，旧包不能落位', async (t) => {
+  const id = 'demo';
+  const zip = createZipBuffer(buildMockExtensionFiles({ id }));
+  const entry = { id, version: '1.0.0', path: 'demo.zip', sha256: crypto.createHash('sha256').update(zip).digest('hex') };
+  const download = Promise.withResolvers();
+  const { post, dir } = await mockMarketRoutes(t, false, (url) => {
+    if (url.endsWith('index.json')) return { ok: true, json: async () => ({ schema: 1, modules: [entry] }) };
+    return download.promise;
+  });
+  const install = post('install', { id });
+  await nextTurn();
+  await post('config', { registryUrl: 'https://other.invalid/index.json' });
+  download.resolve({ ok: true, arrayBuffer: async () => zip });
+  assert.match((await install).payload.error, /市场源已更改/);
+  assert.equal(fs.existsSync(path.join(dir, id)), false);
+});
+
+test('extension-market: 后台刷新失败短暂退避，强刷绕过退避，超龄目录不再直接展示', async (t) => {
+  const { calls, list, advance } = await controlledRegistry(t);
+  const cold = list();
+  calls[0].reply('old');
+  await cold;
+  advance(6 * 60_000);
+  const stale = list();
+  const force = list(true);
+  calls[1].fail();
+  assert.equal((await stale).status, 200);
+  assert.equal((await force).status, 502);
+  assert.equal((await list()).payload.sourceInfo.refreshing, false);
+  assert.equal(calls.length, 2);
+
+  const retry = list(true);
+  calls[2].fail();
+  assert.equal((await retry).status, 502);
+  advance(60 * 60_000);
+  const expired = list();
+  calls[3].fail();
+  assert.equal((await expired).status, 502);
+});
+
+for (const sandbox of [true, false]) {
+  test('extension-market: 升级加载失败时恢复旧命令与来源，首次安装失败不留残包 (sandbox=' + sandbox + ')', async (t) => {
+    const { mgr, dir, publish, post } = await mockMarketRoutes(t, sandbox);
+    const id = 'restore-me';
+    publish(id, '1.0.0');
+    assert.equal((await post('install', { id })).status, 200);
+    const source = path.join(dir, id, SOURCE_FILE);
+    const original = fs.readFileSync(source, 'utf8');
+    publish(id, '2.0.0', { broken: true });
+    const failed = await post('install', { id });
+    assert.equal(failed.status, 500);
+    assert.match(failed.payload.error, /已回滚/);
+    assert.equal(fs.readFileSync(source, 'utf8'), original);
+    assert.equal((await mgr.runCommand('/restore-me')).reply, '1.0.0');
+
+    publish('new-plugin', '1.0.0', { broken: true });
+    assert.equal((await post('install', { id: 'new-plugin' })).status, 500);
+    assert.equal(fs.existsSync(path.join(dir, 'new-plugin')), false);
+    assert.equal(mgr.list().some((item) => item.id === 'new-plugin'), false);
+
+    // 除了返回 loadFailed，宿主 reload() 也可能直接拒绝。
+    const reload = mgr.reload;
+    mgr.reload = async () => {
+      mgr.reload = reload;
+      throw new Error('fixture reload rejected');
+    };
+    publish(id, '2.0.0');
+    const rejected = await post('install', { id });
+    assert.match(rejected.payload.error, /fixture reload rejected/);
+    assert.equal(fs.readFileSync(source, 'utf8'), original);
+    assert.equal((await mgr.runCommand('/restore-me')).reply, '1.0.0');
+    assert.equal((await post('install', { id })).status, 200);
+    assert.equal((await mgr.runCommand('/restore-me')).reply, '2.0.0');
+    assert.deepEqual(fs.readdirSync(dir).filter((name) => name.startsWith('.restore-me.')), []);
+
+    // 停用插件只有来源记录随升级更新，不能为了验收而主动启用它。
+    mgr.setEnabled(id, false);
+    publish(id, '3.0.0');
+    const disabled = await post('install', { id });
+    assert.equal(disabled.status, 200);
+    const item = disabled.payload.extensions.find((ext) => ext.id === id);
+    assert.equal(item.enabled, false);
+    assert.equal(item.marketSource.version, '3.0.0');
+  });
+}
+
+test('extension-market: 一批只拉一次索引，失败独立回滚，新增权限仍跳过，后续项继续', async (t) => {
+  const { mgr, publish, post, requests } = await mockMarketRoutes(t, false);
+  for (const id of ['offline', 'broken', 'new-permission', 'healthy']) {
+    publish(id, '1.0.0');
+    assert.equal((await post('install', { id })).status, 200);
+  }
+  publish('offline', '2.0.0', { unavailable: true });
+  publish('broken', '2.0.0', { broken: true });
+  publish('new-permission', '2.0.0', { capabilities: ['network'] });
+  publish('healthy', '2.0.0');
+  requests.length = 0;
+  const { status, payload } = await post('update-all');
+  assert.equal(status, 500);
+  assert.equal(payload.ok, false);
+  assert.deepEqual(requests, ['index.json', 'offline.zip', 'broken.zip', 'healthy.zip']);
+  assert.deepEqual(payload.failed.map((item) => item.id), ['offline', 'broken']);
+  assert.match(payload.failed[0].message, /503/);
+  assert.match(payload.failed[1].message, /已回滚/);
+  assert.deepEqual(payload.skipped.map((item) => item.id), ['new-permission']);
+  assert.deepEqual(payload.updated.map((item) => item.id), ['healthy']);
+  assert.equal((await mgr.runCommand('/broken')).reply, '1.0.0');
+  assert.equal((await mgr.runCommand('/healthy')).reply, '2.0.0');
+});
+
 test('market-check: 随仓示例目录全过，且拦截缺失 module 与未声明敏感能力', async () => {
   const catalogRes = await checkAllExtensionPackages(path.join(ROOT, 'market-catalog', 'src'));
   assert.equal(catalogRes.length >= 4, true);

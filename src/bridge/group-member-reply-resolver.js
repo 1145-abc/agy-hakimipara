@@ -62,6 +62,28 @@ export function createGroupMemberAndReplyResolver({
   const loadMembers = (key, gid) => joinLookup(listsInFlight, key,
     () => getBotForKey(key).getGroupMemberList(Number(gid)));
 
+  // 只合并同一连接代际、同一会话的原始只读请求。调用方各自检查撤回和权限；
+  // 独立于发送/成员资格校验，短预算不影响这些调用，也不共享调用方的提交权限。
+  const incomingReads = new WeakMap();
+  function incomingPeer(bot) {
+    let peer = incomingReads.get(bot);
+    const epoch = `${bot._connectionEpoch}:${bot._httpEpoch}`;
+    if (!peer || peer.epoch !== epoch) {
+      peer = { epoch, tag: Symbol(), jobs: new Map() };
+      incomingReads.set(bot, peer);
+    }
+    return peer;
+  }
+
+  function incomingRead(scope, session, operation, read) {
+    const bot = getBotForKey(session);
+    return joinLookup(incomingPeer(bot).jobs, `${session}:${operation}`, () => {
+      if (!scope.active()) return null;
+      const timeoutMs = Math.max(1, scope.deadline - Date.now());
+      return Promise.race([read(bot, { timeoutMs }), scope.expired]);
+    });
+  }
+
   function pruneGroupMemberNameCache() {
     const now = Date.now();
     for (const [k, v] of groupMemberNameCache) {
@@ -101,37 +123,50 @@ export function createGroupMemberAndReplyResolver({
     return cached.ids.has(uid) ? null : `ID ${uid} 不是群 ${bareGid} 的成员，已拒绝拍一拍`;
   }
 
-  async function resolveGroupMemberName(groupId, userId, platform = '') {
+  async function resolveGroupMemberName(groupId, userId, platform = '', scope = null) {
     const parsedG = parsePlatformKey(String(groupId));
     const bareGid = parsedG ? parsedG.id : String(groupId);
     const sKey = parsedG ? parsedG.key : (platform ? makePlatformKey(platform, 'group', bareGid) : `group:${bareGid}`);
     const key = `${sKey}:${String(userId)}`;
     const hit = groupMemberNameCache.get(key);
     if (hit && Date.now() - hit.ts < GROUP_MEMBER_NAME_TTL_MS) return hit.name;
+    if (scope) return fetchMemberName(key, sKey, bareGid, userId, scope);
     return joinLookup(namesInFlight, key, () => fetchMemberName(key, sKey, bareGid, userId));
   }
 
-  async function fetchMemberName(key, sKey, bareGid, userId) {
+  async function fetchMemberName(key, sKey, bareGid, userId, scope = null) {
     try {
       let name = null;
       try {
-        const info = await getBotForKey(sKey).getGroupMemberInfo(Number(bareGid), Number(userId));
+        const info = scope
+          ? await incomingRead(scope, sKey, `name:${userId}`, (bot, opts) => bot.getGroupMemberInfo(Number(bareGid), Number(userId), opts))
+          : await getBotForKey(sKey).getGroupMemberInfo(Number(bareGid), Number(userId));
         name = sanitizeDisplayName(info?.card || info?.nickname) || null;
       } catch {}
+      if (scope && !scope.active()) return null;
+      const names = [];
       if (name) {
-        groupMemberNameCache.set(key, { name, ts: Date.now() });
+        names.push([key, name]);
+      } else {
+        const list = scope
+          ? await incomingRead(scope, sKey, 'members', (bot, opts) => bot.getGroupMemberList(Number(bareGid), opts))
+          : await loadMembers(sKey, bareGid);
+        if (scope && !scope.active()) return null;
+        const members = Array.isArray(list) ? list : (list?.data ?? []);
+        for (const m of members) {
+          const n = sanitizeDisplayName(m?.card || m?.nickname) || null;
+          if (!n) continue;
+          names.push([`${sKey}:${String(m.user_id)}`, n]);
+          if (String(m.user_id) === String(userId)) name = n;
+        }
+      }
+      const ts = Date.now();
+      const save = () => {
+        for (const [id, value] of names) groupMemberNameCache.set(id, { name: value, ts });
         pruneGroupMemberNameCache();
-        return name;
-      }
-      const list = await loadMembers(sKey, bareGid);
-      const members = Array.isArray(list) ? list : (list?.data ?? []);
-      const now = Date.now();
-      for (const m of members) {
-        const n = sanitizeDisplayName(m?.card || m?.nickname) || null;
-        if (n) groupMemberNameCache.set(`${sKey}:${String(m.user_id)}`, { name: n, ts: now });
-      }
-      pruneGroupMemberNameCache();
-      name = groupMemberNameCache.get(key)?.name ?? null;
+      };
+      if (scope) scope.effects.push(save);
+      else save();
       return name;
     } catch {
       return null;
@@ -150,52 +185,62 @@ export function createGroupMemberAndReplyResolver({
     }
   }
 
-  async function resolveReplyInfo(kind, convId, messageId, selfId = null, platform = '') {
+  async function resolveReplyInfo(kind, convId, messageId, selfId = null, platform = '', scope = null) {
     pruneReplyInfoCache();
     const sKey = platform ? makePlatformKey(platform, kind, convId) : `${kind}:${String(convId)}`;
     const cacheKey = `${sKey}:${String(messageId)}`;
+    if (scope && !/^-?[1-9]\d*$/.test(String(messageId))) return null;
     const hit = replyInfoCache.get(cacheKey);
-    if (hit && Date.now() - hit.ts < (hit.info ? REPLY_INFO_TTL_MS : REPLY_NEGATIVE_TTL_MS)) return hit.info;
+    const peer = scope ? incomingPeer(getBotForKey(sKey)).tag : null;
+    if (hit && (!scope || (hit.peer === peer && hit.selfId === selfId))
+      && Date.now() - hit.ts < (hit.info ? REPLY_INFO_TTL_MS : REPLY_NEGATIVE_TTL_MS)) return hit.info;
+    const remember = (info) => {
+      const ts = Date.now();
+      const save = () => replyInfoCache.set(cacheKey, scope ? { info, ts, peer, selfId } : { info, ts });
+      if (scope) scope.effects.push(save);
+      else save();
+      return info;
+    };
     try {
       const numericId = Number(messageId);
       if (!Number.isSafeInteger(numericId)) {
         log(`引用消息 id 超出安全整数范围，拒绝解析: ${messageId}`);
-        replyInfoCache.set(cacheKey, { info: null, ts: Date.now() });
-        return null;
+        return remember(null);
       }
       // 共享查询，归属判断仍逐请求执行，不能跨群、跨平台复用。
-      const raw = await joinLookup(messagesInFlight, cacheKey, () => getBotForKey(sKey).getMessage(numericId));
-      if (!raw) {
-        replyInfoCache.set(cacheKey, { info: null, ts: Date.now() });
-        return null;
-      }
+      const raw = scope
+        ? await incomingRead(scope, sKey, `quote:${numericId}`, (bot, opts) => bot.getMessage(numericId, opts))
+        : await joinLookup(messagesInFlight, cacheKey, () => getBotForKey(sKey).getMessage(numericId));
+      if (scope && (!scope.active() || raw?.recalled
+        || String(raw?.message_id ?? raw?.messageId ?? messageId) !== String(messageId)
+        || (raw?.sender?.user_id != null && raw.user_id != null && String(raw.sender.user_id) !== String(raw.user_id)))) return null;
+      if (!raw) return scope ? null : remember(null);
       if (kind === 'group') {
         const rawGroup = raw.group_id ?? raw.groupId;
         if (rawGroup == null || String(rawGroup) !== String(convId)) {
-          replyInfoCache.set(cacheKey, { info: null, ts: Date.now() });
-          return null;
+          return remember(null);
         }
       } else {
         const rawUser = raw.user_id ?? raw.userId ?? raw.sender?.user_id;
         const rawGroup = raw.group_id ?? raw.groupId;
         if (rawGroup != null || rawUser == null) {
-          replyInfoCache.set(cacheKey, { info: null, ts: Date.now() });
-          return null;
+          return remember(null);
         }
         if (String(rawUser) !== String(convId) && !(selfId != null && String(rawUser) === String(selfId))) {
-          replyInfoCache.set(cacheKey, { info: null, ts: Date.now() });
-          return null;
+          return remember(null);
         }
       }
       const sender = sanitizeDisplayName(raw.sender?.card || raw.sender?.nickname) || String(raw.sender?.user_id ?? raw.user_id ?? '未知');
       const text = await segmentsToText(raw.message ?? [], {
-        resolveAtName: kind === 'group' ? (qq) => resolveGroupMemberName(convId, qq, platform) : null,
+        resolveAtName: kind === 'group' ? (scope?.resolveAtName ?? (qq => resolveGroupMemberName(convId, qq, platform))) : null,
         includeReply: false,
       });
+      if (scope && !scope.active()) return null;
       const senderUserId = raw.sender?.user_id ?? raw.user_id ?? null;
       const replyForwardIds = extractForwardIds(raw.message ?? []).map(sanitizeForwardId).filter(Boolean);
       const replyMedia = extractMediaFromSegments(raw.message ?? []);
-      if (replyForwardIds.length) {
+      // 实时入站由 appendSocialV2Message 在按序入库时登记，迟到或被撤回的引用不可登记。
+      if (!scope && replyForwardIds.length) {
         rememberSeenForwardIds(sKey, replyForwardIds);
       }
       const info = {
@@ -205,12 +250,11 @@ export function createGroupMemberAndReplyResolver({
         forwardIds: replyForwardIds,
         media: replyMedia,
       };
-      replyInfoCache.set(cacheKey, { info, ts: Date.now() });
-      return info;
+      return remember(info);
     } catch (error) {
+      if (scope && !scope.active()) return null;
       log('解析引用消息失败:', error?.message ?? error);
-      replyInfoCache.set(cacheKey, { info: null, ts: Date.now() });
-      return null;
+      return scope ? null : remember(null);
     }
   }
 
