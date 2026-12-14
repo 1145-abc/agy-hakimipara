@@ -1,0 +1,140 @@
+{
+  "schema": 1,
+  "generatedAt": "2026-12-10T16:30:00.000Z",
+  "assetsBase": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/",
+  "modules": [
+    {
+      "id": "fluidsynth-composer",
+      "name": "FluidSynth · AI 编曲工坊",
+      "version": "1.2.0",
+      "description": "零控制台改码自包含编曲引擎：支持监听猫猫回复中的 [HAKIMI_SCORE] 乐谱自动编译 MIDI、调用本机 FluidSynth/FFmpeg 渲染，并经用户显式授权通过 OneBot HTTP 发回 QQ；同时提供 /编曲、/发曲 指令与可选桌面端 MCP 引导。",
+      "module": "daily",
+      "capsuleId": "fluidsynth-composer",
+      "capsuleLabel": "AI 编曲工坊",
+      "tags": [
+        "编曲",
+        "音乐",
+        "MIDI",
+        "FluidSynth",
+        "OneBot"
+      ],
+      "author": "HAKIMI☆PARA Community",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "3.2.0",
+      "requires": [],
+      "capabilities": [
+        "process",
+        "filesystem",
+        "network",
+        "onebot"
+      ],
+      "path": "packages/fluidsynth-composer-v1.2.0.zip",
+      "sha256": "1098fa14be48ae00be97ad5857f0e4a2758397858bdd5e4685637253c0442ba9",
+      "sizeBytes": 39007,
+      "publishedAt": "2026-12-13"
+    },
+    {
+      "id": "live-keyword-watch",
+      "name": "日常围观 · 关键词哨兵",
+      "version": "1.0.0",
+      "description": "围观群聊时自动统计关注关键词命中记录，不拦截正常聊天，支持控制台查看最近命中。",
+      "module": "daily",
+      "capsuleId": "live",
+      "capsuleLabel": "关键词哨兵",
+      "tags": [
+        "实时围观",
+        "日常围观",
+        "关键词"
+      ],
+      "author": "HAKIMI☆PARA Community",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "3.1.5",
+      "requires": [],
+      "capabilities": [],
+      "path": "packages/live-keyword-watch-v1.0.0.zip",
+      "sha256": "d14c5a8ae34c1135a4117f62b3a624523eaf5f79b7b52a1a5885a2025bfdd76e",
+      "sizeBytes": 2744,
+      "publishedAt": "2026-12-10"
+    },
+    {
+      "id": "ops-ping-doctor",
+      "name": "调试运维 · 回声诊断",
+      "version": "1.0.0",
+      "description": "提供 0-Token /ping 连通回声测试与运行耗时查看，适用于调试与运维验证扩展链路。",
+      "module": "ops",
+      "capsuleId": "operations",
+      "capsuleLabel": "回声诊断",
+      "tags": [
+        "调试",
+        "运维",
+        "Ping"
+      ],
+      "author": "HAKIMI☆PARA Community",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "3.1.5",
+      "requires": [],
+      "capabilities": [],
+      "path": "packages/ops-ping-doctor-v1.0.0.zip",
+      "sha256": "18caa6c2748ac8141a04d40e8ddb375dd1f4517a0a977d55a847892f93c81fe3",
+      "sizeBytes": 2133,
+      "publishedAt": "2026-12-10"
+    },
+    {
+      "id": "overview-quick-notes",
+      "name": "运行总览 · 快捷备忘",
+      "version": "1.0.0",
+      "description": "在聊天中通过 /memo 快速记事、查看与清空备忘，也可在控制台动作中一键预览。",
+      "module": "daily",
+      "capsuleId": "overview",
+      "capsuleLabel": "快捷备忘",
+      "tags": [
+        "总览",
+        "备忘录",
+        "效率"
+      ],
+      "author": "HAKIMI☆PARA Community",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "3.1.5",
+      "requires": [],
+      "capabilities": [],
+      "path": "packages/overview-quick-notes-v1.0.0.zip",
+      "sha256": "a9d174515c2fd4798766bdec9030170c53ed2f34cb0b55e2393b6858c40b2364",
+      "sizeBytes": 2617,
+      "publishedAt": "2026-12-10"
+    },
+    {
+      "id": "persona-fortune",
+      "name": "猫猫形象 · 今日运势签",
+      "version": "1.0.0",
+      "description": "群友发送 /fortune 或 /今日运势 即可由猫猫抽一签，支持切换活泼/傲娇语气。",
+      "module": "daily",
+      "capsuleId": "persona",
+      "capsuleLabel": "今日运势签",
+      "tags": [
+        "猫猫形象",
+        "运势",
+        "互动"
+      ],
+      "author": "HAKIMI☆PARA Community",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "3.1.5",
+      "requires": [],
+      "capabilities": [],
+      "path": "packages/persona-fortune-v1.0.0.zip",
+      "sha256": "33df98c0d16a9da04a8c34f3799fdd3988da2ca94f2be54d758a09e8ef155eac",
+      "sizeBytes": 2608,
+      "publishedAt": "2026-12-10"
+    }
+  ],
+  "revoked": []
+}

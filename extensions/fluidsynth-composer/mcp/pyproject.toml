@@ -1,0 +1,10 @@
+[project]
+name = "fluidsynth-mcp"
+version = "0.1.0"
+description = "Windows-native FluidSynth MCP server for multi-track MIDI composition and SoundFont (.sf2/.sf3) audio synthesis"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=1.2.0",
+    "mido>=1.3.2",
+]
