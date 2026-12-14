@@ -59,10 +59,13 @@ import {
   buildKaomojiPromptLine,
 } from '../kaomoji-lib.js';
 import { buildRefImagePromptHint } from '../ref-image-lib.js';
+import { createLorebookManager } from '../lorebook.js';
+import { buildTailPersonaAnchor, evaluateTurnMicroTactic } from '../turn-micro-tactics.js';
 import { boundedTimerDelay, convKey, sanitizeMediaSummary } from './bootstrap-fs-and-lock.js';
 
 export function createWakePromptAndScheduler(deps) {
   const {
+    STATE_DIR = '',
     TURN_BUSY_LEASE_MS,
     MAX_SEEN_MESSAGE_IDS,
     cfg,
@@ -147,9 +150,12 @@ export function createWakePromptAndScheduler(deps) {
     prewarmWakeInputs = null,
     scheduleOwnerProactiveV2,
     clearOwnerAlarmTimers,
+    observeIncomingSlangReactionV2 = null,
+    lorebookManager: providedLorebookManager = null,
     log,
   } = deps;
 
+  const lorebookManager = providedLorebookManager || (STATE_DIR ? createLorebookManager({ stateDir: STATE_DIR }) : null);
   const checkOwnerChat = typeof isOwnerChatSessionKey === 'function'
     ? isOwnerChatSessionKey
     : isOwnerQqSessionKey;
@@ -219,6 +225,9 @@ export function createWakePromptAndScheduler(deps) {
       onOwnerPrivateIncomingV2(key, st, plainContent || textContent);
     } else {
       try { companionState?.recordChatInteraction?.({ scope: key, userText: plainContent || textContent, nowMs: msg.time }); } catch {}
+    }
+    if (typeof observeIncomingSlangReactionV2 === 'function') {
+      try { observeIncomingSlangReactionV2(key, st, plainContent || textContent); } catch {}
     }
     if (typeof onOwnerCrossChannelBubble === 'function') {
       try { onOwnerCrossChannelBubble(key, 'in', plainContent || textContent); } catch {}
@@ -475,8 +484,10 @@ export function createWakePromptAndScheduler(deps) {
     const activeRole = resolveSessionRole(key);
     const isFreshRotation = Boolean(rotatedReason);
     const useDiet = Boolean(dietActive && !isFreshRotation && reason !== 'bootstrap');
+    const st = getSocialV2State(key);
     if (isFreshRotation || reason === 'bootstrap') {
       selfRefShownSessions.delete(key);
+      if (st && st.loreStickyState) st.loreStickyState = {};
     }
     const rolePick = roleForWake(key, { forceFull: isFreshRotation });
     if (activeRole) {
@@ -488,7 +499,6 @@ export function createWakePromptAndScheduler(deps) {
         : `${rolePick.text}\n\n`)
       : '';
     const identityLine = selfIdentityTextV2();
-    const st = getSocialV2State(key);
     const tokenLine = isCliProcessIdentityBound()
       ? `【目标会话】${key}（会话身份令牌已由 CLI 进程环境变量安全绑定；调用二代工具时参数 key 请填 "${key}"）\n\n`
       : `【目标会话】${key}\n【会话令牌】${st.agentToken}（调用二代状态/发送工具时请在参数中带上 key="${key}" 与此令牌）\n\n`;
@@ -644,6 +654,18 @@ export function createWakePromptAndScheduler(deps) {
     }
     const effSqliteMemLine = sqliteSkipped ? '' : sqliteMemLine;
     const effSharedMemLine = sharedSkipped ? '' : sharedMemLine;
+    const loreText = lorebookManager
+      ? lorebookManager.buildPromptInjection({
+          roleName: activeRole,
+          sessionState: st,
+          query: contextQuery,
+          recentTexts: recentHumanLines,
+          charName: activeRole || '我',
+          userLabel: checkOwnerChat(key) ? '主人' : (lastIncomingMsg?.sender || '对方'),
+          maxChars: 460,
+        })
+      : '';
+    const loreLine = loreText ? `${loreText}\n\n` : '';
     const affectionGuideLine = (
       cfg.socialV2?.memoryV2?.enabled !== false
       && cfg.socialV2?.affection?.enabled !== false
@@ -918,7 +940,7 @@ export function createWakePromptAndScheduler(deps) {
     const effAffectionGuideLine = useDiet ? '' : effectiveAffectionGuideLine;
     // 将固定不变的静态角色设定与行为契约严格置顶、易变秒级时间与未读状态后置，最大化免 CLI 云端 Prefix Cache 命中率
     const staticPrefixBlock = roleLine + identityLine + initialPromptLine + antiAiLine + chineseThinkingLine + proactiveLine + preSleepLine;
-    const dynamicTurnBlock = effectiveTokenLine + stickerLine + collectStickerHintLine + kaomojiLine + imageGenLine + refImageLine + ttsLine + reminderLine + musicLine + biliLine + effLazyToolHintLine + effReplyLine + companionLine + scheduleLine + groupStyleLine + statusLine + effWakeLine + effSharedMemLine + effSqliteMemLine + episodeLine + effAffectionGuideLine + memoryLine + crossGroupLine + carryoverLine + participationLine + ownerProactiveGuideLine + timeSenseLine;
+    const dynamicTurnBlock = effectiveTokenLine + stickerLine + collectStickerHintLine + kaomojiLine + imageGenLine + refImageLine + ttsLine + reminderLine + musicLine + biliLine + effLazyToolHintLine + effReplyLine + companionLine + scheduleLine + groupStyleLine + statusLine + effWakeLine + effSharedMemLine + effSqliteMemLine + loreLine + episodeLine + effAffectionGuideLine + memoryLine + crossGroupLine + carryoverLine + participationLine + ownerProactiveGuideLine + timeSenseLine;
     const base = staticPrefixBlock + dynamicTurnBlock;
     const effBase = useDiet ? (roleLine + initialPromptLine + effPreSleepLine + dynamicTurnBlock) : base;
     const triggeredSeq = wakeReasonSeq(reason);
@@ -978,6 +1000,9 @@ export function createWakePromptAndScheduler(deps) {
         const duePromises = typeof sqliteMemory?.listDuePromises === 'function'
           ? sqliteMemory.listDuePromises({ scope: key, nowMs: nowTs, limit: 3 })
           : [];
+        const upcomingSpecialDays = typeof sqliteMemory?.listUpcomingSpecialDays === 'function'
+          ? sqliteMemory.listUpcomingSpecialDays({ scope: key, withinDays: 0, nowMs: nowTs })
+          : [];
         const dormantFact = (!memoryHint && typeof sqliteMemory?.pickDormantFact === 'function')
           ? sqliteMemory.pickDormantFact({ scope: key, minIdleDays: 7, includeDm: true, nowMs: nowTs })
           : null;
@@ -995,6 +1020,7 @@ export function createWakePromptAndScheduler(deps) {
           dailyScheduleSlot: dailySlot,
           memoryHint,
           duePromises,
+          upcomingSpecialDays,
           claimedThought,
           dormantFact,
           transientUserState: op.transientUserState,
@@ -1002,6 +1028,7 @@ export function createWakePromptAndScheduler(deps) {
         op.pendingProactiveCategory = proactiveEvent.category;
         op.pendingProactiveEventLabel = proactiveEvent.label;
         if (proactiveEvent.promiseId > 0) op.pendingPromiseId = proactiveEvent.promiseId;
+        if (proactiveEvent.specialDayGreetTag) op.pendingSpecialDayGreetTag = proactiveEvent.specialDayGreetTag;
         const ownerDirective = buildOwnerProactivePrompt({
           sessionKey: key,
           nowTs,
@@ -1099,6 +1126,48 @@ export function createWakePromptAndScheduler(deps) {
           : '发言请优先用 qq_send_message 带上 throughSeq 一步完成收尾；不发言直接调 qq_mark_read(throughSeq) 结束回合，结束后请仅输出单个句号「。」结束本轮（不要输出任何总结文字）。');
       resultPrompt = `${effBase}【唤醒】${key}\n原因：${reason}${triggeredLine}\n【行动前】先看下方【本次消息快照】：有没有人直接找你？你有没有真正想说的？\n【引用：只在必要时用】只有指向非最新消息时才传 replyToMessageId，其他情况不要引用。\n${finishGuide}`;
     }
+    const isOrdinaryChatWake = !isTimerWakeReason(reason)
+      && reason !== 'poke'
+      && reason !== 'group_increase'
+      && reason !== 'fact_check'
+      && reason !== 'fact_check_auto';
+    if (isOrdinaryChatWake) {
+      let speakerAffection = 20;
+      if (lastIncomingMsg && cfg.socialV2?.memoryV2?.enabled !== false && typeof sqliteMemory?.getMemberDetail === 'function') {
+        try {
+          const parsedAffKey = parsePlatformKey(key);
+          const gid = parsedAffKey?.kind === 'group' ? parsedAffKey.id : 'private';
+          const uid = parsedAffKey?.kind === 'private' ? parsedAffKey.id : String(lastIncomingMsg.userId || '');
+          if (uid) speakerAffection = Number(sqliteMemory.getMemberDetail({ groupId: gid, userId: uid })?.profile?.affinity ?? 20);
+        } catch {}
+      }
+      const microTactic = evaluateTurnMicroTactic({
+        latestText: lastIncomingMsg ? String(lastIncomingMsg.plain || lastIncomingMsg.text || '') : '',
+        recentHumanTexts: recentHumanLines,
+        isGroup: isGroupSessionKey(key),
+        affectionScore: speakerAffection,
+      });
+      if (microTactic.line) {
+        resultPrompt += `\n${microTactic.line}`;
+      }
+      const recentSelfReplies = (Array.isArray(st.recentMessages) ? st.recentMessages : [])
+        .filter((m) => m && m.isSelf)
+        .slice(-5)
+        .map((m) => String(m.plain || m.text || ''));
+      const fullRoleForAnchor = rolePick.full
+        ? rolePick.text
+        : (typeof roleForWake === 'function' ? (roleForWake(key, { forceFull: true })?.text || '') : '');
+      const tailAnchor = buildTailPersonaAnchor({
+        roleName: activeRole,
+        roleText: fullRoleForAnchor,
+        latestQuery: contextQuery,
+        recentSelfReplies,
+        turnCount: Number(st.wakeConfig?.wakeCount) || 0,
+      });
+      if (tailAnchor) {
+        resultPrompt += tailAnchor;
+      }
+    }
     if (resultPrompt.length > maxPromptChars) {
       const sliceSurrogateSafe = (str, limit) => {
         const s = String(str ?? '');
@@ -1149,7 +1218,7 @@ export function createWakePromptAndScheduler(deps) {
       }
       remaining -= role.length;
       let optional = studio + reservedEpisode;
-      for (const section of [ttsLine, reminderLine, musicLine, biliLine, initialPromptLine, effReplyLine, carryoverLine, effSqliteMemLine, effSharedMemLine, timeSenseLine]) {
+      for (const section of [ttsLine, reminderLine, musicLine, biliLine, initialPromptLine, effReplyLine, carryoverLine, loreLine, effSqliteMemLine, effSharedMemLine, timeSenseLine]) {
         if (section && section.length <= remaining) {
           optional += section;
           remaining -= section.length;

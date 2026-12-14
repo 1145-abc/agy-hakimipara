@@ -15,6 +15,7 @@ import {
   normalizeReceptivityHistory,
   normalizeThoughtOutbox,
 } from './autonomy-v20.js';
+import { getUpcomingMajorFestival, toBeijingYmd } from './lunar-days.js';
 
 export const VALID_OWNER_PROACTIVE_TIERS = ['sleep', 'low', 'mid', 'high'];
 export const VALID_ALARM_TIERS = ['low', 'mid', 'high'];
@@ -23,6 +24,7 @@ export const VALID_OWNER_PROACTIVE_PLATFORMS = ['last_active', 'qq', 'wechat'];
 export const OWNER_PROACTIVE_EVENT_CATEGORIES = Object.freeze({
   busy_guard: { key: 'busy_guard', label: '忙碌免打扰护栏' },
   due_promise: { key: 'due_promise', label: '到期约定与承诺兑现' },
+  special_day: { key: 'special_day', label: '生日纪念日与节令祝福' },
   follow_up: { key: 'follow_up', label: '未完话头与状态回访' },
   circadian_care: { key: 'circadian_care', label: '作息节律与三餐关怀' },
   life_share: { key: 'life_share', label: '猫猫日常与冲浪分享' },
@@ -369,6 +371,8 @@ export function normalizeOwnerProactiveState(raw = {}) {
     tempActiveUntil: Number(src.tempActiveUntil) || 0,
     proactiveNextAt: Number(src.proactiveNextAt) || 0,
     ownerGoodnightAt: Number(src.ownerGoodnightAt) || 0,
+    lastSpecialDayGreetTag: String(src.lastSpecialDayGreetTag || '').slice(0, 48),
+    pendingSpecialDayGreetTag: '',
     lastProactiveCategory: String(src.lastProactiveCategory || '').slice(0, 32),
     recentProactiveEvents: rawEvents
       .filter((e) => e && typeof e === 'object' && e.category)
@@ -496,6 +500,8 @@ export function classifyOwnerProactiveEvent({
   dailyScheduleSlot = null,
   memoryHint = '',
   duePromises = [],
+  upcomingSpecialDays = [],
+  todayFestival = undefined,
   claimedThought = null,
   dormantFact = null,
   transientUserState = null,
@@ -576,6 +582,36 @@ export function classifyOwnerProactiveEvent({
   }
 
   const candidates = [];
+  const ymdNow = toBeijingYmd(nowTs);
+  const todaySpecial = (Array.isArray(upcomingSpecialDays) ? upcomingSpecialDays : [])
+    .find((d) => d && d.daysUntil === 0 && d.title);
+  const effFestival = todayFestival !== undefined ? todayFestival : getUpcomingMajorFestival(nowTs, 0);
+  const festToday = (effFestival && effFestival.daysUntil === 0 && Array.isArray(effFestival.festivals) && effFestival.festivals.length > 0)
+    ? effFestival
+    : null;
+  if (todaySpecial || festToday) {
+    const tagLabel = todaySpecial ? todaySpecial.title : festToday.festivals[0];
+    const greetTag = `${ymdNow.year}-${ymdNow.month}-${ymdNow.day}:${tagLabel}`;
+    if (op?.lastSpecialDayGreetTag !== greetTag) {
+      const isPersonalDay = Boolean(todaySpecial);
+      candidates.push({
+        category: 'special_day',
+        label: OWNER_PROACTIVE_EVENT_CATEGORIES.special_day.label,
+        score: isPersonalDay ? 96 : 89,
+        specialDayGreetTag: greetTag,
+        summary: isPersonalDay
+          ? (todaySpecial.countdownText || `今天是${todaySpecial.title}`)
+          : `${festToday.label}，适合送上今日专属节令问候`,
+        recommendSilence: false,
+        silenceReason: '',
+        angleGuide: isPersonalDay
+          ? `今天是「${todaySpecial.title}」，真诚自然地送上你的专属祝福与偏爱（1~2 句话，像真把日子记在心上的身边人）。`
+          : `${festToday.label}，结合节日氛围随口问候主人怎么过或吃点什么好（轻快温暖，别背群发祝福语）。`,
+        secondaryGuide: '保持专属亲昵感，一句点到即止，今天只祝贺这一次。',
+        circadian: circ,
+      });
+    }
+  }
   if (claimedThought && claimedThought.title) {
     const thCat = OWNER_PROACTIVE_EVENT_CATEGORIES[claimedThought.category] ? claimedThought.category : 'life_share';
     candidates.push({

@@ -61,6 +61,14 @@ import {
   needsContextCorefExpansion,
   scoreDormantCandidate,
 } from './cat-memory-v20.js';
+import {
+  computeMetMilestoneLine,
+  computeNextSpecialDayOccurrence,
+  describeSpecialDayCountdown,
+  extractSpecialDaysFromText,
+  getUpcomingMajorFestival,
+} from './lunar-days.js';
+import { WordGraph } from './word-graph.js';
 
 export const MEMORY_SCHEMA_VERSION = 3;
 
@@ -1027,6 +1035,7 @@ export function createSqliteMemoryEngine({
     ['last_interaction_date', "TEXT NOT NULL DEFAULT ''"],
     ['emotion_imprint_json', "TEXT NOT NULL DEFAULT '{}'"],
     ['milestones_json', "TEXT NOT NULL DEFAULT '[]'"],
+    ['first_met_at', 'INTEGER NOT NULL DEFAULT 0'],
   ]);
 
   // 旧库只替换一次触发器。计数和时间戳变化无需重写 FTS，保留已有分词数据。
@@ -1085,6 +1094,28 @@ export function createSqliteMemoryEngine({
       updated_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_cat_promises_open ON cat_promises(status, due_at ASC, scope);
+
+    CREATE TABLE IF NOT EXISTS cat_special_days (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      scope TEXT NOT NULL,
+      owner_uid TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT '生日',
+      calendar TEXT NOT NULL DEFAULT 'solar',
+      year INTEGER NOT NULL DEFAULT 0,
+      month INTEGER NOT NULL,
+      day INTEGER NOT NULL,
+      is_leap INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_cat_special_days_scope ON cat_special_days(scope, owner_uid);
+
+    CREATE TABLE IF NOT EXISTS cat_word_graphs (
+      scope TEXT PRIMARY KEY,
+      snapshot_json TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
 
     CREATE INDEX IF NOT EXISTS idx_facts_active_vis ON memory_facts(archived, scope, visibility, owner_uid);
     CREATE INDEX IF NOT EXISTS idx_facts_recall_rank
@@ -1906,6 +1937,174 @@ export function createSqliteMemoryEngine({
     `).all(...args, lim);
   }
 
+  // ─────────────────────────────── v20 重要日子（公历/农历生日与纪念日）+ 跨天 NPMI 关联词图
+  function addSpecialDay({
+    scope = 'global',
+    ownerUid = '',
+    title = '',
+    kind = '生日',
+    calendar = 'solar',
+    year = 0,
+    month = 0,
+    day = 0,
+    isLeap = false,
+    nowMs = Date.now(),
+  } = {}) {
+    if (closed) return null;
+    const cleanTitle = String(title || '').trim().slice(0, 60);
+    const mNum = Math.round(Number(month) || 0);
+    const dNum = Math.round(Number(day) || 0);
+    const yNum = Math.max(0, Math.round(Number(year) || 0));
+    if (!cleanTitle || mNum < 1 || mNum > 12 || dNum < 1 || dNum > 31) return null;
+    const cal = calendar === 'lunar' ? 'lunar' : 'solar';
+    const leapFlag = cal === 'lunar' && isLeap ? 1 : 0;
+    const ts = Number(nowMs) || Date.now();
+    const compatScopes = expandQqCompatibleScopes(String(scope || '').trim() || 'global');
+    const canonScope = compatScopes[0] || 'global';
+    const cleanOwner = String(ownerUid || '').trim();
+    const holders = compatScopes.map(() => '?').join(', ');
+    const existing = db.prepare(`
+      SELECT * FROM cat_special_days
+      WHERE scope IN (${holders}) AND owner_uid = ? AND title = ? AND calendar = ? AND month = ? AND day = ?
+      LIMIT 1
+    `).get(...compatScopes, cleanOwner, cleanTitle, cal, mNum, dNum);
+    if (existing) {
+      if (yNum > 0 && !existing.year) {
+        db.prepare('UPDATE cat_special_days SET year = ?, is_leap = ?, updated_at = ? WHERE id = ?')
+          .run(yNum, leapFlag, ts, existing.id);
+      }
+      return { ...existing, year: yNum || existing.year, is_leap: leapFlag };
+    }
+    const cleanKind = ['生日', '纪念日', '其他'].includes(kind) ? kind : '其他';
+    const res = db.prepare(`
+      INSERT INTO cat_special_days(scope, owner_uid, title, kind, calendar, year, month, day, is_leap, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(canonScope, cleanOwner, cleanTitle, cleanKind, cal, yNum, mNum, dNum, leapFlag, ts, ts);
+    return {
+      id: Number(res.lastInsertRowid),
+      scope: canonScope,
+      owner_uid: cleanOwner,
+      title: cleanTitle,
+      kind: cleanKind,
+      calendar: cal,
+      year: yNum,
+      month: mNum,
+      day: dNum,
+      is_leap: leapFlag,
+    };
+  }
+
+  function removeSpecialDay(id) {
+    if (closed) return false;
+    const numId = Number(id);
+    if (!Number.isInteger(numId) || numId <= 0) return false;
+    return db.prepare('DELETE FROM cat_special_days WHERE id = ?').run(numId).changes > 0;
+  }
+
+  function listSpecialDays({ scope = '', ownerUid = '', limit = 30 } = {}) {
+    if (closed) return [];
+    const sc = String(scope || '').trim();
+    const cleanOwner = String(ownerUid || '').trim();
+    const clauses = [];
+    const args = [];
+    if (sc) {
+      const compat = expandQqCompatibleScopes(sc);
+      clauses.push(`(scope IN (${compat.map(() => '?').join(', ')}) OR scope = 'global')`);
+      args.push(...compat);
+    }
+    if (cleanOwner) {
+      clauses.push("(owner_uid = ? OR owner_uid = '')");
+      args.push(cleanOwner);
+    }
+    const whereSql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const lim = Math.min(50, Math.max(1, Number(limit) || 30));
+    return db.prepare(`SELECT * FROM cat_special_days ${whereSql} ORDER BY id ASC LIMIT ?`).all(...args, lim);
+  }
+
+  function listUpcomingSpecialDays({ scope = '', ownerUid = '', withinDays = 3, nowMs = Date.now() } = {}) {
+    const all = listSpecialDays({ scope, ownerUid, limit: 50 });
+    if (!all.length) return [];
+    const maxDays = Math.max(0, Number(withinDays) ?? 3);
+    const out = [];
+    for (const row of all) {
+      const entry = {
+        id: row.id,
+        title: row.title,
+        kind: row.kind,
+        calendar: row.calendar,
+        year: Number(row.year) || 0,
+        month: Number(row.month) || 0,
+        day: Number(row.day) || 0,
+        isLeap: Boolean(row.is_leap),
+      };
+      const occ = computeNextSpecialDayOccurrence(entry, nowMs);
+      if (occ && occ.daysUntil <= maxDays) {
+        out.push({
+          ...entry,
+          daysUntil: occ.daysUntil,
+          solarDate: occ.solarDate,
+          nth: occ.nth,
+          description: describeSpecialDayCountdown(entry, occ),
+        });
+      }
+    }
+    out.sort((a, b) => a.daysUntil - b.daysUntil || a.id - b.id);
+    return out;
+  }
+
+  const wordGraphCache = new Map(); // canonScope -> WordGraph | null
+
+  function getWordGraph(scope = '') {
+    if (closed || !scope) return null;
+    const canonScope = expandQqCompatibleScopes(String(scope).trim())[0] || String(scope).trim();
+    if (wordGraphCache.has(canonScope)) return wordGraphCache.get(canonScope);
+    try {
+      const compat = expandQqCompatibleScopes(canonScope);
+      const row = db.prepare(
+        `SELECT snapshot_json FROM cat_word_graphs WHERE scope IN (${compat.map(() => '?').join(', ')}) ORDER BY updated_at DESC LIMIT 1`,
+      ).get(...compat);
+      if (!row?.snapshot_json) {
+        wordGraphCache.set(canonScope, null);
+        return null;
+      }
+      const g = WordGraph.fromSnapshot(JSON.parse(row.snapshot_json));
+      wordGraphCache.set(canonScope, g);
+      return g;
+    } catch {
+      wordGraphCache.set(canonScope, null);
+      return null;
+    }
+  }
+
+  function rebuildWordGraphForScope(scope = '', { nowMs = Date.now(), maxEvents = 360 } = {}) {
+    if (closed || !scope) return null;
+    const compat = expandQqCompatibleScopes(String(scope).trim());
+    const canonScope = compat[0] || String(scope).trim();
+    const holders = compat.map(() => '?').join(', ');
+    const evRows = db.prepare(`
+      SELECT id, text, created_at AS ts FROM raw_events
+      WHERE scope IN (${holders}) AND is_self = 0
+      ORDER BY id DESC LIMIT ?
+    `).all(...compat, Math.max(20, Number(maxEvents) || 360));
+    const factRows = db.prepare(`
+      SELECT ('f_' || id) AS id, content AS text, updated_at AS ts FROM memory_facts
+      WHERE scope IN (${holders}) AND archived = 0
+      ORDER BY updated_at DESC LIMIT 160
+    `).all(...compat);
+    const corpus = [...evRows.reverse(), ...factRows];
+    const g = new WordGraph();
+    g.build(corpus);
+    g.decay({ factor: 1.0, nowMs });
+    const snapJson = JSON.stringify(g.toSnapshot());
+    db.prepare(`
+      INSERT INTO cat_word_graphs(scope, snapshot_json, updated_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(scope) DO UPDATE SET snapshot_json = excluded.snapshot_json, updated_at = excluded.updated_at
+    `).run(canonScope, snapJson, Number(nowMs) || Date.now());
+    wordGraphCache.set(canonScope, g);
+    return g;
+  }
+
   function pickDormantFact({
     scope = '',
     ownerUid = '',
@@ -2269,6 +2468,23 @@ export function createSqliteMemoryEngine({
         for (const opItem of ownerPromises) {
           addPromise({ scope: sc, ownerUid: uid, actor: 'owner', content: opItem.content, sourceQuote: opItem.sourceQuote, dueAt: opItem.dueAt, nowMs: now });
         }
+        const specialDays = extractSpecialDaysFromText(cleanText, {
+          speakerName: cleanName || (isPrivateMemoryScope(sc) ? '主人' : '对方'),
+        });
+        for (const sd of specialDays) {
+          addSpecialDay({
+            scope: sc,
+            ownerUid: uid,
+            title: sd.title,
+            kind: sd.kind,
+            calendar: sd.calendar,
+            year: sd.year,
+            month: sd.month,
+            day: sd.day,
+            isLeap: sd.isLeap,
+            nowMs: now,
+          });
+        }
       }
       if (!isSelf && uid) {
         const curOwnerQq = resolveOwnerQq();
@@ -2387,11 +2603,16 @@ export function createSqliteMemoryEngine({
             ? curRow.milestones_json
             : (updatedCur.milestones_json || '[]');
 
+          const firstMetTs = Math.min(
+            Number(curRow?.first_met_at) > 0 ? Number(curRow.first_met_at) : Infinity,
+            Number(updatedCur?.first_met_at) > 0 ? Number(updatedCur.first_met_at) : Infinity,
+            now,
+          );
           db.prepare(`
             UPDATE member_profiles
             SET affinity = ?, trust = ?, intimacy = ?, affinity_locked = ?, affinity_note = ?,
                 affinity_updated_at = ?, streak_days = ?, last_interaction_date = ?,
-                emotion_imprint_json = ?, milestones_json = ?
+                emotion_imprint_json = ?, milestones_json = ?, first_met_at = ?
             WHERE group_id = ? AND user_id = ?
           `).run(
             effectiveAff,
@@ -2404,6 +2625,7 @@ export function createSqliteMemoryEngine({
             todayDate,
             nextImpJson,
             nextMsJson,
+            firstMetTs,
             profileGid,
             uid,
           );
@@ -3846,6 +4068,36 @@ export function createSqliteMemoryEngine({
     };
   }
 
+  const recallStmtCache = new Map();
+  function prepareRecallStmt(sql) {
+    let stmt = recallStmtCache.get(sql);
+    if (!stmt) {
+      if (recallStmtCache.size >= 128) {
+        const oldest = recallStmtCache.keys().next().value;
+        if (oldest !== undefined) recallStmtCache.delete(oldest);
+      }
+      stmt = db.prepare(sql);
+      recallStmtCache.set(sql, stmt);
+    }
+    return stmt;
+  }
+
+  const factBm25DocKeyCache = new Map();
+  function getFactBm25DocKey(row) {
+    if (!row || !row.id) return null;
+    const k = `${row.id}:${row.updated_at || 0}`;
+    let obj = factBm25DocKeyCache.get(k);
+    if (!obj) {
+      if (factBm25DocKeyCache.size >= 1024) {
+        const oldest = factBm25DocKeyCache.keys().next().value;
+        if (oldest !== undefined) factBm25DocKeyCache.delete(oldest);
+      }
+      obj = Object.create(null);
+      factBm25DocKeyCache.set(k, obj);
+    }
+    return obj;
+  }
+
   function recall({
     scope = '',
     query = '',
@@ -3894,7 +4146,7 @@ export function createSqliteMemoryEngine({
         ${recentOwnerFilter}`;
       // 跨会话 owner 和当前 scope 可能重叠，保留单次 OR 查询去重。
       if (crossScopeOwnerPlain) {
-        return db.prepare(`SELECT * FROM memory_facts WHERE ${filter}
+        return prepareRecallStmt(`SELECT * FROM memory_facts WHERE ${filter}
           AND (scope IN (${placeholders})${crossScopeOwnerPlain})
           ORDER BY ${order} LIMIT ?`).all(...recentOwnerArgs, ...scopes, ...crossOwnerArgs, take);
       }
@@ -3902,7 +4154,7 @@ export function createSqliteMemoryEngine({
       const index = pinned ? 'idx_facts_recall_pinned' : 'idx_facts_recall_rank';
       const select = `SELECT * FROM memory_facts INDEXED BY ${index} WHERE scope = ? AND ${filter}`;
       const sql = scopes.map(() => select).join(' UNION ALL ');
-      return db.prepare(`${sql} ORDER BY ${order}, scope, visibility, owner_uid, id LIMIT ?`)
+      return prepareRecallStmt(`${sql} ORDER BY ${order}, scope, visibility, owner_uid, id LIMIT ?`)
         .all(...scopes.flatMap(sc => [sc, ...recentOwnerArgs]), take);
     }
 
@@ -3912,18 +4164,25 @@ export function createSqliteMemoryEngine({
 
     const pool = new Map();
     const archivedSupPool = new Map();
+    let wgExpandedItems = [];
+    let wgExpandedWords = [];
     if (q) {
-      const tokens = [...new Set(tokenizeMultilingual(q).filter((t) => t.length >= 2))].slice(0, 8);
+      const wg = getWordGraph(scope);
+      if (wg) {
+        wgExpandedItems = wg.expandQuery(q, { topKPerWord: 3, maxTotal: 4, minWeight: 0.05 });
+        wgExpandedWords = wgExpandedItems.map((x) => x.word);
+      }
+      const tokens = [...new Set([...tokenizeMultilingual(q), ...wgExpandedWords].filter((t) => t.length >= 2))].slice(0, 10);
       if (tokens.length > 0) {
         const quotedTokens = tokens.slice(0, 6).map((t) => `"${t.replace(/"/g, '')}"`);
         const orExpr = quotedTokens.join(' OR ');
         if (quotedTokens.length >= 2) {
           const andExpr = quotedTokens.join(' AND ');
           try {
-            const segAndRows = db.prepare(`
+            const segAndRows = prepareRecallStmt(`
               SELECT f.* FROM memory_facts f
-              JOIN memory_facts_seg_fts seg ON f.id = seg.rowid
-              WHERE memory_facts_seg_fts MATCH ? AND f.archived = 0 AND ${noInjectClauseF} AND ${visClause}
+              WHERE f.id IN (SELECT rowid FROM memory_facts_seg_fts WHERE memory_facts_seg_fts MATCH ?)
+                AND f.archived = 0 AND ${noInjectClauseF} AND ${visClause}
                 AND (f.scope IN (${placeholders})${crossScopeOwnerFts})
               ORDER BY f.importance DESC, f.updated_at DESC
               LIMIT 60
@@ -3932,10 +4191,10 @@ export function createSqliteMemoryEngine({
           } catch {}
         }
         try {
-          const segOrRows = db.prepare(`
+          const segOrRows = prepareRecallStmt(`
             SELECT f.* FROM memory_facts f
-            JOIN memory_facts_seg_fts seg ON f.id = seg.rowid
-            WHERE memory_facts_seg_fts MATCH ? AND f.archived = 0 AND ${noInjectClauseF} AND ${visClause}
+            WHERE f.id IN (SELECT rowid FROM memory_facts_seg_fts WHERE memory_facts_seg_fts MATCH ?)
+              AND f.archived = 0 AND ${noInjectClauseF} AND ${visClause}
               AND (f.scope IN (${placeholders})${crossScopeOwnerFts})
             ORDER BY f.importance DESC, f.updated_at DESC
             LIMIT 60
@@ -3945,10 +4204,10 @@ export function createSqliteMemoryEngine({
           }
         } catch {}
         try {
-          const ftsRows = db.prepare(`
+          const ftsRows = prepareRecallStmt(`
             SELECT f.* FROM memory_facts f
-            JOIN memory_facts_fts fts ON f.id = fts.rowid
-            WHERE memory_facts_fts MATCH ? AND f.archived = 0 AND ${noInjectClauseF} AND ${visClause}
+            WHERE f.id IN (SELECT rowid FROM memory_facts_fts WHERE memory_facts_fts MATCH ?)
+              AND f.archived = 0 AND ${noInjectClauseF} AND ${visClause}
               AND (f.scope IN (${placeholders})${crossScopeOwnerFts})
             LIMIT 40
           `).all(orExpr, ...scopes, ...crossOwnerArgs);
@@ -3962,7 +4221,7 @@ export function createSqliteMemoryEngine({
         const likePairArgs = [];
         for (const lt of likeTokens) likePairArgs.push(lt, lt, lt);
         try {
-          const likeRows = db.prepare(`
+          const likeRows = prepareRecallStmt(`
             SELECT * FROM memory_facts
             WHERE archived = 0 AND ${noInjectClausePlain} AND ${visClausePlain}
               AND (scope IN (${placeholders})${crossScopeOwnerPlain})
@@ -3978,10 +4237,10 @@ export function createSqliteMemoryEngine({
         // v20 旧说法链式追新（superseded_by 最多 6 跳）：当对方按旧记忆提问（如“你不是在杭州吗”），顺着取代链把最新现行事实拉入召回
         if (checkHasSupersededFacts()) {
           try {
-            const supRows = db.prepare(`
+            const supRows = prepareRecallStmt(`
               SELECT f.* FROM memory_facts f
-              JOIN memory_facts_seg_fts seg ON f.id = seg.rowid
-              WHERE memory_facts_seg_fts MATCH ? AND f.archived = 1 AND f.superseded_by > 0 AND ${visClause}
+              WHERE f.id IN (SELECT rowid FROM memory_facts_seg_fts WHERE memory_facts_seg_fts MATCH ?)
+                AND f.archived = 1 AND f.superseded_by > 0 AND ${visClause}
                 AND (f.scope IN (${placeholders})${crossScopeOwnerFts})
               ORDER BY f.updated_at DESC
               LIMIT 16
@@ -4022,6 +4281,7 @@ export function createSqliteMemoryEngine({
       const baseCorpus = [...pool.values()];
       const supRanked = rankByBm25([...baseCorpus, ...archivedSupPool.values()], q, {
         getText: (r) => `${r.fact_key ? `${r.fact_key} ` : ''}${r.hooks ? `${r.hooks} ` : ''}${r.content}`,
+        getDocumentKey: getFactBm25DocKey,
         minScore: 0.05,
         minEvidenceC: effMinC,
       }).filter((x) => archivedSupPool.has(x.item.id));
@@ -4082,10 +4342,38 @@ export function createSqliteMemoryEngine({
     // 2. 猫的记忆「证据门槛只卡 C」：门槛仅校验稀有词证据饱和度 evidenceC，淡忘系数只参与过槛后的最终排序
     const bm25Ranked = rankByBm25(aliveCandidates, q, {
       getText: (r) => `${r.fact_key ? `${r.fact_key} ` : ''}${r.hooks ? `${r.hooks} ` : ''}${r.content}`,
+      getDocumentKey: getFactBm25DocKey,
       minScore: 0.05,
       minEvidenceC: effMinC,
     });
     const bm25Hits = bm25Ranked.map((x) => x.item);
+    let wgHits = [];
+    if (wgExpandedItems.length > 0 && aliveCandidates.length > 0) {
+      const nDocs = aliveCandidates.length;
+      const candTexts = aliveCandidates.map((r) => `${r.fact_key || ''} ${r.hooks || ''} ${r.content || ''}`);
+      const activeTerms = [];
+      for (const item of wgExpandedItems) {
+        let df = 0;
+        for (let i = 0; i < nDocs; i += 1) {
+          if (candTexts[i].includes(item.word)) df += 1;
+        }
+        if (df > 0 && (nDocs <= 4 || df <= Math.ceil(nDocs * 0.5))) {
+          activeTerms.push({ word: item.word, idfWeight: item.weight * Math.log(1 + nDocs / df) });
+        }
+      }
+      if (activeTerms.length > 0) {
+        const scoredWg = [];
+        for (let i = 0; i < nDocs; i += 1) {
+          let sc = 0;
+          for (let j = 0; j < activeTerms.length; j += 1) {
+            if (candTexts[i].includes(activeTerms[j].word)) sc += activeTerms[j].idfWeight;
+          }
+          if (sc > 0) scoredWg.push({ row: aliveCandidates[i], sc });
+        }
+        scoredWg.sort((a, b) => (b.sc - a.sc) || ((Number(b.row.importance) || 0) - (Number(a.row.importance) || 0)));
+        wgHits = scoredWg.slice(0, Math.max(lim * 2, 8)).map((x) => x.row);
+      }
+    }
 
     // 主动按需检索（includeNoInject=true）只返回真正命中证据的记忆，不夹带无关置顶；自动注入保留 ★5 核心置顶常驻
     const pinnedCore = includeNoInject
@@ -4094,11 +4382,14 @@ export function createSqliteMemoryEngine({
         .filter((r) => Number(r.importance) >= 5 && (isPrivate || !cleanOwner || !r.owner_uid || String(r.owner_uid) === cleanOwner))
         .sort((a, b) => (Number(b.updated_at) || 0) - (Number(a.updated_at) || 0));
 
-    if (bm25Hits.length === 0 && supersededChainHits.length === 0 && pinnedCore.length === 0) {
+    if (bm25Hits.length === 0 && wgHits.length === 0 && supersededChainHits.length === 0 && pinnedCore.length === 0) {
       return [];
     }
 
     const rrfChannels = [];
+    if (wgHits.length > 0) {
+      rrfChannels.push({ items: wgHits, weight: 0.58 });
+    }
     if (bm25Hits.length > 0) {
       rrfChannels.push({ items: bm25Hits, weight: 2.0 });
       const hitImportanceOrder = [...bm25Hits].sort(
@@ -4843,6 +5134,22 @@ export function createSqliteMemoryEngine({
         }
       }
     }
+    // v20 重要日子（公历/农历生日纪念日 3 天倒计时）+ 传统农历/公历大节（平时无事件 0 字占用）
+    if (sc) {
+      const upcomingSpecial = listUpcomingSpecialDays({
+        scope: sc,
+        ownerUid: isPrivate ? resolvedOwnerUid : cleanSpeaker,
+        withinDays: 3,
+        nowMs,
+      });
+      for (const sd of upcomingSpecial.slice(0, 2)) {
+        lines.push(`- [重要日子] ${sd.description}`);
+      }
+      const fest = getUpcomingMajorFestival(nowMs, isPrivate ? 1 : 0);
+      if (fest && fest.label) {
+        lines.push(`- [节令时节] ${fest.label}`);
+      }
+    }
     if ((gm || isDesktopPet) && (speakerId || isPrivate)) {
       const profGid = isDesktopPet
         ? 'private'
@@ -4929,6 +5236,14 @@ export function createSqliteMemoryEngine({
           }
         }
         if (hint) lines.push(hint);
+        const metBaseTs = (isPrivate && uid && uid === resolveOwnerQq())
+          ? (resolveFirstOwnerAt(uid) || Number(prof.first_met_at) || 0)
+          : (Number(prof.first_met_at) || 0);
+        if (metBaseTs > 0) {
+          const whoLabel = sanitizeDisplayName(prof.dm_nickname || prof.nickname, 20) || (isPrivate ? '对方' : uid);
+          const metLine = computeMetMilestoneLine(metBaseTs, nowMs, whoLabel);
+          if (metLine) lines.push(`- [相识纪念] ${metLine}`);
+        }
       }
     }
     if (!lines.length) return '';
@@ -5684,7 +5999,21 @@ export function createSqliteMemoryEngine({
       throw err;
     }
 
-    log(`[memory-sqlite] 夜间 4 阶段 Sleep 整理完成: 合并=${mergedFacts}, 归纳习惯=${habitsRolledUp}, 衰减=${decayedFacts}, 清理=${prunedFacts}, 消解冲突=${resolvedConflicts}, 画像=${updatedProfiles}, Wiki=${wikiPagesUpdated}, 裁剪L0=${trimmedEvents}`);
+    let wordGraphsUpdated = 0;
+    try {
+      const wgScopes = db.prepare(`
+        SELECT scope, COUNT(*) AS cnt FROM raw_events
+        WHERE is_self = 0 AND scope <> ''
+        GROUP BY scope HAVING cnt >= 6
+        ORDER BY MAX(created_at) DESC LIMIT 8
+      `).all();
+      for (const row of wgScopes) {
+        rebuildWordGraphForScope(row.scope, { nowMs });
+        wordGraphsUpdated += 1;
+      }
+    } catch {}
+
+    log(`[memory-sqlite] 夜间 4 阶段 Sleep 整理完成: 合并=${mergedFacts}, 归纳习惯=${habitsRolledUp}, 衰减=${decayedFacts}, 清理=${prunedFacts}, 消解冲突=${resolvedConflicts}, 画像=${updatedProfiles}, Wiki=${wikiPagesUpdated}, 词图=${wordGraphsUpdated}, 裁剪L0=${trimmedEvents}`);
     return {
       ranAt: nowMs,
       mergedFacts,
@@ -5694,6 +6023,7 @@ export function createSqliteMemoryEngine({
       resolvedConflicts,
       updatedProfiles,
       wikiPagesUpdated,
+      wordGraphsUpdated,
       trimmedEvents,
     };
   }
@@ -7487,7 +7817,7 @@ export function createSqliteMemoryEngine({
   function close() {
     if (closed) return;
     closed = true;
-    for (const cache of [pendingQueries, factVectors, recentEmbedQueryCache, profileHints, recentInjectionTracker]) cache.clear();
+    for (const cache of [pendingQueries, factVectors, recentEmbedQueryCache, profileHints, recentInjectionTracker, recallStmtCache, factBm25DocKeyCache, wordGraphCache]) cache.clear();
     try { db.close(); } catch {}
   }
 
@@ -7508,6 +7838,12 @@ export function createSqliteMemoryEngine({
     markPromiseNotified,
     listPromises,
     listDuePromises,
+    addSpecialDay,
+    removeSpecialDay,
+    listSpecialDays,
+    listUpcomingSpecialDays,
+    getWordGraph,
+    rebuildWordGraphForScope,
     pickDormantFact,
     clearRecentInjections,
     addFact,

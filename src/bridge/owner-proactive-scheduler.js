@@ -175,6 +175,9 @@ export function createOwnerProactiveScheduler({
     canonOp.lastFarewellAt = Math.max(Number(canonOp.lastFarewellAt) || 0, Number(siblingOp.lastFarewellAt) || 0);
     canonOp.ownerGoodnightAt = Math.max(Number(canonOp.ownerGoodnightAt) || 0, Number(siblingOp.ownerGoodnightAt) || 0);
     canonOp.tempActiveUntil = Math.max(Number(canonOp.tempActiveUntil) || 0, Number(siblingOp.tempActiveUntil) || 0);
+    if (!canonOp.lastSpecialDayGreetTag && siblingOp.lastSpecialDayGreetTag) {
+      canonOp.lastSpecialDayGreetTag = String(siblingOp.lastSpecialDayGreetTag);
+    }
     const canonSleepTs = Math.max(Number(canonOp.sleepEnteredAt) || 0, Number(canonOp.lastWokeUpAt) || 0);
     const sibSleepTs = Math.max(Number(siblingOp.sleepEnteredAt) || 0, Number(siblingOp.lastWokeUpAt) || 0);
     if (sibSleepTs > canonSleepTs) {
@@ -792,6 +795,10 @@ export function createOwnerProactiveScheduler({
         try { sqliteMemory?.markPromiseNotified?.(Number(op.pendingPromiseId), { nowMs: now }); } catch {}
         op.pendingPromiseId = 0;
       }
+      if (op.pendingSpecialDayGreetTag) {
+        op.lastSpecialDayGreetTag = String(op.pendingSpecialDayGreetTag);
+        op.pendingSpecialDayGreetTag = '';
+      }
       if (evtCat) {
         op.lastProactiveCategory = evtCat;
         if (!Array.isArray(op.recentProactiveEvents)) op.recentProactiveEvents = [];
@@ -842,6 +849,7 @@ export function createOwnerProactiveScheduler({
           op.activeOutboxId = '';
         }
         op.pendingPromiseId = 0;
+        op.pendingSpecialDayGreetTag = '';
         op.consecutiveSilentCount = (op.consecutiveSilentCount || 0) + 1;
         const evtTag = evtLabel ? ` [${evtLabel}]` : '';
         pushOwnerProactiveLog(st, `${tierLabel}${evtTag} -> 模型思考后决定保持沉默（连续沉默 ${op.consecutiveSilentCount} 次，自动退避拉长下次检查间隔）`);
@@ -945,6 +953,9 @@ export function createOwnerProactiveScheduler({
       const companionSnapshot = typeof getCompanionSnapshot === 'function'
         ? getCompanionSnapshot(now, circCtx)
         : (companionState?.getSnapshot?.(now, circCtx) ?? null);
+      const upcomingSpecialDays = typeof sqliteMemory?.listUpcomingSpecialDays === 'function'
+        ? sqliteMemory.listUpcomingSpecialDays({ scope: deliveryKey, withinDays: 0, nowMs: now })
+        : [];
       const preCandidate = classifyOwnerProactiveEvent({
         nowTs: now,
         schedule: sched,
@@ -954,6 +965,7 @@ export function createOwnerProactiveScheduler({
         recentMessages: info.recentMessages,
         companionSnapshot,
         duePromises,
+        upcomingSpecialDays,
         transientUserState: op.transientUserState,
       });
       const localGate = evaluateLocalZeroTokenProactiveGate({
@@ -1033,6 +1045,9 @@ export function createOwnerProactiveScheduler({
     const dormantFact = typeof sqliteMemory?.pickDormantFact === 'function'
       ? sqliteMemory.pickDormantFact({ scope: deliveryKey, minIdleDays: 7, includeDm: true, nowMs: now })
       : null;
+    const upcomingSpecialDays = typeof sqliteMemory?.listUpcomingSpecialDays === 'function'
+      ? sqliteMemory.listUpcomingSpecialDays({ scope: deliveryKey, withinDays: 0, nowMs: now })
+      : [];
     const preCandidate = classifyOwnerProactiveEvent({
       nowTs: now,
       schedule: sched,
@@ -1043,6 +1058,7 @@ export function createOwnerProactiveScheduler({
       companionSnapshot,
       dailyScheduleSlot,
       duePromises,
+      upcomingSpecialDays,
       dormantFact,
       transientUserState: op.transientUserState,
     });
@@ -1169,7 +1185,8 @@ export function createOwnerProactiveScheduler({
     const baseDelay = Math.floor(minMs + Math.random() * (maxMs - minMs));
     const recMult = info.receptivity?.intervalMultiplier ?? 1.0;
     const dayJitter = computeDeterministicGapJitter(hostKey, now, info.resolved.slotIndex);
-    delay = Math.max(Math.round(minMs * 0.55), Math.min(8 * 3600 * 1000, Math.round(baseDelay * recMult * dayJitter)));
+    const floorMs = recMult < 1.0 ? Math.max(Math.round(minMs * 0.55), Math.round(minMs * recMult)) : minMs;
+    delay = Math.max(floorMs, Math.min(8 * 3600 * 1000, Math.round(baseDelay * recMult * dayJitter)));
     if ((op.consecutiveSilentCount || 0) >= 1) {
       const mult = Math.min(3.5, 1 + 0.5 * op.consecutiveSilentCount);
       delay = Math.min(8 * 3600 * 1000, Math.round(delay * mult));
@@ -1244,6 +1261,9 @@ export function createOwnerProactiveScheduler({
     const dormantFact = typeof sqliteMemory?.pickDormantFact === 'function'
       ? sqliteMemory.pickDormantFact({ scope: deliveryKey, minIdleDays: 7, includeDm: true, nowMs: now })
       : null;
+    const upcomingSpecialDays = typeof sqliteMemory?.listUpcomingSpecialDays === 'function'
+      ? sqliteMemory.listUpcomingSpecialDays({ scope: deliveryKey, withinDays: 0, nowMs: now })
+      : [];
     const activeTransient = getActiveTransientUserState(info.op.transientUserState, now);
     const nextCandidateEvent = classifyOwnerProactiveEvent({
       nowTs: now,
@@ -1256,6 +1276,7 @@ export function createOwnerProactiveScheduler({
       companionSnapshot,
       dailyScheduleSlot,
       duePromises,
+      upcomingSpecialDays,
       dormantFact,
       transientUserState: activeTransient,
     });

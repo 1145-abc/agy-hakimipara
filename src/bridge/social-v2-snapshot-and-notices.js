@@ -35,6 +35,7 @@ export function createSnapshotAndNoticesRuntime({
   onOwnerPrivateIncomingV2,
   onOwnerPrivateSentV2,
   onOwnerCrossChannelBubble = null,
+  recordSlangUsedOnSendV2 = null,
   recordSmartChimeReply,
   redactKnownTokensOnly,
   resolveSessionRole,
@@ -203,6 +204,9 @@ export function createSnapshotAndNoticesRuntime({
     }
     if ((typeof isOwnerChatSessionKey === 'function' ? isOwnerChatSessionKey : isOwnerQqSessionKey)(key) && list.length > 0) {
       onOwnerPrivateSentV2(key, st, list);
+    }
+    if (list.length > 0 && typeof recordSlangUsedOnSendV2 === 'function') {
+      try { recordSlangUsedOnSendV2(key, st, list); } catch {}
     }
     const joinedSent = list.map((x) => String(x ?? '')).join('\n');
     if (list.length > 0 && typeof onOwnerCrossChannelBubble === 'function') {

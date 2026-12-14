@@ -53,6 +53,12 @@ import {
   roleSectionReport,
   saveRoleSnapshot,
 } from '../role-card.js';
+import {
+  convertCardToRoleMarkdown,
+  createLorebookManager,
+  inspectImportedCardWarnings,
+  readSillyTavernCard,
+} from '../lorebook.js';
 import { manualDirCommand } from '../state-acl.mjs';
 import { SENSITIVE_RE } from '../sensitive.js';
 import { evaluateReplyGuard } from '../v2-hybrid-speedup.js';
@@ -1617,6 +1623,105 @@ export function createConsoleAdminRoutes(ctx) {
         warnings: ctx.roleWarnings(snap.content),
         snapshots: listRoleSnapshots(ctx.ROLE_SNAPSHOTS_DIR, name),
       });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/roles/import-card') {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      const body = await readBody({ maxBytes: 14_000_000 });
+      const parsed = readSillyTavernCard(body?.data ?? body?.card ?? body);
+      if (!parsed || (!parsed.card && (!Array.isArray(parsed.loreEntries) || !parsed.loreEntries.length))) {
+        sendJson({ ok: false, error: '无法解析为有效的 SillyTavern 角色卡 (PNG/JSON) 或世界书' }, 400);
+        return true;
+      }
+      let roleName;
+      try {
+        roleName = ctx.validateRoleName(body?.name || parsed.card?.name || '导入角色');
+      } catch (error) {
+        sendJson({ ok: false, error: error.message }, 400);
+        return true;
+      }
+      let content = '';
+      if (parsed.card) {
+        try {
+          const md = convertCardToRoleMarkdown(parsed.card, {
+            userLabel: String(body?.userLabel || '你').trim() || '你',
+          });
+          content = ctx.validateRoleContent(md);
+        } catch (error) {
+          sendJson({ ok: false, error: error.message }, 400);
+          return true;
+        }
+        const exists = fs.existsSync(ctx.roleFilePath(roleName));
+        if (exists && body?.overwrite !== true) {
+          sendJson({ ok: false, exists: true, error: `人格「${roleName}」已存在，如需覆盖请传 overwrite=true` }, 409);
+          return true;
+        }
+        if (exists) {
+          try {
+            saveRoleSnapshot(ctx.ROLE_SNAPSHOTS_DIR, roleName, ctx.readRoleContent(roleName), { reason: 'before_import_card' });
+          } catch {}
+        }
+        ctx.writeRoleContent(roleName, content);
+      }
+      const loreMgr = createLorebookManager({ stateDir: STATE_DIR || path.dirname(ctx.ROLE_SNAPSHOTS_DIR) });
+      let loreSave = { count: 0, added: 0 };
+      if (Array.isArray(parsed.loreEntries) && parsed.loreEntries.length > 0) {
+        loreSave = loreMgr.saveEntriesForRole(roleName, parsed.loreEntries, { merge: body?.mergeLore !== false });
+      }
+      const warnings = [
+        ...inspectImportedCardWarnings(parsed.card),
+        ...(content ? ctx.roleWarnings(content) : []),
+      ];
+      log(`控制台：导入 SillyTavern 角色卡「${roleName}」（spec=${parsed.card?.spec || 'lore_only'}, 世界书新增 ${loreSave.added || 0} 条）`);
+      sendJson({
+        ok: true,
+        role: roleName,
+        hasCard: Boolean(parsed.card),
+        spec: parsed.card?.spec || 'lore_only',
+        chars: content.length,
+        loreImportedCount: loreSave.added || 0,
+        loreTotalCount: loreSave.count || 0,
+        warnings,
+      });
+      return true;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/roles/lorebook') {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      const rawRole = String(url.searchParams.get('role') || 'global').trim() || 'global';
+      let roleName = 'global';
+      if (rawRole !== 'global') {
+        try { roleName = ctx.validateRoleName(rawRole); } catch (error) { sendJson({ ok: false, error: error.message }, 400); return true; }
+      }
+      const loreMgr = createLorebookManager({ stateDir: STATE_DIR || path.dirname(ctx.ROLE_SNAPSHOTS_DIR) });
+      const entries = loreMgr.loadEntriesForRole(roleName);
+      sendJson({ ok: true, role: roleName, count: entries.length, entries });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/roles/lorebook') {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      const body = await readBody({ maxBytes: 4_000_000 });
+      const rawRole = String(body?.role || 'global').trim() || 'global';
+      let roleName = 'global';
+      if (rawRole !== 'global') {
+        try { roleName = ctx.validateRoleName(rawRole); } catch (error) { sendJson({ ok: false, error: error.message }, 400); return true; }
+      }
+      const loreMgr = createLorebookManager({ stateDir: STATE_DIR || path.dirname(ctx.ROLE_SNAPSHOTS_DIR) });
+      const rawEntries = Array.isArray(body?.entries) ? body.entries : (body?.data ?? body);
+      const saved = loreMgr.saveEntriesForRole(roleName, rawEntries, { merge: body?.merge === true });
+      log(`控制台：保存角色「${roleName}」世界书（共 ${saved.count} 条，新增 ${saved.added} 条）`);
+      sendJson({ ok: true, role: roleName, count: saved.count, added: saved.added });
       return true;
     }
 

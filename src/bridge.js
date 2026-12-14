@@ -1113,7 +1113,7 @@ async function main() {
   const {
     saveSlangStore, queueSlangTask, ensureSlangLearnerSession, invalidateSlangLearnerSession,
     waitLearnerTurn, runSlangExtraction, maybeQueueSlangExtraction, feedSlangWindow,
-    allowSlangSubmit, publicSlangEntry, confirmedSlangListV2, withSlangContext,
+    allowSlangSubmit, publicSlangEntry, confirmedSlangListV2, withSlangContext, recordSlangUsedOnSendV2, observeIncomingSlangReactionV2,
   } = createSlangRuntime({
     STATE_DIR, SLANG_FILE, SLANG_SESSION_FILE,
     getCfg: () => cfg,
@@ -1335,7 +1335,7 @@ async function main() {
     getJoinRequestManager: () => joinRequestManager,
     wechatHealth, sqliteMemory, semanticAux, companionState, extensionManager, factCheckStore,
     pendingFactCheckByKey, groupWelcomeTracker, parsePlatformKey, isGroupSessionKey, convKey,
-    canonicalV2Key, allowed, modeAllowed, shouldBlockSilentReply, getSocialV2State,
+    canonicalV2Key, allowed, modeAllowed, shouldBlockSilentReply, getSocialV2State, recordSlangUsedOnSendV2,
     saveSocialV2State, isOwnerQqSessionKey, isOwnerChatSessionKey, onOwnerPrivateIncomingV2, onOwnerPrivateSentV2,
     onOwnerCrossChannelBubble: (k, dir, txt) => {
       if (isOwnerQqSessionKey(k)) desktopPetRuntime?.notifyCrossChannelOwnerMessage?.({ channel: 'qq', direction: dir, text: txt });
@@ -1377,7 +1377,7 @@ async function main() {
     proactiveTargetEnabled, syncProactiveTimersV2, scheduleProactiveCheckV2,
     clearSocialV2Timers, clearAllSocialV2Timers,
   } = createWakePromptAndScheduler({
-    TURN_BUSY_LEASE_MS, MAX_SEEN_MESSAGE_IDS, cfg, socialV2, sqliteMemory, runtimeDb,
+    STATE_DIR, TURN_BUSY_LEASE_MS, MAX_SEEN_MESSAGE_IDS, cfg, socialV2, sqliteMemory, runtimeDb, observeIncomingSlangReactionV2,
     sharedMemory, refImageStore, companionState, agyDailySchedule, groupStyleManager,
     ncmTogether, semanticAux, extensionManager, ownerProactiveScheduler, seenMessageIds,
     selfRefShownSessions, activeTurnReadOnlyLeases, hostLookupUsedKeys, pendingFactCheckByKey,

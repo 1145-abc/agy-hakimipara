@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { truncateText } from './md-to-plain.js';
+import { isSlangColdDemoted } from './turn-micro-tactics.js';
 
 export const SLANG_STATUS = Object.freeze({
   CANDIDATE: 'candidate',
@@ -73,6 +74,8 @@ export function normalizeSlangEntry(raw) {
     // 群号/人名/话题。没有 scope 的旧条目视为 'global'（保持既有行为不变）。
     scope: normalizeSlangScope(entry.scope),
     count: Math.max(0, Number(entry.count) || 0),
+    goodCount: Math.max(0, Math.round((Number(entry.goodCount) || 0) * 100) / 100),
+    coldCount: Math.max(0, Math.round((Number(entry.coldCount) || 0) * 100) / 100),
     // 证据同样要限长：它是从群聊消息里截来的原文，是文件膨胀的主要来源。
     evidence: Array.isArray(entry.evidence)
       ? entry.evidence.slice(-20).map((ev) => (ev && typeof ev === 'object'
@@ -83,6 +86,35 @@ export function normalizeSlangEntry(raw) {
     createdAt: String(entry.createdAt || nowIso()),
     updatedAt: String(entry.updatedAt || nowIso()),
   };
+}
+
+/**
+ * 对刚使用过的黑话记录群友反馈（'good' 接梗逗笑 / 'cold' 问号冷场），每次平滑衰减 0.9 并累加新反馈。
+ */
+export function applySlangReactionFeedback(entries, usedIdsOrTerms = [], reaction = '') {
+  if (reaction !== 'good' && reaction !== 'cold') return 0;
+  const list = Array.isArray(entries) ? entries : [];
+  const targets = new Set(
+    (Array.isArray(usedIdsOrTerms) ? usedIdsOrTerms : [])
+      .map((x) => String(x ?? '').trim().toLowerCase())
+      .filter(Boolean),
+  );
+  if (!targets.size) return 0;
+  let changed = 0;
+  const ts = nowIso();
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue;
+    const idKey = String(entry.id ?? '').trim().toLowerCase();
+    const contentKey = String(entry.content ?? '').trim().toLowerCase();
+    if (!targets.has(idKey) && !targets.has(contentKey)) continue;
+    const nextGood = (Number(entry.goodCount) || 0) * 0.9 + (reaction === 'good' ? 1 : 0);
+    const nextCold = (Number(entry.coldCount) || 0) * 0.9 + (reaction === 'cold' ? 1 : 0);
+    entry.goodCount = Math.max(0, Math.round(nextGood * 100) / 100);
+    entry.coldCount = Math.max(0, Math.round(nextCold * 100) / 100);
+    entry.updatedAt = ts;
+    changed += 1;
+  }
+  return changed;
 }
 
 /**
@@ -391,17 +423,24 @@ export function selectConfirmedSlangForPrompt(entries, max = 8, currentKey = '',
     || String(b.e.updatedAt ?? '').localeCompare(String(a.e.updatedAt ?? ''))
     || b.idx - a.idx;
 
-  const visible = (entries || [])
+  const rawVisible = (entries || [])
     .map((e, idx) => ({ e, idx }))
     .filter(({ e }) => e && e.status === SLANG_STATUS.CONFIRMED && e.content && e.meaning)
     // fail-closed：没有 currentKey 时只放行全局条目，不能因为"不知道是谁"就把别人的私有解释注入。
     .filter(({ e }) => slangScopeVisible(e.scope, currentKey))
     .sort(baseOrder);
 
-  if (!visible.length) return [];
+  if (!rawVisible.length) return [];
 
   const cleanQuery = String(contextQuery || '').trim();
   const queryTerms = cleanQuery ? extractSlangQueryTerms(cleanQuery) : [];
+  // 冷场累积超阈值的黑话自动从常规轮换/高频槽位降权隐藏，仅在对方消息直接提到该词本体（score >= 12）或显式搜索时放行
+  const visible = rawVisible.filter((item) => (
+    disableRotation === true
+    || !isSlangColdDemoted(item.e)
+    || Boolean(cleanQuery && scoreSlangContextMatch(item.e, cleanQuery, queryTerms) >= 12)
+  ));
+  if (!visible.length) return [];
 
   // 词条总数未超过槽位上限，或显式禁用随机轮换（如搜索接口渲染）：保持确定性排序返回
   if (visible.length <= targetMax || disableRotation === true) {
