@@ -1506,7 +1506,12 @@ async function refreshSqliteMemoryOverview() {
     if (memUiState.topTab === 'groups') void loadMemGroupTab();
     if (memUiState.topTab === 'conflicts') void loadMemConflictsTab();
     if (memUiState.topTab === 'events') void loadRawEventsTimeline();
-    if (memUiState.topTab === 'starmap') void loadMemStarmapTab();
+    if (memUiState.topTab === 'starmap') {
+      const sinceStarMs = Date.now() - (Number(memStarmapState.lastLoadedAt) || 0);
+      if (!memStarmapState.inFlight && (!memStarmapState.nodes.length || sinceStarMs >= 1800)) {
+        void loadMemStarmapTab({ softRefresh: memStarmapState.nodes.length > 0 });
+      }
+    }
     if (memUiState.topTab === 'wiki') void loadMemWikiTab();
     if (memUiState.topTab === 'dlq') void loadMemDlqTab();
   } catch {}
@@ -1846,6 +1851,9 @@ const memStarmapState = {
   activeFocusId: '',
   focusMix: 0,
   inspectorModeSig: '',
+  lastGraphSig: '',
+  lastLoadedAt: 0,
+  inFlight: false,
   ripples: [],
   meteors: [],
   nextMeteorAt: 0,
@@ -1910,8 +1918,24 @@ function starmapNowMs() {
 function syncStarmapZoomReadout() {
   const btn = document.getElementById('memStarmapZoomReadout');
   if (btn) {
-    btn.textContent = `${Math.round((Number(memStarmapState.scale) || 1) * 100)}%`;
+    const nextText = `${Math.round((Number(memStarmapState.scale) || 1) * 100)}%`;
+    if (btn.textContent !== nextText) btn.textContent = nextText;
   }
+}
+
+function readMemStarmapCanvasCssSize(canvas, fallbackW = 720, fallbackH = 500) {
+  const cw = Number(canvas?.clientWidth) || 0;
+  const ch = Number(canvas?.clientHeight) || 0;
+  if (cw > 0 && ch > 0) {
+    return { w: Math.round(cw), h: Math.round(ch) };
+  }
+  const rect = typeof canvas?.getBoundingClientRect === 'function'
+    ? canvas.getBoundingClientRect()
+    : { width: fallbackW, height: fallbackH };
+  return {
+    w: Math.round(rect.width || fallbackW),
+    h: Math.round(rect.height || fallbackH),
+  };
 }
 
 function isStarmapNodeVisible(nd) {
@@ -1960,7 +1984,7 @@ function ensureStarmapAvatarImage(uid) {
 }
 
 function buildMemStarmapBgStars(w, h) {
-  const count = Math.min(230, Math.max(135, Math.round((w * h) / 2200)));
+  const count = Math.min(78, Math.max(44, Math.round((w * h) / 6400)));
   const stars = [];
   let seed = 0x51f15e;
   const nextRand = () => {
@@ -1983,27 +2007,27 @@ function buildMemStarmapBgStars(w, h) {
   ];
   for (let i = 0; i < count; i += 1) {
     const tierRoll = nextRand();
-    const depth = tierRoll < 0.52 ? 0.055 : (tierRoll < 0.84 ? 0.145 : 0.27);
-    const bright = tierRoll >= 0.915;
+    const depth = tierRoll < 0.54 ? 0.05 : (tierRoll < 0.86 ? 0.13 : 0.24);
+    const bright = tierRoll >= 0.955;
     const pIdx = Math.floor(nextRand() * paletteDark.length);
     const rgbDark = paletteDark[pIdx] || paletteDark[0];
     const rgbLight = paletteLight[pIdx] || paletteLight[0];
-    const driftSpeed = (4.2 + nextRand() * 6.5) * (0.35 + depth * 2.4);
-    const driftAng = -0.34 + (nextRand() - 0.5) * 0.26;
+    const driftSpeed = (2.1 + nextRand() * 3.2) * (0.32 + depth * 1.8);
+    const driftAng = -0.34 + (nextRand() - 0.5) * 0.22;
     stars.push({
       x: nextRand() * w,
       y: nextRand() * h,
-      r: bright ? (1.45 + nextRand() * 0.95) : (0.48 + nextRand() * (depth > 0.14 ? 1.15 : 0.78)),
-      a: bright ? (0.76 + nextRand() * 0.22) : (0.22 + nextRand() * 0.52),
+      r: bright ? (1.42 + nextRand() * 0.78) : (0.72 + nextRand() * (depth > 0.12 ? 0.92 : 0.62)),
+      a: bright ? (0.74 + nextRand() * 0.20) : (0.24 + nextRand() * 0.44),
       depth,
       bright,
       rgb: rgbDark,
       rgbLight,
       vx: Math.cos(driftAng) * driftSpeed,
       vy: Math.sin(driftAng) * driftSpeed,
-      swayAmp: 1.6 + nextRand() * 3.4,
+      swayAmp: 0.75 + nextRand() * 1.5,
       phase: nextRand() * Math.PI * 2,
-      speed: 1.2 + nextRand() * 2.2,
+      speed: 0.42 + nextRand() * 0.72,
     });
   }
   memStarmapState.bgStars = stars;
@@ -2476,9 +2500,9 @@ function drawMemStarmapFrame() {
     || docEl?.dataset?.theme === 'dark';
   const nowMs = starmapNowMs();
   const tSec = nowMs * 0.001;
-  const rect = canvas.getBoundingClientRect();
-  const w = Math.max(300, Math.round(rect.width || 720));
-  const h = Math.max(320, Math.round(rect.height || 500));
+  const cssSize = readMemStarmapCanvasCssSize(canvas, 720, 500);
+  const w = Math.max(300, cssSize.w);
+  const h = Math.max(320, cssSize.h);
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   const targetCw = Math.round(w * dpr);
   const targetCh = Math.round(h * dpr);
@@ -2492,23 +2516,24 @@ function drawMemStarmapFrame() {
     if (!memStarmapState.bgStars.length || Math.abs(w - prevW) > 4 || Math.abs(h - prevH) > 4) {
       buildMemStarmapBgStars(w, h);
     }
+  } else if (!memStarmapState.bgStars.length) {
+    buildMemStarmapBgStars(w, h);
   }
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   ctx.save();
   ctx.scale(dpr, dpr);
-  ctx.clearRect(0, 0, w, h);
 
-  // 1. 深色《群星》深空宇宙 vs 浅色「水晶拂晓星穹（Opaline Dawn Cosmos）」双模式底图
+  // 1. 深色《群星》深空宇宙 vs 浅色「水晶拂晓星穹（Opaline Dawn Cosmos）」双模式不透明底图（避免 clearRect 透明空窗闪烁）
   const bgCore = ctx.createRadialGradient(w * 0.5, h * 0.44, 16, w * 0.5, h * 0.5, Math.max(w, h) * 0.78);
   if (isDark) {
     bgCore.addColorStop(0, '#10193b');
     bgCore.addColorStop(0.56, '#080d22');
     bgCore.addColorStop(1, '#040611');
   } else {
-    bgCore.addColorStop(0, 'rgba(243, 248, 255, 0.96)');
-    bgCore.addColorStop(0.58, 'rgba(227, 237, 254, 0.97)');
-    bgCore.addColorStop(1, 'rgba(216, 226, 252, 0.98)');
+    bgCore.addColorStop(0, '#f3f8ff');
+    bgCore.addColorStop(0.58, '#e3edfe');
+    bgCore.addColorStop(1, '#d8e2fc');
   }
   ctx.fillStyle = bgCore;
   ctx.fillRect(0, 0, w, h);
@@ -2574,9 +2599,9 @@ function drawMemStarmapFrame() {
     const rawY = st.y + driftY + memStarmapState.panY * dep + (st.y - h * 0.5) * dep * scaleShift * 0.015;
     const sx = ((rawX % w) + w) % w;
     const sy = ((rawY % h) + h) % h;
-    const wave = 0.5 + 0.5 * Math.sin(tSec * (st.speed || 1.8) + (st.phase || 0));
-    const tw = 0.42 + 0.58 * wave;
-    const baseAlpha = isDark ? st.a : Math.min(0.95, st.a * 0.88 + 0.08);
+    const wave = 0.5 + 0.5 * Math.sin(tSec * (st.speed || 0.7) + (st.phase || 0));
+    const tw = 0.76 + 0.24 * wave;
+    const baseAlpha = isDark ? st.a : Math.min(0.92, st.a * 0.84 + 0.06);
     const alpha = Math.min(1, baseAlpha * tw);
     const rgb = isDark ? (st.rgb || '233, 213, 255') : (st.rgbLight || '59, 130, 246');
     if (st.bright) {
@@ -3085,28 +3110,31 @@ function drawMemStarmapFrame() {
           : (nd.type === 'member'
               ? ((nd.isOwner ? 2000 : 1000) + Math.max(0, Number(nd.affinity) || 0) * 5 + Math.min(200, Number(nd.msgCount) || 0))
               : 100));
+    const baseR = Number(nd.radius) || 6;
     const curMult = Number.isFinite(nd._renderScale) ? nd._renderScale : (isHovered || isSelected ? 1.22 : 1);
     nodeLabelCandidates.push({
       nd,
       isFocused,
       dimmed,
       prio,
-      r: (Number(nd.radius) || 6) * curMult,
+      baseR,
+      r: baseR * curMult,
     });
   }
   nodeLabelCandidates.sort((a, b) => b.prio - a.prio);
 
   for (const item of nodeLabelCandidates) {
-    const { nd, isFocused, dimmed, r } = item;
+    const { nd, isFocused, dimmed, baseR, r } = item;
     ctx.save();
     ctx.font = `${nd.type === 'group' ? '600 12px' : (isFocused ? '600 11.5px' : '500 11px')} -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
     const lbl = nd.label.length > 16 ? `${nd.label.slice(0, 15)}…` : nd.label;
+    const reserveTy = nd.y + baseR + 13.5;
     const ty = nd.y + r + 13.5;
     const tw = ctx.measureText(lbl).width;
     const th = nd.type === 'group' ? 12 : 11;
-    if (!tryReserveLabelBox(nd.x, ty, tw, th, isFocused || nd.type === 'group')) {
+    if (!tryReserveLabelBox(nd.x, reserveTy, tw, th, isFocused || nd.type === 'group')) {
       ctx.restore();
       continue;
     }
@@ -3280,7 +3308,7 @@ function ensureMemStarmapAnimLoop() {
     const highRate = Boolean(memStarmapState.simStepsLeft > 0 || memStarmapState.dragNode || memStarmapState.panning || visualBusy);
     const ambientOk = isMemStarmapAmbientEligible();
 
-    if (highRate || (nowMs - (memStarmapState.lastAmbientDrawMs || 0)) >= 32) {
+    if (highRate || (nowMs - (memStarmapState.lastAmbientDrawMs || 0)) >= 15.5) {
       memStarmapState.lastAmbientDrawMs = nowMs;
       drawMemStarmapFrame();
     }
@@ -3793,12 +3821,12 @@ function bindMemStarmapCanvasEvents() {
     const roTarget = canvas.parentElement || canvas;
     const ro = new ResizeObserver(() => {
       if (memUiState.topTab !== 'starmap') return;
-      const rect = canvas.getBoundingClientRect();
-      const nextW = Math.max(300, Math.round(rect.width || 720));
-      const nextH = Math.max(320, Math.round(rect.height || 490));
+      const cssSize = readMemStarmapCanvasCssSize(canvas, 720, 490);
+      const nextW = Math.max(300, cssSize.w);
+      const nextH = Math.max(320, cssSize.h);
       const prevW = memStarmapState.width;
       const prevH = memStarmapState.height;
-      if (prevW > 0 && prevH > 0 && (nextW !== prevW || nextH !== prevH)) {
+      if (prevW > 0 && prevH > 0 && (Math.abs(nextW - prevW) >= 2 || Math.abs(nextH - prevH) >= 2)) {
         const shiftX = (nextW - prevW) * 0.5;
         const shiftY = (nextH - prevH) * 0.5;
         for (const nd of memStarmapState.nodes) {
@@ -3850,13 +3878,16 @@ function bindMemStarmapCanvasEvents() {
   });
 }
 
-async function loadMemStarmapTab() {
+async function loadMemStarmapTab({ softRefresh = false } = {}) {
   const canvas = document.getElementById('memStarmapCanvas');
   const metaEl = document.getElementById('memStarmapMetaText');
   if (!canvas) return;
   bindMemStarmapCanvasEvents();
   const seq = ++memStarmapState.reqSeq;
-  if (metaEl) metaEl.textContent = '正在展开喵星羁绊图谱…';
+  memStarmapState.inFlight = true;
+  if (metaEl && (!softRefresh || !memStarmapState.nodes.length)) {
+    metaEl.textContent = '正在展开喵星羁绊图谱…';
+  }
   try {
     const qs = new URLSearchParams({ limitNodes: '140' });
     const tv = String(memStarmapState.targetValue || '').trim();
@@ -3867,6 +3898,11 @@ async function loadMemStarmapTab() {
     }
     const r = await api('/api/memory-v2/starmap?' + qs.toString());
     if (seq !== memStarmapState.reqSeq || !r?.ok) return;
+    const loadedTs = typeof Date !== 'undefined' ? Date.now() : starmapNowMs();
+    memStarmapState.lastLoadedAt = loadedTs;
+    if (typeof __memTabFetchAt !== 'undefined' && __memTabFetchAt) {
+      __memTabFetchAt.starmap = loadedTs;
+    }
 
     const gSel = document.getElementById('memStarmapGroupFilter');
     if (gSel) {
@@ -3885,21 +3921,38 @@ async function loadMemStarmapTab() {
         const prefix = c.isOwner ? '👑 ' : '🔒 ';
         return `<option value="${esc(val)}">${prefix}${esc(c.label)} (${esc(c.uid)})</option>`;
       }).join('');
-      gSel.innerHTML = '<option value="">🌐 全部公开猫窝</option>'
+      const nextSelHtml = '<option value="">🌐 全部公开猫窝</option>'
         + (pubOpts ? `<optgroup label="🐾 公开群聊猫窝">${pubOpts}</optgroup>` : '')
         + (privOpts ? `<optgroup label="🔒 单好友私聊猫窝（严格物理隔离）">${privOpts}</optgroup>` : '');
+      if (gSel.innerHTML !== nextSelHtml) {
+        gSel.innerHTML = nextSelHtml;
+      }
       gSel.value = validVals.has(tv) ? tv : '';
     }
 
-    const rect = canvas.getBoundingClientRect();
-    const w = Math.max(360, Math.round(rect.width || 720));
-    const h = Math.max(340, Math.round(rect.height || 500));
+    const cssSize = readMemStarmapCanvasCssSize(canvas, 720, 500);
+    const w = Math.max(360, cssSize.w);
+    const h = Math.max(340, cssSize.h);
+    const sizeChanged = Math.abs(w - (memStarmapState.width || 0)) > 4 || Math.abs(h - (memStarmapState.height || 0)) > 4;
     memStarmapState.width = w;
     memStarmapState.height = h;
-    buildMemStarmapBgStars(w, h);
+    if (!memStarmapState.bgStars.length || sizeChanged) {
+      buildMemStarmapBgStars(w, h);
+    }
 
     const rawNodes = Array.isArray(r.nodes) ? r.nodes : [];
     const rawEdges = Array.isArray(r.edges) ? r.edges : [];
+    const graphSig = `${tv}|${rawNodes.map((n) => `${n.id}:${n.importance || ''}:${n.affinity || ''}:${n.noInject ? 1 : 0}`).join(',')}|${rawEdges.length}`;
+    if (softRefresh && memStarmapState.nodes.length > 0 && memStarmapState.lastGraphSig === graphSig) {
+      const st = r.stats || {};
+      if (metaEl) {
+        const modeLabel = tv.startsWith('scope:private:') ? '🔒 单好友私聊视图 · ' : '';
+        metaEl.textContent = `${modeLabel}节点 ${st.totalNodes || memStarmapState.nodes.length}（群友 ${st.members || 0} · 毛球 ${st.facts || 0} · 手账 ${st.wikis || 0}）· 连线 ${st.totalEdges || rawEdges.length}（羁绊 ${st.relationEdges || 0} · 同好 ${st.sharedTopicEdges || 0}）`;
+      }
+      ensureMemStarmapAnimLoop();
+      return;
+    }
+    memStarmapState.lastGraphSig = graphSig;
     const cx = w * 0.5;
     const cy = h * 0.5;
 
@@ -4062,8 +4115,13 @@ async function loadMemStarmapTab() {
     for (let idx = 0; idx < memStarmapState.nodes.length; idx += 1) {
       const nd = memStarmapState.nodes[idx];
       if (!nd) continue;
-      nd._renderScale = nd.type === 'group' ? 0.68 : 0.74;
-      nd._scaleVel = 2.8 + (idx % 5) * 0.45;
+      if (softRefresh) {
+        nd._renderScale = 1;
+        nd._scaleVel = 0;
+      } else {
+        nd._renderScale = nd.type === 'group' ? 0.68 : 0.74;
+        nd._scaleVel = 2.8 + (idx % 5) * 0.45;
+      }
     }
     const st = r.stats || {};
     if (metaEl) {
@@ -4071,10 +4129,12 @@ async function loadMemStarmapTab() {
       metaEl.textContent = `${modeLabel}节点 ${st.totalNodes || memStarmapState.nodes.length}（群友 ${st.members || 0} · 毛球 ${st.facts || 0} · 手账 ${st.wikis || 0}）· 连线 ${st.totalEdges || rawEdges.length}（羁绊 ${st.relationEdges || 0} · 同好 ${st.sharedTopicEdges || 0}）`;
     }
     const selNode = memStarmapState.selectedId ? memStarmapState.nodeById.get(memStarmapState.selectedId) : null;
-    renderMemStarmapInspector(selNode || null);
-    scheduleMemStarmapSettle(36);
+    renderMemStarmapInspector(selNode || null, { animate: false });
+    scheduleMemStarmapSettle(softRefresh ? 12 : 36);
   } catch (err) {
     if (metaEl) metaEl.textContent = '图谱加载失败：' + (err?.message ?? err);
+  } finally {
+    if (seq === memStarmapState.reqSeq) memStarmapState.inFlight = false;
   }
 }
 

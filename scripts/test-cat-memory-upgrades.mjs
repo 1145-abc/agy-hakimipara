@@ -1022,6 +1022,7 @@ test('9. 喵星图谱高密度羁绊合并、跨群同好隔离与防塌缩物�
       sandbox.__sm.fitMemStarmapToView();
       sandbox.__sm.drawMemStarmapFrame();
       sandbox.__sm.memStarmapState.__stepMeteors = sandbox.__sm.stepMemStarmapMeteors;
+      sandbox.__sm.memStarmapState.__reloadTab = sandbox.__sm.loadMemStarmapTab;
       return sandbox.__sm.memStarmapState;
     };
 
@@ -1087,13 +1088,22 @@ test('9. 喵星图谱高密度羁绊合并、跨群同好隔离与防塌缩物�
     }
 
     const simA = await runFrontendSim({ ok: true, nodes: heavyNodes, edges: heavyEdges, stats: {} });
+    assert.ok(simA.bgStars.length >= 44 && simA.bgStars.length <= 78, `背景星群应适度精简留白 (actual=${simA.bgStars.length})`);
     assert.ok(Array.isArray(simA.meteors) && simA.meteors.length >= 2, '喵星图谱首帧应立即预播双子视差流星');
-    const baseMeteorTs = simA.nextMeteorAt || Date.now();
-    for (let wave = 0; wave < 4; wave += 1) {
-      simA.__stepMeteors((simA.nextMeteorAt || baseMeteorTs) + 10, 920, 500);
+    const seenMeteors = new Set(simA.meteors);
+    const startTs = (simA.nextMeteorAt || Date.now()) - 450;
+    for (let elapsed = 200; elapsed <= 3400; elapsed += 200) {
+      simA.__stepMeteors(startTs + elapsed, 920, 500);
+      assert.ok(simA.meteors.length <= 8, '并发流星数应严守上限 8 颗');
+      for (const mt of simA.meteors) seenMeteors.add(mt);
     }
-    assert.ok(simA.meteors.length >= 3 && simA.meteors.length <= 8, '多层流星雨应保持更高并发密度且严守上限 8 颗');
-    assert.ok(simA.meteors.every((mt) => ['far', 'mid', 'bright'].includes(mt.tier) && Number.isFinite(mt.depth)), '每颗流星应携带三层视差深度元数据');
+    assert.ok(seenMeteors.size >= 4, `3.4 秒窗口内应至少划过 4 颗流星 (actual=${seenMeteors.size})`);
+    assert.ok([...seenMeteors].every((mt) => ['far', 'mid', 'bright'].includes(mt.tier) && Number.isFinite(mt.depth)), '每颗流星应携带三层视差深度元数据');
+    const settledX = simA.nodes[1].x;
+    simA.nodes[1]._renderScale = 1;
+    await simA.__reloadTab({ softRefresh: true });
+    assert.equal(simA.nodes[1].x, settledX, '拓扑未变的静默软刷新不应打乱已收敛节点坐标引发闪烁');
+    assert.equal(simA.nodes[1]._renderScale, 1, '静默软刷新不应把节点重置回 0.68x 触发二次弹跳闪烁');
     const hubA = simA.nodes.find((n) => n.type === 'group');
     const membersA = simA.nodes.filter((n) => n.type === 'member');
     for (const m of membersA) {

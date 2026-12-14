@@ -2210,6 +2210,8 @@ button:active:not(:disabled) {
     height: 500px;
     cursor: grab;
     touch-action: none;
+    transform: translateZ(0);
+    backface-visibility: hidden;
   }
   #memStarmapCanvas.is-dragging {
     cursor: grabbing;
@@ -2224,16 +2226,14 @@ button:active:not(:disabled) {
     gap: 2px;
     padding: 3px 4px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.76);
+    background: rgba(255, 255, 255, 0.88);
     border: 1px solid rgba(148, 163, 184, 0.28);
-    box-shadow: 0 6px 20px rgba(37, 99, 235, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.92);
-    backdrop-filter: blur(14px) saturate(160%);
-    -webkit-backdrop-filter: blur(14px) saturate(160%);
+    box-shadow: 0 6px 20px rgba(37, 99, 235, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.94);
   }
   [data-theme="dark"] .mem-starmap-zoom-dock {
-    background: rgba(10, 16, 36, 0.72);
+    background: rgba(10, 16, 36, 0.86);
     border-color: rgba(148, 163, 184, 0.26);
-    box-shadow: 0 8px 24px rgba(2, 6, 23, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    box-shadow: 0 8px 24px rgba(2, 6, 23, 0.54), inset 0 1px 0 rgba(255, 255, 255, 0.15);
   }
   .mem-starmap-zoom-dock > button {
     appearance: none;
@@ -2286,16 +2286,15 @@ button:active:not(:disabled) {
     max-width: 265px;
     padding: 7px 11px;
     border-radius: 11px;
-    background: rgba(12, 18, 38, 0.90);
+    background: rgba(12, 18, 38, 0.94);
     color: #f8fafc;
     border: 1px solid rgba(167, 139, 250, 0.36);
     font-size: 12px;
     line-height: 1.45;
     box-shadow: 0 10px 26px rgba(2, 6, 23, 0.56);
-    backdrop-filter: blur(12px);
   }
   [data-theme="dark"] .mem-starmap-tooltip {
-    background: rgba(12, 18, 38, 0.92);
+    background: rgba(12, 18, 38, 0.95);
     color: #f8fafc;
     border-color: rgba(167, 139, 250, 0.36);
     box-shadow: 0 10px 26px rgba(0, 0, 0, 0.58);
