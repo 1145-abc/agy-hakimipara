@@ -619,7 +619,7 @@ async function main() {
     getOwnerQq: () => cfg.ownerQQ,
     getOwnerWechatId: () => resolveOwnerWechatUid(),
     getIdentityLinks: () => getResolvedIdentityLinks({ includeUnresolved: false }),
-    getMoodState: () => (typeof companionState !== 'undefined' ? companionState?.getState?.() : null),
+    getMoodState: () => (typeof companionState !== 'undefined' ? companionState?.getState?.() : null), getRoleText: (sc) => roleHintForMode(sc),
     log,
   });
   globalThis.__sqliteMemoryClose = () => sqliteMemory.close();
@@ -985,8 +985,8 @@ async function main() {
     lastSendFailed, trySendGroupForward,
     rememberSelfSentMessageId: (k, id) => rememberSelfSentMessageId(k, id),
     cancelProactiveCheckV2: (k) => cancelProactiveCheckV2(k),
-    markGroupMuted: (...a) => markGroupMuted(...a),
-    beforeAiTextSend: (k) => queuePendingRoamCoverIfAny(k),
+    markGroupMuted: (...a) => markGroupMuted(...a), getTypingScale: () => companionState?.getTypingScale?.() ?? 1,
+    beforeAiTextSend: (k) => queuePendingRoamCoverIfAny(k), isProactiveSessionTurn: (k) => Boolean(findSocialV2StateReadOnly(k)?.ownerProactive?.pendingProactiveTurn || findSocialV2StateReadOnly(k)?.lastWakeReason === 'proactiveCheck'),
     sleep, randInt, log,
   });
 
@@ -1251,7 +1251,7 @@ async function main() {
     saveSocialV2State: (...a) => saveSocialV2State(...a),
     ensureWakeableV2,
     isConversationBusyV2: (k, st) => isConversationBusyV2(k, st),
-    sendWakePromptV2: (k, r) => sendWakePromptV2(k, r),
+    sendWakePromptV2: (k, r) => sendWakePromptV2(k, r), sqliteMemory, companionState,
     getCompanionSnapshot: (ts, circCtx) => companionState?.getSnapshot?.(ts, circCtx) ?? null,
     getDailyScheduleSlot: (ts) => agyDailySchedule?.getCurrentSlot?.(ts)?.current ?? null,
     isDesktopPetFocusMode: () => Boolean(desktopPetRuntime?.isFocusModeActive?.()),

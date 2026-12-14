@@ -3,6 +3,7 @@ import { text } from '../onebot-client.js';
 import { parsePlatformKey } from '../platform-key.js';
 import { shouldPackLongForward } from '../group-enhancements.js';
 import { mdToPlain } from '../md-to-plain.js';
+import { cleanProactiveText } from '../autonomy-v20.js';
 import {
   replaceKaomojiPlaceholders,
   stripKaomojiPlaceholders,
@@ -227,6 +228,8 @@ export function createBurstAndV2Sender({
   cancelProactiveCheckV2,
   markGroupMuted,
   beforeAiTextSend = null,
+  getTypingScale = null,
+  isProactiveSessionTurn = null,
   sleep,
   randInt,
   log,
@@ -274,19 +277,22 @@ export function createBurstAndV2Sender({
         for (let i = 0; i < messages.length - 1; i++) delays.push(g);
       }
     } else if (mode === 'byLength') {
+      const tScale = typeof getTypingScale === 'function' ? (Number(getTypingScale()) || 1) : 1;
       const base = Number(sendCfg.gapBaseMs) || 800;
       const perChar = Number(sendCfg.gapPerCharMs) || 20;
       for (let i = 0; i < messages.length - 1; i++) {
         const chars = Math.max(1, String(messages[i] || '').length);
-        delays.push(clampGapV2(base + chars * perChar, sendCfg));
+        delays.push(clampGapV2(Math.round((base + chars * perChar) * tScale), sendCfg));
       }
     } else {
+      const tScale = typeof getTypingScale === 'function' ? (Number(getTypingScale()) || 1) : 1;
       const longProb = Math.min(1, Math.max(0, Number(sendCfg.longGapProbability) || 0));
       for (let i = 0; i < messages.length - 1; i++) {
         const useLong = longProb > 0 && Math.random() < longProb;
         const min = useLong ? (Number(sendCfg.longGapMinMs) || 5000) : (Number(sendCfg.burstIntervalMinMs) || 350);
         const max = useLong ? (Number(sendCfg.longGapMaxMs) || 10000) : (Number(sendCfg.burstIntervalMaxMs) || 900);
-        delays.push(clampGapV2(randInt(Math.max(100, min), Math.max(100, max)), sendCfg));
+        const rawSample = randInt(Math.max(100, min), Math.max(100, max));
+        delays.push(clampGapV2(Math.round(rawSample * tScale), sendCfg));
       }
     }
     if (gapMode === 'auto' && (gapMs === undefined || Number.isNaN(gapMs))
@@ -360,6 +366,10 @@ export function createBurstAndV2Sender({
       segments.push({ type: 'at', data: { qq: at } });
     }
     let rawMessage = String(message ?? '');
+    if (rawMessage && sessionKey && typeof isProactiveSessionTurn === 'function' && isProactiveSessionTurn(sessionKey)) {
+      const cleanedProactive = cleanProactiveText(rawMessage);
+      if (cleanedProactive.text) rawMessage = cleanedProactive.text;
+    }
     if (cfg.socialV2?.kaomoji?.enabled === true) {
       if (rawMessage.includes('{{')) {
         rawMessage = replaceKaomojiPlaceholders(rawMessage);

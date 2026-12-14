@@ -217,6 +217,8 @@ export function createWakePromptAndScheduler(deps) {
     st.lastIncomingAt = Date.now();
     if (checkOwnerChat(key)) {
       onOwnerPrivateIncomingV2(key, st, plainContent || textContent);
+    } else {
+      try { companionState?.recordChatInteraction?.({ scope: key, userText: plainContent || textContent, nowMs: msg.time }); } catch {}
     }
     if (typeof onOwnerCrossChannelBubble === 'function') {
       try { onOwnerCrossChannelBubble(key, 'in', plainContent || textContent); } catch {}
@@ -973,6 +975,15 @@ export function createWakePromptAndScheduler(deps) {
           .replace(/^-\s*(?:\[私聊\]\s*)?(?:\[[^\]]+\]\s*)?/, '')
           .replace(/<lookup\b[^>]*\/?>/gi, '')
           .trim();
+        const duePromises = typeof sqliteMemory?.listDuePromises === 'function'
+          ? sqliteMemory.listDuePromises({ scope: key, nowMs: nowTs, limit: 3 })
+          : [];
+        const dormantFact = (!memoryHint && typeof sqliteMemory?.pickDormantFact === 'function')
+          ? sqliteMemory.pickDormantFact({ scope: key, minIdleDays: 7, includeDm: true, nowMs: nowTs })
+          : null;
+        const claimedThought = op.activeOutboxId
+          ? (Array.isArray(op.thoughtOutbox) ? op.thoughtOutbox.find((x) => x && x.id === op.activeOutboxId) : null)
+          : null;
         const proactiveEvent = classifyOwnerProactiveEvent({
           nowTs,
           schedule: sched,
@@ -983,9 +994,14 @@ export function createWakePromptAndScheduler(deps) {
           companionSnapshot: companionSnap,
           dailyScheduleSlot: dailySlot,
           memoryHint,
+          duePromises,
+          claimedThought,
+          dormantFact,
+          transientUserState: op.transientUserState,
         });
         op.pendingProactiveCategory = proactiveEvent.category;
         op.pendingProactiveEventLabel = proactiveEvent.label;
+        if (proactiveEvent.promiseId > 0) op.pendingPromiseId = proactiveEvent.promiseId;
         const ownerDirective = buildOwnerProactivePrompt({
           sessionKey: key,
           nowTs,
@@ -999,6 +1015,9 @@ export function createWakePromptAndScheduler(deps) {
           proactiveEvent,
           schedule: sched,
           op,
+          duePromises,
+          dormantFact,
+          transientUserState: op.transientUserState,
         });
         resultPrompt = `${effBase}${ownerDirective}`;
       } else if (isPrivateSessionKey(key)) {
