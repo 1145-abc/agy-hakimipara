@@ -333,6 +333,11 @@ function collectPageInnerCascadeItems(page, visibleSections) {
     '.ob-status-card',
     '.ob-preset-card',
     '.bili-account-card',
+    '.market-toolbar',
+    '.market-card',
+    '.market-dev-card',
+    '.ext-subpanel',
+    '.ext-guide-card',
   ].join(', ');
 
   for (const sec of visibleSections) {
@@ -552,6 +557,9 @@ function resolveActivePanelsForSubTabTrack(track) {
   }
   if (id === 'v2OpTabs') {
     return Array.from(document.querySelectorAll('#v2OwnerProactivePage [data-op-panel]')).filter(isSubTabElVisible);
+  }
+  if (id === 'marketMainTabs') {
+    return Array.from(document.querySelectorAll('#marketBody [data-market-panel]')).filter(isSubTabElVisible);
   }
   if (track.classList?.contains('page-jump-nav')) {
     const page = track.dataset?.page || '';
@@ -1262,6 +1270,7 @@ var LG_BOTTOM_DOCK_SPECS = [
   { id: 'ncmJumpNav', page: 'ncm' },
   { id: 'accessJumpNav', page: 'access' },
   { id: 'opsJumpNav', page: 'operations' },
+  { id: 'marketMainTabs', page: 'market' },
 ];
 
 function syncLiquidBottomDock(page) {

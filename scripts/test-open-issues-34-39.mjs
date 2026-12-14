@@ -4841,3 +4841,347 @@ test('55. v3.5.0-beta.80: Extension Market 2-column App Store grid, Capsule setu
   );
   assert.match(lgCss, /:is\(\.card,\s*section\.card\)\s*:is\(\.market-card,[\s\S]*?backdrop-filter:\s*none\s*!important/, 'No nested Glass-on-Glass backdrop-filter inside market/capsule cards');
 });
+
+test('56. v3.5.0-beta.80: Apple Liquid Glass (the-best-liquid-glass), WWDC Fluid Motion (apple-design + gestures) & Tahoe HIG 7-point Extension Market upgrade', async () => {
+  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const compCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/components.css'), 'utf8');
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const googleCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/google-dark.css'), 'utf8');
+  const routerJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/router.js'), 'utf8');
+  const marketJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/market.js'), 'utf8');
+
+  checkBalancedCssBraces(compCss, 'components.css');
+  checkBalancedCssBraces(lgCss, 'liquid-glass.css');
+  checkBalancedCssBraces(googleCss, 'google-dark.css');
+  assert.ok(lgCss.split(/\r?\n/).length <= 9000, 'liquid-glass.css must stay <= 9000 lines');
+
+  // 1) Item 1 (the-best-liquid-glass): 4-preset negative-space sub-wells + 0.5px refractive contact-gray ring + concentric inner curvature
+  assert.match(compCss, /\.market-card\s*\{[\s\S]*?border-radius:\s*var\(--lg-r-card-inner,\s*14px\)/, '.market-card must align concentric radius to --lg-r-card-inner');
+  assert.match(compCss, /\.market-dev-card\s*\{[\s\S]*?border-radius:\s*var\(--lg-r-card-inner,\s*14px\)/, '.market-dev-card must align concentric radius to --lg-r-card-inner');
+  assert.match(compCss, /\.ext-subpanel,[\s\S]*?\.ext-guide-card\s*\{[\s\S]*?border-radius:\s*var\(--lg-r-card-inner,\s*14px\)/, '.ext-subpanel & .ext-guide-card must align concentric radius to --lg-r-card-inner');
+  assert.match(compCss, /\.market-card-icon\s*\{[\s\S]*?border-radius:\s*var\(--apple-r-inset,\s*10px\)/, '.market-card-icon must align to --apple-r-inset');
+  assert.match(compCss, /\.ext-guide-notice\s*\{[\s\S]*?border-radius:\s*var\(--apple-r-inset,\s*10px\)/, '.ext-guide-notice must align to --apple-r-inset');
+  assert.equal((lgCss.match(/\.market-card,\s*\.market-dev-card,\s*\.ext-subpanel,\s*\.ext-guide-card/g) || []).length >= 8, true, 'All 4 Light & 4 Dark optics presets must include .market-card, .market-dev-card, .ext-subpanel, .ext-guide-card');
+
+  // 2) Item 2, 4 & 5 static contracts: #marketMainTabs monochrome SF icons, LG_BOTTOM_DOCK_SPECS, cascade selectors, Read-Before-Write & reduced-motion
+  const mktTabsHtml = consoleHtml.slice(
+    consoleHtml.indexOf('id="marketMainTabs"'),
+    consoleHtml.indexOf('id="marketProgressWrap"'),
+  );
+  assert.equal((mktTabsHtml.match(/class="lg-sf-ico"/g) || []).length, 3, '#marketMainTabs must equip all 3 tabs with monochrome .lg-sf-ico icons');
+  assert.equal(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(mktTabsHtml), false, '#marketMainTabs must contain zero colored bitmap emojis');
+  assert.match(routerJs, /\{\s*id:\s*'marketMainTabs',\s*page:\s*'market'\s*\}/, 'router.js LG_BOTTOM_DOCK_SPECS must portal #marketMainTabs on market page');
+  for (const sel of ['.market-toolbar', '.market-card', '.market-dev-card', '.ext-subpanel', '.ext-guide-card']) {
+    assert.ok(routerJs.includes(`'${sel}'`), `collectPageInnerCascadeItems must include ${sel}`);
+  }
+  assert.match(routerJs, /id\s*===\s*'marketMainTabs'[\s\S]*?#marketBody \[data-market-panel\]/, 'resolveActivePanelsForSubTabTrack must wire #marketMainTabs to [data-market-panel]');
+  const setMktTabFn = (marketJs.match(/function\s+setMarketTab\s*\([\s\S]*?\n\}/) || [''])[0];
+  assert.ok(setMktTabFn.length > 0, 'market.js must define setMarketTab');
+  const syncIdx = setMktTabFn.indexOf('__lgSeg?.sync');
+  const transIdx = setMktTabFn.indexOf('transitionSubTabPanels(');
+  assert.ok(syncIdx > -1 && transIdx > syncIdx, 'setMarketTab must follow Read-Before-Write (sync droplet thumb before transitionSubTabPanels)');
+  assert.match(compCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?\.market-card\s*\{\s*transition:\s*none\s*!important;/, 'components.css must guard .market-card under prefers-reduced-motion: reduce');
+
+  // 3) Runtime verification in DOM/Physics sandbox across Items 2, 3, 4, 5, 6 & 7
+  let workspaceEl; let mainEl; let dockHostEl; let marketSecEl; let mktTrackEl; let mktTabBtns = []; let mktBodyEl; let capsulePageEl;
+  let mockMarketPayload = {
+    ok: true,
+    updatesCount: 1,
+    sourceInfo: { sourceMode: 'auto', origin: 'github', fallbackUsed: false, registryUrl: '' },
+    modulesMeta: [
+      { id: 'daily', label: '日常工作台' },
+      { id: 'behavior', label: '聊天行为' },
+      { id: 'channels', label: '接入与频道' },
+      { id: 'ops', label: '管理与运维' },
+    ],
+    byModuleCounts: { daily: { total: 2, installed: 1 }, behavior: { total: 1, installed: 0 } },
+    revoked: [],
+    list: [
+      {
+        id: 'fluidsynth-composer',
+        name: 'AI 编曲工坊',
+        capsuleLabel: 'AI 编曲工坊',
+        version: '1.2.0',
+        installed: '1.0.0',
+        installedEnabled: true,
+        update: true,
+        module: 'daily',
+        moduleLabel: '日常工作台',
+        description: '离线 MIDI 合成器与编曲渲染',
+        capabilityDetails: [{ id: 'process', label: '子进程', risk: 'medium', description: '运行 FluidSynth' }],
+        tags: ['midi', 'music'],
+      },
+      {
+        id: 'persona-fortune',
+        name: '今日喵签',
+        capsuleLabel: '今日喵签',
+        version: '1.0.0',
+        installed: '',
+        installedEnabled: false,
+        update: false,
+        module: 'daily',
+        moduleLabel: '日常工作台',
+        description: '每日运势抽签插件',
+        capabilityDetails: [],
+        tags: ['fortune'],
+      },
+      {
+        id: 'meme-radar',
+        name: '接梗雷达',
+        capsuleLabel: '接梗雷达',
+        version: '1.0.0',
+        installed: '1.0.0',
+        installedEnabled: false,
+        update: false,
+        module: 'behavior',
+        moduleLabel: '聊天行为',
+        description: '群聊热梗捕捉',
+        capabilityDetails: [],
+        tags: ['meme'],
+      },
+    ],
+    localExtensions: [
+      {
+        id: 'local-helper',
+        name: '本地小助手',
+        version: '1.0.0',
+        enabled: true,
+        source: 'local',
+        module: 'ops',
+        moduleLabel: '管理与运维',
+        description: '手写测试扩展',
+      },
+    ],
+    extensions: [
+      {
+        id: 'fluidsynth-composer',
+        name: 'AI 编曲工坊',
+        capsuleLabel: 'AI 编曲工坊',
+        version: '1.0.0',
+        enabled: true,
+        source: 'market',
+        module: 'daily',
+        moduleLabel: '日常工作台',
+        hasSetupGuide: true,
+        settings: [
+          { key: 'autoRender', label: '自动渲染音频', type: 'boolean', description: '生成 MIDI 后自动转 WAV' },
+          { key: 'sampleRate', label: '采样率', type: 'select', options: [{ value: '44100', label: '44.1 kHz' }, { value: '48000', label: '48 kHz' }] },
+          { key: 'gain', label: '增益', type: 'number', min: 0, max: 2, step: 0.1 },
+          { key: 'notes', label: '编曲备注', type: 'textarea' },
+        ],
+        config: { autoRender: true, sampleRate: '48000', gain: 1.0, notes: '' },
+      },
+    ],
+  };
+
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    document.createComment = () => attach(makeElement('comment'));
+    for (const id of [
+      'lgDispImgThumb', 'lgDispImg', 'lgDispImgBar', 'lgDispImgCard', 'lgDispImgSnellDock',
+      'lgDispThumbR', 'lgDispThumbG', 'lgDispThumbB',
+      'lgDispNodeR', 'lgDispNode', 'lgDispNodeB',
+      'lgDispBarR', 'lgDispBarG', 'lgDispBarB',
+      'lgDispCardR', 'lgDispCardG', 'lgDispCardB',
+      'lgDispSnellDockR', 'lgDispSnellDockG', 'lgDispSnellDockB',
+    ]) {
+      body.appendChild(attach(makeElement('div', { id })));
+    }
+
+    workspaceEl = attach(makeElement('div', { classes: ['workspace'], width: 1040, height: 760 }));
+    mainEl = attach(makeElement('main', { width: 1040, height: 700 }));
+    dockHostEl = attach(makeElement('div', { id: 'lgBottomDockHost', classes: ['lg-bottom-dock-host'], hidden: true, width: 420, height: 44 }));
+
+    marketSecEl = attach(makeElement('section', { id: 'section-market', classes: ['card', 'market-page'], dataset: { page: 'market' }, attrs: { 'data-page': 'market' }, hidden: true, width: 960, height: 640 }));
+    mktTrackEl = attach(makeElement('div', {
+      id: 'marketMainTabs',
+      classes: ['v2-main-tabs', 'market-main-tabs'],
+      width: 336,
+      height: 40,
+      rect: { left: 40, top: 60, width: 336, height: 40 },
+    }));
+    mktTabBtns = [
+      { key: 'browse', label: '精选插件' },
+      { key: 'installed', label: '已安装' },
+      { key: 'source', label: '源与开发' },
+    ].map((sp, idx) => {
+      const btn = attach(makeElement('button', {
+        classes: idx === 0 ? ['v2-main-tab', 'is-active'] : ['v2-main-tab'],
+        dataset: { marketTab: sp.key },
+        attrs: { 'data-market-tab': sp.key, role: 'tab', 'aria-selected': idx === 0 ? 'true' : 'false' },
+        offsetLeft: 4 + idx * 110,
+        offsetTop: 4,
+        width: 106,
+        height: 32,
+        rect: { left: 44 + idx * 110, top: 64, width: 106, height: 32 },
+      }));
+      const ico = attach(makeElement('svg', { classes: ['lg-sf-ico'] }));
+      const txt = attach(makeElement('span'));
+      txt.textContent = sp.label;
+      btn.append(ico, txt);
+      mktTrackEl.appendChild(btn);
+      return btn;
+    });
+
+    mktBodyEl = attach(makeElement('div', { id: 'marketBody', classes: ['market-page-body'], width: 920, height: 520 }));
+    marketSecEl.append(mktTrackEl, mktBodyEl);
+
+    capsulePageEl = attach(makeElement('section', { id: 'extCapsulePage', classes: ['card', 'ext-capsule-page'], hidden: true, width: 960, height: 600 }));
+    mainEl.append(marketSecEl, capsulePageEl);
+    workspaceEl.append(mainEl, dockHostEl);
+    body.appendChild(workspaceEl);
+  });
+
+  const origFetch = h.window.fetch;
+  h.window.fetch = async (targetUrl, init = {}) => {
+    const u = String(targetUrl);
+    if (u.includes('api/extensions/market/list')) {
+      return { ok: true, status: 200, json: async () => mockMarketPayload, text: async () => JSON.stringify(mockMarketPayload) };
+    }
+    return origFetch(targetUrl, init);
+  };
+
+  // A) Item 2 & 5: #marketMainTabs mounts Liquid Droplet Segmented thumb, portals to #lgBottomDockHost on market page, and supports flick Momentum Projection
+  assert.ok(mktTrackEl.__lgSeg, '#marketMainTabs must mount __lgSeg Liquid Droplet controller');
+  assert.equal(mktTrackEl.children[0].classList.contains('lg-seg-thumb'), true, '#marketMainTabs first child must be .lg-seg-thumb');
+
+  await new Promise((r) => setImmediate(r));
+  h.advanceTime(600);
+  await new Promise((r) => setImmediate(r));
+  h.window.setConsolePage('market');
+  marketSecEl.hidden = false;
+  await h.window.refreshExtensionMarket({ force: true });
+  assert.equal(mktTrackEl.parentElement?.id, 'lgBottomDockHost', 'Liquid Glass mode must portal #marketMainTabs into #lgBottomDockHost');
+  assert.equal(mktTrackEl.classList.contains('lg-bottom-dock'), true);
+  assert.equal(h.docEl.dataset.lgHasBottomDock, '1');
+
+  // Streamlined google-dark theme restores #marketMainTabs inside #section-market
+  h.docEl.dataset.themeVariant = 'google-dark';
+  h.window.syncLiquidBottomDock('market');
+  assert.equal(mktTrackEl.parentElement?.id, 'section-market', 'Streamlined google-dark theme must restore #marketMainTabs back into #section-market');
+  assert.equal(mktTrackEl.classList.contains('lg-bottom-dock'), false);
+  delete h.docEl.dataset.themeVariant;
+  h.window.syncLiquidBottomDock('market');
+  assert.equal(mktTrackEl.parentElement?.id, 'lgBottomDockHost');
+
+  // Flick Momentum Projection on #marketMainTabs (short fast flick inside tab 0 projects forward into tab 1 'installed')
+  let transitionCalls = 0;
+  const origTransition = h.window.transitionSubTabPanels;
+  h.window.transitionSubTabPanels = (opts) => {
+    transitionCalls += 1;
+    return origTransition(opts);
+  };
+  mktTrackEl.dispatch('pointerdown', { button: 0, clientX: 60, clientY: 76, target: mktTabBtns[0] });
+  h.advanceTime(16);
+  h.window.dispatch('pointermove', { clientX: 84, clientY: 76 });
+  h.advanceTime(16);
+  h.window.dispatch('pointermove', { clientX: 112, clientY: 76 });
+  h.advanceTime(8);
+  h.window.dispatch('pointerup', { clientX: 112, clientY: 76 });
+  assert.equal(mktTabBtns[1].classList.contains('is-active'), true, 'Fast short flick on #marketMainTabs must project momentum into "installed" tab');
+  assert.equal(transitionCalls >= 1, true, 'Switching market tabs must invoke spatial transitionSubTabPanels');
+  const sc = mktBodyEl.__mktScaffold;
+  assert.ok(sc, '#marketBody must maintain persistent 3-panel __mktScaffold');
+  assert.equal(sc.panelBrowse.hidden, true);
+  assert.equal(sc.panelInstalled.hidden, false);
+  h.stepFrames(80, 16);
+  h.window.transitionSubTabPanels = origTransition;
+
+  // Switch back to browse tab
+  h.window.setMarketTab('browse', { animate: true });
+  assert.equal(sc.panelBrowse.hidden, false);
+  assert.equal(sc.panelInstalled.hidden, true);
+
+  // B) Item 3 & 7: Persistent #mktSearchInput + .lg-tag-seg + Chinese Pinyin IME composition protection + .apple-empty-state
+  const searchInputRef = h.document.getElementById('mktSearchInput');
+  const chipsRef = h.document.getElementById('mktModuleChips');
+  assert.equal(searchInputRef === sc.searchInput, true, '#mktSearchInput must resolve to persistent scaffold input');
+  assert.equal(chipsRef.classList.contains('lg-tag-seg'), true, '#mktModuleChips must carry .lg-tag-seg segmented capsule styling');
+  assert.ok(sc.browseGridWrap.innerHTML.includes('persona-fortune') && sc.browseGridWrap.innerHTML.includes('fluidsynth-composer'));
+
+  // Start Chinese IME composition: intermediate input events must NOT re-render or drop non-matching items prematurely
+  searchInputRef.dispatch('compositionstart', {});
+  searchInputRef.value = 'bianqu';
+  searchInputRef.dispatch('input', { isComposing: true, target: searchInputRef });
+  assert.equal(sc.browseGridWrap.innerHTML.includes('persona-fortune'), true, 'Active IME composition must not prematurely filter or mutate browse grid');
+
+  // Commit IME composition -> filters browse grid while keeping the exact same <input> DOM node alive
+  searchInputRef.value = '编曲';
+  searchInputRef.dispatch('compositionend', { target: searchInputRef });
+  assert.equal(h.document.getElementById('mktSearchInput') === searchInputRef, true, 'IME commit must preserve exact #mktSearchInput DOM node identity');
+  assert.equal(sc.browseGridWrap.innerHTML.includes('fluidsynth-composer'), true);
+  assert.equal(sc.browseGridWrap.innerHTML.includes('persona-fortune'), false);
+
+  // Empty search result uses .apple-empty-state
+  searchInputRef.value = 'non-existent-plugin-xyz';
+  searchInputRef.dispatch('input', { isComposing: false, target: searchInputRef });
+  assert.match(sc.browseGridWrap.innerHTML, /class="apple-empty-state/, 'Empty search match must render unified .apple-empty-state');
+  searchInputRef.value = '';
+  searchInputRef.dispatch('input', { isComposing: false, target: searchInputRef });
+
+  // C) Item 6: Single rightmost .primary CTA across all card states & single-modal uninstall
+  const allCardHtmls = [
+    sc.browseGridWrap.innerHTML,
+    sc.panelInstalled.innerHTML,
+  ].join('\n');
+  assert.equal(allCardHtmls.includes('data-mkt-remove='), false, 'Market cards must move low-frequency uninstall into #extCapsulePage');
+  const footBlocks = [...allCardHtmls.matchAll(/<div class="market-card-foot">([\s\S]*?)<\/div>/g)].map((m) => m[1]);
+  assert.ok(footBlocks.length >= 4, 'Should inspect at least 4 market/local card footers');
+  for (const foot of footBlocks) {
+    const btnTags = [...foot.matchAll(/<button\b[^>]*>/g)].map((m) => m[0]);
+    const primaryCount = btnTags.filter((b) => /\bprimary\b/.test(b)).length;
+    assert.ok(primaryCount <= 1, `Each .market-card-foot may contain at most 1 .primary CTA, got ${primaryCount}: ${foot}`);
+    if (primaryCount === 1) {
+      assert.match(btnTags.at(-1), /\bprimary\b/, `.primary CTA must always be placed rightmost in .market-card-foot: ${foot}`);
+    }
+  }
+
+  let confirmCount = 0;
+  h.window.uiConfirm = async () => {
+    confirmCount += 1;
+    return true;
+  };
+  await h.window.uninstallMarketExtension('fluidsynth-composer');
+  assert.equal(confirmCount, 1, 'uninstallMarketExtension must trigger exactly 1 confirmation modal (never double modals)');
+  const removeCallKeep = h.apiRecords.find((r) => r.path.includes('api/extensions/market/remove'));
+  assert.deepEqual(removeCallKeep?.body, { id: 'fluidsynth-composer', purge: false });
+
+  await h.window.uninstallMarketExtension('fluidsynth-composer', { purge: true });
+  assert.equal(confirmCount, 2, 'Purge uninstall from capsule page must also complete in a single confirmation modal');
+  const removeCallPurge = h.apiRecords.filter((r) => r.path.includes('api/extensions/market/remove')).at(-1);
+  assert.deepEqual(removeCallPurge?.body, { id: 'fluidsynth-composer', purge: true });
+
+  // D) Item 7: De-nested macOS Inset Grouped rows (.ext-field-list > .ext-field-row), single-primary capsule header & Aurora .aq-select upgrade
+  const settingsHtml = h.window.buildExtensionSettingsHtml(mockMarketPayload.extensions[0]);
+  assert.match(settingsHtml, /class="ext-field-list"/, 'Extension settings must render flat .ext-field-list container');
+  assert.match(settingsHtml, /class="ext-field-row is-bool"/, 'Boolean setting must render flat .ext-field-row.is-bool');
+  assert.match(settingsHtml, /class="ext-field-row is-stack"/, 'Textarea setting must render .ext-field-row.is-stack');
+  assert.equal(settingsHtml.includes('ext-field-box') || settingsHtml.includes('ext-field-grid'), false, 'Extension settings must eliminate nested .ext-field-box / .ext-field-grid boxes');
+  assert.equal(sc.panelSource.innerHTML.includes('lg-inset-box market-dev-card'), false, '.market-dev-card must not double-stack .lg-inset-box');
+
+  h.window.renderExtensionCapsulePage('fluidsynth-composer');
+  assert.ok(capsulePageEl.innerHTML.includes('data-ext-cap-purge="fluidsynth-composer"'), 'Market plugin capsule page must expose single-step purge config checkbox');
+  const capHeadHtml = capsulePageEl.innerHTML.slice(0, capsulePageEl.innerHTML.indexOf('ext-capsule-sections'));
+  const capHeadPrimaries = ([...capHeadHtml.matchAll(/<button\b[^>]*>/g)].map((m) => m[0])).filter((b) => /\bprimary\b/.test(b));
+  assert.ok(capHeadPrimaries.length <= 1, 'Capsule page header must have at most 1 .primary button');
+
+  // Verify dynamic <select> inside extension settings / source card upgrades cleanly to .aq-select via bindExtensionDetailControls
+  const dynFormWrap = h.document.createElement('div');
+  const dynRow = h.document.createElement('div');
+  dynRow.className = 'ext-field-ctrl';
+  const dynSelect = h.document.createElement('select');
+  dynSelect.id = 'ext_cap_cfg_sampleRate';
+  dynSelect.className = 'ext-field-input u-flex-1';
+  const optA = h.document.createElement('option'); optA.value = '44100'; optA.textContent = '44.1 kHz';
+  const optB = h.document.createElement('option'); optB.value = '48000'; optB.textContent = '48 kHz'; optB.selected = true;
+  dynSelect.options = [optA, optB];
+  dynSelect.selectedIndex = 1;
+  dynSelect.value = '48000';
+  dynSelect.append(optA, optB);
+  dynRow.appendChild(dynSelect);
+  dynFormWrap.appendChild(dynRow);
+  h.body.appendChild(dynFormWrap);
+  h.window.bindExtensionDetailControls(dynFormWrap);
+  assert.equal(dynRow.children[0]?.classList?.contains('aq-select'), true, 'bindExtensionDetailControls must upgrade dynamic <select> into .aq-select');
+  assert.equal(dynRow.children[0]?.classList?.contains('u-flex-1'), true, 'Upgraded .aq-select must inherit u-flex-1 layout class inside .ext-field-ctrl');
+});

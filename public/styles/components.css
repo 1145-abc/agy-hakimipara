@@ -2748,6 +2748,21 @@ button:active:not(:disabled) {
     min-width: min(210px, 100%);
     max-width: 100%;
   }
+  .market-subpanel {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+  }
+  .market-subpanel[hidden] {
+    display: none !important;
+  }
+  .market-browse-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-height: 76px;
+  }
   .market-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2774,7 +2789,7 @@ button:active:not(:disabled) {
     flex-direction: column;
     gap: 10px;
     padding: 15px 16px;
-    border-radius: 16px;
+    border-radius: var(--lg-r-card-inner, 14px);
     border: 1px solid var(--border-subtle);
     background: var(--surface-subtle);
     min-width: 0;
@@ -2799,7 +2814,7 @@ button:active:not(:disabled) {
   .market-card-icon {
     width: 38px;
     height: 38px;
-    border-radius: 11px;
+    border-radius: var(--apple-r-inset, 10px);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -2864,7 +2879,7 @@ button:active:not(:disabled) {
     gap: 8px;
     flex-wrap: wrap;
     padding-top: 10px;
-    border-top: 1px solid var(--border-subtle);
+    border-top: 0.5px solid var(--border-subtle);
     margin-top: auto;
   }
   .market-card-foot button {
@@ -2933,7 +2948,9 @@ button:active:not(:disabled) {
     flex-direction: column;
     gap: 8px;
     padding: 16px;
-    border-radius: 16px;
+    border-radius: var(--lg-r-card-inner, 14px);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-subtle);
   }
   .market-dev-card h4 {
     display: inline-flex;
@@ -2957,7 +2974,7 @@ button:active:not(:disabled) {
     flex-direction: column;
     gap: 10px;
     padding: 14px 16px;
-    border-radius: 14px;
+    border-radius: var(--lg-r-card-inner, 14px);
     border: 1px solid var(--border-subtle);
     background: var(--surface-subtle);
   }
@@ -2978,34 +2995,62 @@ button:active:not(:disabled) {
     font-size: 13.5px;
     color: var(--text-strong);
   }
-  .ext-field-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px 12px;
-  }
-  @media (max-width: 760px) {
-    .ext-field-grid {
-      grid-template-columns: 1fr;
-    }
-  }
-  .ext-field-box {
+  .ext-field-list {
     display: flex;
     flex-direction: column;
-    gap: 5px;
-    padding: 10px 12px;
-    border-radius: 11px;
-    background: var(--surface);
-    border: 1px solid var(--border-subtle);
     min-width: 0;
   }
-  .ext-field-box.is-bool {
-    flex-direction: row;
+  .ext-field-row {
+    display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 14px;
+    padding: 10px 2px;
+    min-width: 0;
   }
-  .ext-field-box.is-full {
-    grid-column: 1 / -1;
+  .ext-field-row:first-child {
+    padding-top: 4px;
+  }
+  .ext-field-row:last-child {
+    padding-bottom: 2px;
+  }
+  .ext-field-list > .ext-field-row + .ext-field-row {
+    border-top: 0.5px solid var(--border-subtle);
+  }
+  .ext-field-row.is-stack {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+  .ext-field-copy {
+    flex: 1 1 220px;
+    min-width: 0;
+  }
+  .ext-field-ctrl {
+    flex: 0 1 320px;
+    min-width: min(220px, 100%);
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+  }
+  .ext-field-row.is-bool .ext-field-ctrl {
+    flex: 0 0 auto;
+    min-width: 0;
+  }
+  .ext-field-row.is-stack .ext-field-ctrl {
+    flex: 1 1 auto;
+    width: 100%;
+  }
+  @media (max-width: 720px) {
+    .ext-field-row:not(.is-bool) {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 6px;
+    }
+    .ext-field-row:not(.is-bool) .ext-field-ctrl {
+      flex: 1 1 auto;
+      width: 100%;
+    }
   }
   .ext-field-label {
     font-size: 12.5px;
@@ -3025,7 +3070,7 @@ button:active:not(:disabled) {
   }
   .ext-guide-notice {
     padding: 9px 12px;
-    border-radius: 10px;
+    border-radius: var(--apple-r-inset, 10px);
     background: var(--accent-soft-bg);
     border: 1px solid var(--accent-border-soft);
     color: var(--text-secondary);
@@ -3036,7 +3081,6 @@ button:active:not(:disabled) {
   .ext-guide-steps {
     display: flex;
     flex-direction: column;
-    gap: 8px;
   }
   .ext-guide-check {
     display: flex;
@@ -3044,10 +3088,10 @@ button:active:not(:disabled) {
     justify-content: space-between;
     gap: 10px;
     flex-wrap: wrap;
-    padding: 9px 12px;
-    border-radius: 11px;
-    background: var(--surface);
-    border: 1px solid var(--border-subtle);
+    padding: 9px 2px;
+  }
+  .ext-guide-checks > .ext-guide-check + .ext-guide-check {
+    border-top: 0.5px solid var(--border-subtle);
   }
   .ext-guide-check-main {
     display: flex;
@@ -3060,10 +3104,10 @@ button:active:not(:disabled) {
     display: flex;
     flex-direction: column;
     gap: 6px;
-    padding: 10px 12px;
-    border-radius: 11px;
-    background: var(--surface);
-    border: 1px solid var(--border-subtle);
+    padding: 10px 2px;
+  }
+  .ext-guide-steps > .ext-guide-step + .ext-guide-step {
+    border-top: 0.5px solid var(--border-subtle);
   }
   .ext-guide-step-title {
     display: flex;
@@ -3129,6 +3173,22 @@ button:active:not(:disabled) {
   }
   .ext-guide-links > a.pill {
     text-decoration: none;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .nav-module-group.is-drawer-entering,
+    .sidebar .nav-item.is-drag-landed {
+      animation: none !important;
+    }
+    .nav-expand-chevron,
+    .nav-hidden-chevron,
+    .sidebar-drawer-dot,
+    .market-card {
+      transition: none !important;
+    }
+  }
+  html.spring-reduced-motion .nav-module-group.is-drawer-entering,
+  html.spring-reduced-motion .sidebar .nav-item.is-drag-landed {
+    animation: none !important;
   }
 
 
