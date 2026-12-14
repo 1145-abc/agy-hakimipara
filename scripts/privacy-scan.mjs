@@ -213,10 +213,13 @@ function isRuleAllowedForFile(normalizedPath, ruleName) {
 
 const ALLOWED_BUILTIN_ROLES = new Set([
   'roles/README.md',
+  'roles/AI娘篝火双子.md',
   'roles/傲娇助手.md',
+  'roles/双子星猫.md',
   'roles/宝宝.md',
   'roles/小猫.md',
   'roles/星空猫娘.md',
+  'roles/极其星芒猫.md',
   'roles/正常群友.md',
   'roles/贴吧老哥.md',
 ]);

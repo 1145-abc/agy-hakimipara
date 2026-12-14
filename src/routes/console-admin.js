@@ -72,7 +72,7 @@ const UI_CUSTOM_BG_TYPES = Object.freeze([
 ]);
 const DEFAULT_UI_PREFS = Object.freeze({
   styleMode: 'liquid',
-  theme: 'dark',
+  theme: 'light',
   blur: 0,
   scrim: 28,
   cardOpacity: 62,
@@ -231,7 +231,7 @@ function normalizeUiPrefs(input = {}, base = DEFAULT_UI_PREFS) {
     else if (tv === 'google-dark' || tv === 'google-light') styleMode = 'simple';
   }
 
-  let theme = fallback.theme === 'light' ? 'light' : 'dark';
+  let theme = fallback.theme === 'dark' ? 'dark' : 'light';
   const rawTheme = typeof src.theme === 'string' ? src.theme.trim().toLowerCase() : '';
   if (rawTheme === 'light' || rawTheme === 'google-light' || rawTheme === 'google-frosted-light') {
     theme = 'light';

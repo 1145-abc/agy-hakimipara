@@ -2953,7 +2953,7 @@
     lastCustomWpDrawTs = nowTs;
     drawWebglFrame(nowTs);
     hasStaticFrameDrawn = true;
-    lastStaticTheme = String(document.documentElement.dataset.theme || 'dark') + '|wp:' + wpLoadedSrc;
+    lastStaticTheme = String(document.documentElement.dataset.theme || 'light') + '|wp:' + wpLoadedSrc;
   }
 
   function ensureStaticFrameIfNeeded() {
@@ -2962,7 +2962,7 @@
       drawCustomWpLensNow(true);
       return;
     }
-    var curTheme = String(document.documentElement.dataset.theme || 'dark');
+    var curTheme = String(document.documentElement.dataset.theme || 'light');
     if (!hasStaticFrameDrawn || lastStaticTheme !== curTheme) {
       drawWebglFrame(performance.now());
       hasStaticFrameDrawn = true;
@@ -2992,14 +2992,14 @@
     if (lastGlDraw > 0 && (now - lastGlDraw) < GL_FRAME_INTERVAL_MS) return;
     drawWebglFrame(now);
     hasStaticFrameDrawn = true;
-    lastStaticTheme = String(document.documentElement.dataset.theme || 'dark');
+    lastStaticTheme = String(document.documentElement.dataset.theme || 'light');
   }
 
   window.__lgRenderNow = function () {
     if (isWebglSurfaceHidden()) return;
     drawWebglFrame(performance.now());
     hasStaticFrameDrawn = true;
-    lastStaticTheme = String(document.documentElement.dataset.theme || 'dark');
+    lastStaticTheme = String(document.documentElement.dataset.theme || 'light');
   };
   window.__lgWakeWebglOnce = function () {
     if (isWebglSurfaceHidden() || isGoogleDarkTheme() || document.hidden) return;

@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark light">
+<meta name="color-scheme" content="light dark">
 <title>AGY哈基米控制台 · Bilibili 陆嘉静</title>
 <script>
 // 主题与交互引导：支持液态玻璃、清透磨砂、省电简洁三种模式（均支持深/浅色）以及自定义背景参数预加载
@@ -22,7 +22,7 @@
   } catch (error) {}
   var root = document.documentElement;
   root.dataset.sidebarMode = sidebarMode === 'drawer' ? 'drawer' : 'list';
-  var theme = (saved === 'light' || saved === 'google-light' || saved === 'google-frosted-light') ? 'light' : 'dark';
+  var theme = (saved === 'dark' || saved === 'google-dark' || saved === 'google-frosted-dark') ? 'dark' : 'light';
   if (styleMode !== 'liquid' && styleMode !== 'frosted' && styleMode !== 'simple') {
     var isLegacySimple = simpleFlag === '1' || (simpleFlag !== '0' && (saved === 'google-dark' || saved === 'google-light'));
     styleMode = isLegacySimple ? 'simple' : 'liquid';
@@ -5754,8 +5754,8 @@
       <div class="bg-pop-fit-row">
         <span class="bg-pop-label">明暗色调</span>
         <div class="bg-tone-tabs" id="bgColorToneTabs" role="group" aria-label="切换深色或浅色模式">
-          <button type="button" class="bg-tone-tab" data-color-tone="dark" aria-pressed="true"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z"/></svg>深色</button>
-          <button type="button" class="bg-tone-tab" data-color-tone="light" aria-pressed="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.4v2.3M12 19.3v2.3M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.4 12h2.3M19.3 12h2.3M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>浅色</button>
+          <button type="button" class="bg-tone-tab" data-color-tone="dark" aria-pressed="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z"/></svg>深色</button>
+          <button type="button" class="bg-tone-tab is-active" data-color-tone="light" aria-pressed="true"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.4v2.3M12 19.3v2.3M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.4 12h2.3M19.3 12h2.3M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>浅色</button>
         </div>
       </div>
       <div class="bg-pop-fit-row" style="margin-top:10px">

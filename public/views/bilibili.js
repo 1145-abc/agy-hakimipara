@@ -661,7 +661,7 @@ window.addEventListener('beforeunload', () => {
       if (saved === 'light' || saved === 'google-light' || saved === 'google-frosted-light') return 'light';
       if (saved === 'dark' || saved === 'google-dark' || saved === 'google-frosted-dark') return 'dark';
     } catch (error) {}
-    return root.dataset.theme === 'light' ? 'light' : 'dark';
+    return root.dataset.theme === 'dark' ? 'dark' : 'light';
   }
 
   function getCurrentStyleMode() {
@@ -823,7 +823,7 @@ window.addEventListener('beforeunload', () => {
   function collectUiPrefsPayload() {
     return {
       styleMode: getCurrentStyleMode(),
-      theme: root.dataset.theme === 'light' ? 'light' : 'dark',
+      theme: root.dataset.theme === 'dark' ? 'dark' : 'light',
       blur: bgPrefs.blur,
       scrim: bgPrefs.scrim,
       cardOpacity: bgPrefs.cardOpacity,
@@ -898,7 +898,7 @@ window.addEventListener('beforeunload', () => {
   }
 
   function applyThemeState(styleMode, theme, persist, opts) {
-    var nextTheme = theme === 'light' ? 'light' : 'dark';
+    var nextTheme = theme === 'dark' ? 'dark' : 'light';
     var nextStyle = (styleMode === 'frosted' || styleMode === 'simple') ? styleMode : 'liquid';
     root.dataset.theme = nextTheme;
     root.style.colorScheme = nextTheme;
@@ -964,7 +964,7 @@ window.addEventListener('beforeunload', () => {
   }
 
   function runUnifiedThemeTransition(nextStyle, nextTheme) {
-    var prevTheme = root.dataset.theme === 'light' ? 'light' : 'dark';
+    var prevTheme = root.dataset.theme === 'dark' ? 'dark' : 'light';
     var prevStyle = getCurrentStyleMode();
     var gen = ++themeFadeGen;
     clearThemeFadeTimers();
@@ -1022,7 +1022,7 @@ window.addEventListener('beforeunload', () => {
   }
 
   function switchStyleMode(targetStyle, showToast) {
-    var curTheme = root.dataset.theme === 'light' ? 'light' : 'dark';
+    var curTheme = root.dataset.theme === 'dark' ? 'dark' : 'light';
     var curStyle = getCurrentStyleMode();
     if (curStyle === targetStyle) return;
     runUnifiedThemeTransition(targetStyle, curTheme);
@@ -1042,7 +1042,7 @@ window.addEventListener('beforeunload', () => {
 
   if (button) {
     button.addEventListener('click', function () {
-      var curTheme = root.dataset.theme === 'light' ? 'light' : 'dark';
+      var curTheme = root.dataset.theme === 'dark' ? 'dark' : 'light';
       var nextTheme = curTheme === 'dark' ? 'light' : 'dark';
       runUnifiedThemeTransition(getCurrentStyleMode(), nextTheme);
     });
@@ -1064,7 +1064,7 @@ window.addEventListener('beforeunload', () => {
       var targetBtn = ev.target && ev.target.closest ? ev.target.closest('[data-color-tone]') : null;
       if (!targetBtn) return;
       var targetTone = targetBtn.getAttribute('data-color-tone');
-      var curTone = root.dataset.theme === 'light' ? 'light' : 'dark';
+      var curTone = root.dataset.theme === 'dark' ? 'dark' : 'light';
       if ((targetTone === 'dark' || targetTone === 'light') && targetTone !== curTone) {
         runUnifiedThemeTransition(getCurrentStyleMode(), targetTone);
       }

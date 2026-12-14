@@ -10317,7 +10317,7 @@ test('console-admin 外观偏好与自定义背景持久化：/api/ui-prefs 范�
     assert.equal(initRes.payload?.persisted, false);
     assert.equal(initRes.payload?.hasCustomBg, false);
     assert.equal(initRes.payload?.prefs?.styleMode, 'liquid');
-    assert.equal(initRes.payload?.prefs?.theme, 'dark');
+    assert.equal(initRes.payload?.prefs?.theme, 'light');
 
     // 3) 保存并校验滑块参数裁剪与主题归一化
     const saveRes = await callApi('POST', '/api/ui-prefs', {
@@ -10487,6 +10487,11 @@ test('无损升级自定义配置保护：AGENTS.md 用户备份保留、custom-
     ensureRuntimeInitialized(tmpDir);
     const dstAgents = path.join(tmpDir, 'cat-workspace', 'AGENTS.md');
     assert.equal(fs.existsSync(dstAgents), true);
+    const initRoleState = JSON.parse(fs.readFileSync(path.join(tmpDir, 'state', 'current-role.json'), 'utf8'));
+    assert.equal(initRoleState.role, '双子星猫', '首次初始化默认角色卡必须为双子星猫');
+    for (const builtinCard of ['双子星猫.md', '极其星芒猫.md', 'AI娘篝火双子.md']) {
+      assert.equal(fs.existsSync(path.join(tmpDir, 'roles', builtinCard)), true, `内置角色卡 ${builtinCard} 应随初始化同步`);
+    }
 
     // 模拟用户在控制台编辑并保存过 AGENTS.md（留下了 state/preset-backups/*.AGENTS.md.* 备份）
     const customAgentsText = '# 用户自定义沙箱提示词\n请保持我的专属猫娘规则不被更新覆盖。\n';

@@ -617,7 +617,8 @@ export function createBootstrapFsAndLockManager({
     if (roleStateCache && roleStateCacheSig === sig) {
       return { ...roleStateCache, overrides: { ...roleStateCache.overrides } };
     }
-    const raw = readJsonSafe(ROLE_STATE_FILE, { role: null, mode: 'active', overrides: {} });
+    const fallbackRole = fs.existsSync(path.join(getRolesDir(), '双子星猫.md')) ? '双子星猫' : null;
+    const raw = readJsonSafe(ROLE_STATE_FILE, { role: fallbackRole, mode: 'active', overrides: {} });
     const overrides = {};
     if (raw?.overrides && typeof raw.overrides === 'object' && !Array.isArray(raw.overrides)) {
       for (const [k, v] of Object.entries(raw.overrides)) {

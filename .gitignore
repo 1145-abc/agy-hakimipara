@@ -24,6 +24,9 @@ assets/stickers/user-custom/
 # 绉佷汉/鑷畾涔変汉鏍艰鑹插崱缁濅笉鍏ュ簱锛堜粎鏀捐鍐呯疆鍏紑妯℃澘锛?
 roles/*.md
 !roles/README.md
+!roles/AI娘篝火双子.md
+!roles/双子星猫.md
+!roles/极其星芒猫.md
 !roles/鍌插▏鍔╂墜.md
 !roles/瀹濆疂.md
 !roles/灏忕尗.md

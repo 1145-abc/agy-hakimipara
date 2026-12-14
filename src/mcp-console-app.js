@@ -372,10 +372,10 @@ export function buildMcpConsoleHtml() {
   if (!AppClass) return;
 
   function syncTheme(_ctx) {
-    // 默认保持控制台深色模式，不被浅色宿主自动覆盖；用户可通过顶栏按钮随时手动切换深浅色
+    // 默认保持控制台浅色模式，不被深色宿主自动覆盖；用户可通过顶栏按钮随时手动切换深浅色
     if (!window.__catUserPickedTheme && !document.documentElement.dataset.theme) {
-      document.documentElement.dataset.theme = 'dark';
-      document.documentElement.style.colorScheme = 'dark';
+      document.documentElement.dataset.theme = 'light';
+      document.documentElement.style.colorScheme = 'light';
     }
   }
 
