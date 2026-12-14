@@ -1100,8 +1100,37 @@ function setPetElTextKeepSvg(el, text) {
   }
 }
 
+function isEmbeddedConsoleFrame() {
+  try {
+    return typeof window !== 'undefined' && Boolean(window.top && window.self !== window.top);
+  } catch {
+    return true;
+  }
+}
+
+function syncPetOverlayCompositorGuard(isEnabled, floatSnap = null) {
+  const root = typeof document !== 'undefined' ? document.documentElement : null;
+  if (!root?.dataset) return;
+  if (!isEmbeddedConsoleFrame()) {
+    root.dataset.petOverlay = '0';
+    return;
+  }
+  if (isEnabled === false) {
+    root.dataset.petOverlay = '0';
+    return;
+  }
+  const where = floatSnap?.sidecar?.where || '';
+  if (where === 'desktop' || where === 'pane') {
+    root.dataset.petOverlay = '0';
+    return;
+  }
+  root.dataset.petOverlay = '1';
+}
+
 function renderPetFloatStatus(fl) {
   if (!fl?.ok) return;
+  const masterChkEl = document.getElementById('petMasterEnableCheckbox');
+  syncPetOverlayCompositorGuard(masterChkEl ? masterChkEl.checked : true, fl);
   const pill = document.getElementById('petFloatRuntimePill');
   const head = document.getElementById('petFloatHeadline');
   const desc = document.getElementById('petFloatDesc');
@@ -1215,6 +1244,7 @@ function renderPetFloatStatus(fl) {
 const DEFAULT_HAGEMI_UPSTREAM_URL = ['https:/', 'github.com', 'KCFindstr', 'hagemi-pet-agy'].join('/');
 
 function applyPetMasterSwitchDomState(isEnabled, snap = null, floatSnap = null) {
+  syncPetOverlayCompositorGuard(Boolean(isEnabled), floatSnap);
   const masterChk = document.getElementById('petMasterEnableCheckbox');
   const masterTitle = document.getElementById('petMasterEnableTitle');
   const masterBar = document.getElementById('petMasterBar');
@@ -1836,5 +1866,21 @@ function setPersonaMainTab(tab, { animate = true } = {}) {
     if (seg) requestAnimationFrame(() => seg.sync({ immediate: true }));
   }
   setPersonaMainTab(currentPersonaTab, { animate: false });
+})();
+
+(function initPetOverlayCompositorGuard() {
+  if (!isEmbeddedConsoleFrame() || typeof api !== 'function') return;
+  syncPetOverlayCompositorGuard(true, null);
+  setTimeout(async () => {
+    try {
+      const [snap, floatSnap] = await Promise.all([
+        api('/api/pet/status').catch(() => null),
+        api('/api/pet/float-status').catch(() => null),
+      ]);
+      if (snap?.ok) {
+        syncPetOverlayCompositorGuard(snap.config?.enabled !== false, floatSnap);
+      }
+    } catch {}
+  }, 320);
 })();
 
