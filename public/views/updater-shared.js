@@ -1731,15 +1731,82 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
     }, 350);
 
     try {
-      const r = await api('/api/system/update-apply', 'POST', {
+      let r = await api('/api/system/update-apply', 'POST', {
         restart: true,
+        async: true,
         betaEnabled: activeChannel === 'beta',
         channel: activeChannel,
         branch: targetApplyBranch,
       });
+      if (!r || !r.ok) throw new Error(r?.error || '在线更新失败');
+
+      // 异步受理模式：轮询 /api/system/update-progress 直至落盘完成、热重启或报错，彻底绕开 MCP SDK 60 秒单次工具调用超时
+      if (r.accepted === true) {
+        const asyncStartAt = Date.now();
+        const maxAsyncWaitMs = 300_000;
+        const acceptedBootId = String(r.previousBootId || '').trim();
+        let resolvedFromAsync = null;
+        while (!resolvedFromAsync && (Date.now() - asyncStartAt) < maxAsyncWaitMs) {
+          await new Promise((res) => setTimeout(res, 500));
+          try {
+            const pr = await api('/api/system/update-progress');
+            const p = pr?.progress;
+            if (p) {
+              if (p.stage === 'error' || p.ok === false) {
+                throw new Error(p.error || p.detail || '在线更新失败');
+              }
+              if (p.stage === 'restart' || p.stage === 'done' || p.ok === true) {
+                resolvedFromAsync = {
+                  ok: true,
+                  current: p.result?.current || null,
+                  previousBootId: p.result?.previousBootId || acceptedBootId,
+                  restarting: p.result?.restarting !== false,
+                };
+                break;
+              }
+              // 若后台已快速重启，新进程内存中的 progress 为空闲态，则通过 bootId 变化确认已成功重启
+              if (p.running === false && p.stage === 'idle' && (Date.now() - asyncStartAt) > 2500) {
+                const verCheck = await api('/api/system/version').catch(() => null);
+                const nextBoot = String(verCheck?.bootId || '').trim();
+                if (verCheck?.ok && acceptedBootId && nextBoot && nextBoot !== acceptedBootId) {
+                  resolvedFromAsync = {
+                    ok: true,
+                    current: verCheck.local || null,
+                    previousBootId: acceptedBootId,
+                    restarting: true,
+                  };
+                  break;
+                }
+              }
+            }
+          } catch (pollErr) {
+            if (pollErr && !pollErr.isMcpChannelError && /在线更新失败|更新失败|校验|解压|拉取/.test(String(pollErr.message || ''))) {
+              throw pollErr;
+            }
+            // 桥接重启瞬态断连：检查是否已在重启窗口内，交由下方 bootId 等待循环收尾
+            if ((Date.now() - asyncStartAt) > 4000) {
+              const verCheck = await api('/api/system/version').catch(() => null);
+              const nextBoot = String(verCheck?.bootId || '').trim();
+              if (verCheck?.ok && acceptedBootId && nextBoot && nextBoot !== acceptedBootId) {
+                resolvedFromAsync = {
+                  ok: true,
+                  current: verCheck.local || null,
+                  previousBootId: acceptedBootId,
+                  restarting: true,
+                };
+                break;
+              }
+            }
+          }
+        }
+        if (!resolvedFromAsync) {
+          throw new Error('在线更新等待超时（超过 5 分钟），请检查网络或手动刷新查看状态');
+        }
+        r = resolvedFromAsync;
+      }
+
       pollStopped = true;
       clearInterval(progressPollTimer);
-      if (!r || !r.ok) throw new Error(r?.error || '在线更新失败');
 
       displayPct = Math.max(displayPct, 96);
       setUpdateProgress(displayPct, '更新写入完成，正在平滑热重启…', { state: 'running', step: 'restart' });

@@ -3994,7 +3994,7 @@ button:active:not(:disabled) {
     gap: 6px;
     padding: 20px 16px;
     border-radius: 14px;
-    border: 1.5px dashed var(--accent-border-soft, rgba(99, 102, 241, 0.42));
+    border: 1.5px solid var(--accent-border-soft, rgba(99, 102, 241, 0.42));
     background: var(--surface-sunken, rgba(148, 163, 184, 0.08));
     text-align: center;
     cursor: pointer;
