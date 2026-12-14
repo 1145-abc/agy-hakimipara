@@ -101,7 +101,11 @@ export function createTokenAndModeLifecycle({
   const sessionModels = new Map();
   const nominalModel = () => {
     const cfg = getCfg();
-    return getIsAgyBackend() ? (cfg.agy?.model || DEFAULT_AGY_MODEL) : (cfg.dsh?.model || 'deepseek-flash');
+    if (getIsAgyBackend()) {
+      const liveDefault = getApi()?.getLiveStatus?.()?.defaultModel;
+      return liveDefault || cfg.agy?.model || DEFAULT_AGY_MODEL;
+    }
+    return cfg.dsh?.model || 'deepseek-flash';
   };
 
   try {
@@ -576,9 +580,11 @@ export function createTokenAndModeLifecycle({
   const isAgyEngineReady = (live) => {
     if (!live) return false;
     const m = live.backendMode || 'auto';
-    if (m === 'client-ls') return Boolean(live.clientLsConnected);
-    if (m === 'agy-cli') return Boolean(live.binaryExists);
-    return Boolean(live.clientLsConnected || live.binaryExists);
+    if (m === 'openai-compat') return Boolean(live.externalApi?.openaiReady);
+    if (m === 'gemini-api') return Boolean(live.externalApi?.geminiReady);
+    if (m === 'client-ls') return Boolean(live.clientLsConnected || live.externalApi?.fallbackReady);
+    if (m === 'agy-cli') return Boolean(live.binaryExists || live.externalApi?.fallbackReady);
+    return Boolean(live.clientLsConnected || live.binaryExists || live.externalApi?.fallbackReady);
   };
 
   let dshCheckBusy = false;
@@ -616,10 +622,15 @@ export function createTokenAndModeLifecycle({
         setDshReady(true);
         lastMode = currentMode;
         if (isAgyBackend) {
-          const engDesc = agyLive?.backend === 'client-ls'
-            ? `客户端内置引擎 (${agyLive.clientLsAddress || '本地连接'})`
-            : 'AGY CLI';
-          log(`Antigravity 后端已就绪（引擎: ${engDesc}，模型: ${cfg.agy.model}，思考强度: ${cfg.agy.effort}，模式: ${currentMode}）`);
+          const engDesc = agyLive?.backend === 'openai-compat'
+            ? `OpenAI 兼容 API (${agyLive.externalApi?.openaiBaseUrl || '自定义端点'})`
+            : (agyLive?.backend === 'gemini-api'
+                ? 'Google Gemini 官方 API'
+                : (agyLive?.backend === 'client-ls'
+                    ? `客户端内置引擎 (${agyLive.clientLsAddress || '本地连接'})`
+                    : 'AGY CLI'));
+          const effMod = agyLive?.defaultModel || cfg.agy.model;
+          log(`推理后端已就绪（引擎: ${engDesc}，模型: ${effMod}，思考强度: ${cfg.agy.effort}，模式: ${currentMode}）`);
         } else {
           log(`DSH 已就绪（模式: ${currentMode}）`);
         }
@@ -657,7 +668,7 @@ export function createTokenAndModeLifecycle({
     } else if (getDshReady()) {
       setDshReady(false);
       if (isAgyBackend) {
-        log('⚠️ Antigravity 推理引擎暂不可用（请保持反重力客户端开启或配置 agy CLI），QQ 消息将入队等待');
+        log('⚠️ 推理引擎暂不可用（请保持反重力客户端开启、配置 agy CLI 或配置 OpenAI 兼容 / Google Gemini API），QQ 消息将入队等待');
       } else {
         log('⚠️ DSH 不可用（重启中？），QQ 消息将入队等待');
       }

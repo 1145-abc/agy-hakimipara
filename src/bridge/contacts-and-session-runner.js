@@ -22,6 +22,10 @@ import {
   REASONING_EFFORT_DEFAULT,
   REASONING_EFFORT_NONE,
 } from './bootstrap-fs-and-lock.js';
+import {
+  isExternalChatBackendMode,
+  normalizeExternalApiConfig,
+} from '../external-chat-backend.js';
 
 export function createContactsAndSessionRunner({
   ROOT,
@@ -771,11 +775,21 @@ export function createContactsAndSessionRunner({
     const key = String(keyHint || reverse.get(sessionId) || '').trim();
     const override = resolveSessionModelOverride(cfg, key);
     const isAgy = cfg.backend === 'agy-cli';
-    const provider = isAgy ? 'antigravity' : String(cfg.dsh?.provider || 'deepseek-official');
-    const model = override?.model
-      || String((isAgy ? cfg.agy?.model : cfg.dsh?.model) || cfg.dsh?.model || 'deepseek-flash');
-    const configuredEffort = override?.effort
-      || String((isAgy ? cfg.agy?.effort : cfg.dsh?.reasoningEffort) || REASONING_EFFORT_DEFAULT);
+    const activeBackendMode = isAgy ? String(api?.backendMode || cfg.agy?.backendMode || 'auto') : '';
+    const isExtMode = isAgy && isExternalChatBackendMode(activeBackendMode);
+    const extCfgNow = isExtMode
+      ? (api?.getExternalApiConfig?.({ maskSecret: false }) || normalizeExternalApiConfig(cfg.agy?.externalApi))
+      : null;
+    const provider = isExtMode
+      ? activeBackendMode
+      : (isAgy ? 'antigravity' : String(cfg.dsh?.provider || 'deepseek-official'));
+    const defaultGlobalModel = isExtMode
+      ? (activeBackendMode === 'gemini-api' ? extCfgNow.geminiModel : extCfgNow.openaiModel)
+      : String((isAgy ? cfg.agy?.model : cfg.dsh?.model) || cfg.dsh?.model || 'deepseek-flash');
+    const model = override?.model || defaultGlobalModel;
+    const configuredEffort = isExtMode
+      ? REASONING_EFFORT_NONE
+      : (override?.effort || String((isAgy ? cfg.agy?.effort : cfg.dsh?.reasoningEffort) || REASONING_EFFORT_DEFAULT));
     const effort = configuredEffort === REASONING_EFFORT_NONE ? '' : configuredEffort;
     let lastError = null;
     const attemptPlans = effort

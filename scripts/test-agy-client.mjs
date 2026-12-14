@@ -250,7 +250,7 @@ try {
   });
 
   await test('normalizeAgyToolName strips qq-cat-runtime_ and agy-hakimipara_ prefixes for bridge send detection', async () => {
-    assert.deepEqual(AGY_BACKEND_MODES, ['auto', 'client-ls', 'agy-cli']);
+    assert.deepEqual(AGY_BACKEND_MODES, ['auto', 'client-ls', 'agy-cli', 'openai-compat', 'gemini-api']);
     assert.equal(
       normalizeAgyToolName('call_mcp_tool', {
         parameters: { ServerName: 'qq-cat-runtime_onebot', ToolName: 'qq_send_message' },

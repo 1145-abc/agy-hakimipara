@@ -599,6 +599,7 @@ export function startConsoleServerRuntime(deps) {
     triggerBiliRoamShare,
     resolveBiliStickerFilePath,
     SENSITIVE_RE,
+    rememberProtectedCredential: deps.rememberProtectedCredential || (() => {}),
     hasKnownTokenFragment,
     redactSensitiveText,
     redactKnownTokensOnly,

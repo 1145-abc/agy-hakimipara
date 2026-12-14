@@ -7,10 +7,15 @@ import {
   normalizeOneBotLauncherConfig,
 } from '../onebot-launcher.js';
 import {
+  AGY_BACKEND_MODES,
   normalizeMaxConcurrentTurns,
   resolveEffectiveBotAgyHome,
   validateSafeBotAgyHomePath,
 } from '../agy-client.js';
+import {
+  isExternalChatBackendMode,
+  normalizeExternalApiConfig,
+} from '../external-chat-backend.js';
 import { normalizeBiliConfig } from '../bili-client.js';
 import { normalizeCompanionConfig } from '../companion-state.js';
 import { normalizeGroupStyleConfig } from '../group-style.js';
@@ -224,11 +229,15 @@ export function createConfigAndTokenGuard({
           ? validateSafeBotAgyHomePath(iso.effectiveHome, { dataDir: ROOT, workspaceDir: wsDir })
           : { ok: true, value: '' };
         const effBotHome = safeHomeCheck.ok ? safeHomeCheck.value : '';
+        const externalApi = normalizeExternalApiConfig(file.agy?.externalApi);
+        if (externalApi.openaiApiKey) rememberProtectedCredential(externalApi.openaiApiKey);
+        if (externalApi.geminiApiKey) rememberProtectedCredential(externalApi.geminiApiKey);
         return {
           performance: performanceOptions(file.agy?.performance),
-          backendMode: ['auto', 'client-ls', 'agy-cli'].includes(String(file.agy?.backendMode || '').trim())
+          backendMode: AGY_BACKEND_MODES.includes(String(file.agy?.backendMode || '').trim())
             ? String(file.agy.backendMode).trim()
             : 'auto',
+          externalApi,
           botAgyHomeEnabled: Boolean(effBotHome) && iso.enabled,
           botAgyHomePath: safeHomeCheck.ok ? iso.customPath : '',
           botAgyHome: effBotHome,
@@ -798,9 +807,14 @@ export function createConfigAndTokenGuard({
         log(`⚠️ config.json 的 agy.effort「${cfg.agy.effort}」非法，已回退 ${AGY_DEFAULT_EFFORT}（${error?.message ?? error}）`);
         cfg.agy.effort = AGY_DEFAULT_EFFORT;
       }
-      cfg.dsh.provider = 'antigravity';
-      cfg.dsh.model = cfg.agy.model;
-      cfg.dsh.reasoningEffort = cfg.agy.effort;
+      const extMode = isExternalChatBackendMode(cfg.agy.backendMode);
+      cfg.dsh.provider = extMode ? cfg.agy.backendMode : 'antigravity';
+      cfg.dsh.model = cfg.agy.backendMode === 'openai-compat'
+        ? (cfg.agy.externalApi?.openaiModel || cfg.agy.model)
+        : (cfg.agy.backendMode === 'gemini-api'
+            ? (cfg.agy.externalApi?.geminiModel || cfg.agy.model)
+            : cfg.agy.model);
+      cfg.dsh.reasoningEffort = extMode ? 'none' : cfg.agy.effort;
       cfg.dsh.authTokenExplicit = false;
     } else {
       cfg.dsh.authTokenExplicit = Boolean(cfg.dsh.authToken);

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn as nodeSpawn, execFile as nodeExecFile } from 'node:child_process';
-import { applySystemProxyToEnv } from './system-proxy.js';
+import { applySystemProxyToEnv, proxyAwareFetch } from './system-proxy.js';
 import {
   archiveClientConversationQuietly,
   createStandbyClientLsCascade,
@@ -16,8 +16,20 @@ import {
   probeClientLsAvailableModels,
   probeTranscriptLastPromptTokens,
 } from './client-ls-runner.js';
+import {
+  ExternalConversationStore,
+  executeExternalChatTurn,
+  isExternalChatBackendMode,
+  isExternalProviderConfigured,
+  isQuotaExhaustedError,
+  maskExternalApiConfig,
+  normalizeExternalApiConfig,
+  probeExternalChatModels,
+  resolveConfiguredFallbackProvider,
+  resolveExternalTurnModel,
+} from './external-chat-backend.js';
 
-export const AGY_BACKEND_MODES = ['auto', 'client-ls', 'agy-cli'];
+export const AGY_BACKEND_MODES = ['auto', 'client-ls', 'agy-cli', 'openai-compat', 'gemini-api'];
 export const AGY_EFFORT_OPTIONS = ['low', 'medium', 'high', 'xhigh'];
 export const AGY_ACCEPTED_EFFORT_OPTIONS = ['low', 'medium', 'high', 'xhigh', 'max'];
 export const MAX_CLIENT_LS_PROMPT_CHARS = 28000;
@@ -1205,6 +1217,7 @@ export class AgyApiClient {
     maxThinkingMs = 75_000,
     maxThinkingChars = 5500,
     contextGuard = undefined,
+    externalApi = undefined,
     maxConcurrentTurns = 2,
     warmPoolEnabled = undefined,
     maxWarmProcesses = 4,
@@ -1217,7 +1230,7 @@ export class AgyApiClient {
     resolveMcpProfile = () => '',
     spawnImpl = nodeSpawn,
     execFileImpl = nodeExecFile,
-    fetchImpl = fetch,
+    fetchImpl = proxyAwareFetch,
     homeDir = os.homedir(),
     maxLiveHistory = 500,
     modelsCacheTtlMs = 5 * 60 * 1000,
@@ -1246,6 +1259,8 @@ export class AgyApiClient {
       ? Math.round(Number(maxThinkingChars))
       : 5500;
     this.contextGuard = normalizeContextGuardConfig(contextGuard);
+    this.externalApi = normalizeExternalApiConfig(externalApi);
+    this._externalConvStore = new ExternalConversationStore();
     this.log = typeof log === 'function' ? log : () => {};
     this.resolveKey = typeof resolveKey === 'function' ? resolveKey : () => '';
     this.resolveSessionToken = typeof resolveSessionToken === 'function' ? resolveSessionToken : () => '';
@@ -1351,12 +1366,16 @@ export class AgyApiClient {
     if (!data || typeof data !== 'object' || !data.sessions || typeof data.sessions !== 'object') return;
     for (const [sessionId, rec] of Object.entries(data.sessions)) {
       if (!sessionId || !rec || typeof rec !== 'object') continue;
-      const convId = typeof rec.conversationId === 'string' && rec.conversationId ? rec.conversationId : null;
+      const rawConvId = typeof rec.conversationId === 'string' && rec.conversationId ? rec.conversationId : null;
+      const isEphemeralExtConv = Boolean(rawConvId && rawConvId.startsWith('ext-'));
+      const convId = isEphemeralExtConv ? null : rawConvId;
       const recModel = typeof rec.model === 'string' && rec.model ? rec.model : this.defaultModel;
       const convModel = convId
         ? (typeof rec.conversationModel === 'string' && rec.conversationModel ? rec.conversationModel : recModel)
         : null;
-      let restoredPromptTokens = Number.isFinite(Number(rec.lastPromptTokens)) ? Number(rec.lastPromptTokens) : 0;
+      let restoredPromptTokens = isEphemeralExtConv
+        ? 0
+        : (Number.isFinite(Number(rec.lastPromptTokens)) ? Number(rec.lastPromptTokens) : 0);
       if (convId && restoredPromptTokens <= 0 && !this._hasCustomSpawn) {
         restoredPromptTokens = probeTranscriptLastPromptTokens(convId, this._homeDir);
       }
@@ -1376,7 +1395,7 @@ export class AgyApiClient {
         activeTurn: null,
         currentTool: null,
         turnSeq: Number.isFinite(Number(rec.turnSeq)) ? Number(rec.turnSeq) : 0,
-        convTurns: Number.isFinite(Number(rec.convTurns)) ? Number(rec.convTurns) : 0,
+        convTurns: isEphemeralExtConv ? 0 : (Number.isFinite(Number(rec.convTurns)) ? Number(rec.convTurns) : 0),
         lastPromptTokens: restoredPromptTokens,
         lastTurnEndedAt: Number.isFinite(Number(rec.lastTurnEndedAt)) ? Number(rec.lastTurnEndedAt) : 0,
         rotationCount: Number.isFinite(Number(rec.rotationCount)) ? Number(rec.rotationCount) : 0,
@@ -1515,7 +1534,7 @@ export class AgyApiClient {
       };
     }
     let promptTokens = Number(s.lastPromptTokens) || 0;
-    if (s.conversationId && promptTokens <= 0 && !this._hasCustomSpawn) {
+    if (s.conversationId && !String(s.conversationId).startsWith('ext-') && promptTokens <= 0 && !this._hasCustomSpawn) {
       promptTokens = probeTranscriptLastPromptTokens(s.conversationId, this._homeDir);
       if (promptTokens > 0) s.lastPromptTokens = promptTokens;
     }
@@ -1608,11 +1627,15 @@ export class AgyApiClient {
     }
     this._saveState();
 
-    if (oldConvId && !this._hasCustomSpawn) {
-      void archiveClientConversationQuietly(oldConvId, {
-        fetchImpl: this._fetch,
-        homeDir: this._homeDir,
-      });
+    if (oldConvId) {
+      if (String(oldConvId).startsWith('ext-')) {
+        this._externalConvStore.delete(oldConvId);
+      } else if (!this._hasCustomSpawn) {
+        void archiveClientConversationQuietly(oldConvId, {
+          fetchImpl: this._fetch,
+          homeDir: this._homeDir,
+        });
+      }
     }
 
     return {
@@ -1634,7 +1657,7 @@ export class AgyApiClient {
     if (!s || s.running || !s.conversationId) return { willRotate: false, reason: '' };
 
     let promptTokens = Number(s.lastPromptTokens) || 0;
-    if (promptTokens <= 0 && !this._hasCustomSpawn) {
+    if (promptTokens <= 0 && !String(s.conversationId).startsWith('ext-') && !this._hasCustomSpawn) {
       promptTokens = probeTranscriptLastPromptTokens(s.conversationId, this._homeDir);
       if (promptTokens > 0) s.lastPromptTokens = promptTokens;
     }
@@ -1763,6 +1786,20 @@ export class AgyApiClient {
     }
 
     const run = (async () => {
+      if (isExternalChatBackendMode(this.backendMode)) {
+        const extModels = await probeExternalChatModels(this.externalApi, this.backendMode, {
+          fetchImpl: this._fetch,
+        });
+        this._modelsSource = extModels.source;
+        this._modelsProbed = Boolean(extModels.probed);
+        this._modelsCache = extModels.models.map((m) => ({ ...m }));
+        this._modelsFetchedAt = Date.now();
+        return {
+          models: this._modelsCache.map((m) => ({ ...m })),
+          source: extModels.source,
+          probed: Boolean(extModels.probed),
+        };
+      }
       // 在 auto / client-ls 模式下只要桌面客户端在线（且非单测注入的 mock CLI），优先从客户端 LS 实时探测该账号真实开放的模型列表
       if (!this._hasCustomSpawn && !this._hasCustomExecFile && this.backendMode !== 'agy-cli') {
         const ls = await this.refreshClientLsStatus({ force });
@@ -1941,9 +1978,29 @@ export class AgyApiClient {
     const m = String(mode || '').trim();
     if (AGY_BACKEND_MODES.includes(m) && m !== this.backendMode) {
       this.backendMode = m;
+      this._modelsCache = null;
+      this._modelsFetchedAt = 0;
       this._reviewBackendSlots();
     }
     return this.backendMode;
+  }
+
+  setExternalApiConfig(patch = {}, { replace = false } = {}) {
+    this.externalApi = replace
+      ? normalizeExternalApiConfig(patch)
+      : normalizeExternalApiConfig(patch, this.externalApi);
+    this._modelsCache = null;
+    this._modelsFetchedAt = 0;
+    this._reviewBackendSlots();
+    return this.getExternalApiConfig({ maskSecret: true });
+  }
+
+  getExternalApiConfig({ maskSecret = true } = {}) {
+    return maskSecret ? maskExternalApiConfig(this.externalApi) : { ...this.externalApi };
+  }
+
+  getFallbackExternalBackend() {
+    return resolveConfiguredFallbackProvider(this.externalApi);
   }
 
   setBotAgyHome(nextHome = '') {
@@ -1985,13 +2042,26 @@ export class AgyApiClient {
     return this._clientLsStatus;
   }
 
+  _canBypassCircuitViaExternal(cbStatus = this.getCircuitStatus()) {
+    if (isExternalChatBackendMode(this.backendMode)) return true;
+    return Boolean(cbStatus?.open && cbStatus.kind === 'rate_limit' && this.getFallbackExternalBackend());
+  }
+
   _reviewBackendSlots() {
     // 后端切换会改变前台上限和后台保留名额。仅复查已排队任务，不抢占运行中的回合。
-    if (!this._globalSlotWaiters?.length || this._circuitUntil > Date.now()) return;
+    if (!this._globalSlotWaiters?.length) return;
+    if (this._circuitUntil > Date.now() && !this._canBypassCircuitViaExternal()) return;
     this._drainEligibleSlotWaiters();
   }
 
   async _selectTurnBackend() {
+    if (this.backendMode === 'openai-compat') return 'openai-compat';
+    if (this.backendMode === 'gemini-api') return 'gemini-api';
+    const cb = this.getCircuitStatus();
+    const quotaFallback = this.getFallbackExternalBackend();
+    if (cb.open && cb.kind === 'rate_limit' && quotaFallback) {
+      return quotaFallback;
+    }
     if (this.backendMode === 'client-ls') return 'client-ls';
     if (this.backendMode === 'agy-cli') return 'agy-cli';
     // 测试注入了自定义 spawnMock 时保持走 CLI 路径，避免离线单测误连本机真实客户端
@@ -2009,6 +2079,11 @@ export class AgyApiClient {
 
   // 调度热路径只查内存，不探测端口或 CLI；auto 在实际投递时仍可能回退，不能提前认定。
   isIdleFixedBackendSession(sessionId) {
+    if (isExternalChatBackendMode(this.backendMode)) {
+      if (!isExternalProviderConfigured(this.externalApi, this.backendMode)) return false;
+      const extSession = this._sessions.get(sessionId);
+      return Boolean(extSession && extSession.lastBackend === this.backendMode && !extSession.running && !extSession.queue.length);
+    }
     if ((this.backendMode !== 'client-ls' && this.backendMode !== 'agy-cli')
       || (this.backendMode === 'client-ls' && (this._hasCustomSpawn || !this._clientLsStatus?.connected))
       || this._circuitUntil > Date.now()) return false;
@@ -2037,11 +2112,30 @@ export class AgyApiClient {
     sessions.sort((a, b) => b.updatedAt - a.updatedAt);
     const cliOk = this._binaryExists();
     const lsOk = Boolean(this._clientLsStatus?.connected);
-    const activeBackend = this.backendMode === 'client-ls'
-      ? 'client-ls'
-      : (this.backendMode === 'agy-cli' ? 'agy-cli' : (lsOk || !cliOk ? 'client-ls' : 'agy-cli'));
+    const cbStatus = this.getCircuitStatus();
+    const extMasked = maskExternalApiConfig(this.externalApi);
+    const quotaFallbackBackend = (!isExternalChatBackendMode(this.backendMode) && cbStatus.open && cbStatus.kind === 'rate_limit')
+      ? this.getFallbackExternalBackend()
+      : '';
+    let resolvedBackend;
+    if (isExternalChatBackendMode(this.backendMode)) {
+      resolvedBackend = this.backendMode;
+    } else if (quotaFallbackBackend) {
+      resolvedBackend = quotaFallbackBackend;
+    } else if (this._hasCustomSpawn) {
+      resolvedBackend = 'agy-cli';
+    } else {
+      resolvedBackend = this.backendMode === 'client-ls'
+        ? 'client-ls'
+        : (this.backendMode === 'agy-cli' ? 'agy-cli' : (lsOk || !cliOk ? 'client-ls' : 'agy-cli'));
+    }
+    const effectiveDefaultModel = resolvedBackend === 'openai-compat'
+      ? (this.externalApi.openaiModel || this.defaultModel)
+      : (resolvedBackend === 'gemini-api'
+          ? (this.externalApi.geminiModel || this.defaultModel)
+          : this.defaultModel);
     return {
-      backend: this._hasCustomSpawn ? 'agy-cli' : activeBackend,
+      backend: resolvedBackend,
       backendMode: this.backendMode,
       clientLsConnected: lsOk,
       clientLsAddress: this._clientLsStatus?.address || '',
@@ -2051,9 +2145,13 @@ export class AgyApiClient {
       botAgyHome: this.botAgyHome || '',
       botAgyHomeIsolated: Boolean(this.botAgyHome),
       workspaceDir: this.workspaceDir,
-      defaultModel: this.defaultModel,
+      defaultModel: effectiveDefaultModel,
+      agyDefaultModel: this.defaultModel,
       defaultEffort: this.defaultEffort,
       modelsSource: this._modelsSource,
+      externalApi: extMasked,
+      quotaFallbackActive: Boolean(quotaFallbackBackend),
+      quotaFallbackBackend: quotaFallbackBackend || '',
       activeTurns,
       backgroundRunningSlots: this._backgroundRunningSlots,
       slotPressure: {
@@ -2064,7 +2162,7 @@ export class AgyApiClient {
       },
       warmPoolSize: this._warmPool.size,
       maxConcurrentTurns: this.maxConcurrentTurns,
-      circuitBreaker: this.getCircuitStatus(),
+      circuitBreaker: cbStatus,
       sessions,
     };
   }
@@ -2106,6 +2204,31 @@ export class AgyApiClient {
       `[circuit-breaker] 🛡️ 触发 Antigravity 上游熔断保护 (${this._circuitKind}, 冷却 ${Math.round(dur / 1000)}s): ${this._circuitReason}`,
     );
     return true;
+  }
+
+  _tripQuotaFallbackCircuit(errText) {
+    const dur = this.rateLimitCooldownMs;
+    this._circuitUntil = Math.max(this._circuitUntil, Date.now() + dur);
+    if (this._adaptiveSlotsEnabled()) {
+      this._burstPausedUntil = this._circuitUntil + 60_000;
+      this._scheduleSlotReview();
+    }
+    this._circuitKind = 'rate_limit';
+    this._circuitReason = String(errText || '').slice(0, 180);
+    this.log(
+      `[circuit-breaker] ⚡ Antigravity 配额耗尽/429 冷却 ${Math.round(dur / 1000)}s，期间自动由备用外部 API 接管: ${this._circuitReason}`,
+    );
+  }
+
+  _canSeamlessFallbackToExternal(errText, {
+    emittedToolCallsCount = 0,
+    emittedAnyAssistantText = false,
+    aborted = false,
+  } = {}) {
+    if (aborted || emittedToolCallsCount > 0 || emittedAnyAssistantText) return '';
+    if (isExternalChatBackendMode(this.backendMode)) return '';
+    if (!isQuotaExhaustedError(errText)) return '';
+    return this.getFallbackExternalBackend();
   }
 
   _adaptiveSlotsEnabled() {
@@ -2490,6 +2613,9 @@ export class AgyApiClient {
   }
 
   prewarmSessionForUpcomingTurn(sessionId, { nowMs = Date.now(), reason = 'debounce_prewarm' } = {}) {
+    if (isExternalChatBackendMode(this.backendMode)) {
+      return { prewarmed: false, reason: 'external_api_stateless' };
+    }
     const sid = String(sessionId || '');
     if (!sid) return { prewarmed: false, reason: 'missing_session_id' };
     const s = this._sessions.get(sid);
@@ -2516,6 +2642,9 @@ export class AgyApiClient {
    * 使 rotateSessionConversation 或首轮 _runTurnViaClientLs 可直接原子晋升接管，消除冷启动毛刺。
    */
   prepareStandbySession(sessionId, { reason = 'prewash', allowFreshSession = false } = {}) {
+    if (isExternalChatBackendMode(this.backendMode)) {
+      return { prepared: false, reason: 'external_api_stateless' };
+    }
     const sid = String(sessionId || '');
     if (!sid) return { prepared: false, reason: 'missing_session_id' };
     const s = this._sessions.get(sid);
@@ -2762,11 +2891,17 @@ export class AgyApiClient {
         name: EFFORT_LABELS[id]?.name || id,
         description: EFFORT_LABELS[id]?.description || '',
       }));
+      const catId = this.backendMode === 'openai-compat'
+        ? 'openai-compat'
+        : (this.backendMode === 'gemini-api' ? 'gemini-api' : 'antigravity');
+      const catName = this.backendMode === 'openai-compat'
+        ? 'OpenAI 兼容 API'
+        : (this.backendMode === 'gemini-api' ? 'Google Gemini API' : 'Antigravity CLI (Ultra)');
       return this._ok({
         groups: [
           {
-            id: 'antigravity',
-            name: 'Antigravity CLI (Ultra)',
+            id: catId,
+            name: catName,
             models: models.map((m) => ({
               id: m.id,
               name: m.name,
@@ -2893,11 +3028,15 @@ export class AgyApiClient {
       if (!sessionId) return this._err('session/invalid', 'sessionId is required');
       await this.stopSessionWork(sessionId);
       const prev = this._sessions.get(sessionId);
-      if (prev?.conversationId && !this._hasCustomSpawn) {
-        void archiveClientConversationQuietly(prev.conversationId, {
-          fetchImpl: this._fetch,
-          homeDir: this._homeDir,
-        });
+      if (prev?.conversationId) {
+        if (String(prev.conversationId).startsWith('ext-')) {
+          this._externalConvStore.delete(prev.conversationId);
+        } else if (!this._hasCustomSpawn) {
+          void archiveClientConversationQuietly(prev.conversationId, {
+            fetchImpl: this._fetch,
+            homeDir: this._homeDir,
+          });
+        }
       }
       this._desiredFollows.delete(sessionId);
       this._sessions.delete(sessionId);
@@ -3175,9 +3314,9 @@ export class AgyApiClient {
         retryCount: wake?.retryCount || 0, content: wake?.content, chat: wake?.chat,
       };
     }
-    // 1. 熔断器前置快速拦截（防止遇到 429 / 403 时多群并发重试撞击风控墙）
+    // 1. 熔断器前置快速拦截（防止遇到 429 / 403 时多群并发重试撞击风控墙；若已配置 429 外部备用后端则无感放行）
     const cb = this.getCircuitStatus();
-    if (cb.open) {
+    if (cb.open && !this._canBypassCircuitViaExternal(cb)) {
       const waitSec = Math.max(1, Math.ceil(cb.remainingMs / 1000));
       const turnNum = (session.turnSeq = (session.turnSeq || 0) + 1);
       const cbTurnId = `t-cb-${turnNum}`;
@@ -3298,6 +3437,9 @@ export class AgyApiClient {
     }
     if (session.lastBackend && session.lastBackend !== chosenBackend && session.conversationId) {
       this.log(`[agy-client] 会话 ${session.sessionId} 推理引擎从 ${session.lastBackend} 切换至 ${chosenBackend}，已重置会话绑定`);
+      if (String(session.conversationId).startsWith('ext-')) {
+        this._externalConvStore.delete(session.conversationId);
+      }
       session.conversationId = null;
       session.conversationModel = null;
       this._closeWarmProcess(session.sessionId);
@@ -3305,6 +3447,10 @@ export class AgyApiClient {
     }
     session.lastBackend = chosenBackend;
 
+    if (isExternalChatBackendMode(chosenBackend)) {
+      const isQuotaFallback = !isExternalChatBackendMode(this.backendMode);
+      return this._runTurnViaExternalApi(session, job, chosenBackend, { isQuotaFallback });
+    }
     if (chosenBackend === 'client-ls') {
       return this._runTurnViaClientLs(session, job);
     }
@@ -4017,6 +4163,29 @@ export class AgyApiClient {
           : timedOut
             ? `agy 回合超时 (${Math.ceil(this.turnTimeoutMs / 1000)}s)`
             : (resultErrorText || `agy 进程异常退出 (exit=${exitCode}, status=${resultStatus || 'ERROR'})`);
+      const fbFromCli = !thinkingGuardReason && !timedOut
+        ? this._canSeamlessFallbackToExternal(errMsg, {
+            emittedToolCallsCount: emittedToolCalls.size,
+            emittedAnyAssistantText: emittedAnyAssistantText || Boolean(resultResponse),
+            aborted: turnState.aborted,
+          })
+        : '';
+      if (fbFromCli) {
+        this._tripQuotaFallbackCircuit(errMsg);
+        session.conversationId = null;
+        session.conversationModel = null;
+        session.convTurns = 0;
+        session.lastPromptTokens = 0;
+        session.lastBackend = fbFromCli;
+        this._closeWarmProcess(sessionId);
+        this._saveState();
+        this.log(`[agy-client] ⚡ Antigravity (agy-cli) 配额耗尽/限流 (${errMsg.slice(0, 120)})，本轮自动切换至 ${fbFromCli} 继续回复`);
+        return this._runTurnViaExternalApi(session, job, fbFromCli, {
+          isQuotaFallback: true,
+          fallbackReason: errMsg.slice(0, 180),
+          reuseTurn: { turnNumber, turnId, startedAt, fromBackend: 'agy-cli' },
+        });
+      }
       this._tripCircuitIfMatched(errMsg);
       this._emitLive({
         type: 'turn_error',
@@ -4391,6 +4560,36 @@ export class AgyApiClient {
       turnState.finished = true;
       const durationSeconds = Number(((Date.now() - startedAt) / 1000).toFixed(3));
       const errMsg = error?.message || String(error);
+      const fbFromLs = (!error?.thinkingGuardTripped && !error?.timedOut)
+        ? this._canSeamlessFallbackToExternal(errMsg, {
+            emittedToolCallsCount: emittedToolCalls.size,
+            emittedAnyAssistantText,
+            aborted: turnState.aborted,
+          })
+        : '';
+      if (fbFromLs) {
+        const prevConvId = session.conversationId;
+        if (prevConvId && !String(prevConvId).startsWith('ext-') && !this._hasCustomSpawn) {
+          void archiveClientConversationQuietly(prevConvId, {
+            fetchImpl: this._fetch,
+            homeDir: this._homeDir,
+          });
+        }
+        this._tripQuotaFallbackCircuit(errMsg);
+        session.conversationId = null;
+        session.conversationModel = null;
+        session.convTurns = 0;
+        session.lastPromptTokens = 0;
+        session.lastBackend = fbFromLs;
+        session.updatedAt = Date.now();
+        this._saveState();
+        this.log(`[agy-client] ⚡ Antigravity (client-ls) 配额耗尽/限流 (${errMsg.slice(0, 120)})，本轮自动切换至 ${fbFromLs} 继续回复`);
+        return this._runTurnViaExternalApi(session, job, fbFromLs, {
+          isQuotaFallback: true,
+          fallbackReason: errMsg.slice(0, 180),
+          reuseTurn: { turnNumber, turnId, startedAt, fromBackend: 'client-ls' },
+        });
+      }
       const isThirdPartyQuotaOnGemini = hadExistingConv
         && Boolean(session.conversationId)
         && /third[-_\s]?party\s+quota|please\s+switch\s+to\s+gemini/i.test(errMsg)
@@ -4435,6 +4634,347 @@ export class AgyApiClient {
           message: errMsg,
           thinkingGuardTripped: Boolean(error?.thinkingGuardTripped),
           error: { message: errMsg, thinkingGuardTripped: Boolean(error?.thinkingGuardTripped) },
+        },
+      });
+    }
+  }
+
+  async _runTurnViaExternalApi(session, job, provider = 'openai-compat', {
+    isQuotaFallback = false,
+    fallbackReason = '',
+    reuseTurn = null,
+  } = {}) {
+    const effProvider = provider === 'gemini-api' ? 'gemini-api' : 'openai-compat';
+    const expectedPrefix = effProvider === 'gemini-api' ? 'ext-gemini-' : 'ext-openai-';
+    const sessionId = session.sessionId;
+    const sessionKey = this._resolveSessionKey(sessionId);
+    const turnNumber = reuseTurn ? reuseTurn.turnNumber : (session.turnSeq = (session.turnSeq || 0) + 1);
+    const turnId = reuseTurn ? reuseTurn.turnId : `t-${sessionId}-${turnNumber}-${Date.now().toString(36)}`;
+    const requestedModel = session.model || this.defaultModel;
+    const turnModel = resolveExternalTurnModel(effProvider, this.externalApi, requestedModel, { isQuotaFallback });
+    const turnEffort = session.effort ?? this.defaultEffort;
+
+    if (
+      session.conversationId
+      && (
+        !String(session.conversationId).startsWith(expectedPrefix)
+        || !this._externalConvStore.has(session.conversationId)
+        || (session.conversationModel && session.conversationModel !== turnModel)
+      )
+    ) {
+      const oldConv = session.conversationId;
+      if (String(oldConv).startsWith('ext-')) {
+        this._externalConvStore.delete(oldConv);
+      } else if (!this._hasCustomSpawn) {
+        void archiveClientConversationQuietly(oldConv, {
+          fetchImpl: this._fetch,
+          homeDir: this._homeDir,
+        });
+      }
+      session.conversationId = null;
+      session.conversationModel = null;
+      session.convTurns = 0;
+      session.lastPromptTokens = 0;
+      session.updatedAt = Date.now();
+      this._saveState();
+    }
+
+    const startedAt = reuseTurn?.startedAt || Date.now();
+    const hadExistingConv = Boolean(session.conversationId);
+    if (!reuseTurn) {
+      startInputSample(job, session, turnModel, startedAt);
+    } else if (job.clock) {
+      Object.assign(job.clock, { model: turnModel, backend: effProvider });
+    }
+    const promptPreview = summarizePromptForLivePreview(job.promptText, job.promptPreview);
+    const promptForExternal = fitPromptWithinBudget(job.promptText, MAX_CLIENT_LS_PROMPT_CHARS);
+
+    if (session.activeTurn?.aborted) {
+      session.activeTurn.finished = true;
+      if (reuseTurn) {
+        const durationSeconds = Number(((Date.now() - startedAt) / 1000).toFixed(3));
+        this._emitLive({
+          type: 'turn_aborted',
+          sessionId,
+          turnId,
+          model: turnModel,
+          effort: turnEffort,
+          backend: effProvider,
+          conversationId: session.conversationId,
+          status: 'ABORTED',
+          durationSeconds,
+        });
+        this._emitSessionEvent(sessionId, 'turn/end', {
+          turn: turnNumber,
+          turnId,
+          backend: effProvider,
+          reason: { kind: 'aborted', message: 'turn aborted by user or session reset' },
+        });
+      }
+      return;
+    }
+
+    const turnState = {
+      turnNumber,
+      turnId,
+      child: null,
+      cancelClientLs: null,
+      aborted: false,
+      finished: false,
+      donePromise: session.activeTurn?.donePromise || null,
+    };
+    session.activeTurn = turnState;
+    session.lastTurnId = turnId;
+
+    this._emitSessionEvent(sessionId, 'model/selection', {
+      provider: effProvider,
+      model: turnModel,
+    });
+    if (!reuseTurn) {
+      this._emitSessionEvent(sessionId, 'turn/start', {
+        turn: turnNumber,
+        turnId,
+        backend: effProvider,
+        isQuotaFallback,
+        ...(job.clock ? { [TURN_CLOCK]: job.clock } : {}),
+        priority: job.priority,
+        guidedWake: job.guidedWake === true,
+        ...(job.wakeTiming ? { wakeTiming: { ...job.wakeTiming, enqueuedAt: job.enqueuedAt } } : {}),
+      });
+      this._emitLive({
+        type: 'turn_start',
+        sessionId,
+        turnId,
+        backend: effProvider,
+        isQuotaFallback,
+        model: turnModel,
+        effort: turnEffort,
+        conversationId: session.conversationId || null,
+        promptPreview,
+      });
+    } else {
+      this._emitLive({
+        type: 'quota_fallback',
+        sessionId,
+        turnId,
+        fromBackend: reuseTurn.fromBackend || 'antigravity',
+        backend: effProvider,
+        model: turnModel,
+        reason: fallbackReason,
+      });
+    }
+
+    const streamedTextSteps = new Set();
+    let emittedAnyAssistantText = false;
+    let emittedAnyUsage = false;
+
+    const maybeUpdateConvId = (cid) => {
+      if (typeof cid === 'string' && cid.trim()) {
+        const cleanId = cid.trim();
+        let dirty = false;
+        if (session.conversationId !== cleanId) {
+          session.conversationId = cleanId;
+          dirty = true;
+        }
+        if (session.conversationModel !== turnModel) {
+          session.conversationModel = turnModel;
+          dirty = true;
+        }
+        if (dirty) {
+          session.updatedAt = Date.now();
+          this._saveState();
+        }
+      }
+    };
+
+    try {
+      const stateDir = this.stateFile ? path.dirname(this.stateFile) : '';
+      const result = await executeExternalChatTurn({
+        provider: effProvider,
+        extCfg: this.externalApi,
+        conversationStore: this._externalConvStore,
+        conversationId: session.conversationId || '',
+        sessionKey,
+        requestedModel,
+        isQuotaFallback,
+        promptText: promptForExternal,
+        workspaceDir: this.workspaceDir,
+        stateDir,
+        timeoutMs: this.turnTimeoutMs,
+        turnState,
+        timeline: job.clock,
+        fetchImpl: this._fetch,
+        onConversationId: maybeUpdateConvId,
+        onInit: ({ conversationId, model: initModel }) => {
+          this._emitLive({
+            type: 'init',
+            sessionId,
+            turnId,
+            backend: effProvider,
+            isQuotaFallback,
+            model: initModel || turnModel,
+            effort: turnEffort,
+            conversationId,
+          });
+        },
+        onThinking: (thinkingText) => {
+          this._emitLive({
+            type: 'thinking_delta',
+            sessionId,
+            turnId,
+            backend: effProvider,
+            model: turnModel,
+            delta: thinkingText,
+          });
+        },
+        onTextDelta: (delta, stepIndex, fullText) => {
+          if (turnState.aborted || session.activeTurn !== turnState || typeof delta !== 'string' || !delta) return;
+          streamedTextSteps.add(stepIndex);
+          this._emitSessionEvent(sessionId, 'assistant/text_delta', {
+            turn: turnNumber,
+            step: stepIndex,
+            backend: effProvider,
+            delta,
+            fullText: typeof fullText === 'string' ? fullText : delta,
+          });
+          this._emitLive({
+            type: 'text_delta',
+            sessionId,
+            turnId,
+            backend: effProvider,
+            model: turnModel,
+            delta,
+          });
+        },
+        onAssistantStep: ({ stepIndex, text, model: stepModel, usage, cacheKnown }) => {
+          if (text) {
+            emittedAnyAssistantText = true;
+            if (!streamedTextSteps.has(stepIndex)) {
+              this._emitLive({
+                type: 'text_delta',
+                sessionId,
+                turnId,
+                backend: effProvider,
+                model: stepModel || turnModel,
+                delta: text,
+              });
+            }
+          }
+          const normUsage = normalizeAgyUsage(usage, stepModel || turnModel);
+          noteFirstInput(job, normUsage, cacheKnown);
+          if (normUsage) emittedAnyUsage = true;
+          if (text || normUsage) {
+            this._emitSessionEvent(sessionId, 'assistant/message', {
+              turn: turnNumber,
+              step: stepIndex,
+              model: stepModel || turnModel,
+              provider: effProvider,
+              usage: normUsage,
+              message: {
+                role: 'assistant',
+                content: text ? [{ type: 'text', text }] : [],
+              },
+            });
+          }
+        },
+      });
+
+      turnState.finished = true;
+      const durationSeconds = Number(((Date.now() - startedAt) / 1000).toFixed(3));
+
+      if (turnState.aborted) {
+        this._emitLive({
+          type: 'turn_aborted',
+          sessionId,
+          turnId,
+          backend: effProvider,
+          model: turnModel,
+          effort: turnEffort,
+          conversationId: session.conversationId,
+          status: 'ABORTED',
+          durationSeconds,
+        });
+        this._emitSessionEvent(sessionId, 'turn/end', {
+          turn: turnNumber,
+          turnId,
+          backend: effProvider,
+          reason: { kind: 'aborted', message: 'turn aborted by user or session reset' },
+        });
+        return;
+      }
+
+      const normFinalUsage = normalizeAgyUsage(result?.usage, result?.model || turnModel);
+      const stepCtx = Number(result?.lastStepPromptTokens) || 0;
+      if (stepCtx > 0) session.lastPromptTokens = stepCtx;
+      session.lastCacheRatio = recentCacheRatio(normFinalUsage);
+      finishInputSample(session, job, hadExistingConv);
+      session.convTurns = (Number(session.convTurns) || 0) + 1;
+      session.lastTurnEndedAt = Date.now();
+      this._saveState();
+
+      if ((result?.response && !emittedAnyAssistantText) || (normFinalUsage && !emittedAnyUsage)) {
+        this._emitSessionEvent(sessionId, 'assistant/message', {
+          turn: turnNumber,
+          step: 99,
+          model: result?.model || turnModel,
+          provider: effProvider,
+          usage: !emittedAnyUsage ? normFinalUsage : undefined,
+          message: {
+            role: 'assistant',
+            content: (result?.response && !emittedAnyAssistantText) ? [{ type: 'text', text: result.response }] : [],
+          },
+        });
+      }
+
+      this._emitLive({
+        type: 'turn_end',
+        sessionId,
+        turnId,
+        backend: effProvider,
+        isQuotaFallback,
+        model: result?.model || turnModel,
+        effort: turnEffort,
+        conversationId: session.conversationId,
+        status: 'SUCCESS',
+        durationSeconds,
+        timings: result?.timings || undefined,
+        response: result?.response || '',
+        usage: normFinalUsage || undefined,
+      });
+      this._emitSessionEvent(sessionId, 'turn/end', {
+        turn: turnNumber,
+        turnId,
+        backend: effProvider,
+        isQuotaFallback,
+        timings: result?.timings || null,
+        reason: { kind: 'completed' },
+      });
+    } catch (error) {
+      turnState.finished = true;
+      const durationSeconds = Number(((Date.now() - startedAt) / 1000).toFixed(3));
+      const errMsg = error?.message || String(error);
+      this._emitLive({
+        type: 'turn_error',
+        sessionId,
+        turnId,
+        backend: effProvider,
+        isQuotaFallback,
+        model: turnModel,
+        effort: turnEffort,
+        conversationId: session.conversationId,
+        status: 'ERROR',
+        durationSeconds,
+        error: errMsg,
+      });
+      this._emitSessionEvent(sessionId, 'turn/end', {
+        turn: turnNumber,
+        turnId,
+        backend: effProvider,
+        isQuotaFallback,
+        reason: {
+          kind: 'error',
+          message: errMsg,
+          error: { message: errMsg },
         },
       });
     }

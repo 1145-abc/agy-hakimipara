@@ -16,6 +16,7 @@ import {
   AgyApiClient, DEFAULT_AGY_MODEL, executeAgyCliPrintTurn, inspectBotAgyHomeCredentials,
   normalizeContextGuardConfig, resolveEffectiveContextGuard, resolveAgyBinary, syncBotAgyHomeCredentials,
 } from './agy-client.js';
+import { executeExternalChatTurn, isExternalChatBackendMode } from './external-chat-backend.js';
 import { CODE_ROOT, ensureRuntimeInitialized } from './runtime-paths.js';
 import { BiliAuthError, createBiliClient, normalizeBiliConfig, parseRoamShareTargets } from './bili-client.js';
 import { normalizeCompanionConfig } from './companion-state.js';
@@ -437,6 +438,7 @@ async function main() {
     warmIdleTtlMs: cfg.agy.warmIdleTtlMs,
     maxConcurrentTurns: cfg.agy?.maxConcurrentTurns ?? 2,
     contextGuard: cfg.agy.contextGuard,
+    externalApi: cfg.agy?.externalApi,
     log,
     resolveKey: (sid) => reverse.get(sid)
       || (String(sid || '').startsWith('bili-') ? String(sid) : '')
@@ -675,7 +677,9 @@ async function main() {
           }
         };
 
+        const runExt = (prov, isFb = false) => executeExternalChatTurn({ provider: prov, extCfg: api.getExternalApiConfig({ maskSecret: false }), isQuotaFallback: isFb, promptText: prompt, workspaceDir: SEMANTIC_AUX_WS_DIR, stateDir: STATE_DIR, timeoutMs: timeoutMs || 45_000, fetchImpl: proxyAwareFetch });
         try { fs.mkdirSync(SEMANTIC_AUX_WS_DIR, { recursive: true }); } catch {}
+        if (isExternalChatBackendMode(backendMode)) return (await runExt(backendMode, false))?.response || '';
         if (backendMode === 'agy-cli') return (await runCliFallback())?.response || '';
         if (backendMode === 'client-ls') return await runClientLs();
         try {
@@ -685,6 +689,8 @@ async function main() {
             log(`[semantic-aux] 客户端 LS 不可用 (${lsErr?.message ?? lsErr})，自动回退 agy --print 单轮执行`);
             return (await runCliFallback())?.response || '';
           }
+          const fbExt = api.getFallbackExternalBackend?.();
+          if (fbExt) return (await runExt(fbExt, true))?.response || '';
           throw lsErr;
         }
       } finally {
@@ -1643,7 +1649,7 @@ async function main() {
       normalizeBiliConfig, parseRoamShareTargets, normalizeCompanionConfig, normalizeGroupStyleConfig,
       getGroupRecentMessagesForStyle, getBiliShareCandidates, isSessionAllowedInCurrentMode,
       normalizeDouyinConfig, scheduleBiliWatch, triggerBiliRoamShare, resolveBiliStickerFilePath,
-      hasKnownTokenFragment, redactSensitiveText, redactKnownTokensOnly, onebotHealthSnapshot,
+      rememberProtectedCredential, hasKnownTokenFragment, redactSensitiveText, redactKnownTokensOnly, onebotHealthSnapshot,
       wechatHealthSnapshot, isAgyEngineReady, getLocalVersionInfo, getInstalledPluginDir,
       checkPluginUpdate, performOnlineUpdate, discoverClientLanguageServer, callClientLsRpc,
       saveState, saveSocialV2State, syncStickerLibrary, scanLocalStickerEntries, saveStickerStoreSafe,

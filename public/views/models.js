@@ -4,6 +4,24 @@ let currentLiveModel = '';
 let currentLiveEffort = '';
 let currentActiveTurns = 0;
 let lastKnownStatus = null;
+let msActiveProvider = '';
+
+function getEffectiveEngineMode(status) {
+  const s = status || lastKnownStatus;
+  const fromStatus = String(s?.agy?.backend || s?.agy?.backendMode || '').trim();
+  if (fromStatus === 'openai-compat' || fromStatus === 'gemini-api' || fromStatus === 'client-ls' || fromStatus === 'agy-cli') {
+    return fromStatus;
+  }
+  if (msActiveProvider === 'openai-compat' || msActiveProvider === 'gemini-api') {
+    return msActiveProvider;
+  }
+  return fromStatus;
+}
+
+function isExternalEngineActive(status) {
+  const mode = getEffectiveEngineMode(status);
+  return mode === 'openai-compat' || mode === 'gemini-api';
+}
 
 function formatModelBadge(model, effort) {
   const m = String(model || '').trim();
@@ -35,16 +53,46 @@ function updateLiveActiveBadge(count) {
 }
 
 function applyBackendBranding(status) {
-  const isAgy = (status?.backend || currentBackend) === 'agy-cli';
-  const useClientLs = isAgy && status?.agy?.backend === 'client-ls';
+  const effStatus = status || lastKnownStatus;
+  const isAgy = (effStatus?.backend || currentBackend) === 'agy-cli';
+  const agyMode = getEffectiveEngineMode(effStatus);
+  const isOpenAi = isAgy && agyMode === 'openai-compat';
+  const isGeminiApi = isAgy && agyMode === 'gemini-api';
+  const quotaFallback = Boolean(isAgy && effStatus?.agy?.quotaFallbackActive);
+  const useClientLs = isAgy && agyMode === 'client-ls';
   const brandSub = document.getElementById('brandSubtitle');
   const bottomSub = document.getElementById('sidebarBottomSub');
   const metricLabel = document.getElementById('metricDshLabel');
   const dshTitle = document.getElementById('engineSectionTitle');
-  if (brandSub) brandSub.textContent = useClientLs ? 'By Bilibili 陆嘉静 · 内置引擎' : 'By Bilibili 陆嘉静 · AGY 引擎';
-  if (bottomSub) bottomSub.innerHTML = '<span class="local-dot"></span>' + (useClientLs ? 'QQ ↔ 客户端内置引擎' : 'QQ ↔ AGY 独立引擎');
-  if (metricLabel) metricLabel.textContent = useClientLs ? 'Antigravity 内置引擎' : 'AGY 推理引擎';
-  if (dshTitle) dshTitle.textContent = '模型与思考强度';
+  if (brandSub) {
+    brandSub.textContent = isOpenAi
+      ? 'By Bilibili 陆嘉静 · OpenAI API'
+      : (isGeminiApi
+        ? 'By Bilibili 陆嘉静 · Gemini API'
+        : (quotaFallback
+          ? 'By Bilibili 陆嘉静 · API 兜底中'
+          : (useClientLs ? 'By Bilibili 陆嘉静 · 内置引擎' : 'By Bilibili 陆嘉静 · AGY 引擎')));
+  }
+  if (bottomSub) {
+    const linkLabel = isOpenAi
+      ? 'QQ ↔ OpenAI 兼容 API'
+      : (isGeminiApi
+        ? 'QQ ↔ Gemini 官方 API'
+        : (quotaFallback
+          ? 'QQ ↔ 外部 API 额度兜底'
+          : (useClientLs ? 'QQ ↔ 客户端内置引擎' : 'QQ ↔ AGY 独立引擎')));
+    bottomSub.innerHTML = '<span class="local-dot"></span>' + linkLabel;
+  }
+  if (metricLabel) {
+    metricLabel.textContent = isOpenAi
+      ? 'OpenAI 兼容引擎'
+      : (isGeminiApi
+        ? 'Google Gemini API'
+        : (quotaFallback
+          ? 'AGY 引擎 (API 兜底)'
+          : (useClientLs ? 'Antigravity 内置引擎' : 'AGY 推理引擎')));
+  }
+  if (dshTitle) dshTitle.textContent = (isOpenAi || isGeminiApi) ? '主聊天模型选择' : '模型与思考强度';
 }
 
 const MS_EFFORT_DEFS = [
@@ -141,10 +189,11 @@ function splitModelAndEffort(rawId, rawName = '') {
 
 function buildModelFamilies(models, currentFullModel) {
   const map = new Map();
+  const externalActive = isExternalEngineActive();
   const list = Array.isArray(models) ? models.filter((x) => x && x.id) : [];
   for (const item of list) {
     const rawLow = String(item.id || '').trim().toLowerCase();
-    if (rawLow === 'gemini-pro-orchestrator-argon' || /^gpt(?:-|_|$)/.test(rawLow) || rawLow.includes('gpt-oss')) continue;
+    if (!externalActive && (rawLow === 'gemini-pro-orchestrator-argon' || /^gpt(?:-|_|$)/.test(rawLow) || rawLow.includes('gpt-oss'))) continue;
     const sp = splitModelAndEffort(item.id, item.name);
     let fam = map.get(sp.baseId);
     if (!fam) {
@@ -169,8 +218,11 @@ function buildModelFamilies(models, currentFullModel) {
   }
   const curSp = splitModelAndEffort(currentFullModel, currentFullModel);
   // 仅当后端尚未返回任何可用模型清单（离线空表）时才用当前配置模型兜底；
-  // 若已拿到当前账号真实可用模型列表，绝不把已下架或无权限的旧模型伪造成「自定义模型」卡片误导用户！
-  if (list.length === 0 && curSp.baseId && !/^gpt(?:-|_|$)|gpt-oss/i.test(curSp.baseId) && !map.has(curSp.baseId)) {
+  // 外部 API 直连模式下若当前填写的自定义模型不在 /models 列表中，也保留该卡片便于切换。
+  const allowFallbackCard = externalActive
+    ? Boolean(curSp.baseId && !map.has(curSp.baseId))
+    : Boolean(list.length === 0 && curSp.baseId && !/^gpt(?:-|_|$)|gpt-oss/i.test(curSp.baseId) && !map.has(curSp.baseId));
+  if (allowFallbackCard) {
     const extraFam = {
       baseId: curSp.baseId,
       cleanName: curSp.cleanName,
@@ -239,7 +291,9 @@ function syncResolvedModelInputs() {
   if (hidModel) hidModel.value = finalModelId;
   if (hidEffort) hidEffort.value = finalEffort;
   if (prevEl) {
-    prevEl.textContent = finalModelId ? `${finalModelId} (effort=${finalEffort})` : '—';
+    prevEl.textContent = finalModelId
+      ? (isExternalEngineActive() ? `${finalModelId} (API 直连)` : `${finalModelId} (effort=${finalEffort})`)
+      : '—';
   }
 }
 
@@ -335,7 +389,7 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
       const tHint = document.createElement('span');
       tHint.className = 'ms-tier-hint';
       const tierCount = varCount > 0 ? varCount : getStandaloneSupportedEfforts(fam).length;
-      tHint.textContent = `${tierCount} 档思考可选`;
+      tHint.textContent = isExternalEngineActive() ? 'API 直连' : `${tierCount} 档思考可选`;
       const chk = document.createElement('span');
       chk.className = 'ms-check-dot';
       chk.setAttribute('aria-hidden', 'true');
@@ -373,8 +427,11 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
     : (isStandaloneOnly ? standaloneEfforts : famVarKeys);
 
   if (hint) {
+    const extMode = getEffectiveEngineMode();
     const nextHint = curFam
-      ? `「${curFam.cleanName}」支持独立切换 ${activeSupportedKeys.map((k) => k.toUpperCase()).join(' / ')} 思考档位`
+      ? (isExternalEngineActive()
+        ? `「${curFam.cleanName}」当前走 ${extMode === 'gemini-api' ? 'Google Gemini 官方 API' : 'OpenAI 兼容 API'} 直连（思考预算由模型服务端决定，可在「机器人接入」页填写任意模型 ID）`
+        : `「${curFam.cleanName}」支持独立切换 ${activeSupportedKeys.map((k) => k.toUpperCase()).join(' / ')} 思考档位`)
       : '';
     if (hint.textContent !== nextHint) {
       hint.textContent = nextHint;
@@ -1210,7 +1267,11 @@ function selectModelStudioScope(scopeKey, { animate = true } = {}) {
 
   const parts = getModelDisplayParts(activeModel, activeEffort);
   if (modelTextEl) modelTextEl.textContent = parts.cleanName || activeModel || '-';
-  if (effChipEl) effChipEl.textContent = `思考：${parts.effortTitle}`;
+  if (effChipEl) {
+    effChipEl.textContent = isExternalEngineActive()
+      ? (getEffectiveEngineMode() === 'gemini-api' ? '直连：Gemini API' : '直连：OpenAI API')
+      : `思考：${parts.effortTitle}`;
+  }
 
   const sp = splitModelAndEffort(activeModel, activeModel);
   const hasMatchedBase = Boolean(sp.baseId && msFamilies.some((f) => f.baseId === sp.baseId));
@@ -1314,8 +1375,9 @@ async function refreshDshModel(force = false, opts = {}) {
   try {
     const r = await api('/api/engine/model' + (force ? '?refresh=1' : ''));
     if (r.backend) currentBackend = String(r.backend);
+    msActiveProvider = String(r.provider || '').trim();
     const isAgy = currentBackend === 'agy-cli';
-    applyBackendBranding({ backend: currentBackend });
+    applyBackendBranding(lastKnownStatus ? { ...lastKnownStatus, backend: currentBackend } : { backend: currentBackend, agy: { backend: msActiveProvider } });
 
     const spActive = splitModelAndEffort(r.model || '', r.model || '');
     const activeEffort = spActive.suffixEffort || String(r.reasoningEffort || 'medium');

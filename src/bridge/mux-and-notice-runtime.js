@@ -436,7 +436,7 @@ export function createMuxAndNoticeRuntime({
               pendingSendToolCalls.delete(frame.sessionId);
               const timing = frame.event.data?.wakeTiming;
               const receipt = currentMode === 'reserved2' ? beginTextReceipt(socialV2.conversations.get(key)) : null;
-              wakeTimings.set(frame.sessionId, { timing, receipt, guidedWake: frame.event.data?.guidedWake === true, priority: frame.event.data?.priority, clock: frame.event.data?.[TURN_CLOCK], turn: frame.event.data?.turn });
+              wakeTimings.set(frame.sessionId, { timing, receipt, guidedWake: frame.event.data?.guidedWake === true, priority: frame.event.data?.priority, clock: frame.event.data?.[TURN_CLOCK], turn: frame.event.data?.turn, backend: String(frame.event.data?.backend || '') });
               const startedAt = Number(frame.event.time);
               v2TurnStartAt.set(frame.sessionId, timing && startedAt >= timing.enqueuedAt ? startedAt : Date.now());
               turnLeaseNoted.delete(frame.sessionId);
@@ -499,7 +499,7 @@ export function createMuxAndNoticeRuntime({
               && key
               && wakeTimings.has(frame.sessionId)
               && (frame.event.data?.turn == null || wakeTimings.get(frame.sessionId).turn === frame.event.data.turn)
-              && cfg.socialV2?.fastPath?.enabled !== false
+              && (cfg.socialV2?.fastPath?.enabled !== false || ['openai-compat', 'gemini-api'].includes(String(frame.event.data?.backend || wakeTimings.get(frame.sessionId)?.backend || '')))
               && cfg.socialV2?.fastPath?.streamFirstBubble !== false
               && !canSessionAutoVoice(key)
               && cfg.socialV2?.send?.burstEnabled !== false
@@ -718,7 +718,7 @@ export function createMuxAndNoticeRuntime({
               const streamSt = fastStreamStates.get(frame.sessionId) || null;
               const endedTurnId = String(frame.event?.data?.turnId || streamSt?.turnId || activeTurnIds.get(frame.sessionId) || '');
               activeTurnIds.delete(frame.sessionId);
-              const { timing: wakeTiming, receipt, clock, priority } = wakeTimings.get(frame.sessionId) || {};
+              const { timing: wakeTiming, receipt, clock, priority, backend: startedTurnBackend } = wakeTimings.get(frame.sessionId) || {};
               wakeTimings.delete(frame.sessionId);
               fastStreamStates.delete(frame.sessionId);
               if (streamSt?.chain) {
@@ -735,7 +735,7 @@ export function createMuxAndNoticeRuntime({
                 && key
                 && !isSilentTurn
                 && ended.reason?.kind === 'completed'
-                && cfg.socialV2?.fastPath?.enabled !== false
+                && (cfg.socialV2?.fastPath?.enabled !== false || ['openai-compat', 'gemini-api'].includes(String(frame.event?.data?.backend || startedTurnBackend || '')))
                 && !sendToolSucceededSessions.has(frame.sessionId)
                 && typeof ended.text === 'string'
                 && ended.text.includes('<')

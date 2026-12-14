@@ -3341,17 +3341,35 @@ function renderSidebarServiceMonitor(status) {
   // 2. 推理引擎状态
   const isAgy = (status.backend || currentBackend) === 'agy-cli';
   const agy = status.agy || {};
-  const useClientLs = isAgy && agy.backend === 'client-ls';
+  const agyMode = String(agy.backend || '').trim();
+  const isOpenAi = isAgy && agyMode === 'openai-compat';
+  const isGeminiApi = isAgy && agyMode === 'gemini-api';
+  const quotaFallback = Boolean(isAgy && agy.quotaFallbackActive);
+  const useClientLs = isAgy && agyMode === 'client-ls';
   const ready = status.dshReady !== undefined ? Boolean(status.dshReady) : Boolean(status.dshConnected);
   const engineReady = isAgy
     ? (agy.engineReady !== undefined
       ? Boolean(agy.engineReady)
-      : (useClientLs ? Boolean(agy.clientLsConnected) : (agy.binaryExists !== undefined ? Boolean(agy.binaryExists) : ready)))
+      : (isOpenAi
+        ? Boolean(agy.externalApi?.openaiReady ?? agy.externalApi?.hasOpenaiApiKey)
+        : (isGeminiApi
+          ? Boolean(agy.externalApi?.geminiReady ?? agy.externalApi?.hasGeminiApiKey)
+          : (useClientLs ? Boolean(agy.clientLsConnected) : (agy.binaryExists !== undefined ? Boolean(agy.binaryExists) : ready)))))
     : ready;
   const activeTurns = Number.isFinite(Number(agy.activeTurns)) ? Number(agy.activeTurns) : 0;
-  const engName = isAgy ? (useClientLs ? 'AGY 内置' : 'AGY CLI') : '推理引擎';
+  const engName = isAgy
+    ? (isOpenAi
+      ? 'OpenAI API'
+      : (isGeminiApi
+        ? 'Gemini API'
+        : (quotaFallback ? 'API 兜底' : (useClientLs ? 'AGY 内置' : 'AGY CLI'))))
+    : '推理引擎';
   const engState = engineReady ? 'ok' : 'err';
-  const engVal = engineReady ? (activeTurns > 0 ? `思考中 (${activeTurns})` : '运行中') : '未就绪';
+  const engVal = engineReady
+    ? (activeTurns > 0
+      ? `${quotaFallback ? '兜底中' : '思考中'} (${activeTurns})`
+      : (quotaFallback ? '429 兜底中' : '运行中'))
+    : '未就绪';
   setSidebarMonitorRow('smRowEngine', 'smDotEngine', 'smNameEngine', 'smValEngine', engName, engState, engVal);
 
   // 3. Bridge 桥接运行状态与运行时长
@@ -3453,32 +3471,82 @@ function updateOverview(status, modeLabel) {
   const ready = status.dshReady !== undefined ? Boolean(status.dshReady) : Boolean(status.dshConnected);
   if (isAgy) {
     const agy = status.agy || {};
-    const useClientLs = agy.backend === 'client-ls';
+    const agyMode = String(agy.backend || '').trim();
+    const isOpenAi = agyMode === 'openai-compat';
+    const isGeminiApi = agyMode === 'gemini-api';
+    const quotaFallback = Boolean(agy.quotaFallbackActive);
+    const useClientLs = agyMode === 'client-ls';
+    const extCfg = agy.externalApi || {};
+    const activeModelDisplay = isOpenAi
+      ? (extCfg.openaiModel || agy.defaultModel || currentLiveModel || 'OpenAI API')
+      : (isGeminiApi
+        ? (extCfg.geminiModel || agy.defaultModel || currentLiveModel || 'Gemini API')
+        : (agy.defaultModel || currentLiveModel || 'Antigravity'));
     const agyReady = agy.engineReady !== undefined
       ? Boolean(agy.engineReady)
-      : (useClientLs ? Boolean(agy.clientLsConnected) : (agy.binaryExists !== undefined ? Boolean(agy.binaryExists) : ready));
+      : (isOpenAi
+        ? Boolean(extCfg.openaiReady ?? extCfg.hasOpenaiApiKey)
+        : (isGeminiApi
+          ? Boolean(extCfg.geminiReady ?? extCfg.hasGeminiApiKey)
+          : (useClientLs ? Boolean(agy.clientLsConnected) : (agy.binaryExists !== undefined ? Boolean(agy.binaryExists) : ready))));
     const activeTurns = Number.isFinite(Number(agy.activeTurns)) ? Number(agy.activeTurns) : currentActiveTurns;
     updateLiveActiveBadge(activeTurns);
-    if (agy.defaultModel) updateLiveModelChip(agy.defaultModel, agy.defaultEffort);
+    if (activeModelDisplay) updateLiveModelChip(activeModelDisplay, (isOpenAi || isGeminiApi) ? 'none' : agy.defaultEffort);
+    const activeEngineShort = isOpenAi
+      ? 'OpenAI API'
+      : (isGeminiApi
+        ? 'Gemini API'
+        : (quotaFallback ? 'API 兜底' : (useClientLs ? '客户端引擎' : 'AGY CLI')));
     if (!agyReady) {
-      connection.textContent = useClientLs ? '客户端引擎未连接' : 'AGY CLI 未就绪';
+      connection.textContent = isOpenAi
+        ? 'OpenAI API 未配置'
+        : (isGeminiApi
+          ? 'Gemini API 未配置'
+          : (useClientLs ? '客户端引擎未连接' : 'AGY CLI 未就绪'));
       connection.className = 'status-badge offline';
       if (metricDsh) { metricDsh.textContent = '未就绪'; metricDsh.className = 'err'; }
       if (metricDshHint) {
-        metricDshHint.textContent = useClientLs
-          ? '请保持 Google Antigravity 客户端窗口开启，或在接入页切换引擎'
-          : '未检测到 agy CLI，推荐在「机器人接入」页切换为客户端内置引擎';
+        metricDshHint.textContent = isOpenAi
+          ? '请在「机器人接入」页填写 OpenAI 兼容 Base URL、API Key 与默认模型'
+          : (isGeminiApi
+            ? '请在「机器人接入」页填写 Google Gemini API Key 与默认模型'
+            : (useClientLs
+              ? '请保持 Google Antigravity 客户端窗口开启，或在接入页切换外部 API'
+              : '未检测到 agy CLI，可在「机器人接入」页切换内置引擎或外部 API'));
       }
     } else if (activeTurns > 0) {
-      connection.textContent = `${useClientLs ? '客户端引擎' : 'AGY CLI'} 思考中 (${activeTurns})`;
+      connection.textContent = `${activeEngineShort} 思考中 (${activeTurns})`;
       connection.className = 'status-badge online';
-      if (metricDsh) { metricDsh.textContent = `思考中 (${activeTurns})`; metricDsh.className = 'ok'; }
-      if (metricDshHint) metricDshHint.textContent = `${agy.defaultModel || currentLiveModel || 'Antigravity'} · ${activeTurns} 个活跃回合`;
+      if (metricDsh) { metricDsh.textContent = `${quotaFallback ? '兜底思考' : '思考中'} (${activeTurns})`; metricDsh.className = 'ok'; }
+      if (metricDshHint) metricDshHint.textContent = `${activeModelDisplay} · ${activeTurns} 个活跃回合`;
     } else {
-      connection.textContent = useClientLs ? '客户端引擎就绪' : 'AGY CLI (Ultra) 就绪';
+      connection.textContent = isOpenAi
+        ? 'OpenAI 兼容 API 就绪'
+        : (isGeminiApi
+          ? 'Gemini 官方 API 就绪'
+          : (quotaFallback
+            ? '额度兜底 API 接管中'
+            : (useClientLs ? '客户端引擎就绪' : 'AGY CLI (Ultra) 就绪')));
       connection.className = 'status-badge online';
-      if (metricDsh) { metricDsh.textContent = useClientLs ? '内置引擎就绪' : 'AGY CLI 就绪'; metricDsh.className = 'ok'; }
-      if (metricDshHint) metricDshHint.textContent = `${agy.defaultModel || currentLiveModel || 'Antigravity'} · ${useClientLs ? '免 CLI 直连' : '随时响应'}`;
+      if (metricDsh) {
+        metricDsh.textContent = isOpenAi
+          ? 'OpenAI API 就绪'
+          : (isGeminiApi
+            ? 'Gemini API 就绪'
+            : (quotaFallback
+              ? 'API 兜底运行中'
+              : (useClientLs ? '内置引擎就绪' : 'AGY CLI 就绪')));
+        metricDsh.className = 'ok';
+      }
+      if (metricDshHint) {
+        metricDshHint.textContent = isOpenAi
+          ? `${activeModelDisplay} · OpenAI 兼容直连`
+          : (isGeminiApi
+            ? `${activeModelDisplay} · Google 官方直连`
+            : (quotaFallback
+              ? 'AGY 429 冷却中 · 已自动切换外部 API 接管'
+              : `${activeModelDisplay} · ${useClientLs ? '免 CLI 直连' : '随时响应'}`));
+      }
     }
     if (currentConsolePage === 'live' && !document.hidden && typeof ensureLiveStream === 'function') ensureLiveStream();
   } else {

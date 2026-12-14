@@ -30,6 +30,7 @@ import {
 } from '../wallpaper-engine.js';
 import { createWallpaperRoutes } from './wallpaper-routes.js';
 import {
+  AGY_BACKEND_MODES,
   buildIsolatedAgyLoginCommand,
   buildWindowsDetachedLoginSpawnSpec,
   DEFAULT_AGY_MODEL,
@@ -41,6 +42,13 @@ import {
   validateSafeAgyBinaryPath,
   validateSafeBotAgyHomePath,
 } from '../agy-client.js';
+import {
+  isExternalChatBackendMode,
+  maskExternalApiConfig,
+  normalizeExternalApiConfig,
+  probeExternalChatModels,
+  testExternalChatConnectivity,
+} from '../external-chat-backend.js';
 import { resolveNodeRuntimeExecutable } from '../runtime-paths.js';
 import { normalizeBiliConfig } from '../bili-client.js';
 import { getBeijingParts } from '../agy-daily-schedule.js';
@@ -452,8 +460,12 @@ export function createConsoleAdminRoutes(ctx) {
             binaryPath: cfg.agy?.binaryPath || '',
             resolvedBinaryPath: live.binaryPath || '',
             binaryExists: Boolean(live.binaryExists),
-            model: cfg.agy?.model || AGY_DEFAULT_MODEL,
+            model: live.defaultModel || cfg.agy?.model || AGY_DEFAULT_MODEL,
+            agyModel: cfg.agy?.model || AGY_DEFAULT_MODEL,
             effort: cfg.agy?.effort || AGY_DEFAULT_EFFORT,
+            externalApi: api.getExternalApiConfig?.({ maskSecret: true }) || maskExternalApiConfig(cfg.agy?.externalApi),
+            quotaFallbackActive: Boolean(live.quotaFallbackActive),
+            quotaFallbackBackend: live.quotaFallbackBackend || '',
             botAgyHomeEnabled: iso.enabled,
             botAgyHome: iso.effectiveHome,
             botAgyHomePath: iso.customPath,
@@ -1134,10 +1146,18 @@ export function createConsoleAdminRoutes(ctx) {
       const normalizedCustomPath = (homeCheck.value && homeCheck.value !== defaultIsoHome) ? rawCustomHome : '';
       const effectiveBotHome = nextIsoEnabled ? (homeCheck.value || defaultIsoHome) : '';
 
-      const validModes = ['auto', 'client-ls', 'agy-cli'];
+      const validModes = AGY_BACKEND_MODES;
+      const prevBackendMode = api.backendMode || cfg.agy?.backendMode || 'auto';
       const nextBackendMode = validModes.includes(String(body.backendMode || '').trim())
         ? String(body.backendMode).trim()
-        : (api.backendMode || cfg.agy?.backendMode || 'auto');
+        : prevBackendMode;
+      const prevExtCfg = api.getExternalApiConfig?.({ maskSecret: false })
+        || normalizeExternalApiConfig(cfg.agy?.externalApi);
+      const nextExtCfg = (body.externalApi && typeof body.externalApi === 'object' && !Array.isArray(body.externalApi))
+        ? normalizeExternalApiConfig(body.externalApi, prevExtCfg)
+        : prevExtCfg;
+      if (nextExtCfg.openaiApiKey) ctx.rememberProtectedCredential?.(nextExtCfg.openaiApiKey);
+      if (nextExtCfg.geminiApiKey) ctx.rememberProtectedCredential?.(nextExtCfg.geminiApiKey);
       const resolvedBin = ctx.safeResolveAgyBinary(rawBin);
       const configFile = path.join(ROOT, 'config.json');
       const file = readConfigObject(configFile);
@@ -1148,6 +1168,7 @@ export function createConsoleAdminRoutes(ctx) {
         botAgyHomeEnabled: nextIsoEnabled,
         botAgyHomePath: normalizedCustomPath,
         botAgyHome: effectiveBotHome,
+        externalApi: nextExtCfg,
       };
       if (body.maxConcurrentTurns !== undefined) {
         const nextMax = normalizeMaxConcurrentTurns(body.maxConcurrentTurns, 2);
@@ -1156,7 +1177,13 @@ export function createConsoleAdminRoutes(ctx) {
         cfg.agy.maxConcurrentTurns = nextMax;
         api.setMaxConcurrentTurns?.(nextMax);
       }
+      const extModeActive = isExternalChatBackendMode(nextBackendMode);
+      const activeDshProvider = extModeActive ? nextBackendMode : 'antigravity';
+      const activeDshModel = nextBackendMode === 'openai-compat'
+        ? nextExtCfg.openaiModel
+        : (nextBackendMode === 'gemini-api' ? nextExtCfg.geminiModel : (cfg.agy?.model || DEFAULT_AGY_MODEL));
       file.agy = nextAgy;
+      file.dsh = { ...(file.dsh ?? {}), provider: activeDshProvider, model: activeDshModel };
       atomicWriteJson(configFile, file);
       if (!cfg.agy || typeof cfg.agy !== 'object') cfg.agy = {};
       cfg.agy.backendMode = nextBackendMode;
@@ -1164,9 +1191,19 @@ export function createConsoleAdminRoutes(ctx) {
       cfg.agy.botAgyHomeEnabled = nextIsoEnabled;
       cfg.agy.botAgyHomePath = normalizedCustomPath;
       cfg.agy.botAgyHome = effectiveBotHome;
+      cfg.agy.externalApi = nextExtCfg;
+      cfg.dsh = { ...(cfg.dsh ?? {}), provider: activeDshProvider, model: activeDshModel };
+      api.setExternalApiConfig?.(nextExtCfg, { replace: true });
       api.setBackendMode(nextBackendMode);
       api.binaryPath = resolvedBin;
       api.setBotAgyHome?.(effectiveBotHome);
+      if (
+        prevBackendMode !== nextBackendMode
+        || prevExtCfg.openaiModel !== nextExtCfg.openaiModel
+        || prevExtCfg.geminiModel !== nextExtCfg.geminiModel
+      ) {
+        ctx.modelSelectionEpoch = (Number(ctx.modelSelectionEpoch) || 0) + 1;
+      }
 
       let credentialSync = null;
       if (nextIsoEnabled && effectiveBotHome && body.autoSyncCredentials !== false) {
@@ -1211,6 +1248,9 @@ export function createConsoleAdminRoutes(ctx) {
         configuredPath: rawBin,
         binaryExists: Boolean(live.binaryExists),
         maxConcurrentTurns: cfg.agy.maxConcurrentTurns ?? 2,
+        externalApi: maskExternalApiConfig(nextExtCfg),
+        quotaFallbackActive: Boolean(live.quotaFallbackActive),
+        quotaFallbackBackend: live.quotaFallbackBackend || '',
         botAgyHomeEnabled: nextIsoEnabled,
         botAgyHome: effectiveBotHome,
         botAgyHomePath: normalizedCustomPath,
@@ -1231,6 +1271,41 @@ export function createConsoleAdminRoutes(ctx) {
           loginCommand,
         },
       });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/agy/external-test') {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      const body = await readBody();
+      const prevExt = api.getExternalApiConfig?.({ maskSecret: false })
+        || normalizeExternalApiConfig(cfg.agy?.externalApi);
+      const draftSrc = (body?.externalApi && typeof body.externalApi === 'object' && !Array.isArray(body.externalApi))
+        ? body.externalApi
+        : (body || {});
+      const mergedExt = normalizeExternalApiConfig(draftSrc, prevExt);
+      const rawProv = String(body?.provider || draftSrc?.provider || (api.backendMode === 'gemini-api' ? 'gemini-api' : 'openai-compat')).trim();
+      const provider = rawProv === 'gemini-api' ? 'gemini-api' : 'openai-compat';
+      const fetchFn = ctx.proxyAwareFetch || ctx.fetchImpl || fetch;
+      const testRes = await testExternalChatConnectivity(mergedExt, provider, {
+        fetchImpl: fetchFn,
+        timeoutMs: 15_000,
+      });
+      let models = undefined;
+      if (testRes.ok && body?.probeModels === true) {
+        const probed = await probeExternalChatModels(mergedExt, provider, {
+          fetchImpl: fetchFn,
+          timeoutMs: 6000,
+        });
+        models = probed.models;
+      }
+      sendJson({
+        ...testRes,
+        ...(models ? { models } : {}),
+        externalApi: maskExternalApiConfig(mergedExt),
+      }, 200);
       return true;
     }
 

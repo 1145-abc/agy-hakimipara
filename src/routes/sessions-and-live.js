@@ -11,6 +11,11 @@ import {
   pickBestAvailableAgyModel,
 } from '../agy-client.js';
 import {
+  isExternalChatBackendMode,
+  maskExternalApiConfig,
+  normalizeExternalApiConfig,
+} from '../external-chat-backend.js';
+import {
   parsePlatformKey,
   validateRouteSessionTarget,
 } from '../platform-key.js';
@@ -713,9 +718,54 @@ export function createSessionsAndLiveRoutes(ctx) {
     if (req.method === 'GET' && (url.pathname === '/api/engine/model' || url.pathname === '/api/dsh/model')) {
       const forceRefresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
       if (isAgyBackend) {
+        const activeBackendMode = String(api.backendMode || cfg.agy?.backendMode || 'auto');
+        const extMasked = api.getExternalApiConfig?.({ maskSecret: true }) || maskExternalApiConfig(cfg.agy?.externalApi);
+        const liveSnap = api.getLiveStatus?.() || {};
+        if (isExternalChatBackendMode(activeBackendMode)) {
+          const extFull = api.getExternalApiConfig?.({ maskSecret: false }) || normalizeExternalApiConfig(cfg.agy?.externalApi);
+          const provider = activeBackendMode;
+          const model = activeBackendMode === 'gemini-api' ? extFull.geminiModel : extFull.openaiModel;
+          const reasoningEffort = REASONING_EFFORT_NONE;
+          let models = [];
+          let catalogSource = `${activeBackendMode}-curated`;
+          try {
+            const fetched = await api.fetchAvailableModels({ force: forceRefresh });
+            if (Array.isArray(fetched?.models)) models = fetched.models;
+            if (typeof fetched?.source === 'string' && fetched.source) catalogSource = fetched.source;
+          } catch (error) {
+            const reason = String(error?.message ?? error);
+            if (!modelCatalogErrorLogged.has(reason)) {
+              modelCatalogErrorLogged.add(reason);
+              log(`读取外部 API 模型列表失败：${reason}`);
+            }
+          }
+          const sessionTargets = await collectConnectedChatTargets(model, reasoningEffort);
+          sendJson({
+            backend: cfg.backend,
+            backendMode: activeBackendMode,
+            provider,
+            model,
+            agyModel: String(cfg.agy?.model || AGY_DEFAULT_MODEL),
+            reasoningEffort,
+            models,
+            options: [REASONING_EFFORT_NONE],
+            labels: {},
+            default: REASONING_EFFORT_NONE,
+            providerDefault: REASONING_EFFORT_NONE,
+            catalogSource,
+            externalApi: extMasked,
+            quotaFallbackActive: false,
+            quotaFallbackBackend: '',
+            globalSideEffect: false,
+            sessionModelOverrides: cfg.agy?.sessionModelOverrides || {},
+            sessionTargets,
+          });
+          return true;
+        }
+
         const provider = 'antigravity';
-        let model = String(cfg.agy?.model || cfg.dsh?.model || AGY_DEFAULT_MODEL);
-        let reasoningEffort = String(cfg.agy?.effort || cfg.dsh?.reasoningEffort || AGY_DEFAULT_EFFORT);
+        let model = String(cfg.agy?.model || AGY_DEFAULT_MODEL);
+        let reasoningEffort = String(cfg.agy?.effort || AGY_DEFAULT_EFFORT);
         let models = [];
         let catalogSource = 'fallback';
         let catalogProbed = false;
@@ -759,6 +809,7 @@ export function createSessionsAndLiveRoutes(ctx) {
         const sessionTargets = await collectConnectedChatTargets(model, reasoningEffort);
         sendJson({
           backend: cfg.backend,
+          backendMode: activeBackendMode,
           provider,
           model,
           reasoningEffort,
@@ -774,6 +825,9 @@ export function createSessionsAndLiveRoutes(ctx) {
           default: AGY_DEFAULT_EFFORT,
           providerDefault: AGY_DEFAULT_EFFORT,
           catalogSource,
+          externalApi: extMasked,
+          quotaFallbackActive: Boolean(liveSnap.quotaFallbackActive),
+          quotaFallbackBackend: liveSnap.quotaFallbackBackend || '',
           globalSideEffect: false,
           sessionModelOverrides: cfg.agy?.sessionModelOverrides || {},
           sessionTargets,
@@ -845,6 +899,45 @@ export function createSessionsAndLiveRoutes(ctx) {
       const hasEffort = rawEffort !== undefined;
       if (!hasModel && !hasEffort) {
         sendJson({ ok: false, error: '请至少提供 model 或 reasoningEffort 之一' }, 400);
+        return true;
+      }
+      const activeBackendMode = isAgyBackend ? String(api.backendMode || cfg.agy?.backendMode || 'auto') : '';
+      if (isAgyBackend && isExternalChatBackendMode(activeBackendMode)) {
+        const prevExt = api.getExternalApiConfig?.({ maskSecret: false }) || normalizeExternalApiConfig(cfg.agy?.externalApi);
+        let extModel = activeBackendMode === 'gemini-api' ? prevExt.geminiModel : prevExt.openaiModel;
+        if (hasModel) {
+          const m = String(body.model ?? '').trim();
+          if (!m || m.length > 160 || /\p{Cc}/u.test(m)) {
+            sendJson({ ok: false, error: 'model 不能为空、过长或包含控制字符' }, 400);
+            return true;
+          }
+          extModel = activeBackendMode === 'gemini-api' ? m.replace(/^models\//i, '') : m;
+        }
+        const nextExt = normalizeExternalApiConfig(
+          activeBackendMode === 'gemini-api' ? { geminiModel: extModel } : { openaiModel: extModel },
+          prevExt,
+        );
+        const configFile = path.join(ROOT, 'config.json');
+        const file = readConfigObject(configFile);
+        file.agy = { ...(file.agy ?? {}), externalApi: nextExt };
+        file.dsh = { ...(file.dsh ?? {}), provider: activeBackendMode, model: extModel };
+        atomicWriteJson(configFile, file);
+        cfg.agy = { ...(cfg.agy ?? {}), externalApi: nextExt };
+        cfg.dsh = { ...(cfg.dsh ?? {}), provider: activeBackendMode, model: extModel };
+        api.setExternalApiConfig?.(nextExt, { replace: true });
+        ctx.modelSelectionEpoch += 1;
+        log(`控制台：外部推理模型已更新（backendMode=${activeBackendMode}, model=${extModel}，对已有会话于下一轮生效）`);
+        sendJson({
+          ok: true,
+          backend: cfg.backend,
+          backendMode: activeBackendMode,
+          provider: activeBackendMode,
+          model: extModel,
+          reasoningEffort: REASONING_EFFORT_NONE,
+          rotatedSessions: 0,
+          externalApi: maskExternalApiConfig(nextExt),
+          sessionModelOverrides: cfg.agy?.sessionModelOverrides || {},
+        });
         return true;
       }
       let nextModel = String((isAgyBackend ? cfg.agy?.model : cfg.dsh?.model) || cfg.dsh?.model || AGY_DEFAULT_MODEL);
@@ -947,9 +1040,20 @@ export function createSessionsAndLiveRoutes(ctx) {
       const canonicalKey = norm.key;
       const bareKey = norm.bareKey;
       const inherit = body?.inherit === true || !String(body?.model ?? '').trim();
-      const globalModel = String((isAgyBackend ? cfg.agy?.model : cfg.dsh?.model) || cfg.dsh?.model || AGY_DEFAULT_MODEL);
-      const globalEffort = String((isAgyBackend ? cfg.agy?.effort : cfg.dsh?.reasoningEffort) || (isAgyBackend ? AGY_DEFAULT_EFFORT : REASONING_EFFORT_DEFAULT));
-      const provider = isAgyBackend ? 'antigravity' : String(cfg.dsh?.provider || 'deepseek-official');
+      const activeModeForSession = isAgyBackend ? String(api.backendMode || cfg.agy?.backendMode || 'auto') : '';
+      const extActiveForSession = isAgyBackend && isExternalChatBackendMode(activeModeForSession);
+      const extFullForSession = extActiveForSession
+        ? (api.getExternalApiConfig?.({ maskSecret: false }) || normalizeExternalApiConfig(cfg.agy?.externalApi))
+        : null;
+      const globalModel = extActiveForSession
+        ? (activeModeForSession === 'gemini-api' ? extFullForSession.geminiModel : extFullForSession.openaiModel)
+        : String((isAgyBackend ? cfg.agy?.model : cfg.dsh?.model) || cfg.dsh?.model || AGY_DEFAULT_MODEL);
+      const globalEffort = extActiveForSession
+        ? REASONING_EFFORT_NONE
+        : String((isAgyBackend ? cfg.agy?.effort : cfg.dsh?.reasoningEffort) || (isAgyBackend ? AGY_DEFAULT_EFFORT : REASONING_EFFORT_DEFAULT));
+      const provider = extActiveForSession
+        ? activeModeForSession
+        : (isAgyBackend ? 'antigravity' : String(cfg.dsh?.provider || 'deepseek-official'));
 
       const configFile = path.join(ROOT, 'config.json');
       const file = readConfigObject(configFile);
