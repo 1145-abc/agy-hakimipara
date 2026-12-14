@@ -931,3 +931,77 @@ test('宿主超时后十次调用共享恢复，保留禁用项，诊断不含�
   await host.close();
   await assert.rejects(run({}));
 });
+
+async function waitForObservation(mgr, predicate) {
+  const until = Date.now() + 4000;
+  while (!predicate(mgr.getStats().chatDiagnostics)) {
+    assert.ok(Date.now() < until, JSON.stringify(mgr.getStats().chatDiagnostics));
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
+
+for (const sandbox of [true, false]) {
+  test('后台观察与消息决策分离、保序、超时和停用清队列 sandbox=' + sandbox, async t => {
+    const { mgr, dir } = await mockMarketRoutes(t, sandbox);
+    fs.writeFileSync(path.join(dir, 'watcher.mjs'), `
+      const seen = [];
+      export default { id:'watcher', name:'watcher', observeMessages:true,
+        hooks:{async onMessage({text}) {
+          if (text === 'hang') await new Promise(()=>{});
+          if (text === 'error') throw Error('expected');
+          seen.push(text);
+          return {block:true,skip:true,reply:'unexpected'};
+        }},
+        commands:{'/seen':async()=>({handled:true,reply:seen.join(',')})}
+      };`);
+    fs.writeFileSync(path.join(dir, 'normal.mjs'), `
+      export default { id:'normal',name:'normal',hooks:{
+        onMessage:async({text})=>({block:text==='block',reply:'normal'}),
+        onBeforeWake:async()=>({skip:true}),
+      }};`);
+    await mgr.reload();
+    const send = text => mgr.runHook('onMessage', { text });
+    assert.deepEqual(await send('one'), { blocked:false,skip:false,replies:[{extensionId:'normal',reply:'normal'}] });
+    assert.equal((await send('block')).blocked, true);
+    await send('error');
+    await waitForObservation(mgr, s => s.completed === 2 && s.errors === 1);
+    assert.equal((await mgr.runCommand('/seen')).reply, 'one,block');
+    assert.equal((await mgr.runHook('onBeforeWake')).skip, true);
+    await send('hang');
+    await waitForObservation(mgr, s => s.active === 1);
+    assert.equal((await send('two')).blocked, false);
+    await waitForObservation(mgr, s => s.timeouts === 1 && s.dropped === 1);
+    assert.equal((await mgr.runCommand('/seen')).reply, 'one,block');
+    mgr.setEnabled('normal', false);
+    await Promise.all(Array.from({length:40}, () => send('sample')));
+    assert.equal(mgr.getStats().chatDiagnostics.queued, 32);
+    mgr.setEnabled('watcher', false);
+    const stats = mgr.getStats().chatDiagnostics;
+    assert.equal(stats.queued, 0);
+    assert.equal(stats.dropped, 41);
+    mgr.setEnabled('watcher', true);
+    await send('x'.repeat(32769));
+    assert.equal(mgr.getStats().chatDiagnostics.dropped, 42);
+    await send('pre-reload');
+    await mgr.reload();
+    assert.equal(mgr.getStats().chatDiagnostics.queued, 0);
+    assert.equal(mgr.getStats().chatDiagnostics.dropped, 43);
+    assert.equal(stats.stages.find(s=>s.name==='command').count, 2);
+    assert.doesNotMatch(JSON.stringify(stats), /sample|one,block/);
+  });
+}
+
+test('本地安装关键词哨兵 1.1.0 后异步命中，不产生聊天回复', async t => {
+  const { mgr } = await mockMarketRoutes(t, true);
+  const market = createExtensionMarket({
+    extensionManager: mgr, localCatalogDir: path.join(ROOT, 'market-catalog'),
+    getConfig: () => ({ extensions: { market: { sourceMode:'local' } } }),
+  });
+  const id = 'live-keyword-watch';
+  const result = await market.install(id);
+  assert.equal(result.version, '1.1.0', result.error);
+  const response = await mgr.runHook('onMessage', { sessionKey:'test', text:'更新' });
+  assert.deepEqual(response, { blocked:false, skip:false, replies:[] });
+  await waitForObservation(mgr, s => s.completed === 1);
+  assert.equal((await mgr.runAction(id, 'inspect')).result.totalBuffered, 1);
+});

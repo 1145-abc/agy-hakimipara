@@ -220,11 +220,15 @@ test('已安装页按 P95 展示诊断，手动刷新仅读取本地统计', asy
   const diagnostics = { state: 'ready', pending: 0, timeouts: 2, failures: 0, recoveries: 1,
     plugins: [{ id: 'quick', count: 3, errors: 0, p50: 1, p95: 2 },
       { id: '<slow>', count: 5, errors: 1, p50: 20, p95: 90 }] };
-  ctx.marketState = { list: [], stats: { diagnostics } };
+  const chatDiagnostics = { queued: 4, active: 1, completed: 8, dropped: 2, timeouts: 1, errors: 0,
+    stages: [{ name: 'onMessage', count: 11, p50: 0.4, p95: 2.5 }] };
+  ctx.marketState = { list: [], stats: { diagnostics, chatDiagnostics } };
   const button = {};
   const panelInstalled = { querySelector: () => button };
   ctx.renderMarketInstalledPanel({ panelInstalled });
   assert.match(panelInstalled.innerHTML, /宿主超时 2/);
+  assert.match(panelInstalled.innerHTML, /消息 0.4 \/ 2.5/);
+  assert.match(panelInstalled.innerHTML, /后台观察.*等待 4.*丢弃 2/);
   assert.match(panelInstalled.innerHTML, /&lt;slow>.*quick/s);
   const task = button.onclick();
   assert.equal(calls[0].url, '/api/extensions');

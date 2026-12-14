@@ -1149,7 +1149,12 @@ function renderMarketBrowseGrid(sc) {
 
 function renderPluginDiagnostics(stats) {
   const d = stats?.diagnostics;
-  if (!d) return '';
+  const chat = stats?.chatDiagnostics;
+  const names = { onMessage: '消息', onBeforeWake: '唤醒前', command: '命令' };
+  const waitHtml = chat ? `<div class="meta">聊天等待 · P50 / P95（ms）</div>
+    <div>${chat.stages.map(s => `${names[s.name] || '其他'} ${Number(s.p50)} / ${Number(s.p95)}（${Number(s.count)} 次）`).join(' · ') || '暂无样本'}</div>
+    <div class="meta">后台观察 · 等待 ${Number(chat.queued)} · 执行 ${Number(chat.active)} · 完成 ${Number(chat.completed)} · 丢弃 ${Number(chat.dropped)} · 超时 ${Number(chat.timeouts)} · 异常 ${Number(chat.errors)}</div>` : '';
+  if (!d) return waitHtml ? `<section class="market-diagnostics">${waitHtml}<button type="button" class="small" data-refresh-diagnostics>刷新诊断</button></section>` : '';
   const labels = { ready: '运行中', recovering: '恢复中', backoff: '恢复失败，稍后重试',
     idle: '空闲', offline: '离线，下次调用时恢复', closed: '已关闭' };
   const rows = [...d.plugins].sort((a, b) => b.p95 - a.p95);
@@ -1157,6 +1162,7 @@ function renderPluginDiagnostics(stats) {
     <div><strong>插件运行诊断</strong> · ${labels[d.state] || '未知'}
       <button type="button" class="small" data-refresh-diagnostics>刷新诊断</button></div>
     <div class="meta">在途 ${Number(d.pending)} · 宿主超时 ${Number(d.timeouts)} · 自动恢复 ${Number(d.recoveries)} · 恢复失败 ${Number(d.failures)}</div>
+    ${waitHtml}
     ${rows.length ? `<table><thead><tr><th>插件</th><th>样本</th><th>异常</th><th>P50 (ms)</th><th>P95 (ms)</th></tr></thead>
       <tbody>${rows.map(r => `<tr><td>${esc(r.id)}</td><td>${Number(r.count)}</td><td>${Number(r.errors)}</td><td>${Number(r.p50)}</td><td>${Number(r.p95)}</td></tr>`).join('')}</tbody></table>` : ''}
     <div class="meta">每个插件最近 128 次已完成调用，含抛出异常的调用。宿主超时单独统计。</div>

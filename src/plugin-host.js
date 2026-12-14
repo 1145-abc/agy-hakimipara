@@ -102,7 +102,25 @@ function listCandidateExtensionFiles(dirPath) {
   }
 }
 
+// 两种运行模式共享预算。过期后原 Promise 可能仍在执行，结束前禁止重入。
+export async function runObservation(busy, fn, ctx) {
+  if (busy.has(fn)) return 'busy';
+  busy.add(fn);
+  let timer;
+  const work = Promise.resolve().then(() => fn(ctx)).then(() => 'done')
+    .finally(() => busy.delete(fn));
+  try {
+    return await Promise.race([work, new Promise(resolve => {
+      timer = setTimeout(() => resolve('timeout'), 500);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const CHILD_RUNNER_CODE = `
+${runObservation.toString()}
+const busyObservers = new WeakSet();
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -331,6 +349,10 @@ function normalizeLoadedModule(rawMod, fileName, manifest = null) {
     }
   }
 
+  if (def.observeMessages === true && hooks.onMessage) {
+    hooks.onMessageObserved = hooks.onMessage;
+    delete hooks.onMessage;
+  }
   const onConfigChange = typeof def.hooks?.onConfigChange === 'function'
     ? def.hooks.onConfigChange
     : (typeof def.onConfigChange === 'function' ? def.onConfigChange : null);
@@ -380,6 +402,7 @@ function normalizeLoadedModule(rawMod, fileName, manifest = null) {
     fileName,
     commands,
     hooks,
+    observeMessages: def.observeMessages === true,
     settings,
     defaultConfig,
     actions,
@@ -478,7 +501,7 @@ async function loadFromDir(dirPath, disabledList = []) {
           filePath: path.join(dirFull, entryFile),
           commands: norm.commands.map((c) => ({ trigger: c.trigger, description: c.description })),
           commandTriggers: norm.commands.map((c) => c.trigger),
-          hooks: Object.keys(norm.hooks),
+          hooks: Object.keys(norm.hooks), observeMessages: norm.observeMessages,
           settings: norm.settings,
           defaultConfig: norm.defaultConfig,
           actions: Object.values(norm.actions).map((a) => ({
@@ -596,7 +619,7 @@ async function loadFromDir(dirPath, disabledList = []) {
         filePath: full,
         commands: norm.commands.map((c) => ({ trigger: c.trigger, description: c.description })),
         commandTriggers: norm.commands.map((c) => c.trigger),
-        hooks: Object.keys(norm.hooks),
+        hooks: Object.keys(norm.hooks), observeMessages: norm.observeMessages,
         settings: norm.settings,
         defaultConfig: norm.defaultConfig,
         actions: Object.values(norm.actions).map((a) => ({
@@ -867,6 +890,20 @@ rl.on('line', async (line) => {
       } catch (err) {
         reply({ ok: true, result: { ok: false, error: String(err?.message || err).slice(0, 200) } });
       }
+      return;
+    }
+    if (method === 'observeMessage') {
+      const pid = params.id;
+      const fn = plugins.get(pid)?.norm.hooks?.onMessageObserved;
+      if (typeof fn !== 'function' || busyObservers.has(fn)) {
+        reply({ ok: true, result: 'busy' });
+        return;
+      }
+      const config = params.config || {};
+      const status = await measure(pid, () => runObservation(busyObservers, fn, {
+        ...params.ctx, config, getConfig: () => ({ ...config }), log: sandboxLog,
+      }));
+      reply({ ok: true, result: status });
       return;
     }
     if (method === 'runHook') {
@@ -1288,6 +1325,7 @@ export function createSandboxedPluginHost({
       callRpc('getSetupGuide', { id, config }, timeoutMs),
     runConfigChange: (id, { config = {}, timeoutMs = callTimeoutMs } = {}) =>
       callRpc('runConfigChange', { id, config }, timeoutMs),
+    observeMessage: (id, ctx, config) => callRpc('observeMessage', { id, ctx, config }),
     runHook: (hookName, { ctx = {}, configs = {}, disabledIds = [], timeoutMs = callTimeoutMs } = {}) =>
       callRpc('runHook', { hookName, ctx, configs, disabledIds }, timeoutMs),
     startWatch,
