@@ -4558,8 +4558,8 @@ test('47. v3.5.0-beta.63/79: Bottom floating capsule dock uses unified Apple Liq
     '.lg-bottom-dock must not use opaque 0.76 / 0.58 frosted plastic fills'
   );
   assert.ok(
-    dockSlice.includes('var(--lg-bottom-dock-bg,') && dockSlice.includes('backdrop-filter: blur(16px)'),
-    '.lg-bottom-dock must sync with translucent --lg-bottom-dock-bg and pure-GPU 16px backdrop-filter'
+    dockSlice.includes('var(--lg-bottom-dock-bg,') && dockSlice.includes('backdrop-filter: blur(6px)'),
+    '.lg-bottom-dock must sync with liquid-clear --lg-bottom-dock-bg and low-haze 6px backdrop-filter'
   );
   assert.ok(
     dockSlice.includes('.lg-bottom-dock.v2-main-tabs:not([data-lg-hscroll-mask]))::before') &&
@@ -4580,7 +4580,7 @@ test('48. v3.5.0-beta.65/79: Topbar (.topbar), Left sidebar (.sidebar) & Bottom 
 
   assert.ok(
     lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.68)') &&
-    lgCss.includes('--lg-bottom-dock-bg: rgba(255, 255, 255, 0.24)') &&
+    lgCss.includes('--lg-bottom-dock-bg: rgba(255, 255, 255, 0.08)') &&
     lgCss.includes(':is(.sidebar, .topbar) {'),
     'Sidebar, topbar and bottom dock must share the unified 4-preset --lg-dock-bg / --lg-bottom-dock-bg ladder'
   );
@@ -5710,4 +5710,17 @@ test('Test 57: 前端优化批次 A + B + C 全闭环（ext 路由 hashchange、
   assert.equal(mainNavEl.classList.contains('is-nav-live'), true, 'Mid-flight #mainNav must enter .is-nav-live liquid droplet refraction state');
   h.stepFrames(60, 16);
   assert.ok(Math.abs(mainNavEl.__lgNav._state.y - 406) < 0.5, 'Spring flight must converge smoothly onto target capsule at y=406');
+});
+
+test('Test 58: 模态弹窗打开与桌宠高频动画叠加时，顶部清透横幅 (.update-alert-banner / .onboarding-banner) 与底层被遮罩玻璃层剥离嵌套/跨瓦片 backdrop-filter 防阴影撕裂契约', () => {
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  assert.ok(
+    lgCss.includes('html:not([data-theme-variant^="google-"]) :is(.update-alert-banner, .onboarding-banner, .wp-modal-backdrop)') &&
+    lgCss.includes(':is(.update-alert-banner, .onboarding-banner) :is(button, .icon-button, .update-pill-btn) { backdrop-filter: none !important;'),
+    '.update-alert-banner 与 .onboarding-banner 及其内部按钮必须剥离双层嵌套 backdrop-filter',
+  );
+  assert.ok(
+    lgCss.includes('html:not([data-theme-variant^="google-"]):has(.modal-overlay.open, .cat-modal-backdrop:not([hidden]), .wp-modal-backdrop:not([hidden])) :is(.topbar > .lg-topbar-lens, .sidebar > .lg-sidebar-lens, .topbar, .sidebar, .lg-bottom-dock.v2-main-tabs, .card, section.card, .overview-summary > .metric) { backdrop-filter: none !important;'),
+    '全屏模态框打开期间必须冻结底层被遮罩玻璃的 backdrop-filter 回读，根除 Windows DWM 桌宠动画跨 256px 瓦片阴影断层',
+  );
 });
