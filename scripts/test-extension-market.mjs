@@ -586,12 +586,14 @@ for (const sandbox of [true, false]) {
     const id = 'restore-me';
     publish(id, '1.0.0');
     assert.equal((await post('install', { id })).status, 200);
+    const servingPid = sandbox && mgr.getStats().diagnostics.hosts[0].pid;
     const source = path.join(dir, id, SOURCE_FILE);
     const original = fs.readFileSync(source, 'utf8');
     publish(id, '2.0.0', { broken: true });
     const failed = await post('install', { id });
     assert.equal(failed.status, 500);
     assert.match(failed.payload.error, /已回滚/);
+    if (sandbox) assert.equal(mgr.getStats().diagnostics.hosts[0].pid, servingPid);
     assert.equal(fs.readFileSync(source, 'utf8'), original);
     assert.equal((await mgr.runCommand('/restore-me')).reply, '1.0.0');
 
@@ -1151,11 +1153,66 @@ test('文件监听合并普通插件变动，加载期间编曲动作可立即�
     assert.ok(fs.existsSync(marker));
     const ping = await mgr.runAction(id,'ping');
     assert.equal(ping.result, pid);
-    assert.ok(mgr.getStats().diagnostics.hosts[0].pending);
+    assert.equal(mgr.getStats().diagnostics.preparing, 1);
   } finally {
     mgr.stopWatch();
     fs.writeFileSync(release, 'ok');
   }
   assert.equal((await mgr.runCommand('/slow')).reply, 'loaded');
   assert.equal(fs.readFileSync(marker,'utf8'), 'x');
+});
+
+test('同宿主热切换期间旧命令可用，切换后旧动作完成再退出', async t => {
+  const { mgr, dir } = await mockMarketRoutes(t, true);
+  const entry = 'rolling.mjs';
+  const source = path.join(dir, entry);
+  const gate = name => path.join(dir, '.' + name);
+  const release = name => fs.writeFileSync(gate(name), 'ok');
+  async function waitFor(check) {
+    const until = Date.now() + 3000;
+    while (!check() && Date.now() < until) await new Promise(r => setTimeout(r, 10));
+    assert.ok(check());
+  }
+  function write(version) {
+    fs.writeFileSync(source, `
+      import fs from 'node:fs';
+      async function hold(name) {
+        const file = ${JSON.stringify(dir)} + '/.' + name;
+        fs.writeFileSync(file, 'started');
+        const until = Date.now()+5000;
+        while (!fs.existsSync(file+'-go') && Date.now()<until) await new Promise(r=>setTimeout(r,10));
+      }
+      if (${version} === 2) await hold('init');
+      export default {id:'rolling',name:'rolling',commands:{'/version':()=> '${version}'},
+        actions:{long:{label:'long',async run(){await hold('action');return process.pid}}}};
+    `);
+  }
+  write(1);
+  await mgr.reload();
+  const stats = () => mgr.getStats().diagnostics;
+  const pid = stats().hosts[0].pid;
+  const action = mgr.runAction('rolling','long');
+  try {
+    await waitFor(()=>fs.existsSync(gate('action')));
+    write(2);
+    const reload = mgr.reload({changedEntry:entry});
+    await waitFor(()=>fs.existsSync(gate('init')));
+    assert.equal((await mgr.runCommand('/version')).reply,'1');
+    release('init-go');
+    await reload;
+    assert.equal((await mgr.runCommand('/version')).reply,'2');
+    assert.notEqual(stats().hosts[0].pid,pid);
+    assert.equal(stats().draining,1);
+  } finally {
+    release('init-go');
+    release('action-go');
+  }
+  assert.equal((await action).result,pid);
+  await waitFor(()=>stats().draining===0);
+  fs.writeFileSync(source, "throw new Error('broken update')");
+  const failed = mgr.reload({changedEntry:entry});
+  const pending = mgr.testCommand('rolling','/version');
+  await assert.rejects(failed);
+  assert.equal((await pending).reply, '2');
+  assert.equal(stats().preparing, 0);
 });

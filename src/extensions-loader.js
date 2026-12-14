@@ -474,6 +474,7 @@ export function createExtensionManager({
     return barrier;
   }
   let reloadChain = Promise.resolve();
+  let servingBarrier = reloadChain;
   let closed = false;
   const observers = new Map();
   const busyObservers = new WeakSet();
@@ -721,9 +722,9 @@ export function createExtensionManager({
     }
   }
 
-  async function doReloadSandboxed(prevStats, scope) {
+  async function doReloadSandboxed(prevStats, scope, warm, validate) {
     const nextMap = new Map();
-    const manifests = await sandboxHost.reload({ scope, disabledIds: [...disabledIds] });
+    const manifests = await sandboxHost.reload({ scope, warm, validate, disabledIds: [...disabledIds] });
     for (const m of manifests) {
       if (scope && hostForEntry(m.fileName) !== scope && registry.has(m.id)) {
         nextMap.set(m.id, registry.get(m.id));
@@ -1147,9 +1148,11 @@ export function createExtensionManager({
     return nextMap;
   }
 
-  async function doReload(scope) {
-    for (const [id, rec] of registry) {
-      if (!scope || hostForEntry(rec.fileName) === scope) discardObservations(id);
+  async function doReload(scope, warm, validate) {
+    if (!warm) {
+      for (const [id, rec] of registry) {
+        if (!scope || hostForEntry(rec.fileName) === scope) discardObservations(id);
+      }
     }
     ensureDirAndTemplate();
     loadDisabledState();
@@ -1171,9 +1174,19 @@ export function createExtensionManager({
     }
 
     const nextMap = useSandbox
-      ? await doReloadSandboxed(prevStats, scope)
+      ? await doReloadSandboxed(prevStats, scope, warm, validate)
       : await doReloadInProcess(prevStats);
 
+    for (const [id, rec] of registry) {
+      if (nextMap.get(id) === rec) continue;
+      discardObservations(id);
+      const next = nextMap.get(id);
+      if (warm && next && !next.loadFailed) {
+        next.hitCount = rec.hitCount;
+        next.errorCount = rec.errorCount;
+        next.lastError = rec.lastError;
+      }
+    }
     registry.clear();
     for (const [k, v] of nextMap.entries()) {
       registry.set(k, v);
@@ -1182,18 +1195,22 @@ export function createExtensionManager({
   }
 
   let initialized = false;
-  async function reload({ changedEntry } = {}) {
+  async function reload({ changedEntry, warm = true, validate } = {}) {
     const scope = useSandbox && initialized && changedEntry ? hostForEntry(changedEntry) : null;
+    const rolling = Boolean(scope && warm);
     const run = async () => {
-      const result = await doReload(scope);
+      const result = await doReload(scope, rolling, validate);
       initialized = true;
       return result;
     };
     const job = reloadChain.then(run, run);
-    reloadChain = job;
-    pendingReloads.set(job, scope);
+    reloadChain = job.catch(() => {});
+    if (!rolling) servingBarrier = reloadChain;
+    // 只有重载发起者接收失败，等候调用继续使用保留下来的注册表。
+    const barrier = reloadChain;
+    pendingReloads.set(barrier, scope);
     try { return await job; }
-    finally { pendingReloads.delete(job); }
+    finally { pendingReloads.delete(barrier); }
   }
 
   async function init() {
@@ -1432,7 +1449,7 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
     rec.enabled = Boolean(enabled) && !rec.loadFailed;
     saveDisabledState();
     if ((enabled && rec.skippedDisabled) || (wasEnabled !== rec.enabled && useSandbox && hostForEntry(rec.fileName) !== 'shared')) {
-      void reload({ changedEntry: rec.fileName }).catch(() => {});
+      void reload({ changedEntry: rec.fileName, warm: false }).catch(() => {});
     }
     return { ok: true, id: clean, enabled: rec.enabled };
   }
@@ -1771,14 +1788,18 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
   }
 
   async function dispatchCommand(text, ctx) {
-    await reloadChain;
+    await servingBarrier;
     const raw = String(text ?? '').trim();
     if (!raw.startsWith('/')) return { handled: false };
     const [cmdToken, ...restParts] = raw.split(/\s+/);
-    const hasActiveCandidate = [...registry.values()].some(
+    const hasActiveCandidate = () => [...registry.values()].some(
       (rec) => !rec.loadFailed && !disabledIds.has(rec.id) && Boolean(rec.commands?.[cmdToken]),
     );
-    if (!hasActiveCandidate) return { handled: false };
+    if (!hasActiveCandidate()) {
+      if (!pendingReloads.size) return { handled: false };
+      await reloadChain;
+      if (!hasActiveCandidate()) return { handled: false };
+    }
 
     if (useSandbox) {
       try {
@@ -1857,7 +1878,7 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
 
   function runHook(hookName, ctx = {}) {
     const dispatch = async () => {
-      await reloadChain;
+      await servingBarrier;
       if (hookName === 'onMessage') enqueueObservations(ctx);
       return dispatchHook(hookName, ctx);
     };
@@ -1973,7 +1994,7 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
     runCommand,
     runHook,
     async hasHook(name) {
-      await reloadChain;
+      await servingBarrier;
       return hasActiveHook(name);
     },
     getStats,
