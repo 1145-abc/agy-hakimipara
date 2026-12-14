@@ -1147,6 +1147,22 @@ function renderMarketBrowseGrid(sc) {
   patchMarketHtml(sc.browseGridWrap, html);
 }
 
+function renderPluginDiagnostics(stats) {
+  const d = stats?.diagnostics;
+  if (!d) return '';
+  const labels = { ready: '运行中', recovering: '恢复中', backoff: '恢复失败，稍后重试',
+    idle: '空闲', offline: '离线，下次调用时恢复', closed: '已关闭' };
+  const rows = [...d.plugins].sort((a, b) => b.p95 - a.p95);
+  return `<section class="market-diagnostics">
+    <div><strong>插件运行诊断</strong> · ${labels[d.state] || '未知'}
+      <button type="button" class="small" data-refresh-diagnostics>刷新诊断</button></div>
+    <div class="meta">在途 ${Number(d.pending)} · 宿主超时 ${Number(d.timeouts)} · 自动恢复 ${Number(d.recoveries)} · 恢复失败 ${Number(d.failures)}</div>
+    ${rows.length ? `<table><thead><tr><th>插件</th><th>样本</th><th>异常</th><th>P50 (ms)</th><th>P95 (ms)</th></tr></thead>
+      <tbody>${rows.map(r => `<tr><td>${esc(r.id)}</td><td>${Number(r.count)}</td><td>${Number(r.errors)}</td><td>${Number(r.p50)}</td><td>${Number(r.p95)}</td></tr>`).join('')}</tbody></table>` : ''}
+    <div class="meta">每个插件最近 128 次已完成调用，含抛出异常的调用。宿主超时单独统计。</div>
+  </section>`;
+}
+
 function renderMarketInstalledPanel(sc) {
   if (!sc?.panelInstalled) return;
   if (!marketState) {
@@ -1160,6 +1176,7 @@ function renderMarketInstalledPanel(sc) {
   const mktInstalled = allItems.filter((it) => Boolean(it.installed));
   const localExts = Array.isArray(marketState.localExtensions) ? marketState.localExtensions : [];
   const htmlParts = [
+    renderPluginDiagnostics(marketState.stats),
     `<div class="meta u-mb-8">商店已装：<b>${mktInstalled.length}</b> 个 · 本地自写扩展：<b>${localExts.length}</b> 个</div>`,
   ];
   if (mktInstalled.length || localExts.length) {
@@ -1176,6 +1193,22 @@ function renderMarketInstalledPanel(sc) {
     }));
   }
   patchMarketHtml(sc.panelInstalled, htmlParts.join(''));
+  const refresh = sc.panelInstalled.querySelector?.('[data-refresh-diagnostics]');
+  if (refresh) refresh.onclick = async () => {
+    const snapshot = marketState;
+    refresh.disabled = true;
+    try {
+      const result = await api('/api/extensions');
+      if (snapshot !== marketState) return;
+      if (!result?.ok) throw new Error(result?.error || '刷新诊断失败');
+      snapshot.stats = result.stats;
+      renderMarketInstalledPanel(sc);
+    } catch (err) {
+      showConsoleToast(err.message);
+    } finally {
+      refresh.disabled = false;
+    }
+  };
 }
 
 function renderMarketSourcePanel(sc) {
@@ -1470,13 +1503,13 @@ async function runMarketOperation(operation) {
 async function installMarketExtension(id) {
   if (!id) return;
   await runMarketOperation(async () => {
-    const install = (confirmCapabilities) => postMarketWithProgress('/api/extensions/market/install', { id, confirmCapabilities });
+    const install = (confirmCapabilities, approvalId) => postMarketWithProgress('/api/extensions/market/install', { id, confirmCapabilities, approvalId });
     let r = await install(false);
     if (r?.needConfirm) {
       const caps = (r.capabilityDetails || []).map((c) => `• ${c.label}：${c.description}`).join('\n');
       const ok = await uiConfirm(`插件「${r.name || id}」v${r.version} 声明了以下运行权限：\n\n${caps}\n\n确认信任并安装该插件吗？`);
       if (!ok) return;
-      r = await install(true);
+      r = await install(true, r.approvalId);
     }
     if (!r?.ok) {
       await uiAlert(r?.error || r?.message || '安装失败');

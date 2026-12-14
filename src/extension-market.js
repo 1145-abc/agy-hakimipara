@@ -287,6 +287,14 @@ export function createExtensionMarket({
 
   let indexState = null; // 每次切源另建一代缓存和在途请求
   let busyChain = null;
+  const approvals = new Map();
+  function validCaps(caps = []) {
+    return Array.isArray(caps) && caps.every(c => typeof c === 'string'
+      && Object.hasOwn(EXTENSION_CAPABILITIES, c.trim().toLowerCase()));
+  }
+  function sameSet(a, b) {
+    return Array.isArray(a) && Array.isArray(b) && a.every(x => b.includes(x)) && b.every(x => a.includes(x));
+  }
   let progress = null;
 
   function getMarketConfig() {
@@ -479,6 +487,8 @@ export function createExtensionMarket({
   }
 
   function getBlockedReason(index, entry, installedMap) {
+    if (!validCaps(entry.capabilities)) return '存在未知权限声明，请检查插件或升级主程序';
+    if (entry.requires !== undefined && !Array.isArray(entry.requires)) return '插件依赖声明无效';
     if (Number(entry.api ?? 1) > EXTENSION_API_VERSION) {
       return `需要扩展接口 v${entry.api}，当前控制台仅支持 v${EXTENSION_API_VERSION}，请先更新主插件`;
     }
@@ -714,6 +724,15 @@ export function createExtensionMarket({
     if (manifest?.id !== entry.id || manifest?.version !== entry.version) {
       throw new Error('安装包内 extension.json 的 id 或 version 与市场索引不匹配');
     }
+    if (!validCaps(manifest.capabilities)
+      || !sameSet(normalizeCapabilities(manifest.capabilities), entry.capabilities)
+      || !sameSet(manifest.requires ?? [], entry.requires)
+      || Number(manifest.api ?? 1) !== entry.api
+      || (entry.rawModule && normalizeExtensionModule(manifest.module).rawModule !== entry.rawModule)
+      || (entry.minPluginVersion && manifest.minPluginVersion !== entry.minPluginVersion)
+      || (manifest.minPluginVersion && compareVersions(manifest.minPluginVersion, pluginVersion) > 0)) {
+      throw new Error('安装包的权限、依赖、接口或模块声明与索引不一致或不兼容');
+    }
     if (!files.has('index.mjs') && !files.has('index.js')) {
       throw new Error('安装包缺少入口文件 index.mjs 或 index.js');
     }
@@ -800,7 +819,7 @@ export function createExtensionMarket({
     return busyChain;
   }
 
-  async function installNow(id, { confirmCapabilities = false } = {}) {
+  async function installNow(id, { confirmCapabilities = false, approvalId } = {}) {
     if (typeof id !== 'string' || !ID_RE.test(id)) {
       return { ok: false, status: 400, error: '无效的插件 ID' };
     }
@@ -826,11 +845,25 @@ export function createExtensionMarket({
     if (entry.blocked) {
       return { ok: false, status: 400, error: entry.blocked };
     }
-    if (entry.capabilities.length > 0 && !confirmCapabilities) {
+    const binding = JSON.stringify([loaded.resolvedUrl, entry.id, entry.version, entry.sha256,
+      entry.capabilities, entry.requires, entry.api, entry.rawModule, entry.minPluginVersion]);
+    const now = Date.now();
+    for (const [key, record] of approvals) if (record.until <= now) approvals.delete(key);
+    if (confirmCapabilities) {
+      const approval = approvals.get(approvalId);
+      approvals.delete(approvalId);
+      if (approval?.binding !== binding || approval.config !== loaded.config) {
+        return { ok: false, status: 409, error: '安装确认已失效或插件信息已变化，请重新核对后安装' };
+      }
+    } else if (entry.capabilities.length > 0) {
+      if (approvals.size >= 64) approvals.delete(approvals.keys().next().value);
+      approvalId = crypto.randomUUID();
+      approvals.set(approvalId, { binding, config: loaded.config, until: now + 300_000 });
       return {
         ok: false,
         status: 200,
         needConfirm: true,
+        approvalId,
         id: entry.id,
         name: entry.name,
         version: entry.version,

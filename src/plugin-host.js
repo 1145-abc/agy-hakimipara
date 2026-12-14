@@ -662,8 +662,20 @@ rl.on('line', async (line) => {
   let req;
   try { req = JSON.parse(trimmed); } catch { return; }
   const { id, method, params } = req || {};
+  const timings = [];
+  const measure = async (pluginId, fn) => {
+    const start = performance.now();
+    let failed = true;
+    try {
+      const value = await fn();
+      failed = false;
+      return value;
+    } finally {
+      timings.push({ pluginId, ms: performance.now() - start, failed });
+    }
+  };
   const reply = (payload) => {
-    process.stdout.write(JSON.stringify({ id, ...payload }) + '\\n');
+    process.stdout.write(JSON.stringify({ id, ...payload, timings }) + '\\n');
   };
 
   try {
@@ -694,7 +706,7 @@ rl.on('line', async (line) => {
             const argsText = text.slice(cmd.trigger.length).trim();
             const cfg = configs[pid] || {};
             try {
-              const out = await cmd.handler({
+              const out = await measure(pid, () => cmd.handler({
                 ...(params?.ctx || {}),
                 text,
                 rawText: text,
@@ -706,7 +718,7 @@ rl.on('line', async (line) => {
                 getConfig: () => ({ ...cfg }),
                 extensionDir: item.meta.dirPath || '',
                 log: sandboxLog,
-              });
+              }));
               hits.push(pid);
               const isStr = typeof out === 'string';
               const handled = isStr ? Boolean(out) : Boolean(out && (out.handled || out.reply));
@@ -751,7 +763,7 @@ rl.on('line', async (line) => {
       }
       const cfg = params?.config && typeof params.config === 'object' ? params.config : {};
       try {
-        const res = await cmd.handler({
+        const res = await measure(pid, () => cmd.handler({
           ...(params?.ctx || {}),
           text: raw,
           rawText: raw,
@@ -763,7 +775,7 @@ rl.on('line', async (line) => {
           getConfig: () => ({ ...cfg }),
           extensionDir: item.meta.dirPath || '',
           log: sandboxLog,
-        });
+        }));
         const isStr = typeof res === 'string';
         reply({
           ok: true,
@@ -807,7 +819,7 @@ rl.on('line', async (line) => {
       const cfg = params?.config && typeof params.config === 'object' ? params.config : {};
       const payload = isPlainObject(params?.payload) ? params.payload : {};
       try {
-        const out = await action.run({ config: cfg, payload, extensionDir: item.meta.dirPath || '', log: sandboxLog });
+        const out = await measure(pid, () => action.run({ config: cfg, payload, extensionDir: item.meta.dirPath || '', log: sandboxLog }));
         reply({ ok: true, result: { ok: true, id: pid, action: actKey, result: out === undefined ? null : out } });
       } catch (err) {
         reply({
@@ -831,7 +843,7 @@ rl.on('line', async (line) => {
       }
       const cfg = params?.config && typeof params.config === 'object' ? params.config : {};
       try {
-        const out = await guideFn({ config: cfg, extensionDir: item.meta.dirPath || '', log: sandboxLog });
+        const out = await measure(pid, () => guideFn({ config: cfg, extensionDir: item.meta.dirPath || '', log: sandboxLog }));
         reply({ ok: true, result: { ok: true, id: pid, hasSetupGuide: true, guide: out === undefined ? null : out } });
       } catch (err) {
         reply({
@@ -850,7 +862,7 @@ rl.on('line', async (line) => {
       }
       const cfg = params?.config && typeof params.config === 'object' ? params.config : {};
       try {
-        await item.norm.onConfigChange({ config: { ...cfg }, extensionDir: item.meta.dirPath || '', log: sandboxLog });
+        await measure(pid, () => item.norm.onConfigChange({ config: { ...cfg }, extensionDir: item.meta.dirPath || '', log: sandboxLog }));
         reply({ ok: true, result: { ok: true } });
       } catch (err) {
         reply({ ok: true, result: { ok: false, error: String(err?.message || err).slice(0, 200) } });
@@ -870,12 +882,12 @@ rl.on('line', async (line) => {
         if (typeof fn !== 'function') continue;
         const cfg = configs[pid] || {};
         try {
-          const out = await fn({
+          const out = await measure(pid, () => fn({
             ...(params?.ctx || {}),
             config: cfg,
             getConfig: () => ({ ...cfg }),
             log: sandboxLog,
-          });
+          }));
           hits.push(pid);
           results.push({ pluginId: pid, output: out ?? null });
         } catch (err) {
@@ -908,6 +920,37 @@ export function createSandboxedPluginHost({
   let watcher = null;
   let reloadTimer = null;
   let cachedManifests = [];
+  let loadPlan = null;
+  let restoring = null;
+  let retryAt = 0;
+  let recoveries = 0;
+  let timeouts = 0;
+  let failures = 0;
+  const samples = new Map();
+
+  function recordTimings(rows) {
+    if (!Array.isArray(rows)) return;
+    for (const row of rows) {
+      if (!row || typeof row.pluginId !== 'string' || !Number.isFinite(row.ms) || row.ms < 0) continue;
+      const series = samples.get(row.pluginId) || [];
+      if (series.length >= 128) series.shift();
+      series.push({ ms: row.ms, failed: row.failed === true });
+      samples.set(row.pluginId, series);
+    }
+  }
+
+  function diagnostics() {
+    const state = closed ? 'closed' : restoring ? 'recovering' : retryAt > Date.now() ? 'backoff'
+      : !loadPlan ? 'idle' : child ? 'ready' : 'offline';
+    const plugins = [];
+    for (const [id, rows] of samples) {
+      const values = rows.map(r => r.ms).sort((a, b) => a - b);
+      const percentile = p => Math.round(values[Math.ceil(values.length * p) - 1] * 100) / 100;
+      plugins.push({ id, count: rows.length, errors: rows.filter(r => r.failed).length,
+        p50: percentile(0.5), p95: percentile(0.95) });
+    }
+    return { state, recoveries, timeouts, failures, pending: pending.size, plugins };
+  }
   let lastExitPromise = Promise.resolve();
   const pending = new Map();
 
@@ -979,6 +1022,7 @@ export function createSandboxedPluginHost({
 
     proc.stdout.setEncoding('utf8');
     proc.stdout.on('data', (chunk) => {
+      if (child !== proc) return;
       stdoutBuf += chunk;
       let idx;
       while ((idx = stdoutBuf.indexOf('\n')) !== -1) {
@@ -992,6 +1036,7 @@ export function createSandboxedPluginHost({
         pending.delete(msg.id);
         clearTimeout(waiter.timer);
         syncChildRefState(proc);
+        recordTimings(msg.timings);
         if (msg.ok) waiter.resolve(msg.result);
         else waiter.reject(new Error(msg.error || 'plugin rpc error'));
       }
@@ -1018,7 +1063,44 @@ export function createSandboxedPluginHost({
     return proc;
   }
 
-  function callRpc(method, params = {}, timeoutMs = callTimeoutMs) {
+  async function restore(plan) {
+    await lastExitPromise;
+    if (closed || plan !== loadPlan) throw new Error('插件加载计划已变更');
+    try {
+      const loaded = await dispatch('load', plan);
+      if (closed || plan !== loadPlan) throw new Error('插件加载计划已变更');
+      const ids = list => list.filter(m => !m.loadFailed && !m.skippedDisabled)
+        .map(m => JSON.stringify([m.id, m.version, m.marketSource?.sha256])).sort();
+      if (JSON.stringify(ids(loaded)) !== JSON.stringify(ids(cachedManifests))) {
+        throw new Error('插件恢复清单不一致，请手动重载');
+      }
+      recoveries++;
+      retryAt = 0;
+    } catch (err) {
+      if (!closed && plan === loadPlan) {
+        failures++;
+        retryAt = Date.now() + 3000;
+        killChild('plugin recovery failed');
+      }
+      throw err;
+    }
+  }
+
+  async function callRpc(method, params, timeoutMs) {
+    const plan = loadPlan;
+    if (plan && (restoring || !child || child.killed || child.exitCode !== null)) {
+      if (closed || Date.now() < retryAt) throw new Error('插件宿主暂不可用');
+      if (!restoring) {
+        const task = restore(plan).finally(() => { if (restoring === task) restoring = null; });
+        restoring = task;
+      }
+      await restoring;
+      if (!child || plan !== loadPlan) throw new Error('插件宿主已切换');
+    }
+    return dispatch(method, params, timeoutMs);
+  }
+
+  function dispatch(method, params = {}, timeoutMs = callTimeoutMs) {
     if (closed) return Promise.reject(new Error('plugin host is closed'));
     const proc = ensureChild();
     const id = ++rpcSeq;
@@ -1026,7 +1108,8 @@ export function createSandboxedPluginHost({
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(id);
-        log(`[plugin-host] 🛡️ 扩展沙箱调用 "${method}" 超时 (${budget}ms)，已熔断重启无密钥子进程`);
+        timeouts++;
+        log(`[plugin-host] 🛡️ 扩展沙箱调用 "${method}" 超时 (${budget}ms)，已终止子进程，下次调用时尝试恢复`);
         killChild(`plugin rpc "${method}" timed out (${budget}ms)`);
         reject(new Error(`plugin rpc "${method}" timed out (${budget}ms)`));
       }, budget);
@@ -1046,9 +1129,14 @@ export function createSandboxedPluginHost({
 
   async function reload({ disabledIds = [] } = {}) {
     if (closed) return [];
+    loadPlan = null;
+    restoring = null;
+    retryAt = 0;
     await killChild('hot reload');
+    if (closed) return [];
     const entries = listCandidateExtensionFiles(targetDir);
     if (entries.length === 0) {
+      samples.clear();
       cachedManifests = [];
       return [];
     }
@@ -1062,6 +1150,7 @@ export function createSandboxedPluginHost({
       return !disabledSet.has(e.name.replace(/\.(?:mjs|js)$/i, ''));
     });
     if (!hasLoadable) {
+      samples.clear();
       cachedManifests = entries.map((e) => {
         if (e.isDirectory) {
           const dirFull = path.join(targetDir, e.name);
@@ -1135,7 +1224,11 @@ export function createSandboxedPluginHost({
       });
       return cachedManifests;
     }
-    cachedManifests = await callRpc('load', { extensionsDir: targetDir, disabledIds: [...disabledSet] });
+    const plan = { extensionsDir: targetDir, disabledIds: [...disabledSet] };
+    cachedManifests = await dispatch('load', plan);
+    loadPlan = plan;
+    const ids = new Set(cachedManifests.map(m => m.id));
+    for (const id of samples.keys()) if (!ids.has(id)) samples.delete(id);
     return cachedManifests;
   }
 
@@ -1180,6 +1273,7 @@ export function createSandboxedPluginHost({
   return {
     init,
     reload,
+    diagnostics,
     ping: () => callRpc('ping'),
     list: () => [...cachedManifests],
     isChildAlive: () => Boolean(child && child.exitCode === null && !child.killed),

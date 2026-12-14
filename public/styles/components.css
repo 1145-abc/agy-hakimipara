@@ -2750,6 +2750,18 @@ button:active:not(:disabled) {
     gap: 12px;
     min-height: 76px;
   }
+  .market-diagnostics {
+    padding: 14px;
+    border: 1px solid currentColor;
+    border-color: color-mix(in srgb, currentColor 14%, transparent);
+    border-radius: 14px;
+    overflow-x: auto;
+    line-height: 1.8;
+  }
+  .market-diagnostics button { float: right; }
+  .market-diagnostics table { width: 100%; margin: 8px 0; font-variant-numeric: tabular-nums; }
+  .market-diagnostics :is(td, th) { text-align: right; padding: 3px 6px; white-space: nowrap; }
+  .market-diagnostics :is(td, th):first-child { text-align: left; }
   .market-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));

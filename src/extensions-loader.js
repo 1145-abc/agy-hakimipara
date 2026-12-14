@@ -1784,6 +1784,7 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
       errorTotal: items.reduce((acc, x) => acc + (Number(x.errorCount) || 0), 0),
       sandboxed: useSandbox,
       sandboxPid: sandboxHost?.getChildPid?.() || 0,
+      diagnostics: sandboxHost?.diagnostics() ?? null,
     };
   }
 

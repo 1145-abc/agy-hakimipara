@@ -343,7 +343,7 @@ test('extension-market: 完整安装、权限确认、升级、撤回提示、�
     assert.deepEqual(needConfirm.capabilities, ['network']);
 
     // 4. 确认后原子安装并立即可执行命令
-    const installed = await market.install('cat-weather', { confirmCapabilities: true });
+    const installed = await market.install('cat-weather', { confirmCapabilities: true, approvalId: needConfirm.approvalId });
     assert.equal(installed.ok, true);
     assert.equal(installed.module, 'daily');
     assert.ok(fs.existsSync(path.join(extDir, 'cat-weather', SOURCE_FILE)));
@@ -426,11 +426,11 @@ async function mockMarketRoutes(t, sandbox, fetcher) {
   await mgr.init();
   const packages = new Map();
   const requests = [];
-  function publish(id, version, { broken = false, unavailable = false, capabilities = [] } = {}) {
+  function publish(id, version, { broken = false, unavailable = false, capabilities = [], declared = capabilities } = {}) {
     const files = buildMockExtensionFiles({ id, version, replyPrefix: version, capabilities });
     if (broken) files.set('index.mjs', Buffer.from("throw new Error('fixture initialization failed');"));
     const zip = createZipBuffer(files);
-    const entry = { id, version, capabilities, path: id + '.zip', sha256: crypto.createHash('sha256').update(zip).digest('hex') };
+    const entry = { id, version, capabilities: declared, path: id + '.zip', sha256: crypto.createHash('sha256').update(zip).digest('hex') };
     packages.set(id, { entry, zip, unavailable });
   }
   let config = { sourceMode: 'custom', registryUrl: 'https://fixture.invalid/index.json' };
@@ -874,3 +874,60 @@ export default {
   }
 });
 
+
+test('安装确认绑定包和权限，不可重放，清单冲突拒绝落位', async t => {
+  const { publish, post, dir } = await mockMarketRoutes(t, true);
+  const id = 'approval-fixture';
+  const install = approvalId => post('install', { id, confirmCapabilities: Boolean(approvalId), approvalId });
+  publish(id, '1.0.0', { capabilities: ['network'] });
+  const a = (await install()).payload.approvalId;
+  assert.ok(a);
+  publish(id, '2.0.0', { capabilities: ['network'] });
+  assert.equal((await install(a)).status, 409);
+  publish(id, '2.0.0', { capabilities: ['network'], declared: [] });
+  assert.equal((await install()).payload.ok, false);
+  assert.equal(fs.existsSync(path.join(dir, id)), false);
+  publish(id, '2.0.0', { capabilities: ['future-capability'] });
+  assert.equal((await install()).status, 400);
+  publish(id, '2.0.0', { capabilities: ['network'] });
+  const b = (await install()).payload.approvalId;
+  assert.equal((await install(b)).payload.ok, true);
+  assert.equal((await install(b)).status, 409);
+});
+
+test('宿主超时后十次调用共享恢复，保留禁用项，诊断不含消息内容', async t => {
+  const { createSandboxedPluginHost } = await import('../src/plugin-host.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'market-recover-'));
+  const host = createSandboxedPluginHost({ extensionsDir: root });
+  t.after(async () => { await host.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  for (const id of ['active', 'disabled']) {
+    fs.writeFileSync(path.join(root, id + '.mjs'), `export default {id:'${id}',name:'${id}',hooks:{
+      async onMessage(ctx){ if(ctx.delay) await new Promise(r=>setTimeout(r,1000));
+        if(ctx.fail) throw Error('private-fixture'); return {reply:'ok'} }
+    }}`);
+  }
+  await host.init({ disabledIds: ['disabled'] });
+  const run = (ctx, timeoutMs) => host.runHook('onMessage', { ctx, timeoutMs });
+  assert.deepEqual((await run({})).hits, ['active']);
+  await assert.rejects(run({ delay: true }, 200), /timed out/);
+  const replies = await Promise.all(Array.from({ length: 10 }, () => run({})));
+  for (const reply of replies) assert.deepEqual(reply.hits, ['active']);
+  await run({ fail: true });
+  const d = host.diagnostics();
+  assert.equal(d.timeouts, 1);
+  assert.equal(d.recoveries, 1);
+  assert.equal(d.plugins[0].count, 12);
+  assert.equal(d.plugins[0].errors, 1);
+  assert.ok(d.plugins[0].p95 >= d.plugins[0].p50);
+  await Promise.all(Array.from({ length: 130 }, () => run({})));
+  assert.equal(host.diagnostics().plugins[0].count, 128);
+  assert.equal(host.diagnostics().plugins[0].errors, 0);
+  await assert.rejects(run({ delay: true }, 200), /timed out/);
+  fs.unlinkSync(path.join(root, 'active.mjs'));
+  await assert.rejects(run({}), /清单不一致/);
+  assert.equal(host.diagnostics().state, 'backoff');
+  await assert.rejects(run({}), /暂不可用/);
+  assert.doesNotMatch(JSON.stringify(d), /private-fixture/);
+  await host.close();
+  await assert.rejects(run({}));
+});
