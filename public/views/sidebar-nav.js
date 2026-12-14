@@ -1224,10 +1224,34 @@
 
   // Public hooks for router.js and future plugin market extensions
   window.onConsolePageChangedForSidebar = function onConsolePageChangedForSidebar(page) {
-    state.activeView = String(page || '');
+    var nextView = String(page || '');
+    state.activeView = nextView;
     var ownerMod = logic.resolveDrawerModuleForView(state.activeView, state.dynamicViewToModule);
     if (state.mode === 'drawer' && ownerMod) {
-      state.activeDrawerModule = ownerMod;
+      if (state.activeDrawerModule !== ownerMod) {
+        state.activeDrawerModule = ownerMod;
+        renderSidebar({ skipThumbSync: true });
+      }
+      return;
+    }
+    // list 模式快路径：若目标胶囊已在可见侧栏中（未折叠且不在隐藏插件组），跳过全量 renderSidebar 遍历与 DOM 重写
+    if (state.mode === 'list' && navEl && typeof navEl.querySelector === 'function') {
+      var targetBtn = null;
+      var btns = navEl.querySelectorAll('.nav-item[data-view]');
+      for (var i = 0; i < btns.length; i += 1) {
+        if (btns[i].dataset && btns[i].dataset.view === nextView) {
+          targetBtn = btns[i];
+          break;
+        }
+      }
+      if (
+        targetBtn &&
+        !targetBtn.hidden &&
+        (!targetBtn.dataset || targetBtn.dataset.sidebarFolded !== '1') &&
+        !(hiddenListEl && typeof hiddenListEl.contains === 'function' && hiddenListEl.contains(targetBtn))
+      ) {
+        return;
+      }
     }
     renderSidebar({ skipThumbSync: true });
   };

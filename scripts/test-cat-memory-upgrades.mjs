@@ -1724,7 +1724,13 @@ test('Perf23 并行启动向量请求，稀疏回退和密集排序都保留可�
     const dense = await engine.recallAsync(opts);
     assert.equal(calls, 1);
     assert.equal(timing.vectorReads, 150);
-    assert.deepEqual(dense.map(r => r.id), [154]);
+    assert.deepEqual(dense.map(r => r.id), [154, 220]);
+    const fastOnly = await engine.recallAsync({ ...opts, historyBudgetMs: 0 });
+    assert.deepEqual(fastOnly.map(r => r.id), [154]);
+    for (const block of ["visibility='dm'", "archived=1", "no_inject=1", "scope='group:999'"]) {
+      db.exec(`UPDATE memory_facts SET visibility='public', archived=0, no_inject=0, scope='group:42', ${block} WHERE id=220`);
+      assert.deepEqual((await engine.recallAsync(opts)).map(r => r.id), [154]);
+    }
     db.exec("UPDATE memory_facts SET content='island lemon' WHERE id=42");
     const fallback = await engine.recallAsync({ scope, query: 'island lemon', embedFn() { throw Error('offline'); } });
     assert.ok(fallback.length > 0);

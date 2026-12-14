@@ -492,14 +492,117 @@ function runMemTopTabLoader(tab) {
   else if (tab === 'dlq') void loadMemDlqTab();
 }
 
+// ── 长期记忆 Dock：主栏保留 5 个高频视图，排障与透视类工具收进「更多」液态玻璃弹出菜单 ──
+var MEM_MORE_TABS = new Set(['conflicts', 'recalls', 'wiki', 'events', 'dlq']);
+
+/** 根据当前视图同步「更多」按钮的选中态与标签文案 */
+function syncMemMoreTabState(tab) {
+  const moreBtn = document.getElementById('memTabMore');
+  const label = document.getElementById('memTabMoreLabel');
+  if (!moreBtn) return;
+  const inMore = MEM_MORE_TABS.has(tab);
+  moreBtn.classList.toggle('is-active', inMore);
+  moreBtn.setAttribute('aria-selected', inMore ? 'true' : 'false');
+  if (label) {
+    const item = inMore ? document.querySelector(`#memMoreMenu [data-mem-top="${tab}"], [data-mem-top="${tab}"].mem-more-item`) : null;
+    const text = item ? Array.from(item.childNodes || []).filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').trim() : '';
+    label.textContent = text || '更多';
+  }
+}
+
+/** 「更多」按钮角标：冲突或死信积压时亮起琥珀小圆点 */
+function syncMemMoreBadge() {
+  const dot = document.getElementById('memTabMoreDot');
+  if (!dot) return;
+  const num = (id) => Number(String(document.getElementById(id)?.textContent || '0').replace(/[^\d]/g, '')) || 0;
+  dot.hidden = !(num('memTabConflictsCnt') > 0 || num('memTabDlqCnt') > 0);
+}
+
+/** 展开 / 收起「更多」弹出菜单，锚定在按钮正上方（Dock 在底部）或正下方 */
+function toggleMemMoreMenu(force) {
+  const menu = document.getElementById('memMoreMenu');
+  const moreBtn = document.getElementById('memTabMore');
+  if (!menu || !moreBtn) return;
+  const open = typeof force === 'boolean' ? force : menu.hidden;
+  if (!open) {
+    if (menu.hidden) return;
+    menu.classList.remove('is-open');
+    moreBtn.setAttribute('aria-expanded', 'false');
+    menu.hidden = true;
+    return;
+  }
+  if (menu.parentElement !== document.body) document.body.appendChild(menu);
+  syncMemMoreBadge();
+  menu.hidden = false;
+  const r = moreBtn.getBoundingClientRect();
+  const mw = menu.offsetWidth || 220;
+  const mh = menu.offsetHeight || 240;
+  const vw = window.innerWidth || document.documentElement.clientWidth;
+  const vh = window.innerHeight || document.documentElement.clientHeight;
+  const left = Math.max(8, Math.min(vw - mw - 8, r.left + r.width / 2 - mw / 2));
+  const placeAbove = r.top - mh - 12 > 8 && r.top > vh / 2;
+  const top = placeAbove ? r.top - mh - 12 : Math.min(vh - mh - 8, r.bottom + 10);
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+  menu.dataset.side = placeAbove ? 'above' : 'below';
+  menu.style.setProperty('--mem-more-origin-x', `${Math.round(r.left + r.width / 2 - left)}px`);
+  moreBtn.setAttribute('aria-expanded', 'true');
+  requestAnimationFrame(() => menu.classList.add('is-open'));
+  const active = menu.querySelector('.mem-more-item.is-active') || menu.querySelector('.mem-more-item');
+  active?.focus?.({ preventScroll: true });
+}
+window.toggleMemMoreMenu = toggleMemMoreMenu;
+
+(function initMemMoreMenu() {
+  const moreBtn = document.getElementById('memTabMore');
+  const menu = document.getElementById('memMoreMenu');
+  if (!moreBtn || !menu) return;
+  moreBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    toggleMemMoreMenu();
+  });
+  document.addEventListener('pointerdown', (ev) => {
+    if (menu.hidden) return;
+    if (menu.contains(ev.target) || moreBtn.contains(ev.target)) return;
+    toggleMemMoreMenu(false);
+  }, true);
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && !menu.hidden) {
+      toggleMemMoreMenu(false);
+      moreBtn.focus?.();
+    }
+  });
+  window.addEventListener('resize', () => toggleMemMoreMenu(false));
+  document.addEventListener('scroll', (ev) => {
+    if (menu.hidden || menu.contains(ev.target)) return;
+    toggleMemMoreMenu(false);
+  }, { passive: true, capture: true });
+  menu.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return;
+    const list = Array.from(menu.querySelectorAll('.mem-more-item'));
+    const idx = list.indexOf(document.activeElement);
+    const next = list[(idx + (ev.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length];
+    ev.preventDefault();
+    next?.focus?.();
+  });
+  if (typeof MutationObserver === 'function') {
+    new MutationObserver(syncMemMoreBadge).observe(menu, { subtree: true, childList: true, characterData: true });
+  }
+  syncMemMoreBadge();
+  syncMemMoreTabState(memUiState.topTab || 'starmap');
+})();
+
 function setMemTopTab(tab, { animate = true, forceRefresh = false } = {}) {
   const prevTab = memUiState.topTab || 'starmap';
   memUiState.topTab = tab;
   document.querySelectorAll('[data-mem-top]').forEach((btn) => {
     const active = btn.dataset.memTop === tab;
     btn.classList.toggle('is-active', active);
-    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    if (btn.classList.contains('mem-more-item')) btn.setAttribute('aria-checked', active ? 'true' : 'false');
+    else btn.setAttribute('aria-selected', active ? 'true' : 'false');
   });
+  syncMemMoreTabState(tab);
+  toggleMemMoreMenu(false);
   document.getElementById('memMainTabs')?.__lgSeg?.sync();
   const panes = {
     starmap: 'memPaneStarmap',
@@ -558,7 +661,7 @@ function setMemTopTab(tab, { animate = true, forceRefresh = false } = {}) {
         __memTabHydrateTimer = setTimeout(() => {
           __memTabHydrateTimer = 0;
           if (memUiState.topTab === tab) runMemTopTabLoader(tab);
-        }, 190);
+        }, 300);
       } else {
         runMemTopTabLoader(tab);
       }
@@ -1424,9 +1527,13 @@ function syncMemGroupDropdowns(r) {
   };
 
   const gSel = document.getElementById('memGroupFilter');
+  const groupSig = groups.map((g) => `${g}:${labelForGroup(g)}`).join('|');
   if (gSel) {
     const cur = memUiState.groupId;
-    gSel.innerHTML = `<option value="">全部范围 (${groups.length})</option>` + groups.map((g) => `<option value="${esc(g)}">${esc(labelForGroup(g))}</option>`).join('');
+    if (gSel.__memOptsSig !== groupSig) {
+      gSel.__memOptsSig = groupSig;
+      gSel.innerHTML = `<option value="">全部范围 (${groups.length})</option>` + groups.map((g) => `<option value="${esc(g)}">${esc(labelForGroup(g))}</option>`).join('');
+    }
     gSel.value = groups.includes(cur) ? cur : '';
     memUiState.groupId = gSel.value;
   }
@@ -1434,7 +1541,10 @@ function syncMemGroupDropdowns(r) {
   const eSel = document.getElementById('memEventsGroupFilter');
   if (eSel) {
     const curE = memUiState.eventsGroup;
-    eSel.innerHTML = `<option value="">全部范围</option>` + groups.map((g) => `<option value="${esc(g)}">${esc(labelForGroup(g))}</option>`).join('');
+    if (eSel.__memOptsSig !== groupSig) {
+      eSel.__memOptsSig = groupSig;
+      eSel.innerHTML = `<option value="">全部范围</option>` + groups.map((g) => `<option value="${esc(g)}">${esc(labelForGroup(g))}</option>`).join('');
+    }
     eSel.value = groups.includes(curE) ? curE : '';
     memUiState.eventsGroup = eSel.value;
   }
@@ -1499,6 +1609,14 @@ async function refreshSqliteMemoryOverview() {
       dCnt.classList.toggle('is-warn', (c.dlqPending || 0) > 0);
     }
 
+    const perf = document.getElementById('memRecallPerf');
+    const stats = r.recallPerformance;
+    if (perf && stats) {
+      const rate = stats.embedQueries ? Math.round(100*stats.cacheHits/stats.embedQueries)+'%' : '—';
+      perf.textContent = `异步召回（含向量等待，最近 ${stats.samples} 次）P50 ${stats.p50} ms · P95 ${stats.p95} ms`
+        + ` ｜ 本次启动以来 · 查询缓存命中 ${rate} · 向量超时 ${stats.expired} · 历史候选 ${stats.historical} · 扫描降级 ${stats.scanFallbacks}`
+        + ` · 注入 ${stats.delivered} 条（含原话 ${stats.quoted}）· 重复抑制 ${stats.suppressed} · 日志丢弃 ${stats.traceDrops}`;
+    }
     const sleepEl = document.getElementById('memV2SleepInfo');
     if (sleepEl) {
       const wmTip = c.watermarks ? ` · 增量水位会话 ${c.watermarks}` : '';

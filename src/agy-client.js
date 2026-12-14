@@ -1159,12 +1159,22 @@ export function normalizeMaxConcurrentTurns(raw, fallback = 2) {
   return rounded === 0 ? 0 : Math.min(16, Math.max(1, rounded));
 }
 
-// 等效排队时间只用于同一前台池。普通消息等满 4 秒后，新到的主人私聊也不会越过它。
+// Perf 12: 多会话 P0~P4 优先级调度 + 等效等待时间老化补偿（Aging）防饥饿：
+// P0 (owner/p0): 主人私聊 / 直接 @ 最高优；P1 (direct/interactive/p1): 普通私聊/连续对话；
+// P2 (group_active/p2): 群聊主动参与；P3 (proactive/p3): 主动关怀/定时任务；P4 (background/p4): 后台整理。
+// 等效排队时间 orderAt = queuedAt - headStart，普通消息等满差值后新到高优任务不会无限插队。
 const SLOT_HEAD_START_MS = new Map([
   ['owner', 4000],
-  ['direct', 2000],
+  ['p0', 4000],
+  ['direct', 2400],
+  ['p1', 1200],
   ['interactive', 0],
+  ['group_active', -600],
+  ['p2', -600],
   ['proactive', -2000],
+  ['p3', -2000],
+  ['background', -4000],
+  ['p4', -4000],
 ]);
 
 // Use metadata already in memory. Missing media classification or a lookup
@@ -4443,6 +4453,9 @@ export async function executeAgyCliPrintTurn({
   effort = 'low',
   promptText = '',
   timeoutMs = 45_000,
+  turnState = null,
+  onConversationId = null,
+  onTextDelta = null,
   spawnImpl = nodeSpawn,
 } = {}) {
   const rawCandidate = resolveAgyBinary(binaryPath, { dataDir });
@@ -4451,8 +4464,9 @@ export async function executeAgyCliPrintTurn({
   if (!resolvedBin) {
     throw new Error(checkRes.error || '未找到可用的 agy CLI 可执行文件');
   }
+  const startedAt = Date.now();
   const turnModel = String(model || DEFAULT_AGY_MODEL).trim() || DEFAULT_AGY_MODEL;
-  const safeTimeout = Math.min(180_000, Math.max(10_000, Number(timeoutMs) || 45_000));
+  const safeTimeout = Math.min(3_600_000, Math.max(10_000, Number(timeoutMs) || 45_000));
   const secs = Math.max(10, Math.ceil(safeTimeout / 1000));
   const cliArgs = [
     '--output-format', 'stream-json',
@@ -4467,6 +4481,10 @@ export async function executeAgyCliPrintTurn({
     '--print-timeout', `${secs}s`,
     `--print=${String(promptText || '')}`,
   );
+
+  if (turnState?.aborted) {
+    return { response: '', conversationId: '', aborted: true, timings: { totalMs: 0, backend: 'agy-cli' } };
+  }
 
   return new Promise((resolve, reject) => {
     let child;
@@ -4488,10 +4506,34 @@ export async function executeAgyCliPrintTurn({
     const stepTextByIndex = new Map();
     let finalResult = null;
     let conversationId = '';
+    let lastNotifiedConvId = '';
     let settled = false;
 
     const killChild = () => {
       try { child.kill('SIGTERM'); } catch {}
+    };
+
+    if (turnState && typeof turnState === 'object') {
+      turnState.child = child;
+      turnState.cancelClientLs = () => {
+        turnState.aborted = true;
+        killChild();
+      };
+      if (turnState.aborted) {
+        killChild();
+      }
+    }
+
+    const notifyConvId = (cid) => {
+      const clean = String(cid || '').trim();
+      if (!clean) return;
+      conversationId = clean;
+      if (clean !== lastNotifiedConvId) {
+        lastNotifiedConvId = clean;
+        if (typeof onConversationId === 'function') {
+          try { onConversationId(clean); } catch {}
+        }
+      }
     };
 
     const timer = setTimeout(() => {
@@ -4514,19 +4556,27 @@ export async function executeAgyCliPrintTurn({
         return;
       }
       if (!msg || typeof msg !== 'object') return;
-      if (msg.conversation_id) conversationId = String(msg.conversation_id);
+      if (msg.conversation_id) notifyConvId(msg.conversation_id);
       if (msg.event === 'init' && msg.init?.conversation_id) {
-        conversationId = String(msg.init.conversation_id);
+        notifyConvId(msg.init.conversation_id);
       } else if (msg.event === 'step_update' && msg.step_update && typeof msg.step_update === 'object') {
         const su = msg.step_update;
-        if (su.conversation_id) conversationId = String(su.conversation_id);
+        if (su.conversation_id) notifyConvId(su.conversation_id);
         const idx = Number.isFinite(Number(su.step_index)) ? Number(su.step_index) : 0;
         if (typeof su.text_delta === 'string' && su.text_delta) {
-          stepTextByIndex.set(idx, (stepTextByIndex.get(idx) || '') + su.text_delta);
+          const nextStep = (stepTextByIndex.get(idx) || '') + su.text_delta;
+          stepTextByIndex.set(idx, nextStep);
+          if (typeof onTextDelta === 'function' && !turnState?.aborted) {
+            const fullText = [...stepTextByIndex.entries()]
+              .sort((a, b) => a[0] - b[0])
+              .map((x) => x[1])
+              .join('');
+            try { onTextDelta(su.text_delta, nextStep, fullText); } catch {}
+          }
         }
       } else if (msg.event === 'result' && msg.result && typeof msg.result === 'object') {
         finalResult = msg.result;
-        if (finalResult.conversation_id) conversationId = String(finalResult.conversation_id);
+        if (finalResult.conversation_id) notifyConvId(finalResult.conversation_id);
       } else if (typeof msg.response === 'string') {
         finalResult = { ...(finalResult || {}), response: msg.response, status: msg.status || 'SUCCESS' };
       }
@@ -4550,6 +4600,10 @@ export async function executeAgyCliPrintTurn({
       clearTimeout(timer);
       if (settled) return;
       settled = true;
+      if (turnState?.aborted) {
+        resolve({ response: '', conversationId, aborted: true, timings: { totalMs: Date.now() - startedAt, backend: 'agy-cli' } });
+        return;
+      }
       reject(err);
     });
     child.on('close', (code) => {
@@ -4557,6 +4611,11 @@ export async function executeAgyCliPrintTurn({
       if (stdoutBuf.trim()) handleLine(stdoutBuf);
       if (settled) return;
       settled = true;
+
+      if (turnState?.aborted) {
+        resolve({ response: '', conversationId, aborted: true, timings: { totalMs: Date.now() - startedAt, backend: 'agy-cli' } });
+        return;
+      }
 
       if (finalResult && String(finalResult.status || '').toUpperCase() === 'ERROR') {
         const errMsg = String(finalResult.error?.message || finalResult.error || stderrText || 'agy --print 执行错误').trim();
@@ -4574,7 +4633,7 @@ export async function executeAgyCliPrintTurn({
         reject(new Error((stderrText || `agy CLI 退出码 ${code}`).trim().slice(0, 200)));
         return;
       }
-      resolve({ response, conversationId });
+      resolve({ response, conversationId, aborted: false, timings: { totalMs: Date.now() - startedAt, backend: 'agy-cli' } });
     });
   });
 }

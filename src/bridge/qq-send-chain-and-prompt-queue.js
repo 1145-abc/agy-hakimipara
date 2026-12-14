@@ -636,8 +636,10 @@ export function createSendChainAndPromptQueue(deps) {
       const speaker = String(lastIn?.userId ?? lastIn?.senderId ?? '').replace(/\D/g, '');
       return sqliteMemory.recallAsync({
         scope: key, query: plan.recallQuery, limit: 4, includeDm: isPriv,
+        recentContext: (st.recentMessages || []).filter(m => m && !m.isSelf)
+          .slice(-4).map(m => String(m.plain || m.text || '')),
         ownerUid: speaker || (isPriv ? parsePlatformKey(key)?.id : '') || '',
-        ownerInterop: plan.ownerInterop, embedFn: currentEmbedder(), embedTimeoutMs, timing: info,
+        historyBudgetMs: 30, ownerInterop: plan.ownerInterop, embedFn: currentEmbedder(), embedTimeoutMs, timing: info,
       });
     }, null);
   }
@@ -1081,6 +1083,7 @@ export function createSendChainAndPromptQueue(deps) {
     if (opts.wakeReason && wakeState && isCurrentSession(key, sessionId)
         && socialV2.conversations.get(canonicalV2Key(key)) === wakeState
         && wakeState.agentToken === wakeToken) {
+      if (!dietMeta.sqliteSkipped) dietMeta.confirmMemory?.(finalPromptWithSlang);
       // 直接比较本轮组装的完整快照，避免消息中的伪标记或相似序号导致错误确认。
       const snapshotIntactInPrompt = Boolean(wakeSnapshot && auditSections.snapshot
         && finalPromptWithSlang.endsWith(auditSections.snapshot));

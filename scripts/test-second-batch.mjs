@@ -2083,7 +2083,7 @@ test('memory-sqlite consolidateMember & consolidateMemberAsync: fills relation/s
       { uid: '100002', nick: '阿海', self: false, text: '圣哥今天去看哪部片' },
       { uid: '100003', nick: '阿潭', self: false, text: '哈基米，圣哥在干什么' },
       { uid: '100001', nick: '༺圣子喵喵༻炼气五层', self: false, text: '女朋友说的，周末去抢IMAX票 [图片]' },
-      { uid: '100004', nick: '小杰', self: false, text: '记录一下大圣的新flag @哈基米' },
+      { uid: '100004', nick: '小杰', self: false, text: '记录一下大圣138元入正重制版单机的新flag @哈基米' },
       { uid: '100009', nick: '哈基米', self: true, text: '小本本记死了，大圣又立138入正单机的flag了' },
     ];
     ctxSamples.forEach((item, idx) => {

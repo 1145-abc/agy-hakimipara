@@ -695,7 +695,7 @@ test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二�
   const memJsSrc = fs.readFileSync(path.join(REPO_ROOT, 'public/views/memory.js'), 'utf8');
   assert.match(memJsSrc, /ensureMemProfileListDelegation\(profList\)/, '长期记忆成员列表必须采用单事件委托取代逐项重复绑定');
   assert.match(memJsSrc, /profList\.__memRenderedSig\s*===\s*nextSig/, '长期记忆成员列表必须具备签名比对跳过无变更 innerHTML 重建');
-  assert.match(memJsSrc, /runMemTopTabLoader\(tab\);\s*\},\s*190\)/, '长期记忆二级子面板切换应支持 190ms 滑块着陆后错峰拉取与 30s 新鲜度缓存');
+  assert.match(memJsSrc, /runMemTopTabLoader\(tab\);\s*\},\s*(?:190|300)\)/, '长期记忆二级子面板切换应支持滑块着陆后错峰拉取与 30s 新鲜度缓存');
   const liveJsSrc = fs.readFileSync(path.join(REPO_ROOT, 'public/views/live.js'), 'utf8');
   assert.match(liveJsSrc, /__liveOutcomeCountsRaf\s*=\s*requestAnimationFrame\(flushLiveOutcomeCounts\)/, '实时围观流式高频统计更新应合并为每帧单次 rAF 刷新');
 

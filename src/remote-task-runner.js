@@ -17,6 +17,12 @@ import {
   createStandbyClientLsCascade,
   executeClientLsTurn,
 } from './client-ls-runner.js';
+import {
+  executeAgyCliPrintTurn,
+  resolveAgyBinary,
+  resolveEffectiveBotAgyHome,
+  validateSafeAgyBinaryPath,
+} from './agy-client.js';
 
 const STANDBY_MAX_AGE_MS = 25 * 60_000;
 const TASK_TOKEN_AFTER_DONE_GRACE_MS = 2 * 60_000;
@@ -247,6 +253,8 @@ export function createRemoteTaskRunner({
   sqliteMemory = null,
   executeClientLsTurnFn = executeClientLsTurn,
   createStandbyCascadeFn = createStandbyClientLsCascade,
+  executeAgyCliTurnFn = executeAgyCliPrintTurn,
+  resolveAgyBinaryFn = resolveAgyBinary,
   redactSensitiveText = (s) => String(s ?? ''),
   appendActivity = () => {},
   log = () => {},
@@ -325,8 +333,29 @@ export function createRemoteTaskRunner({
     return Boolean(await sendToQQ(key, clean, { ai: false }));
   }
 
+  function resolveRemoteBackendMode() {
+    const raw = String(getCfg()?.agy?.backendMode || 'auto').trim().toLowerCase();
+    if (raw === 'agy-cli' || raw === 'client-ls') return raw;
+    return 'auto';
+  }
+
+  function hasUsableAgyCli() {
+    if (executeAgyCliTurnFn !== executeAgyCliPrintTurn) return true;
+    try {
+      const agyCfg = getCfg()?.agy || {};
+      const candidate = resolveAgyBinaryFn(agyCfg.binaryPath || '', { dataDir: ROOT });
+      if (!candidate) return false;
+      const check = validateSafeAgyBinaryPath(candidate, { checkExists: true });
+      return Boolean(check.ok && check.value);
+    } catch {
+      return false;
+    }
+  }
+
   function prewarmStandby(requestedModel = '') {
     if (!isEnabled()) return Promise.resolve(null);
+    // agy-cli 模式下无桌面端 Language Server，跳过预热以免无谓报错
+    if (resolveRemoteBackendMode() === 'agy-cli') return Promise.resolve(null);
     const model = resolveConfiguredModel(requestedModel);
     const existing = standbyPool.get(model);
     if (existing && (Date.now() - existing.createdAt) < STANDBY_MAX_AGE_MS) {
@@ -1030,64 +1059,106 @@ export function createRemoteTaskRunner({
     let sentWaitingApprovalHint = false;
 
     try {
-      const standbyPick = await popStandbyOrNull(model);
-      task.standbySource = standbyPick.source;
-      const standbyEntry = standbyPick.entry;
+      const backendMode = resolveRemoteBackendMode();
       const promptText = buildRemoteTaskSystemPrompt(task);
-      const platformTag = platform === 'wechat' ? '微信任务' : 'QQ任务';
-      const customTitle = `[${platformTag}#${task.taskId}] ${task.taskText.replace(/\s+/g, ' ').slice(0, 24)}`;
-      const customTags = ['im-task', platform === 'wechat' ? 'wechat-task' : 'qq-task'];
+      const timeoutMs = Number(getCfg()?.remoteTask?.timeoutMs) || DEFAULT_TASK_TIMEOUT_MS;
 
-      const res = await executeClientLsTurnFn({
-        workspaceDir,
-        stateDir,
-        conversationId: standbyEntry?.cascadeId || '',
-        standbyBootstrap: Boolean(standbyEntry?.cascadeId),
-        standbyCascadeConfig: standbyEntry?.cascadeConfig || null,
-        sessionKey: originKey,
-        model,
-        promptText,
-        timeoutMs: Number(getCfg()?.remoteTask?.timeoutMs) || DEFAULT_TASK_TIMEOUT_MS,
-        turnState: task.turnState,
-        rawEnvelope: true,
-        registerSandbox: false,
-        customTitle,
-        customTags,
-        archiveConversation: getCfg()?.remoteTask?.archiveConversation === true,
-        maxThinkingMs: 0,
-        maxThinkingChars: 0,
-        fetchImpl,
-        homeDir,
-        log,
-        onConversationId: (cid) => {
-          task.conversationId = cid;
-        },
-        onWaitingApproval: () => {
-          if (sentWaitingApprovalHint || task.turnState.aborted) return;
-          sentWaitingApprovalHint = true;
-          void sendDirectIm(
-            originKey,
-            `⚠️ 远程任务 [${task.taskId}] 正在等待桌面端 Antigravity 本地工具权限弹窗确认（请在电脑端点击 Allow，或在权限设置中开启自动允许）。`,
-            task,
-          );
-        },
-        onTextDelta: (_delta, stepOrFull, maybeFull) => {
-          if (!streamFirstBubble || firstBubbleSent || task.turnState.aborted) return;
-          const textNow = typeof maybeFull === 'string'
-            ? maybeFull
-            : (typeof stepOrFull === 'string' ? stepOrFull : '');
-          const sepIdx = textNow.indexOf('||');
-          if (sepIdx >= 4) {
-            const headBubble = textNow.slice(0, sepIdx).trim();
-            streamedRawPrefix = textNow.slice(0, sepIdx + 2);
-            if (headBubble) {
-              firstBubbleSent = true;
-              task.firstBubbleAt = Date.now();
-              void sendDirectIm(originKey, headBubble, task);
-            }
+      const handleTextDelta = (_delta, stepOrFull, maybeFull) => {
+        if (!streamFirstBubble || firstBubbleSent || task.turnState.aborted) return;
+        const textNow = typeof maybeFull === 'string'
+          ? maybeFull
+          : (typeof stepOrFull === 'string' ? stepOrFull : '');
+        const sepIdx = textNow.indexOf('||');
+        if (sepIdx >= 4) {
+          const headBubble = textNow.slice(0, sepIdx).trim();
+          streamedRawPrefix = textNow.slice(0, sepIdx + 2);
+          if (headBubble) {
+            firstBubbleSent = true;
+            task.firstBubbleAt = Date.now();
+            void sendDirectIm(originKey, headBubble, task);
           }
-        },
-      });
+        }
+      };
+
+      const runViaAgyCli = async (sourceTag) => {
+        task.standbySource = sourceTag;
+        const agyCfg = getCfg()?.agy || {};
+        const botAgyHome = resolveEffectiveBotAgyHome(agyCfg, { dataDir: ROOT });
+        return executeAgyCliTurnFn({
+          binaryPath: agyCfg.binaryPath || '',
+          dataDir: ROOT,
+          workspaceDir,
+          botAgyHome,
+          model,
+          effort: String(agyCfg.effort || 'medium').trim() || 'medium',
+          promptText,
+          timeoutMs,
+          turnState: task.turnState,
+          onConversationId: (cid) => {
+            task.conversationId = cid;
+          },
+          onTextDelta: handleTextDelta,
+        });
+      };
+
+      let res;
+      if (backendMode === 'agy-cli') {
+        res = await runViaAgyCli('agy_cli');
+      } else {
+        const standbyPick = await popStandbyOrNull(model);
+        task.standbySource = standbyPick.source;
+        const standbyEntry = standbyPick.entry;
+        const platformTag = platform === 'wechat' ? '微信任务' : 'QQ任务';
+        const customTitle = `[${platformTag}#${task.taskId}] ${task.taskText.replace(/\s+/g, ' ').slice(0, 24)}`;
+        const customTags = ['im-task', platform === 'wechat' ? 'wechat-task' : 'qq-task'];
+
+        try {
+          res = await executeClientLsTurnFn({
+            workspaceDir,
+            stateDir,
+            conversationId: standbyEntry?.cascadeId || '',
+            standbyBootstrap: Boolean(standbyEntry?.cascadeId),
+            standbyCascadeConfig: standbyEntry?.cascadeConfig || null,
+            sessionKey: originKey,
+            model,
+            promptText,
+            timeoutMs,
+            turnState: task.turnState,
+            rawEnvelope: true,
+            registerSandbox: false,
+            customTitle,
+            customTags,
+            archiveConversation: getCfg()?.remoteTask?.archiveConversation === true,
+            maxThinkingMs: 0,
+            maxThinkingChars: 0,
+            fetchImpl,
+            homeDir,
+            log,
+            onConversationId: (cid) => {
+              task.conversationId = cid;
+            },
+            onWaitingApproval: () => {
+              if (sentWaitingApprovalHint || task.turnState.aborted) return;
+              sentWaitingApprovalHint = true;
+              void sendDirectIm(
+                originKey,
+                `⚠️ 远程任务 [${task.taskId}] 正在等待桌面端 Antigravity 本地工具权限弹窗确认（请在电脑端点击 Allow，或在权限设置中开启自动允许）。`,
+                task,
+              );
+            },
+            onTextDelta: handleTextDelta,
+          });
+        } catch (lsErr) {
+          const msg = String(lsErr?.message ?? lsErr);
+          const isMissingDesktopLs = /未检测到运行中的.*Antigravity|client-ls.*unavailable|No running Antigravity/i.test(msg);
+          if (backendMode === 'auto' && isMissingDesktopLs && !task.turnState.aborted && hasUsableAgyCli()) {
+            log(`[remote-task] 未检测到桌面端 Antigravity LS，任务 ${task.taskId} 自动回退至 agy-cli 执行`);
+            res = await runViaAgyCli('agy_cli_fallback');
+          } else {
+            throw lsErr;
+          }
+        }
+      }
 
       if (task.turnState.aborted || res?.aborted) {
         task.status = 'cancelled';

@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 import { createSqliteMemoryEngine, MEMORY_SCHEMA_VERSION } from '../src/memory-sqlite.js';
 import {
+  matchCompletedPromises,
   buildFactHooks,
   computeMoodCongruentBoost,
   extractPromisesFromText,
@@ -318,6 +319,10 @@ test('4. groundSleepFact 后台提炼确定性防幻觉核验：拦截编造数�
   assert.match(validCheck.quote, /养了两只银渐层小猫/);
 
   // 编造原文未出现的年龄「26岁」或金额「3500元」必须当场拦截！
+  const botOnly = groundSleepFact('阿凛花了138元买猫粮', [
+    {text:'今天买了猫粮', isSelf:false}, {text:'你买猫粮花了138元', isSelf:true},
+  ]);
+  assert.equal(botOnly.ok, false);
   const fakeAge = groundSleepFact('阿凛今年26岁，家里养了银渐层小猫', sampleEvents);
   assert.equal(fakeAge.ok, false);
   assert.equal(fakeAge.reason, 'ungrounded_number:26');
@@ -474,4 +479,94 @@ test('6. 情绪同频召回加成 (1.15x Mood-Congruent Recall) 与沉睡记忆�
     mem.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('预召回补全指代、发送确认、按会话清理和过期结果复核', async t => {
+  const stateDir = makeTempDir();
+  const mem = createSqliteMemoryEngine({stateDir});
+  t.after(() => { mem.close(); fs.rmSync(stateDir,{recursive:true,force:true}); });
+  for (const id of ['11','22']) {
+    const scope = 'private:'+id;
+    mem.addFact({scope, ownerUid:id, importance:4, content:'小夏的布偶猫雪球正在家里养病',quote:'布偶猫雪球生病了'});
+    const precomputedFacts = await mem.recallAsync({scope,query:'它现在好点没？',recentContext:['昨天带我家布偶猫去复查了']});
+    assert.ok(precomputedFacts.length);
+    const delivery = {};
+    const args = {scope, speakerId:id, suppressRecentRepeats:true, precomputedFacts, delivery,recordTrace:true};
+    assert.doesNotMatch(mem.buildPromptInjection({...args, scope:'group:777'}),/雪球/);
+    const first = mem.buildPromptInjection(args);
+    assert.match(first,/雪球/);
+    delivery.confirmMemory('已裁剪');
+    assert.equal(mem.listRecentRecalls({scope}).length,0);
+    assert.equal(mem.buildPromptInjection(args),first);
+    delivery.confirmMemory(first);
+    delivery.confirmMemory(first);
+    assert.equal(mem.listRecentRecalls({scope}).length,1);
+    assert.doesNotMatch(mem.buildPromptInjection(args),/雪球/);
+    if (id==='22') {
+      mem.clearRecentInjections('qq:private:11');
+      assert.doesNotMatch(mem.buildPromptInjection(args),/雪球/);
+      mem.clearRecentInjections('qq:private:22');
+      assert.match(mem.buildPromptInjection(args),/雪球/);
+      mem.archiveFact(precomputedFacts[0].id);
+      assert.doesNotMatch(mem.buildPromptInjection(args),/雪球/);
+    }
+  }
+  assert.equal(mem.getOverview().recallPerformance.delivered,2);
+});
+
+test('约定核销避开否定、疑问、多个候选和猫猫自己的约定', () => {
+  const task = {id:1,actor:'owner',content:'周报要交给主管'};
+  for (const text of ['周报还没有完成','周报搞定了吗？','如果周报完成了']) {
+    assert.deepEqual(matchCompletedPromises(text,[task]),[]);
+  }
+  assert.deepEqual(matchCompletedPromises('周报搞定了',[task]),[1]);
+  assert.deepEqual(matchCompletedPromises('周报搞定了',[task,{...task,id:2}]),[]);
+  assert.deepEqual(matchCompletedPromises('周报搞定了',[{...task,actor:'bot'}]),[]);
+});
+
+test('冲突裁决写入失败时回滚归档，重复裁决不能翻转取代链', t => {
+  const stateDir = makeTempDir();
+  const mem = createSqliteMemoryEngine({ stateDir });
+  const db = new DatabaseSync(mem.dbPath);
+  t.after(()=>{db.close(); mem.close(); fs.rmSync(stateDir,{recursive:true,force:true});});
+  db.exec(`INSERT INTO memory_facts (id,scope,content,created_at,updated_at)
+    VALUES (1,'group:12','爱喝牛奶',1,1),(2,'group:12','不喝牛奶',2,2);
+    INSERT INTO memory_conflicts (scope,left_fact_id,right_fact_id,created_at) VALUES ('group:12',1,2,3);
+    CREATE TRIGGER reject_update BEFORE UPDATE ON memory_conflicts BEGIN SELECT RAISE(ABORT,'fixture'); END;`);
+  assert.equal(mem.resolveConflict({id:1}).ok,false);
+  assert.equal(db.prepare('SELECT sum(archived) AS n FROM memory_facts').get().n,0);
+  db.exec('DROP TRIGGER reject_update');
+  assert.ok(mem.resolveConflict({id:1}).ok);
+  assert.equal(mem.resolveConflict({id:1,resolution:'keep_right'}).ok,false);
+  assert.equal(db.prepare('SELECT superseded_by AS n FROM memory_facts WHERE id=2').get().n,1);
+});
+
+test('预算截断不能抑制没有显示的事实，编辑正文后原话失效', t => {
+  const stateDir = makeTempDir();
+  const mem = createSqliteMemoryEngine({stateDir});
+  t.after(()=>{mem.close();fs.rmSync(stateDir,{recursive:true,force:true});});
+  const scope='group:593';
+  const rows = ['业余时间喜欢参加城市定向越野活动','家里的白色猫咪叫小满','经常去西湖拍摄晚霞','周末喜欢去图书馆看书','喜欢听古典音乐交响曲','刚开始学钢琴练习曲','计划月底去青海湖旅行','养了一只叫小橘的猫'].map((content,i)=>
+    mem.addFact({scope,content:content+'，这是第'+i+'条独立的测试记忆',quote:content,importance:4}));
+  assert.ok(rows.every(r=>r.id));
+  const args={scope,suppressRecentRepeats:true,maxChars:150,precomputedFacts:rows};
+  const first=mem.buildPromptInjection(args);
+  assert.doesNotMatch(first,/小橘/);
+  const last=rows.at(-1);
+  assert.match(mem.buildPromptInjection({...args,precomputedFacts:[last]}),/小橘/);
+  assert.ok(mem.updateFact({id:last.id,content:'家里现在养的是一只蓝猫'}).ok);
+  assert.equal(mem.getOverview({scope}).facts.find(f=>f.id===last.id).quote,'');
+});
+
+test('显式日期能找到正文不含日期的记忆，群内按说话人和注入权限筛选', t => {
+  const stateDir = makeTempDir();
+  const mem = createSqliteMemoryEngine({stateDir});
+  t.after(()=>{mem.close();fs.rmSync(stateDir,{recursive:true,force:true});});
+  const scope='qq:group:521';
+  const common={scope,ownerUid:'83',eventDate:'2026-03-05',kind:'episodic'};
+  const wanted=mem.addFact({...common,content:'去西湖边拍了一组白鹭照片'});
+  mem.addFact({...common,ownerUid:'84',content:'在花园里种了一排向日葵'});
+  mem.addFact({...common,noInject:true,content:'参加了社区组织的读书分享会'});
+  const rows=mem.recall({scope,ownerUid:'83',query:'我在2026年3月5日做了什么'});
+  assert.deepEqual(rows.map(r=>r.id),[wanted.id]);
 });

@@ -895,7 +895,7 @@ test('Batch5-4: 默认配置、/api/socialV2/config 路由、/api/system/client-
     });
     const loaded = guard.loadConfig();
     assert.equal(loaded.socialV2.fastPath.adaptiveMerge, true);
-    assert.equal(loaded.socialV2.fastPath.simpleQuestionCompact, false);
+    assert.equal(loaded.socialV2.fastPath.simpleQuestionCompact, true);
     assert.equal(loaded.socialV2.fastPath.promptDiet, true, 'loadConfig 默认必须开启 socialV2.fastPath.promptDiet');
 
     const socialRoutes = createSocialV2CoreRoutes({
@@ -1570,7 +1570,7 @@ test('极速抽屉：QQ 简单问句默认关闭，只保存本项，后端未�
     });
   }
   const compact = controls.get('simpleQuestionCompact');
-  assert.equal(compact?.checked, false);
+  assert.equal(compact?.checked, true);
   const calls = [], toasts = [], status = {};
   let change, response;
   const ctx = {
@@ -1587,15 +1587,15 @@ test('极速抽屉：QQ 简单问句默认关闭，只保存本项，后端未�
     router.indexOf('function renderFfmpegCapabilityStatus(')), ctx);
   for (const value of [true, 'true', false, undefined]) {
     ctx.renderClientLsSpeedupPanel(null, { fastPath: { simpleQuestionCompact: value } });
-    assert.equal(compact.checked, value === true);
+    assert.equal(compact.checked, value !== false);
     assert.equal(controls.get('promptDiet').checked, true);
-    assert.equal(controls.get('directAtTurbo').checked, false);
+    assert.equal(controls.get('directAtTurbo').checked, true);
   }
   const turbo = controls.get('directAtTurbo');
   turbo.checked = true;
   response = { ok: true, config: { fastPath: { directAtTurbo: true, promptDiet: true } } };
   await change({ target: turbo });
-  assert.equal(compact.checked, false);
+  assert.equal(compact.checked, true);
   assert.match(toasts.at(-1), /已开启群聊直接 @ 加速/);
   for (const [next, promptDiet] of [[true, true], [false, true], [true, false], [false, false]]) {
     response = { ok: true, config: { fastPath: { simpleQuestionCompact: next, promptDiet, directAtTurbo: true } } };

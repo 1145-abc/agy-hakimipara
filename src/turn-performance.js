@@ -253,9 +253,18 @@ export function createPerformanceWindow(limit, percentileOfSorted) {
       const { requestToTextMs, endToEndMs } = summarize(samples).stages;
       cacheLatency[label] = { n: samples.length, requestToTextMs, endToEndMs };
     }
+    const ttfbBreakdown = {
+      mergeWaitMs: overall.stages.wakeWaitMs || null,
+      memoryRecallMs: overall.stages.recallMs || overall.stages.inputWaitMs || null,
+      queueWaitMs: overall.stages.slotWaitMs || overall.stages.sessionQueueMs || null,
+      modelFirstTokenMs: overall.stages.requestToTextMs || null,
+      sendTransportMs: overall.stages.transportMs || null,
+      totalTtfbMs: overall.stages.endToEndMs || null,
+    };
     cached = {
       limit, ...overall, groups, slow: rankSlow(rows), cacheLatency,
       qqFirstReply: summarizeQqFirstReply(rows, percentileOfSorted),
+      ttfbBreakdown,
     };
     return cached;
   }

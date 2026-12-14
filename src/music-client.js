@@ -964,8 +964,17 @@ export function createMusicClient({
     maxLyricLines = 120,
     preferPlatform = 'auto',
   } = {}) {
-    let parsed = extractMusicTargetFromInput(targetInput);
-    const cardAudioUrl = String(audioUrl || parsed.embeddedAudioUrl || '').trim();
+    let effectiveTarget = String(targetInput ?? '').trim();
+    let effectiveAudioUrl = String(audioUrl ?? '').trim();
+    const isSessionKeyTarget = /^(?:(?:qq|wechat):)?(?:private|group):[^\s]+$/i.test(effectiveTarget);
+    if ((isSessionKeyTarget || !effectiveTarget) && effectiveAudioUrl) {
+      effectiveTarget = effectiveAudioUrl;
+      effectiveAudioUrl = '';
+    } else if (isSessionKeyTarget) {
+      throw new Error('target 参数应填写歌曲链接、分享卡片、歌曲 ID 或歌名，而不是 QQ/微信会话 key');
+    }
+    let parsed = extractMusicTargetFromInput(effectiveTarget);
+    const cardAudioUrl = String(effectiveAudioUrl || parsed.embeddedAudioUrl || '').trim();
 
     if (parsed.kind === 'empty') {
       throw new Error('请传入音乐链接、分享卡片文本、歌曲 ID 或歌名关键词');

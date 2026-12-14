@@ -1605,7 +1605,9 @@
     ) {
       emitVolumetricLight(btn);
     }
-    setPressSpecularCoords(btn, ev.clientX, ev.clientY);
+    if (!btn.classList || !btn.classList.contains('nav-item')) {
+      setPressSpecularCoords(btn, ev.clientX, ev.clientY);
+    }
     if (reducedMotion || isMagneticDisabled()) {
       btn.setAttribute('data-spring-pressed', '1');
       var simpleRel = function () {

@@ -1300,7 +1300,7 @@ test('Batch6-4: 无磁盘日志续聊内存轨迹基线缓存（免除发车前�
     assert.equal(loadedCfg.socialV2.fastPath.punctFastDebounce, true);
     assert.equal(loadedCfg.socialV2.fastPath.streamClosedShort, true);
     assert.equal(loadedCfg.socialV2.fastPath.adaptiveQuestions, true);
-    assert.equal(loadedCfg.socialV2.fastPath.directAtTurbo, false);
+    assert.equal(loadedCfg.socialV2.fastPath.directAtTurbo, true);
 
     const socialRoutes = createSocialV2CoreRoutes({
       ROOT: tmpHome,
@@ -1380,7 +1380,7 @@ test('Batch6-4: 无磁盘日志续聊内存轨迹基线缓存（免除发车前�
       assert.ok(consoleHtml.includes(`data-cls-fp="${k}"`));
     }
     assert.ok(consoleHtml.includes('data-cls-fp="punctFastDebounce"'), 'console.html 应包含完句极速防抖 (220ms) 开关');
-    assert.match(consoleHtml, /<input type="checkbox" data-cls-fp="directAtTurbo" \/>/);
+    assert.match(consoleHtml, /<input type="checkbox" data-cls-fp="directAtTurbo" checked \/>/);
   } finally {
     await fs.promises.rm(tmpHome, { recursive: true, force: true });
   }

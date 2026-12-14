@@ -1099,6 +1099,120 @@ function cropRgba(rgba, srcW, srcH, dstW, dstH) {
   return out;
 }
 
+function paethPredictor(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+/**
+ * 采样估算标准 PNG（RGBA / Gray+Alpha）的真实不透明像素占比，修复内嵌透明前景 PNG 被误判为 1.0 的问题（Issue #55 Bug A）。
+ */
+export function estimatePngOpaqueRatio(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 33) return 1;
+  if (
+    buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4e || buf[3] !== 0x47
+    || buf[4] !== 0x0d || buf[5] !== 0x0a || buf[6] !== 0x1a || buf[7] !== 0x0a
+  ) {
+    return 1;
+  }
+  const width = buf.readUInt32BE(16);
+  const height = buf.readUInt32BE(20);
+  const bitDepth = buf[24];
+  const colorType = buf[25];
+  const interlace = buf[28];
+  if (width <= 0 || height <= 0 || width > 8192 || height > 8192) return 1;
+  // 仅带 Alpha 通道（4=Gray+Alpha, 6=RGBA）可能含透明前景；其余格式视为不透明
+  if (colorType !== 4 && colorType !== 6) return 1;
+  if (bitDepth !== 8 || interlace !== 0) return 1;
+
+  const bpp = colorType === 6 ? 4 : 2;
+  const stride = width * bpp;
+  const expectedRaw = (stride + 1) * height;
+  if (expectedRaw > 140 * 1024 * 1024) return 1;
+
+  const idatParts = [];
+  let off = 8;
+  while (off + 12 <= buf.length) {
+    const chunkLen = buf.readUInt32BE(off);
+    const chunkType = buf.subarray(off + 4, off + 8).toString('ascii');
+    const dataStart = off + 8;
+    const dataEnd = dataStart + chunkLen;
+    if (dataEnd + 4 > buf.length) break;
+    if (chunkType === 'IDAT') {
+      idatParts.push(buf.subarray(dataStart, dataEnd));
+    } else if (chunkType === 'IEND') {
+      break;
+    }
+    off = dataEnd + 4;
+  }
+  if (!idatParts.length) return 1;
+
+  let raw;
+  try {
+    raw = zlib.inflateSync(Buffer.concat(idatParts));
+  } catch {
+    return 1;
+  }
+  if (!raw || raw.length < expectedRaw) return 1;
+
+  const stepX = Math.max(1, Math.floor(width / 64));
+  const stepY = Math.max(1, Math.floor(height / 64));
+  let prevRow = new Uint8Array(stride);
+  let curRow = new Uint8Array(stride);
+  let total = 0;
+  let opaque = 0;
+  const alphaOff = bpp - 1;
+
+  for (let y = 0; y < height; y += 1) {
+    const rowStart = y * (stride + 1);
+    const filter = raw[rowStart];
+    const srcStart = rowStart + 1;
+    if (filter === 0) {
+      curRow.set(raw.subarray(srcStart, srcStart + stride));
+    } else if (filter === 1) {
+      for (let i = 0; i < stride; i += 1) {
+        const left = i >= bpp ? curRow[i - bpp] : 0;
+        curRow[i] = (raw[srcStart + i] + left) & 0xff;
+      }
+    } else if (filter === 2) {
+      for (let i = 0; i < stride; i += 1) {
+        curRow[i] = (raw[srcStart + i] + prevRow[i]) & 0xff;
+      }
+    } else if (filter === 3) {
+      for (let i = 0; i < stride; i += 1) {
+        const left = i >= bpp ? curRow[i - bpp] : 0;
+        const up = prevRow[i];
+        curRow[i] = (raw[srcStart + i] + ((left + up) >>> 1)) & 0xff;
+      }
+    } else if (filter === 4) {
+      for (let i = 0; i < stride; i += 1) {
+        const left = i >= bpp ? curRow[i - bpp] : 0;
+        const up = prevRow[i];
+        const upLeft = i >= bpp ? prevRow[i - bpp] : 0;
+        curRow[i] = (raw[srcStart + i] + paethPredictor(left, up, upLeft)) & 0xff;
+      }
+    } else {
+      return 1;
+    }
+
+    if (y % stepY === 0) {
+      for (let x = 0; x < width; x += stepX) {
+        total += 1;
+        if (curRow[x * bpp + alphaOff] >= 128) opaque += 1;
+      }
+    }
+    const tmp = prevRow;
+    prevRow = curRow;
+    curRow = tmp;
+  }
+  return total > 0 ? opaque / total : 1;
+}
+
 function estimateRgbaOpaqueRatio(rgba, width, height) {
   if (!rgba || width <= 0 || height <= 0) return 1;
   const stepX = Math.max(1, Math.floor(width / 64));
@@ -1223,14 +1337,16 @@ export function decodeTexBuffer(texBuf) {
 
   const encoded = sniffEncodedImage(payload);
   if (encoded) {
+    const buf = Buffer.from(payload);
+    const opaqueRatio = encoded.ext === '.png' ? estimatePngOpaqueRatio(buf) : 1;
     return {
       kind: 'encoded',
       mime: encoded.mime,
       ext: encoded.ext,
-      buffer: Buffer.from(payload),
+      buffer: buf,
       width: encoded.width || imgWidth || mipW,
       height: encoded.height || imgHeight || mipH,
-      opaqueRatio: 1,
+      opaqueRatio,
     };
   }
 
@@ -1274,6 +1390,88 @@ function isLikelyMaskOrHelperPath(entryPath) {
   return MASK_OR_HELPER_TOKENS.some((tok) => lower.includes(tok));
 }
 
+function normalizePkgRelPath(p) {
+  return String(p || '').replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+}
+
+/**
+ * 解析 scene.pkg 中的 scene.json 与 materials/*.json，提取每个纹理的图层顺序与可见性元数据（Issue #55 Bug B）。
+ */
+function buildSceneTextureHints(entries) {
+  const hints = {
+    orderByTex: new Map(),
+    hiddenTex: new Set(),
+    hasSolidBaseLayer: false,
+    visibleImageLayerCount: 0,
+  };
+  try {
+    const entryMap = new Map();
+    for (const ent of entries) {
+      entryMap.set(normalizePkgRelPath(ent.path), ent);
+    }
+    const sceneEnt = entryMap.get('scene.json');
+    if (!sceneEnt) return hints;
+    const sceneJson = JSON.parse(sceneEnt.slice().toString('utf8'));
+    const objects = Array.isArray(sceneJson?.objects) ? sceneJson.objects : [];
+    let layerRank = 0;
+
+    for (const obj of objects) {
+      if (!obj || typeof obj !== 'object') continue;
+      const isVisible = obj.visible !== false;
+      const imgModelRef = typeof obj.image === 'string' ? normalizePkgRelPath(obj.image) : '';
+      if (!imgModelRef) continue;
+
+      if (imgModelRef.includes('solidlayer')) {
+        if (isVisible && layerRank === 0) hints.hasSolidBaseLayer = true;
+        layerRank += 1;
+        continue;
+      }
+
+      const modelEnt = entryMap.get(imgModelRef);
+      if (!modelEnt) {
+        layerRank += 1;
+        continue;
+      }
+      let modelJson = null;
+      try { modelJson = JSON.parse(modelEnt.slice().toString('utf8')); } catch {}
+      const matRef = typeof modelJson?.material === 'string' ? normalizePkgRelPath(modelJson.material) : '';
+      const matEnt = matRef ? entryMap.get(matRef) : null;
+      if (!matEnt) {
+        layerRank += 1;
+        continue;
+      }
+      let matJson = null;
+      try { matJson = JSON.parse(matEnt.slice().toString('utf8')); } catch {}
+      const passes = Array.isArray(matJson?.passes) ? matJson.passes : [];
+      const texRefs = [];
+      for (const pass of passes) {
+        if (Array.isArray(pass?.textures)) {
+          for (const t of pass.textures) {
+            if (typeof t === 'string' && t.trim()) texRefs.push(t.trim());
+          }
+        }
+      }
+      if (isVisible && texRefs.length > 0) hints.visibleImageLayerCount += 1;
+      for (const rawTex of texRefs) {
+        const clean = normalizePkgRelPath(rawTex).replace(/\.tex$/i, '');
+        const candidates = [
+          `materials/${clean}.tex`,
+          `${clean}.tex`,
+        ];
+        for (const c of candidates) {
+          if (!isVisible) {
+            hints.hiddenTex.add(c);
+          } else if (!hints.orderByTex.has(c)) {
+            hints.orderByTex.set(c, layerRank);
+          }
+        }
+      }
+      layerRank += 1;
+    }
+  } catch {}
+  return hints;
+}
+
 export function resolveScenePrimaryMedia(item, cacheDir) {
   if (!item || !item._fs) return null;
   const { projectDir, primaryAbs, previewAbs, scenePkgAbs } = item._fs;
@@ -1288,7 +1486,8 @@ export function resolveScenePrimaryMedia(item, cacheDir) {
     let pkgStat;
     try { pkgStat = fs.statSync(scenePkgAbs); } catch { pkgStat = null; }
     if (pkgStat && pkgStat.size <= 384 * 1024 * 1024) {
-      const cacheKey = crypto.createHash('sha1').update(`${scenePkgAbs}:${pkgStat.size}:${pkgStat.mtimeMs}`).digest('hex').slice(0, 16);
+      // v2 缓存键：引入 PNG 真实透明采样与 scene.json 底层/体积排序后自动淘汰旧碎片缓存
+      const cacheKey = crypto.createHash('sha1').update(`v2:${scenePkgAbs}:${pkgStat.size}:${pkgStat.mtimeMs}`).digest('hex').slice(0, 16);
       for (const [ext, mime, mediaKind] of [
         ['.mp4', 'video/mp4', 'video'],
         ['.webm', 'video/webm', 'video'],
@@ -1303,6 +1502,7 @@ export function resolveScenePrimaryMedia(item, cacheDir) {
       try {
         const pkgBuf = fs.readFileSync(scenePkgAbs);
         const { entries } = parsePkgArchive(pkgBuf);
+        const sceneHints = buildSceneTextureHints(entries);
 
         // 1. 优先检查包内直接视频文件
         for (const ent of entries) {
@@ -1314,12 +1514,14 @@ export function resolveScenePrimaryMedia(item, cacheDir) {
           }
         }
 
-        // 2. 扫描 .tex 纹理并过滤半透明遮罩层，选出主背景
+        // 2. 扫描 .tex 纹理：结合真实不透明占比、scene.json 底层顺序与压缩体积（信息熵）综合选出主背景
         let bestOpaque = null;
         let bestTransparentFallback = null;
         for (const ent of entries) {
-          if (!ent.path.toLowerCase().endsWith('.tex')) continue;
-          if (isLikelyMaskOrHelperPath(ent.path)) continue;
+          const relLower = normalizePkgRelPath(ent.path);
+          if (!relLower.endsWith('.tex')) continue;
+          if (isLikelyMaskOrHelperPath(relLower)) continue;
+          if (sceneHints.hiddenTex.has(relLower) && !sceneHints.orderByTex.has(relLower)) continue;
           let decoded;
           try {
             decoded = decodeTexBuffer(ent.slice());
@@ -1335,20 +1537,49 @@ export function resolveScenePrimaryMedia(item, cacheDir) {
           const h = decoded.height || 256;
           const aspect = Math.max(w / Math.max(1, h), h / Math.max(1, w));
           const baseScore = w * h * ((w >= 512 || h >= 512) ? 2 : 1) * (aspect > 4 ? 0.25 : 1);
+          const payloadBytes = decoded.kind === 'encoded' ? (decoded.buffer?.length || 0) : (ent.size || 0);
+          const layerRank = sceneHints.orderByTex.has(relLower) ? sceneHints.orderByTex.get(relLower) : 9999;
+
           if (decoded.opaqueRatio < 0.25) {
             if (!bestTransparentFallback || baseScore > bestTransparentFallback.score) {
-              bestTransparentFallback = { decoded, score: baseScore };
+              bestTransparentFallback = { decoded, score: baseScore, payloadBytes, layerRank };
             }
             continue;
           }
-          const opacityMult = decoded.opaqueRatio >= 0.9 ? 1.0 : (decoded.opaqueRatio >= 0.5 ? 0.25 : 0.08);
-          const score = baseScore * opacityMult;
-          if (!bestOpaque || score > bestOpaque.score) {
-            bestOpaque = { decoded, score };
+
+          const opacityMult = decoded.opaqueRatio >= 0.9
+            ? 1.0
+            : (decoded.opaqueRatio >= 0.72 ? 0.55 : (decoded.opaqueRatio >= 0.5 ? 0.22 : 0.06));
+          // 底层优先加权（scene.json 中越靠前的背景图层权重略高）
+          const layerMult = layerRank === 0 ? 1.18 : (layerRank <= 2 ? 1.08 : 1.0);
+          // 信息量/体积微权（在同分辨率同不透明度平局时，数 MB 真背景稳定胜过几十 KB 局部遮挡层）
+          const bytesBonus = 1 + Math.min(0.28, Math.log10(Math.max(1, payloadBytes / 1024)) * 0.08);
+          const score = baseScore * opacityMult * layerMult * bytesBonus;
+
+          if (!bestOpaque) {
+            bestOpaque = { decoded, score, payloadBytes, layerRank };
+          } else {
+            const relDiff = Math.abs(score - bestOpaque.score) / Math.max(1, bestOpaque.score);
+            const isBetter = score > bestOpaque.score * 1.005
+              || (relDiff <= 0.005 && (
+                layerRank < bestOpaque.layerRank
+                || (layerRank === bestOpaque.layerRank && payloadBytes > bestOpaque.payloadBytes)
+              ));
+            if (isBetter) {
+              bestOpaque = { decoded, score, payloadBytes, layerRank };
+            }
           }
         }
 
-        const chosen = bestOpaque || (!previewAbs ? bestTransparentFallback : null);
+        // 若 scene.json 为纯色底 + 多部件拆分场景且没有任何一张高不透明主底图，优先回退到完整成品预览图避免只显示碎片
+        const shouldPreferPreview = Boolean(
+          previewAbs
+          && fs.existsSync(previewAbs)
+          && bestOpaque
+          && bestOpaque.decoded.opaqueRatio < 0.72
+          && (sceneHints.hasSolidBaseLayer || sceneHints.visibleImageLayerCount >= 3)
+        );
+        const chosen = shouldPreferPreview ? null : (bestOpaque || (!previewAbs ? bestTransparentFallback : null));
         if (chosen) {
           const buf = chosen.decoded.kind === 'rgba' ? chosen.decoded.materialize() : chosen.decoded.buffer;
           const outPath = path.join(cacheDir, `scene_${cacheKey}${chosen.decoded.ext}`);

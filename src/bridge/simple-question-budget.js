@@ -49,3 +49,40 @@ export function canBudgetHistory(key, st, snapshot, cursor, opts, selfId) {
     && cursor.lastDeliveredSeq === msg.seq - 1 && snapshot.readThroughSeq === msg.seq
     && snapshot.messages[0]?.seq === msg.seq && snapshot.messages[0]?.messageId === msg.messageId;
 }
+
+// Perf 10: 动态 Prompt 瘦身——按消息复杂度分配上下文预算（保留核心人设一致性，裁剪无关背景输入）
+const GREETING_TIER_RE = /^(?:在吗|在不在|在嘛|早安|早上好|早呀|午安|晚安|哈喽|hello|hi|hey|你好|您好|睡了吗|忙吗|有空吗|出来玩)[？?！!。～~呀啊嘛呢]*$/iu;
+const EMOTIONAL_TIER_RE = /(?:难过|委屈|伤心|开心|高兴|生气|烦死|焦虑|压力大|累死了|想你|抱抱|安慰|失恋|吵架|崩溃|心情|孤独|害怕|紧张|感动|谢谢你|喜欢你)/u;
+const HISTORY_LOOKUP_TIER_RE = /(?:上次|之前|记得|还记不记得|那天|前几天|上周|上个月|去年|以前说过|承诺|约定|纪念日|生日|聊过|提到过|欠我)/u;
+const TOOL_REQUEST_TIER_RE = /(?:画一张|生图|画图|发语音|说句话|点歌|放首歌|听歌|搜一下|查一下|搜索|天气|闹钟|提醒我|看视频|b站|抖音|空间|拍一拍)/iu;
+
+/**
+ * 根据消息内容与元信息评估本轮复杂度，返回推荐的上下文预算配置。
+ * @param {string} rawText
+ * @param {{ hasMedia?: boolean, hasForward?: boolean }} [ctx]
+ */
+export function classifyTurnComplexity(rawText = '', { hasMedia = false, hasForward = false } = {}) {
+  const text = String(rawText ?? '').replace(/^(?:@\S+\s*)+/u, '').trim();
+  if (hasMedia || hasForward) {
+    return { tier: 'tool_request', maxRecentMessages: 8, memoryBudgetRatio: 0.85, allowFullHistory: false, allowLowPriorityBlocks: false };
+  }
+  if (!text) {
+    return { tier: 'chat', maxRecentMessages: 8, memoryBudgetRatio: 0.75, allowFullHistory: false, allowLowPriorityBlocks: true };
+  }
+  if (TOOL_REQUEST_TIER_RE.test(text)) {
+    return { tier: 'tool_request', maxRecentMessages: 6, memoryBudgetRatio: 0.65, allowFullHistory: false, allowLowPriorityBlocks: false };
+  }
+  if (HISTORY_LOOKUP_TIER_RE.test(text)) {
+    return { tier: 'history_lookup', maxRecentMessages: 12, memoryBudgetRatio: 1.0, allowFullHistory: true, allowLowPriorityBlocks: false };
+  }
+  if (EMOTIONAL_TIER_RE.test(text)) {
+    return { tier: 'emotional', maxRecentMessages: 10, memoryBudgetRatio: 1.0, allowFullHistory: true, allowLowPriorityBlocks: true };
+  }
+  if (text.length <= 36 && SIMPLE_QUESTION.some((re) => re.test(text))) {
+    return { tier: 'simple_question', maxRecentMessages: 0, memoryBudgetRatio: 0.25, allowFullHistory: false, allowLowPriorityBlocks: false };
+  }
+  if (text.length <= 16 && GREETING_TIER_RE.test(text)) {
+    return { tier: 'greeting', maxRecentMessages: 2, memoryBudgetRatio: 0.35, allowFullHistory: false, allowLowPriorityBlocks: false };
+  }
+  return { tier: 'chat', maxRecentMessages: 8, memoryBudgetRatio: 0.75, allowFullHistory: false, allowLowPriorityBlocks: true };
+}

@@ -3530,9 +3530,13 @@ window.setV2MainTab = setV2MainTab;
   const tabs = document.getElementById('memMainTabs');
   if (!tabs || tabs.__lgSeg) return;
   const seg = mountLiquidSegmented(tabs, {
-    itemSelector: '[data-mem-top]',
+    itemSelector: ':scope > [data-mem-top], :scope > [data-mem-more]',
     activeClass: 'is-active',
     onPick: (btn) => {
+      if (btn?.dataset?.memMore) {
+        if (typeof window.toggleMemMoreMenu === 'function') window.toggleMemMoreMenu(true);
+        return;
+      }
       if (typeof setMemTopTab === 'function') setMemTopTab(btn.dataset.memTop);
     },
   });

@@ -101,6 +101,7 @@ function renderFactRowHtml(f, { allowArchive = true } = {}) {
     <div class="mem-fact-main">
       <div style="flex:1;min-width:0">
         <div><span class="mem-cat-pill">${esc(f.category || '其他')}</span>${kindPill}${noInjectPill}${f.visibility === 'dm' ? '<span class="mem-remark-badge">私聊</span> ' : ''}${esc(f.content)}</div>
+        ${f.quote ? `<details class="meta"><summary>查看来源原话</summary>${esc(f.quote)}</details>` : ''}
         <div class="meta">★${f.importance || 3} · 印证 ×${f.hits || 1}${f.fact_key ? ` · 键:${esc(f.fact_key)}` : ''}${f.event_date ? ` · 日期:${esc(f.event_date)}` : ''} · 更新 ${formatMemTime(f.updated_at)}</div>
       </div>
       <div class="row" style="gap:4px;flex-shrink:0">

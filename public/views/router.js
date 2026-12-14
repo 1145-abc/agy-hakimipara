@@ -363,12 +363,8 @@ function triggerPageCardCascade(page, { dirY = 1, span = 1 } = {}) {
   const sign = dirY < 0 ? -1 : 1;
   const shiftY = Math.round(sign * Math.min(26, 18 + Math.max(0, (Number(span) || 1) - 1) * 1.3));
   const heading = document.querySelector('.page-heading');
-  if (heading) {
-    heading.style.setProperty('--lg-page-shift-y', `${Math.round(sign * 12)}px`);
-    heading.style.animation = 'none';
-    void heading.offsetWidth;
-    heading.style.animation = '';
-  }
+  const dockHost = document.getElementById('lgBottomDockHost');
+  const showDockPop = Boolean(dockHost && !dockHost.hidden && !streamlined);
 
   const topCards = [];
   const visibleSections = [];
@@ -390,7 +386,7 @@ function triggerPageCardCascade(page, { dirY = 1, span = 1 } = {}) {
     }
   });
 
-  // 按屏幕真实视觉流排定主卡片弹出次序（对齐第一页运行总览的完整多卡波浪级联弹簧展开）
+  // FastDOM 读写分离：先一次性批量读取所有主卡与子卡的几何位置（仅 1 次布局计算），再统一写入样式与动画重置
   const measuredTop = topCards
     .filter((el) => el.offsetParent !== null)
     .map((el) => {
@@ -399,6 +395,33 @@ function triggerPageCardCascade(page, { dirY = 1, span = 1 } = {}) {
     })
     .sort((a, b) => (a.row !== b.row ? a.row - b.row : a.left - b.left));
 
+  const rawInnerItems = collectPageInnerCascadeItems(page, visibleSections);
+  const measuredInner = rawInnerItems.length > 1
+    ? rawInnerItems
+      .map((el) => {
+        const r = el.getBoundingClientRect();
+        return { el, row: Math.round(r.top / 24), left: r.left };
+      })
+      .sort((a, b) => (a.row !== b.row ? a.row - b.row : a.left - b.left))
+      .map((x) => x.el)
+    : rawInnerItems;
+
+  // 批量清理上一轮残留类名后再做单次重排刷新
+  if (heading) {
+    heading.style.setProperty('--lg-page-shift-y', `${Math.round(sign * 12)}px`);
+    heading.style.animation = 'none';
+  }
+  if (showDockPop) {
+    if (__dockPopTimer) clearTimeout(__dockPopTimer);
+    dockHost.classList.remove('is-dock-page-pop');
+  }
+  if (heading || showDockPop) {
+    void (heading || dockHost).offsetWidth;
+  }
+  if (heading) {
+    heading.style.animation = '';
+  }
+
   staggerRevealCards(
     measuredTop.map((x) => x.el),
     streamlined
@@ -406,23 +429,17 @@ function triggerPageCardCascade(page, { dirY = 1, span = 1 } = {}) {
       : { baseDelay: 0, stepMs: 28, maxDelay: 175, sortVisual: false, shiftY }
   );
 
-  // 为所有单卡/多卡页面同步驱动内部子卡片错峰波浪弹出，使全站任意页面切换均呈现与第一页一致的层叠弹性呼吸感
-  const innerItems = collectPageInnerCascadeItems(page, visibleSections);
-  if (innerItems.length) {
+  if (measuredInner.length) {
     const innerShiftY = Math.round(sign * Math.min(20, 14 + Math.max(0, (Number(span) || 1) - 1) * 1.1));
     staggerRevealCards(
-      innerItems,
+      measuredInner,
       streamlined
-        ? { baseDelay: 16, stepMs: 18, maxDelay: 110, sortVisual: true, shiftY: innerShiftY }
-        : { baseDelay: 20, stepMs: 24, maxDelay: 165, sortVisual: true, shiftY: innerShiftY }
+        ? { baseDelay: 16, stepMs: 18, maxDelay: 110, sortVisual: false, shiftY: innerShiftY }
+        : { baseDelay: 20, stepMs: 24, maxDelay: 165, sortVisual: false, shiftY: innerShiftY }
     );
   }
 
-  const dockHost = document.getElementById('lgBottomDockHost');
-  if (dockHost && !dockHost.hidden && !streamlined) {
-    if (__dockPopTimer) clearTimeout(__dockPopTimer);
-    dockHost.classList.remove('is-dock-page-pop');
-    void dockHost.offsetWidth;
+  if (showDockPop) {
     dockHost.classList.add('is-dock-page-pop');
     __dockPopTimer = setTimeout(() => {
       __dockPopTimer = 0;
@@ -1484,9 +1501,6 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   if (typeof window.onConsolePageChangedForSidebar === 'function') {
     window.onConsolePageChangedForSidebar(page);
   }
-  if (typeof window.syncPrimaryNavThumb === 'function') {
-    window.syncPrimaryNavThumb({ immediate: !window.__allViewsBootstrapped });
-  }
   const bc = document.getElementById('breadcrumbPage');
   const pageTitleText = isExtPage
     ? (activeExt?.capsuleLabel || activeExt?.name || activeExtId || '扩展插件')
@@ -1503,6 +1517,10 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   }
   if (updateHash && location.hash !== '#' + page) history.pushState({}, '', '#' + page);
   closeConsoleSearch();
+  // 所有文本与显隐 DOM 写入已全部完成，集中读取侧栏与主画布几何尺寸（全局单次布局计算）
+  if (typeof window.syncPrimaryNavThumb === 'function') {
+    window.syncPrimaryNavThumb({ immediate: !window.__allViewsBootstrapped });
+  }
   // 触发当前页面所有顶层卡片按侧边栏相对上下方向执行纵向空间同频滑移与焦平面凝结
   triggerPageCardCascade(page, { dirY: navMotion.dirY, span: navMotion.span });
 
@@ -1581,10 +1599,25 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     }
   };
 
-  // 用户主动交互切页期间将非阻塞后台 API 刷新错峰至 155ms 滑块与卡片着陆后执行（连切侧栏时自动防抖取消前页请求），首屏引导与无哈希程序跳转则同步直发
+  if (page === 'market' && typeof renderMarketPage === 'function') {
+    renderMarketPage();
+  }
+
+  // 用户主动交互切页期间：
+  // 1) 将后台 API 拉取推迟至 340ms（等主卡片弹簧与侧栏水滴完全落稳后再静默执行，彻底消除 155ms 撞在动画半山腰的二次掉帧）；
+  // 2) 20 秒热缓存：刚访问过的页面来回切换时 0 请求、0 列表重建，秒切满帧；首屏引导与无哈希程序跳转则同步直发。
+  window.__pageLastHydratedAt = window.__pageLastHydratedAt || Object.create(null);
   if (isInteractiveSwitch && (updateHash || focus)) {
-    __pageSwitchHydrateTimer = setTimeout(runPageHydration, 155);
+    const lastAt = Number(window.__pageLastHydratedAt[page]) || 0;
+    const isFresh = lastAt > 0 && (Date.now() - lastAt) < 20000;
+    if (!isFresh) {
+      __pageSwitchHydrateTimer = setTimeout(() => {
+        window.__pageLastHydratedAt[page] = Date.now();
+        runPageHydration();
+      }, 340);
+    }
   } else {
+    window.__pageLastHydratedAt[page] = Date.now();
     runPageHydration();
   }
 
@@ -1660,7 +1693,8 @@ window.setConsolePage = setConsolePage;
     const stretchY = (1 + 0.085 * pClamped) * (1 + gelClamped);
     const stretchX = (1 + 0.028 * pClamped) / Math.sqrt(1 + gelClamped);
     const isLive = Boolean(st.pressing || st.dragging || pClamped > 0.06 || flight > 0.05 || gelClamped > 0.008);
-    const liveTextLens = Boolean(st.pressing || st.dragging || dist > 2.2);
+    // 仅在按住侧栏胶囊慢速拖拽放大镜时启用三通道 SVG 位移透镜与逐项 mask-image 镂空；普通点击切页快速飞行走纯 GPU 变换，0 滤镜重算
+    const liveTextLens = Boolean(st.pressing || st.dragging);
     const curW = Math.max(0, st.w);
     const curH = Math.max(0, st.h);
     if (Math.abs(curW - lastNavW) >= 0.1) {
@@ -2300,13 +2334,12 @@ function renderClientLsSpeedupPanel(cls, socialV2Cfg) {
   const fp = socialV2Cfg && typeof socialV2Cfg === 'object' && socialV2Cfg.fastPath
     ? socialV2Cfg.fastPath
     : null;
-  setChip('ovClsCompactStatus', fp?.simpleQuestionCompact === true && (fp.enabled === false || fp.promptDiet === false)
+  setChip('ovClsCompactStatus', fp?.simpleQuestionCompact !== false && (fp?.enabled === false || fp?.promptDiet === false)
     ? '暂未生效，需开启极速链路和同会话增量瘦身。' : '');
   document.querySelectorAll('input[data-cls-fp]').forEach((chk) => {
     const key = chk.getAttribute('data-cls-fp');
     if (!key || chk.disabled) return;
-    if (key === 'simpleQuestionCompact' || key === 'directAtTurbo') chk.checked = fp?.[key] === true;
-    else if (fp) chk.checked = fp[key] !== false;
+    if (fp) chk.checked = fp[key] !== false;
   });
 }
 

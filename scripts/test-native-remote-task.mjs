@@ -903,3 +903,83 @@ test('RemoteTask-8: 沙盒精准隔离端到端回归：真实 stateDir 下 /agy
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('RemoteTask-9: agy-cli 模式直跑（零调用桌面端 LS + || 首泡流式抢跑）与 auto 模式无桌面端自动回退 agy-cli', async () => {
+  const sent = [];
+  let lsCalls = 0;
+  let standbyCalls = 0;
+  const cliCalls = [];
+
+  const cfg = {
+    agy: { backendMode: 'agy-cli', binaryPath: '/usr/local/bin/agy', effort: 'medium' },
+    remoteTask: { enabled: true, model: 'pro', streamFirstBubble: true },
+  };
+
+  const runner = createRemoteTaskRunner({
+    ROOT: process.cwd(),
+    workspaceDir: process.cwd(),
+    getCfg: () => cfg,
+    sendToQQ: async (key, msg) => {
+      sent.push({ key, msg });
+      return true;
+    },
+    createStandbyCascadeFn: async () => {
+      standbyCalls += 1;
+      throw new Error('should not touch desktop LS in agy-cli mode');
+    },
+    executeClientLsTurnFn: async () => {
+      lsCalls += 1;
+      throw new Error('未检测到运行中的 Google Antigravity 客户端（请保持客户端窗口开启，或安装 agy CLI 切换为 CLI 模式）');
+    },
+    executeAgyCliTurnFn: async (opts) => {
+      cliCalls.push(opts);
+      opts.onConversationId?.('cli-conv-tw-01');
+      opts.onTextDelta?.('收到台湾机任务||', '收到台湾机任务||', '收到台湾机任务||');
+      return {
+        response: '收到台湾机任务||CLI 远程派活执行完毕。',
+        conversationId: 'cli-conv-tw-01',
+        aborted: false,
+        timings: { totalMs: 120, backend: 'agy-cli' },
+      };
+    },
+  });
+
+  // 1) agy-cli 模式下 prewarmStandby 静默跳过，/agy 直接走 CLI 且支持 || 首泡流式抢跑
+  const warmed = await runner.prewarmStandby('pro');
+  assert.equal(warmed, null);
+  assert.equal(standbyCalls, 0);
+
+  const res1 = await runner.tryHandleIncomingMessage({
+    key: 'qq:private:10001',
+    kind: 'private',
+    incomingChannel: 'qq',
+    userId: '10001',
+    plainContent: '/agy 检查服务器磁盘空间',
+    isOwner: true,
+  });
+  assert.equal(res1.handled, true);
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(lsCalls, 0, 'agy-cli 模式绝不能调用桌面端 executeClientLsTurn');
+  assert.equal(cliCalls.length, 1);
+  assert.equal(cliCalls[0].model, 'pro');
+  assert.equal(sent.some((s) => s.msg === '收到台湾机任务'), true, 'agy-cli 模式应支持 || 首泡流式抢跑');
+  assert.equal(sent.some((s) => s.msg === 'CLI 远程派活执行完毕。'), true, 'agy-cli 模式应完整回传剩余正文');
+
+  // 2) auto 模式下桌面端 LS 不可用时自动无缝回退至 agy-cli
+  cfg.agy.backendMode = 'auto';
+  const res2 = await runner.tryHandleIncomingMessage({
+    key: 'qq:private:10001',
+    kind: 'private',
+    incomingChannel: 'qq',
+    userId: '10001',
+    plainContent: '/agy --flash 查一下日志',
+    isOwner: true,
+  });
+  assert.equal(res2.handled, true);
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(lsCalls, 1, 'auto 模式应先尝试桌面端 LS');
+  assert.equal(cliCalls.length, 2, '桌面端 LS 未运行时 auto 模式应自动回退至 agy-cli');
+  assert.equal(cliCalls[1].model, 'flash');
+});

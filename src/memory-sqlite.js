@@ -9,6 +9,7 @@
  * - 夜间 Sleep 整理 (`runSleepConsolidation`)：凌晨离线合并重复事实、清除陈旧低权重噪音并从 L0 提取高频标签充实画像。
  */
 import fs from 'node:fs';
+import { Worker } from 'node:worker_threads';
 import { createGroupEpisodes } from './group-episodes.js';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -1118,6 +1119,8 @@ export function createSqliteMemoryEngine({
     );
 
     CREATE INDEX IF NOT EXISTS idx_facts_active_vis ON memory_facts(archived, scope, visibility, owner_uid);
+    CREATE INDEX IF NOT EXISTS idx_facts_recall_date
+      ON memory_facts(event_date,scope,owner_uid) WHERE archived=0 AND event_date<>'';
     CREATE INDEX IF NOT EXISTS idx_facts_recall_rank
       ON memory_facts(scope, importance DESC, updated_at DESC, visibility, owner_uid) WHERE archived = 0;
     CREATE INDEX IF NOT EXISTS idx_facts_recall_pinned
@@ -1713,8 +1716,12 @@ export function createSqliteMemoryEngine({
     return { ok: true, touched: Number(res.changes) || 0, ids };
   }
 
-  function clearRecentInjections() {
-    recentInjectionTracker.clear();
+  function trackingScope(scope) {
+    return String(scope || 'global').replace(/^qq:(?=(group|private):)/i, '');
+  }
+
+  function clearRecentInjections(scope) {
+    recentInjectionTracker.clear(scope ? trackingScope(scope) : undefined);
   }
 
   function recordSelfFactsFromReply(replyText = '', { scope = 'global', roleText = '', nowMs = Date.now() } = {}) {
@@ -2876,7 +2883,8 @@ export function createSqliteMemoryEngine({
     const nextHooks = hooks !== undefined
       ? buildFactHooks(nextContent, hooks)
       : (nextContent !== cur.content ? buildFactHooks(nextContent, cur.hooks) : String(cur.hooks || ''));
-    const nextQuote = quote !== undefined ? String(quote || '').trim().slice(0, 120) : String(cur.quote || '');
+    const nextQuote = quote !== undefined ? String(quote || '').trim().slice(0, 120)
+      : (nextContent === cur.content ? String(cur.quote || '') : '');
     const nextValence = valence !== undefined
       ? Math.max(-1, Math.min(1, Number(valence) || 0))
       : (nextContent !== cur.content ? inferFactValence(nextContent) : (Number(cur.valence) || 0));
@@ -4316,6 +4324,22 @@ export function createSqliteMemoryEngine({
       }
     }
 
+    // 明确问某天时可按事件日期找到正文里没有写日期的旧事实。
+    const date = rawQ.match(/(?:^|\D)(\d{4})[-年/](\d{1,2})[-月/](\d{1,2})(?!\d)/);
+    const dated = [];
+    if (date) {
+      const day = [date[1],date[2].padStart(2,'0'),date[3].padStart(2,'0')].join('-');
+      const rows = prepareRecallStmt(`SELECT * FROM memory_facts WHERE archived=0 AND event_date<>''
+        AND event_date=? AND ${visClausePlain} AND ${noInjectClausePlain} ${recentOwnerFilter}
+        AND (scope IN (${placeholders})${crossScopeOwnerPlain})
+        ORDER BY importance DESC,updated_at DESC LIMIT 16`)
+        .all(day,...recentOwnerArgs,...scopes,...crossOwnerArgs);
+      for (const row of rows) {
+        if (factDecay(row) <= 0) continue;
+        pool.set(row.id,row);
+        dated.push(row);
+      }
+    }
     const allCandidates = [...pool.values()];
     if (!allCandidates.length) return [];
 
@@ -4382,11 +4406,17 @@ export function createSqliteMemoryEngine({
         .filter((r) => Number(r.importance) >= 5 && (isPrivate || !cleanOwner || !r.owner_uid || String(r.owner_uid) === cleanOwner))
         .sort((a, b) => (Number(b.updated_at) || 0) - (Number(a.updated_at) || 0));
 
-    if (bm25Hits.length === 0 && wgHits.length === 0 && supersededChainHits.length === 0 && pinnedCore.length === 0) {
+    if (!dated.length && bm25Hits.length === 0 && wgHits.length === 0 && supersededChainHits.length === 0 && pinnedCore.length === 0) {
       return [];
     }
 
     const rrfChannels = [];
+    if (dated.length) rrfChannels.push({ items: dated, weight: 1.8 });
+    if (cleanOwner && /我(?:的|上次|之前|那天|说过|喜欢|答应)/.test(rawQ)) {
+      const personal = bm25Hits.filter(row => row.owner_uid === cleanOwner &&
+        /^wechat:/i.test(row.scope) === isWechatScope);
+      if (personal.length) rrfChannels.push({items: personal, weight: .65});
+    }
     if (wgHits.length > 0) {
       rrfChannels.push({ items: wgHits, weight: 0.58 });
     }
@@ -4783,7 +4813,69 @@ export function createSqliteMemoryEngine({
     recentEmbedQueryCache.set(queryKey, { vec, at: Date.now() });
   }
 
-  async function recallAsync({
+  const metrics = { calls: 0, cacheHits: 0, embedQueries: 0, expired: 0, suppressed: 0,
+    delivered: 0, quoted: 0, historical: 0, scanFallbacks: 0, traceDrops: 0 };
+  const durations = [];
+  function performanceSnapshot() {
+    const sorted = [...durations].sort((a,b) => a-b);
+    const pct = n => Math.round((sorted[Math.ceil(sorted.length*n)-1] || 0)*10)/10;
+    return { ...metrics, samples: sorted.length, p50: pct(.5), p95: pct(.95) };
+  }
+
+  async function recallAsync(opts = {}) {
+    const start = performance.now();
+    const timing = opts.timing || {};
+    delete timing.expired;
+    delete timing.cached;
+    try {
+      return await recallHybrid({ ...opts, timing });
+    } finally {
+      durations.push(performance.now()-start);
+      if (durations.length > 256) durations.shift();
+      metrics.calls++;
+      if (timing.cached !== undefined) metrics.embedQueries++;
+      if (timing.cached) metrics.cacheHits++;
+      if (timing.expired) metrics.expired++;
+    }
+  }
+
+  // One read-only scan per engine. Never queue interactive requests behind a slow scan.
+  let reader, pendingScan;
+  function scanHistory(job, budget) {
+    if (pendingScan || budget <= 0) return null;
+    if (!reader) {
+      try {
+        const worker = new Worker(new URL('./memory-history-worker.js', import.meta.url), {
+          workerData: dbPath, execArgv: [],
+        });
+        reader = worker;
+        worker.on('message', rows => { if (reader === worker) pendingScan?.(rows); });
+        const stop = () => {
+          if (reader !== worker) return;
+          reader = null;
+          pendingScan?.(null);
+        };
+        worker.on('error', stop);
+        worker.on('exit', stop);
+      } catch { return null; }
+    }
+    return new Promise(resolve => {
+      reader.ref();
+      const timer = setTimeout(() => resolve(null), budget);
+      pendingScan = rows => {
+        clearTimeout(timer);
+        pendingScan = null;
+        reader?.unref();
+        resolve(rows);
+      };
+      try { reader.postMessage({ ...job, deadline: Date.now()+budget }); }
+      catch { pendingScan(null); }
+    });
+  }
+
+  async function recallHybrid({
+    historyBudgetMs = 250,
+    recentContext = [],
     scope = '',
     query = '',
     limit = 6,
@@ -4798,10 +4890,11 @@ export function createSqliteMemoryEngine({
   } = {}) {
     if (closed) return [];
     const lim = Math.min(20, Math.max(1, Number(limit) || 6));
-    const q = String(query ?? '').trim();
+    const deadline = embedTimeoutMs > 0 ? Date.now()+embedTimeoutMs : Infinity;
+    const q = expandQueryWithRecentContext(query, recentContext);
     if (!q || typeof embedFn !== 'function' || (!includeNoInject && !passesMemoryQueryGate(q))) {
       if (timing) timing.skipped = true;
-      return recall({ scope, query, limit: lim, includeDm, includeNoInject, ownerUid, ownerInterop });
+      return recall({ scope, query: q, limit: lim, includeDm, includeNoInject, ownerUid, ownerInterop });
     }
 
     const poolSize = Math.max(12, lim * 3);
@@ -4859,6 +4952,7 @@ export function createSqliteMemoryEngine({
     const noInjectClauseF = includeNoInject ? '1 = 1' : 'COALESCE(f.no_inject, 0) = 0';
     const { crossScopeOwnerFts: ownerClause, crossOwnerArgs: ownerArgs } = interopPlan;
 
+    let historyJob;
     const vecScoreMap = new Map();
     const candidateMap = new Map(textHits.map(r => [r.id, r]));
     // Read metadata, misses and matched facts from one snapshot. Never keep a
@@ -4892,6 +4986,16 @@ export function createSqliteMemoryEngine({
       }
       if (!embRows.length) return textHits.slice(0, lim);
 
+      if (embRows.length === vectorLimit && historyBudgetMs > 0) {
+        historyJob = {
+          sql: `SELECT f.id,e.vector_json,e.updated_at AS stamp FROM memory_facts f
+            JOIN memory_embeddings e ON e.fact_id=f.id
+            WHERE ${filters} AND (f.scope IN (${placeholders}) ${ownerClause}) AND e.dim=?
+              AND f.id NOT IN (SELECT value FROM json_each(?)) LIMIT 10000`,
+          args: [...scopes, ...ownerArgs, queryVec.length, JSON.stringify(embRows.map(r => r.id))],
+          vector: unitQuery, limit: poolSize,
+        };
+      }
       const vectors = loadFactVectors(embRows, timing);
       const extraIds = [];
       for (const { id } of embRows) {
@@ -4911,6 +5015,26 @@ export function createSqliteMemoryEngine({
       }
     } finally {
       db.exec('RELEASE vector_recall');
+    }
+
+    if (historyJob) {
+      const hits = await scanHistory(historyJob, Math.min(1000, historyBudgetMs, deadline - Date.now()));
+      if (closed) return [];
+      if (!hits) metrics.scanFallbacks++;
+      else if (hits.length) {
+        const scores = new Map(hits.map(h => [h.id, h]));
+        const current = db.prepare(`SELECT f.*, e.updated_at AS stamp FROM memory_facts f
+          JOIN memory_embeddings e ON e.fact_id=f.id WHERE f.archived=0 AND ${noInjectClauseF}
+          AND ${visClause} AND (f.scope IN (${placeholders}) ${ownerClause}) AND e.dim=?
+          AND f.id IN (SELECT value FROM json_each(?))`).all(...scopes, ...ownerArgs, queryVec.length, JSON.stringify([...scores.keys()]));
+        for (const row of current) {
+          const hit = scores.get(row.id);
+          if (row.stamp !== hit.stamp) continue;
+          vecScoreMap.set(row.id, hit.score);
+          candidateMap.set(row.id, row);
+          metrics.historical++;
+        }
+      }
     }
 
     const vw = Math.min(0.85, Math.max(0.05, Number(vectorWeight) || 0.35));
@@ -4995,6 +5119,19 @@ export function createSqliteMemoryEngine({
     return '';
   }
 
+  function recheckFacts(candidates, scope, isPrivate, owner, isWechat, interop) {
+    if (!candidates.length) return [];
+    const plan = buildOwnerInteropPlan(scope, isPrivate, owner, isWechat, interop);
+    const ids = candidates.filter(f => f && !f.no_inject && !f.noInject).map(f => f.id);
+    const placeholders = plan.scopes.map(() => '?').join(',');
+    const visibility = isPrivate ? '1=1' : `COALESCE(f.visibility,'public') <> 'dm'
+      AND f.scope NOT LIKE 'private:%' AND f.scope NOT LIKE '%:private:%' AND LOWER(f.scope) <> 'desktop:pet'`;
+    return prepareRecallStmt(`SELECT f.* FROM json_each(?) ids JOIN memory_facts f ON f.id=ids.value
+      WHERE f.archived=0 AND COALESCE(f.no_inject,0)=0 AND ${visibility}
+      AND (f.scope IN (${placeholders})${plan.crossScopeOwnerFts}) ORDER BY ids.key`)
+      .all(JSON.stringify(ids), ...plan.scopes, ...plan.crossOwnerArgs);
+  }
+
   function buildPromptInjection({
     scope = '',
     query = '',
@@ -5005,6 +5142,7 @@ export function createSqliteMemoryEngine({
     precomputedFacts = null,
     recentContext = null,
     suppressRecentRepeats = false,
+    delivery = null,
     nowMs = Date.now(),
   } = {}) {
     if (closed) return '';
@@ -5031,8 +5169,9 @@ export function createSqliteMemoryEngine({
         }
       } catch {}
     }
+    // 同一轮预热和发送之间可能发生归档、改写或关闭注入。
     const rawFacts = Array.isArray(precomputedFacts)
-      ? precomputedFacts.filter((f) => f && !f.no_inject && !f.noInject)
+      ? recheckFacts(precomputedFacts, sc, isPrivate, resolvedOwnerUid, isWechatScope, ownerInterop)
       : recall({
         scope: sc,
         query,
@@ -5044,13 +5183,12 @@ export function createSqliteMemoryEngine({
         recentContext: effRecentContext,
         nowMs,
       });
-    const canonTrackScope = expandQqCompatibleScopes(sc)[0] || sc || 'global';
+    const canonTrackScope = trackingScope(sc);
     const facts = suppressRecentRepeats
       ? rawFacts.filter((f) => !recentInjectionTracker.isRecentlyInjected(canonTrackScope, f, nowMs))
       : rawFacts;
-    if (suppressRecentRepeats && facts.length > 0) {
-      recentInjectionTracker.markInjected(canonTrackScope, facts, nowMs);
-    }
+    const renderedFacts = [];
+    metrics.suppressed += rawFacts.length - facts.length;
     const speakerLink = resolvedOwnerUid ? findIdentityLink(resolvedOwnerUid, isWechatScope) : null;
     const speakerPeerUid = speakerLink ? (isWechatScope ? speakerLink.qq : speakerLink.wechat) : '';
     const ownerNickCache = new Map();
@@ -5092,7 +5230,10 @@ export function createSqliteMemoryEngine({
           : `[${nick}] `;
       }
       const renderedLine = formatFactByClarity(f, nowMs, { dmTag, ownerTag });
-      if (renderedLine) lines.push(renderedLine);
+      if (renderedLine) {
+        lines.push(renderedLine);
+        renderedFacts.push({ line: renderedLine, id: f.id, updated_at: f.updated_at, quoted: !!f.quote });
+      }
     }
     // v20 猫猫自述一致性记忆（SelfFacts）：当被问到自身偏好/身世或当前话题刚好命中猫猫曾立过的人设细节时自动带出
     const qTrim = String(query || '').trim();
@@ -5251,26 +5392,53 @@ export function createSqliteMemoryEngine({
     const rawText = `${header}\n${lines.join('\n')}`;
     const cap = Math.max(150, Math.min(1200, Number(maxChars) || 640));
     const finalText = rawText.length <= cap ? rawText : `${rawText.slice(0, cap - 1)}…`;
-    if (recordTrace) {
-      try {
-        db.prepare(`
-          INSERT INTO memory_recalls(scope, speaker_id, query, hit_count, preview, created_at)
-          VALUES (?, ?, ?, ?, ?, ?)
-        `).run(sc.slice(0, 64), String(speakerId || '').slice(0, 48), String(query || '').slice(0, 120), lines.length, finalText.slice(0, 240), nowMs);
-        const rCnt = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_recalls`).get()?.c) || 0;
-        if (rCnt > 300) {
-          const cut = db.prepare(`SELECT id FROM memory_recalls ORDER BY id DESC LIMIT 1 OFFSET 299`).get();
-          if (cut?.id) db.prepare(`DELETE FROM memory_recalls WHERE id < ?`).run(cut.id);
-        }
-      } catch {}
-    }
+    let confirmed = false;
+    const confirm = prompt => {
+      if (closed || confirmed || !prompt?.includes(finalText)) return;
+      confirmed = true;
+      const shown = renderedFacts.filter(row => finalText.includes(row.line));
+      metrics.delivered += shown.length;
+      metrics.quoted += shown.filter(row => row.quoted).length;
+      if (suppressRecentRepeats) recentInjectionTracker.markInjected(canonTrackScope, shown, nowMs);
+      if (recordTrace) enqueueTrace([sc.slice(0,64), String(speakerId || '').slice(0,48),
+        String(query || '').slice(0,120), lines.filter(line => finalText.includes(line)).length,
+        finalText.slice(0,240), nowMs]);
+    };
+    if (delivery) delivery.confirmMemory = confirm;
+    else confirm(finalText);
     return finalText;
+  }
+
+  const traces = [];
+  let traceTimer;
+  function enqueueTrace(row) {
+    if (traces.length >= 128) { traces.shift(); metrics.traceDrops++; }
+    traces.push(row);
+    traceTimer ??= setImmediate(flushTraces);
+  }
+
+  function flushTraces() {
+    if (traceTimer) clearImmediate(traceTimer);
+    traceTimer = null;
+    if (!traces.length) return;
+    try {
+      db.exec('SAVEPOINT recall_trace');
+      const insert = db.prepare('INSERT INTO memory_recalls(scope,speaker_id,query,hit_count,preview,created_at) VALUES (?,?,?,?,?,?)');
+      for (const row of traces) insert.run(...row);
+      db.exec('DELETE FROM memory_recalls WHERE id < (SELECT id FROM memory_recalls ORDER BY id DESC LIMIT 1 OFFSET 299)');
+      db.exec('RELEASE recall_trace');
+    } catch {
+      try { db.exec('ROLLBACK TO recall_trace; RELEASE recall_trace'); } catch {}
+      metrics.traceDrops += traces.length;
+    }
+    traces.length = 0;
   }
 
   function listRecentRecalls({ scope = '', limit = 40 } = {}) {
     if (closed) return [];
     const lim = Math.min(100, Math.max(1, Number(limit) || 40));
     const sc = String(scope ?? '').trim();
+    flushTraces();
     const rows = sc
       ? db.prepare(`SELECT * FROM memory_recalls WHERE scope = ? ORDER BY id DESC LIMIT ?`).all(sc, lim)
       : db.prepare(`SELECT * FROM memory_recalls ORDER BY id DESC LIMIT ?`).all(lim);
@@ -6349,6 +6517,13 @@ export function createSqliteMemoryEngine({
     };
   }
 
+  function getMemberAffinity(groupId, userId) {
+    if (closed) return 20;
+    const row = prepareRecallStmt('SELECT affinity FROM member_profiles WHERE group_id=? AND user_id=?')
+      .get(normalizeProfileGroupId(groupId), String(userId));
+    return row ? roundAffectionScore(row.affinity) : 20;
+  }
+
   function getMemberDetail({ groupId = '', userId = '' } = {}) {
     if (closed) return { ok: false };
     const gid = normalizeProfileGroupId(groupId);
@@ -6464,6 +6639,7 @@ export function createSqliteMemoryEngine({
           ORDER BY updated_at DESC, id DESC LIMIT 40
         `).all(uid, scopeKey);
 
+    flushTraces();
     const recalls = db.prepare(`
       SELECT * FROM memory_recalls WHERE speaker_id = ? OR scope IN (${dmPlaceholders})
       ORDER BY created_at DESC, id DESC LIMIT 30
@@ -6679,24 +6855,27 @@ export function createSqliteMemoryEngine({
     const numId = Number(id);
     if (!Number.isSafeInteger(numId) || numId <= 0) return { ok: false };
     const c = db.prepare(`SELECT * FROM memory_conflicts WHERE id = ?`).get(numId);
-    if (!c) return { ok: false };
+    if (!c || c.status !== 'pending') return { ok: false };
     const resMode = String(resolution || '').trim();
-    if (resMode === 'keep_left') {
-      archiveFact(c.right_fact_id, nowMs);
-      try { db.prepare(`UPDATE memory_facts SET superseded_by = ? WHERE id = ?`).run(c.left_fact_id, c.right_fact_id); hasSupersededFactsCache = true; } catch {}
-    } else if (resMode === 'keep_right') {
-      archiveFact(c.left_fact_id, nowMs);
-      try { db.prepare(`UPDATE memory_facts SET superseded_by = ? WHERE id = ?`).run(c.right_fact_id, c.left_fact_id); hasSupersededFactsCache = true; } catch {}
-    } else if (resMode === 'archive_both') {
-      archiveFact(c.left_fact_id, nowMs);
-      archiveFact(c.right_fact_id, nowMs);
-    } else if (resMode !== 'keep_both') {
-      return { ok: false };
+    if (!['keep_left','keep_right','archive_both','keep_both'].includes(resMode)) return { ok: false };
+    db.exec('SAVEPOINT resolve_memory_conflict');
+    try {
+      const left = c.left_fact_id, right = c.right_fact_id;
+      if (db.prepare('SELECT count(*) AS n FROM memory_facts WHERE id IN (?,?) AND archived=0').get(left,right).n !== 2)
+        throw new Error('冲突事实已变更');
+      for (const [drop, keep, mode] of [[right,left,'keep_left'], [left,right,'keep_right']]) {
+        if (resMode !== mode && resMode !== 'archive_both') continue;
+        if (!archiveFact(drop, nowMs)) throw new Error('归档失败');
+        if (resMode === mode) db.prepare('UPDATE memory_facts SET superseded_by=? WHERE id=?').run(keep,drop);
+      }
+      db.prepare(`UPDATE memory_conflicts SET status='resolved', resolution=?, resolved_at=? WHERE id=?`).run(resMode, nowMs, numId);
+      writeAudit('resolve','conflict',c.scope,String(numId),`冲突裁决 ${resMode} · 左 #${left} · 右 #${right}`,nowMs);
+      db.exec('RELEASE resolve_memory_conflict');
+      if (resMode.startsWith('keep_') && resMode !== 'keep_both') hasSupersededFactsCache = true;
+    } catch (err) {
+      db.exec('ROLLBACK TO resolve_memory_conflict; RELEASE resolve_memory_conflict');
+      return { ok:false, error:err.message };
     }
-    db.prepare(`
-      UPDATE memory_conflicts SET status = 'resolved', resolution = ?, resolved_at = ? WHERE id = ?
-    `).run(resMode, nowMs, numId);
-    writeAudit('resolve', 'conflict', c.scope, String(numId), `冲突裁决: ${resMode}`, nowMs);
     return { ok: true, id: numId, resolution: resMode };
   }
 
@@ -7163,6 +7342,7 @@ export function createSqliteMemoryEngine({
       ok: true,
       dbPath,
       schemaVersion: getSchemaVersion(),
+      recallPerformance: performanceSnapshot(),
       counts: {
         l0: l0Count,
         l1: l1Count,
@@ -7825,7 +8005,11 @@ export function createSqliteMemoryEngine({
 
   function close() {
     if (closed) return;
+    flushTraces();
     closed = true;
+    pendingScan?.(null);
+    reader?.terminate();
+    reader = null;
     for (const cache of [pendingQueries, factVectors, recentEmbedQueryCache, profileHints, recentInjectionTracker, recallStmtCache, factBm25DocKeyCache, wordGraphCache]) cache.clear();
     try { db.close(); } catch {}
   }
@@ -7874,6 +8058,7 @@ export function createSqliteMemoryEngine({
     saveGroupMemory,
     getGroupDetail,
     getMemberDetail,
+    getMemberAffinity,
     collectMemberContextBundle,
     listConflicts,
     resolveConflict,

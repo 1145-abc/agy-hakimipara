@@ -41,6 +41,7 @@ import {
   hasTerminalSentencePunctuation,
   canShortenQuestionWindow,
   computeMessageMergeDelay,
+  createUserCadenceLearner,
   normalizeMessageMergeConfig,
   resolveExistingWakeUpdate,
   resolvePrivateFastMergeWaitMs,
@@ -625,6 +626,7 @@ export function createWakePromptAndScheduler(deps) {
         maxChars: Number(cfg.socialV2?.memoryV2?.injectMaxChars) || 420,
         recordTrace: true,
         precomputedFacts,
+        delivery: dietMeta,
         recentContext: recentHumanLines,
         suppressRecentRepeats: Boolean(useDiet && cfg.socialV2?.memoryV2?.suppressRecentRepeats !== false),
       })
@@ -1133,12 +1135,12 @@ export function createWakePromptAndScheduler(deps) {
       && reason !== 'fact_check_auto';
     if (isOrdinaryChatWake) {
       let speakerAffection = 20;
-      if (lastIncomingMsg && cfg.socialV2?.memoryV2?.enabled !== false && typeof sqliteMemory?.getMemberDetail === 'function') {
+      if (lastIncomingMsg && cfg.socialV2?.memoryV2?.enabled !== false && typeof sqliteMemory?.getMemberAffinity === 'function') {
         try {
           const parsedAffKey = parsePlatformKey(key);
           const gid = parsedAffKey?.kind === 'group' ? parsedAffKey.id : 'private';
           const uid = parsedAffKey?.kind === 'private' ? parsedAffKey.id : String(lastIncomingMsg.userId || '');
-          if (uid) speakerAffection = Number(sqliteMemory.getMemberDetail({ groupId: gid, userId: uid })?.profile?.affinity ?? 20);
+          if (uid) speakerAffection = sqliteMemory.getMemberAffinity(key.startsWith('wechat:') ? 'wechat:'+gid : gid, uid);
         } catch {}
       }
       const microTactic = evaluateTurnMicroTactic({
@@ -1671,12 +1673,26 @@ export function createWakePromptAndScheduler(deps) {
     } catch {}
   }
 
+  const userCadenceLearner = createUserCadenceLearner({ maxUsers: 512 });
+
   function resolveEffectiveMergeWaitMsV2(key, mergeCfg, { reason = '', lastMessageText = '', directBatchMs = 500, cadence = null } = {}) {
     const isPriv = typeof isPrivateSessionKey === 'function'
       ? isPrivateSessionKey(key)
       : /^(?:(?:qq|wechat):)?private:/i.test(String(key ?? ''));
     const punctFastEnabled = cfg.socialV2?.fastPath?.punctFastDebounce !== false;
     const adaptiveQuestions = cfg.socialV2?.fastPath?.enabled !== false && cfg.socialV2?.fastPath?.adaptiveQuestions !== false;
+    const smartMergeEnabled = punctFastEnabled
+      && cfg.socialV2?.fastPath?.enabled !== false
+      && cfg.socialV2?.fastPath?.smartMergeCadence === true;
+    const latestMsg = cadence ? latestIncomingV2(cadence) : null;
+    if (smartMergeEnabled && latestMsg?.userId && !latestMsg.isSelf && latestMsg.receivedAt > 0) {
+      userCadenceLearner.observe(latestMsg.userId, latestMsg.receivedAt);
+    }
+    const cadenceStyle = (smartMergeEnabled && latestMsg?.userId)
+      ? userCadenceLearner.getHint(latestMsg.userId).style
+      : 'unknown';
+    const hasMedia = Boolean(latestMsg?.hasMedia || latestMsg?.media?.length);
+    const isBurstContinuation = Boolean((cadence?.unread?.length || 0) >= 2);
     const rawPunctFast = Number(cfg.socialV2?.wake?.punctFastWaitMs);
     const defaultPunctMs = typeof DEFAULT_PUNCT_FAST_WAIT_MS === 'number' ? DEFAULT_PUNCT_FAST_WAIT_MS : 220;
     let punctFastMs = punctFastEnabled
@@ -1685,7 +1701,7 @@ export function createWakePromptAndScheduler(deps) {
     if (cadence && !Number.isFinite(rawPunctFast) && punctFastMs > 150 && adaptiveQuestions
       && cfg.socialV2?.fastPath?.adaptiveMerge !== false
       && (isPriv ? reason === 'private' : isCalloutV2(reason))
-      && canShortenQuestionWindow(cadence.recentMessages, latestIncomingV2(cadence))) {
+      && canShortenQuestionWindow(cadence.recentMessages, latestMsg)) {
       punctFastMs = 150;
     }
     if (!isPriv) {
@@ -1698,6 +1714,10 @@ export function createWakePromptAndScheduler(deps) {
           directBatchMs,
           punctFastMs,
           adaptiveQuestions,
+          smartMerge: smartMergeEnabled,
+          hasMedia,
+          isBurstContinuation,
+          cadenceStyle,
         });
       }
       const isDirectFinished = /^(?:atMention|nameMention|poke|direct)\b/i.test(String(reason || '').trim())
@@ -1713,6 +1733,10 @@ export function createWakePromptAndScheduler(deps) {
         privateWaitMs: privNum,
         adaptiveQuestions,
         punctFastMs,
+        smartMerge: smartMergeEnabled,
+        hasMedia,
+        isBurstContinuation,
+        cadenceStyle,
       });
     }
     if (!Number.isFinite(privNum) || privNum <= 0) return mergeCfg.waitMs;

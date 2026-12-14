@@ -519,7 +519,7 @@ export function createSocialV2MediaRoutes(ctx) {
                 shape: String(body.shape || '1:1 square').trim(),
                 transparent: Boolean(body.transparent),
                 outputDir: path.join(ctx.ROOT, 'cat-workspace', 'codex-out'),
-                timeoutMs: 135_000,
+                timeoutMs: 160_000,
               }));
         outFile = genRes.outputPath;
 

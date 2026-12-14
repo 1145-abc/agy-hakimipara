@@ -13,6 +13,118 @@ export const DEFAULT_MESSAGE_MERGE_MAX_WAIT_MS = 10000;
 export const DEFAULT_PUNCT_FAST_WAIT_MS = 220;
 export const DIRECT_CALLOUT_WAKE_REASON_RE = /^(?:atMention|nameMention|poke|direct)\b/i;
 
+// Perf 08: 智能消息合并分级匹配表
+const QUICK_GREETING_RE = /^(?:在吗|在不在|在嘛|哈喽|hello|hi|hey|早安|早呀|早上好|午安|晚安|睡了吗|起床了吗|忙吗|有空吗|出来玩|出来聊)[？?！!。～~呀啊嘛呢]*$/iu;
+const SHORT_CLOSED_QUESTION_RE = /^(?:你(?:叫什么名字?|是谁|多大了|在哪[里儿]?|在干嘛|在做什么)|现在几点了?|今天(?:几号|星期几|周几)|明天(?:星期几|周几)|怎么了|怎么回事)[？?！!呀啊呢]*$/iu;
+const COMPLETE_SHORT_CHAT_RE = /^(?:今天过得怎么样|最近怎么样|吃饭了吗|吃了啥|干嘛呢|在忙啥|好久不见|谢谢|谢啦|好的|收到|明白|可以|没问题|太棒了|真不错)[？?！!。～~呀啊嘛呢]*$/iu;
+const TRANSITION_LEADIN_RE = /(?:我跟你说个事|跟你讲个事|问你个事|问你个问题|给你看个东西|听我说|跟你说一下|有件事|说个事|等会发你|你看这个|先别走)[，,。！!~～]*$/u;
+const ELLIPSIS_OR_TRAIL_RE = /(?:\.{2,}|。{2,}|…+)$/u;
+
+/**
+ * Perf 08: 在线学习每个用户连续发消息的时间间隔 EMA（轻量 LRU，上限 512 人），
+ * 自动区分「连发多条气泡党」与「单句说完党」，降低抢话与误切分概率。
+ */
+export function createUserCadenceLearner({ maxUsers = 512 } = {}) {
+  const cap = Math.max(32, Math.round(Number(maxUsers) || 512));
+  const users = new Map();
+
+  function observe(userId, nowMs = Date.now()) {
+    const uid = String(userId ?? '').trim();
+    if (!uid || !(nowMs > 0)) return null;
+    const prev = users.get(uid);
+    if (!prev) {
+      if (users.size >= cap) {
+        const oldestKey = users.keys().next().value;
+        if (oldestKey !== undefined) users.delete(oldestKey);
+      }
+      const entry = { lastAt: nowMs, emaMs: 0, samples: 0, burstCount: 0 };
+      users.set(uid, entry);
+      return entry;
+    }
+    const gap = nowMs - prev.lastAt;
+    prev.lastAt = nowMs;
+    // 移至 Map 尾部维持 LRU
+    users.delete(uid);
+    users.set(uid, prev);
+    if (gap >= 120 && gap <= 4500) {
+      prev.samples += 1;
+      prev.emaMs = prev.emaMs > 0 ? Math.round(prev.emaMs * 0.65 + gap * 0.35) : gap;
+      if (gap <= 1400) prev.burstCount += 1;
+    }
+    return prev;
+  }
+
+  function getHint(userId) {
+    const uid = String(userId ?? '').trim();
+    const rec = uid ? users.get(uid) : null;
+    if (!rec || rec.samples < 3) {
+      return { style: 'unknown', emaMs: rec?.emaMs || 0, samples: rec?.samples || 0 };
+    }
+    const burstRatio = rec.burstCount / Math.max(1, rec.samples);
+    if (rec.emaMs <= 1250 || burstRatio >= 0.6) {
+      return { style: 'burst', emaMs: rec.emaMs, samples: rec.samples };
+    }
+    if (rec.emaMs >= 2400 && burstRatio <= 0.25) {
+      return { style: 'single', emaMs: rec.emaMs, samples: rec.samples };
+    }
+    return { style: 'normal', emaMs: rec.emaMs, samples: rec.samples };
+  }
+
+  return { observe, getHint, size: () => users.size };
+}
+
+/**
+ * Perf 08: 按消息完整度、图文组合状态与用户发言节奏计算智能防抖建议毫秒数。
+ */
+export function classifySmartMergeWaitMs(text = '', {
+  hasMedia = false,
+  isBurstContinuation = false,
+  cadenceStyle = 'unknown',
+  baseWaitMs = 600,
+} = {}) {
+  const raw = String(text ?? '').trim();
+  const body = raw.replace(/^(?:@\S+\s*)+/u, '').trim();
+  const base = Math.max(80, Math.round(Number(baseWaitMs) || 600));
+
+  // 图文组合或连续多条输入：动态延长，等待组合完整
+  if (hasMedia) {
+    return Math.min(Math.max(base, 650), 1600);
+  }
+  if (!body) return base;
+  if (ELLIPSIS_OR_TRAIL_RE.test(body) || looksLikeUnfinished(body)) {
+    return Math.max(600, Math.min(base, 1200));
+  }
+  if (TRANSITION_LEADIN_RE.test(body)) {
+    return Math.min(base, 400);
+  }
+
+  let suggested = null;
+  if (QUICK_GREETING_RE.test(body)) {
+    suggested = 50;
+  } else if (SHORT_CLOSED_QUESTION_RE.test(body)) {
+    suggested = 80;
+  } else if (COMPLETE_SHORT_CHAT_RE.test(body)) {
+    suggested = 120;
+  }
+
+  if (suggested !== null) {
+    if (isBurstContinuation) return Math.min(base, Math.max(suggested + 180, 260));
+    if (cadenceStyle === 'burst') return Math.min(base, Math.max(suggested + 120, 180));
+    return Math.min(base, suggested);
+  }
+
+  if (isBurstContinuation) {
+    return Math.min(Math.max(base, 500), 1500);
+  }
+  if (cadenceStyle === 'burst') {
+    return Math.min(Math.round(base * 1.25), 1800);
+  }
+  if (cadenceStyle === 'single' && hasTerminalSentencePunctuation(body)) {
+    return Math.min(base, 120);
+  }
+  return null;
+}
+
 /** 系统/定时/即时类唤醒原因不参与对话合并防抖等待 */
 const IMMEDIATE_WAKE_REASON_RE = /^(?:bootstrap|admin|reminder|proactiveCheck|ownerMorningAlarm|ownerEventAlarm|timeout|replyCheck|fact_check(?:_auto)?|trpg_crit|group_increase|ncm_track_change|ncm_solo_open|ncm_invite_auto|ncmTrackChange|ncmSoloOpen|ncmInviteAuto)\b/i;
 
@@ -80,6 +192,10 @@ export function resolveSmartDirectMergeWaitMs({
   directBatchMs = 500,
   punctFastMs = 0,
   adaptiveQuestions = false,
+  smartMerge = false,
+  hasMedia = false,
+  isBurstContinuation = false,
+  cadenceStyle = 'unknown',
 } = {}) {
   const baseWait = Math.max(200, Math.round(Number(mergeWaitMs) || DEFAULT_MESSAGE_MERGE_WAIT_MS));
   if (!isGroup) return baseWait;
@@ -87,6 +203,15 @@ export function resolveSmartDirectMergeWaitMs({
   if (!DIRECT_CALLOUT_WAKE_REASON_RE.test(cleanReason)) return baseWait;
   if (looksLikeUnfinished(lastMessageText)) return baseWait;
   const fastWait = Math.max(200, Math.round(Number(directBatchMs) || 500));
+  if (smartMerge) {
+    const smartMs = classifySmartMergeWaitMs(lastMessageText, {
+      hasMedia,
+      isBurstContinuation,
+      cadenceStyle,
+      baseWaitMs: fastWait,
+    });
+    if (smartMs !== null) return Math.min(baseWait, smartMs);
+  }
   if (Number(punctFastMs) > 0 && (hasTerminalSentencePunctuation(lastMessageText) || (adaptiveQuestions && isCompleteQuestion(lastMessageText)))) {
     const sprintWait = Math.max(150, Math.round(Number(punctFastMs)));
     return Math.min(baseWait, fastWait, sprintWait);
@@ -96,7 +221,8 @@ export function resolveSmartDirectMergeWaitMs({
 
 /**
  * 私聊完句终结标点极速防抖计算：
- * 普通私聊默认等待 privateWaitMs（600ms）；当带有明确完句问号/感叹号/句号且开启 punctFastMs 时缩至 220ms 秒回。
+ * 普通私聊默认等待 privateWaitMs（600ms）；当带有明确完句问号/感叹号/句号且开启 punctFastMs 时缩至 220ms 秒回；
+ * 开启 Perf 08 智能合并（smartMerge）时，短问候/封闭短问句进一步压缩至 50~120ms，过渡句 400ms，未完结 600ms。
  */
 export function resolvePrivateFastMergeWaitMs({
   lastMessageText = '',
@@ -105,11 +231,24 @@ export function resolvePrivateFastMergeWaitMs({
   privateMergeWaitMs = undefined,
   punctFastMs = 0,
   adaptiveQuestions = false,
+  smartMerge = false,
+  hasMedia = false,
+  isBurstContinuation = false,
+  cadenceStyle = 'unknown',
 } = {}) {
   const baseWait = Math.max(200, Math.round(Number(mergeWaitMs) || DEFAULT_MESSAGE_MERGE_WAIT_MS));
   const rawPriv = privateWaitMs !== undefined ? privateWaitMs : privateMergeWaitMs;
   const privNum = Number(rawPriv);
   const clampedPriv = Math.min(baseWait, Math.min(30000, Math.max(150, Math.round(Number.isFinite(privNum) && privNum > 0 ? privNum : 600))));
+  if (smartMerge) {
+    const smartMs = classifySmartMergeWaitMs(lastMessageText, {
+      hasMedia,
+      isBurstContinuation,
+      cadenceStyle,
+      baseWaitMs: clampedPriv,
+    });
+    if (smartMs !== null) return Math.min(baseWait, smartMs);
+  }
   if (Number(punctFastMs) > 0 && (hasTerminalSentencePunctuation(lastMessageText) || (adaptiveQuestions && isCompleteQuestion(lastMessageText)))) {
     const sprintWait = Math.max(150, Math.round(Number(punctFastMs)));
     return Math.min(clampedPriv, sprintWait);

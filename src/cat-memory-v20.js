@@ -307,11 +307,11 @@ const PROMISE_GENERIC_TOKEN_RE = /^(?:明天|明早|明晚|今晚|后天|周末|
 export function matchCompletedPromises(text = '', openPromises = []) {
   const s = String(text ?? '').trim();
   if (!s || !Array.isArray(openPromises) || !openPromises.length) return [];
-  if (!hasPromiseCompletionCue(s)) return [];
+  if (!hasPromiseCompletionCue(s) || /[?？]|(?:还没|没有|没能|没做|未能|尚未|没搞|没完成|如果|假如|等我|了吗|了没|了么)/.test(s)) return [];
   const msgTokens = new Set(tokenizeMultilingual(s).filter((t) => t.length >= 2 && !PROMISE_GENERIC_TOKEN_RE.test(t)));
   const matchedIds = [];
   for (const p of openPromises) {
-    if (!p || !p.id || !p.content) continue;
+    if (!p || !p.id || !p.content || p.actor === 'bot') continue;
     const pTokens = tokenizeMultilingual(p.content).filter((t) => t.length >= 2 && !PROMISE_GENERIC_TOKEN_RE.test(t));
     if (!pTokens.length) continue;
     let hits = 0;
@@ -320,7 +320,7 @@ export function matchCompletedPromises(text = '', openPromises = []) {
     }
     if (hits >= 1) matchedIds.push(Number(p.id));
   }
-  return matchedIds;
+  return matchedIds.length === 1 ? matchedIds : [];
 }
 
 // ─────────────────────────────── 3. 前瞻检索钩子 (Hooks) + 短句指代补全 + 20m 防复读
@@ -457,8 +457,9 @@ export function createRecentInjectionTracker({ ttlMs = 20 * 60_000, maxScopes = 
     }
   }
 
-  function clear() {
-    byScope.clear();
+  function clear(scope) {
+    if (scope) byScope.delete(scope);
+    else byScope.clear();
   }
 
   return { isRecentlyInjected, markInjected, clear };
