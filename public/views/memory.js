@@ -2367,31 +2367,104 @@ function isMemStarmapAmbientEligible() {
   return true;
 }
 
+const MEM_STARMAP_METEOR_MAX = 8;
+const MEM_STARMAP_METEOR_TONES_DARK = [
+  '186, 230, 253',
+  '233, 213, 255',
+  '253, 230, 138',
+  '167, 243, 208',
+  '251, 207, 232',
+];
+const MEM_STARMAP_METEOR_TONES_LIGHT = [
+  '37, 99, 235',
+  '124, 58, 237',
+  '217, 119, 6',
+  '13, 148, 136',
+  '219, 39, 119',
+];
+
+function createMemStarmapMeteor(w, h, bornAt, opts = {}) {
+  const tierRoll = Number.isFinite(opts.tierRoll) ? opts.tierRoll : Math.random();
+  const tier = tierRoll < 0.34 ? 'far' : (tierRoll < 0.80 ? 'mid' : 'bright');
+  const baseAng = Number.isFinite(opts.baseAng) ? opts.baseAng : (0.34 + Math.random() * 0.38);
+  const ang = baseAng + (Math.random() - 0.5) * 0.06;
+  const speed = tier === 'bright'
+    ? (360 + Math.random() * 165)
+    : (tier === 'mid' ? (290 + Math.random() * 145) : (215 + Math.random() * 110));
+  const lifeMs = tier === 'bright'
+    ? (960 + Math.random() * 440)
+    : (tier === 'mid' ? (840 + Math.random() * 380) : (720 + Math.random() * 320));
+  const tailLen = tier === 'bright'
+    ? (122 + Math.random() * 66)
+    : (tier === 'mid' ? (80 + Math.random() * 52) : (48 + Math.random() * 34));
+  const tIdx = Number.isInteger(opts.toneIdx)
+    ? (opts.toneIdx % MEM_STARMAP_METEOR_TONES_DARK.length)
+    : Math.floor(Math.random() * MEM_STARMAP_METEOR_TONES_DARK.length);
+  const x0 = Number.isFinite(opts.x0) ? opts.x0 : w * (-0.06 + Math.random() * 0.90);
+  const y0 = Number.isFinite(opts.y0) ? opts.y0 : h * (-0.05 + Math.random() * 0.68);
+  return {
+    tier,
+    bolide: tier === 'bright',
+    depth: tier === 'bright' ? 0.19 : (tier === 'mid' ? 0.11 : 0.045),
+    widthScale: tier === 'bright' ? 1.32 : (tier === 'mid' ? 1.0 : 0.72),
+    alphaScale: tier === 'bright' ? 1.08 : (tier === 'mid' ? 0.94 : 0.64),
+    headR: tier === 'bright' ? 2.15 : (tier === 'mid' ? 1.65 : 1.15),
+    x0,
+    y0,
+    vx: Math.cos(ang) * speed,
+    vy: Math.sin(ang) * speed,
+    tailLen,
+    bornAt,
+    lifeMs,
+    rgbDark: MEM_STARMAP_METEOR_TONES_DARK[tIdx],
+    rgbLight: MEM_STARMAP_METEOR_TONES_LIGHT[tIdx],
+  };
+}
+
 function stepMemStarmapMeteors(nowMs, w, h) {
   if (!Array.isArray(memStarmapState.meteors)) memStarmapState.meteors = [];
   memStarmapState.meteors = memStarmapState.meteors.filter((m) => (nowMs - m.bornAt) <= m.lifeMs);
   if (!memStarmapState.nextMeteorAt) {
-    memStarmapState.nextMeteorAt = nowMs + 1600 + Math.random() * 2200;
-  }
-  if (nowMs >= memStarmapState.nextMeteorAt && memStarmapState.meteors.length < 2) {
-    const ang = (0.36 + Math.random() * 0.36);
-    const speed = 260 + Math.random() * 150;
-    const lifeMs = 680 + Math.random() * 340;
-    const tonesDark = ['186, 230, 253', '233, 213, 255', '253, 230, 138'];
-    const tonesLight = ['37, 99, 235', '124, 58, 237', '217, 119, 6'];
-    const tIdx = Math.floor(Math.random() * tonesDark.length);
-    memStarmapState.meteors.push({
-      x0: w * (0.08 + Math.random() * 0.72),
-      y0: h * (0.04 + Math.random() * 0.42),
-      vx: Math.cos(ang) * speed,
-      vy: Math.sin(ang) * speed,
-      tailLen: 58 + Math.random() * 44,
-      bornAt: nowMs,
-      lifeMs,
-      rgbDark: tonesDark[tIdx],
-      rgbLight: tonesLight[tIdx],
+    const seedAng = 0.42 + Math.random() * 0.24;
+    const seedTone = Math.floor(Math.random() * MEM_STARMAP_METEOR_TONES_DARK.length);
+    const primary = createMemStarmapMeteor(w, h, nowMs - 140, {
+      baseAng: seedAng,
+      toneIdx: seedTone,
+      tierRoll: 0.58,
     });
-    memStarmapState.nextMeteorAt = nowMs + 2800 + Math.random() * 3600;
+    const companion = createMemStarmapMeteor(w, h, nowMs + 150, {
+      baseAng: seedAng,
+      toneIdx: (seedTone + 1) % MEM_STARMAP_METEOR_TONES_DARK.length,
+      tierRoll: 0.86,
+      x0: primary.x0 + w * (0.08 + Math.random() * 0.14),
+      y0: primary.y0 + h * (-0.04 + Math.random() * 0.12),
+    });
+    memStarmapState.meteors.push(primary, companion);
+    memStarmapState.nextMeteorAt = nowMs + 480 + Math.random() * 540;
+    return;
+  }
+  const avail = MEM_STARMAP_METEOR_MAX - memStarmapState.meteors.length;
+  if (nowMs >= memStarmapState.nextMeteorAt && avail > 0) {
+    const burstRoll = Math.random();
+    const wantCount = Math.min(avail, burstRoll < 0.14 ? 3 : (burstRoll < 0.50 ? 2 : 1));
+    const waveAng = 0.34 + Math.random() * 0.38;
+    const baseTone = Math.floor(Math.random() * MEM_STARMAP_METEOR_TONES_DARK.length);
+    const lead = createMemStarmapMeteor(w, h, nowMs, {
+      baseAng: waveAng,
+      toneIdx: baseTone,
+    });
+    memStarmapState.meteors.push(lead);
+    for (let i = 1; i < wantCount; i += 1) {
+      const delayMs = i * (115 + Math.random() * 125);
+      const offsetSign = i % 2 === 1 ? 1 : -1;
+      memStarmapState.meteors.push(createMemStarmapMeteor(w, h, nowMs + delayMs, {
+        baseAng: waveAng,
+        toneIdx: baseTone + (i % 2),
+        x0: lead.x0 + offsetSign * w * (0.05 + Math.random() * 0.11),
+        y0: lead.y0 + h * (-0.05 + Math.random() * 0.13),
+      }));
+    }
+    memStarmapState.nextMeteorAt = nowMs + 520 + Math.random() * 820;
   }
 }
 
@@ -2538,7 +2611,7 @@ function drawMemStarmapFrame() {
     }
   }
 
-  // 1.3 偶发划过天际的柔光流星 / 彗尾
+  // 1.3 多层视差流星雨（远景微星 / 中景柔光流星 / 近景璀璨火流星与双子伴星）
   stepMemStarmapMeteors(nowMs, w, h);
   if (Array.isArray(memStarmapState.meteors) && memStarmapState.meteors.length) {
     for (const mt of memStarmapState.meteors) {
@@ -2547,32 +2620,72 @@ function drawMemStarmapFrame() {
       const p = age / mt.lifeMs;
       const env = Math.sin(p * Math.PI);
       const ageSec = age * 0.001;
-      const hx = mt.x0 + mt.vx * ageSec;
-      const hy = mt.y0 + mt.vy * ageSec;
+      const dep = mt.depth || 0.1;
+      const pxOff = (memStarmapState.panX - w * 0.5) * dep;
+      const pyOff = (memStarmapState.panY - h * 0.5) * dep;
+      const hx = mt.x0 + mt.vx * ageSec + pxOff;
+      const hy = mt.y0 + mt.vy * ageSec + pyOff;
       const vLen = Math.hypot(mt.vx, mt.vy) || 1;
       const ux = mt.vx / vLen;
       const uy = mt.vy / vLen;
-      const curTail = mt.tailLen * (0.45 + 0.55 * env);
+      const curTail = mt.tailLen * (0.42 + 0.58 * env);
       const tx = hx - ux * curTail;
       const ty = hy - uy * curTail;
       const mRgb = isDark ? mt.rgbDark : mt.rgbLight;
+      const aScale = (mt.alphaScale || 1) * env;
+      const wScale = mt.widthScale || 1;
+      const headR = mt.headR || 1.65;
 
       ctx.save();
-      const tg = ctx.createLinearGradient(tx, ty, hx, hy);
-      tg.addColorStop(0, `rgba(${mRgb}, 0)`);
-      tg.addColorStop(0.7, `rgba(${mRgb}, ${(isDark ? 0.42 : 0.34) * env})`);
-      tg.addColorStop(1, isDark ? `rgba(255, 255, 255, ${0.88 * env})` : `rgba(${mRgb}, ${0.82 * env})`);
-      ctx.strokeStyle = tg;
-      ctx.lineWidth = isDark ? 1.55 : 1.7;
+      const tg = typeof ctx.createLinearGradient === 'function'
+        ? ctx.createLinearGradient(tx, ty, hx, hy)
+        : null;
+      if (tg && typeof tg.addColorStop === 'function') {
+        tg.addColorStop(0, `rgba(${mRgb}, 0)`);
+        tg.addColorStop(0.46, `rgba(${mRgb}, ${Math.min(1, (isDark ? 0.18 : 0.15) * aScale)})`);
+        tg.addColorStop(0.82, `rgba(${mRgb}, ${Math.min(1, (isDark ? 0.52 : 0.44) * aScale)})`);
+        tg.addColorStop(1, isDark
+          ? `rgba(255, 255, 255, ${Math.min(1, 0.92 * aScale)})`
+          : `rgba(${mRgb}, ${Math.min(1, 0.86 * aScale)})`);
+        ctx.strokeStyle = tg;
+      } else {
+        ctx.strokeStyle = `rgba(${mRgb}, ${Math.min(1, 0.55 * aScale)})`;
+      }
+      ctx.lineWidth = (isDark ? 1.55 : 1.7) * wScale;
       ctx.lineCap = 'round';
       ctx.beginPath();
       ctx.moveTo(tx, ty);
       ctx.lineTo(hx, hy);
       ctx.stroke();
 
-      ctx.fillStyle = isDark ? `rgba(255, 255, 255, ${0.92 * env})` : `rgba(${mRgb}, ${0.88 * env})`;
+      if (mt.bolide) {
+        const glowR = headR * (3.8 + 1.1 * env);
+        const hg = ctx.createRadialGradient(hx, hy, 0.2, hx, hy, glowR);
+        hg.addColorStop(0, `rgba(${mRgb}, ${Math.min(1, (isDark ? 0.46 : 0.32) * aScale)})`);
+        hg.addColorStop(1, `rgba(${mRgb}, 0)`);
+        ctx.fillStyle = hg;
+        ctx.beginPath();
+        ctx.arc(hx, hy, glowR, 0, Math.PI * 2);
+        ctx.fill();
+
+        const glint = headR * (2.2 + 0.9 * env);
+        ctx.strokeStyle = isDark
+          ? `rgba(255, 255, 255, ${Math.min(1, 0.56 * aScale)})`
+          : `rgba(${mRgb}, ${Math.min(1, 0.48 * aScale)})`;
+        ctx.lineWidth = 0.85;
+        ctx.beginPath();
+        ctx.moveTo(hx - glint, hy);
+        ctx.lineTo(hx + glint, hy);
+        ctx.moveTo(hx, hy - glint);
+        ctx.lineTo(hx, hy + glint);
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = isDark
+        ? `rgba(255, 255, 255, ${Math.min(1, 0.94 * aScale)})`
+        : `rgba(${mRgb}, ${Math.min(1, 0.90 * aScale)})`;
       ctx.beginPath();
-      ctx.arc(hx, hy, 1.65, 0, Math.PI * 2);
+      ctx.arc(hx, hy, headR, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }

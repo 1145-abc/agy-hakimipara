@@ -962,7 +962,9 @@ test('9. 喵星图谱高密度羁绊合并、跨群同好隔离与防塌缩物�
       const ctxStub = new Proxy({}, {
         get: (_t, prop) => {
           if (prop === 'measureText') return (s) => ({ width: String(s || '').length * 8 });
-          if (prop === 'createRadialGradient') return () => ({ addColorStop: () => {} });
+          if (prop === 'createRadialGradient' || prop === 'createLinearGradient') {
+            return () => ({ addColorStop: () => {} });
+          }
           return () => {};
         },
       });
@@ -1012,13 +1014,14 @@ test('9. 喵星图谱高密度羁绊合并、跨群同好隔离与防塌缩物�
         api: async () => graphPayload,
       };
       vm.createContext(sandbox);
-      vm.runInContext(`${starmapSnippet}\nthis.__sm = { memStarmapState, loadMemStarmapTab, stepMemStarmapPhysics, fitMemStarmapToView, drawMemStarmapFrame };`, sandbox);
+      vm.runInContext(`${starmapSnippet}\nthis.__sm = { memStarmapState, loadMemStarmapTab, stepMemStarmapPhysics, fitMemStarmapToView, drawMemStarmapFrame, stepMemStarmapMeteors };`, sandbox);
       await sandbox.__sm.loadMemStarmapTab();
       for (let step = 0; step < 36; step += 1) {
         sandbox.__sm.stepMemStarmapPhysics(0.24);
       }
       sandbox.__sm.fitMemStarmapToView();
       sandbox.__sm.drawMemStarmapFrame();
+      sandbox.__sm.memStarmapState.__stepMeteors = sandbox.__sm.stepMemStarmapMeteors;
       return sandbox.__sm.memStarmapState;
     };
 
@@ -1084,6 +1087,13 @@ test('9. 喵星图谱高密度羁绊合并、跨群同好隔离与防塌缩物�
     }
 
     const simA = await runFrontendSim({ ok: true, nodes: heavyNodes, edges: heavyEdges, stats: {} });
+    assert.ok(Array.isArray(simA.meteors) && simA.meteors.length >= 2, '喵星图谱首帧应立即预播双子视差流星');
+    const baseMeteorTs = simA.nextMeteorAt || Date.now();
+    for (let wave = 0; wave < 4; wave += 1) {
+      simA.__stepMeteors((simA.nextMeteorAt || baseMeteorTs) + 10, 920, 500);
+    }
+    assert.ok(simA.meteors.length >= 3 && simA.meteors.length <= 8, '多层流星雨应保持更高并发密度且严守上限 8 颗');
+    assert.ok(simA.meteors.every((mt) => ['far', 'mid', 'bright'].includes(mt.tier) && Number.isFinite(mt.depth)), '每颗流星应携带三层视差深度元数据');
     const hubA = simA.nodes.find((n) => n.type === 'group');
     const membersA = simA.nodes.filter((n) => n.type === 'member');
     for (const m of membersA) {
