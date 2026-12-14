@@ -294,6 +294,7 @@ async function openRoleForEdit(name, { scrollToEditor = false } = {}) {
     });
     setRoleMsg(`已载入「${name}」（${res.chars} 字符），修改后点左侧按钮保存`, true);
     void loadRoleSnapshots(name, seq);
+    void loadRoleLorebook(name, seq);
     if (scrollToEditor && details) {
       details.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       document.getElementById('newRoleContent').focus({ preventScroll: true });
@@ -334,6 +335,7 @@ function resetRoleForm() {
   renderRoleEditor();
   updateRoleEditorWarnings();
   clearRoleSnapshotsView('选择编辑某个人格后查看历史版本（每次保存前自动留档，最多保留 20 份）。');
+  clearRoleLorebookView('选择编辑某个人格后查看专属世界书词条。');
   setRoleMsg('已切回新建人格模式');
 }
 
@@ -417,6 +419,220 @@ async function loadRoleSnapshots(name, expectedSeq = roleEditReqSeq) {
     clearRoleSnapshotsView('读取历史快照失败');
   }
 }
+
+let roleLorebookEntries = [];
+let roleLorebookEditingUid = null;
+
+const LORE_LOGIC_LABELS = {
+  0: '全部包含',
+  1: '不全包含',
+  2: '全部排除',
+  3: '任一包含',
+};
+
+function clearRoleLorebookView(hint = '') {
+  roleLorebookEntries = [];
+  roleLorebookEditingUid = null;
+  const cnt = document.getElementById('roleLorebookCount');
+  const box = document.getElementById('roleLorebookList');
+  const msg = document.getElementById('loreStatusMsg');
+  if (cnt) cnt.textContent = '';
+  if (msg) msg.textContent = '选择或保存角色后即可管理专属世界书';
+  if (box) box.innerHTML = `<span class="meta">${esc(hint || '暂无世界书词条')}</span>`;
+}
+
+function resolveCurrentLoreRoleName() {
+  return (roleEditorState.mode === 'edit' && roleEditorState.name)
+    ? roleEditorState.name
+    : (document.getElementById('newRoleName')?.value?.trim() || '');
+}
+
+function renderRoleLorebookList(roleName) {
+  const cnt = document.getElementById('roleLorebookCount');
+  const box = document.getElementById('roleLorebookList');
+  if (!box) return;
+  const list = Array.isArray(roleLorebookEntries) ? roleLorebookEntries : [];
+  const enabledCnt = list.filter((e) => e.enabled !== false).length;
+  if (cnt) cnt.textContent = list.length ? `（${enabledCnt}/${list.length} 条启用）` : '（暂无）';
+  if (!list.length) {
+    box.innerHTML = `<span class="meta">「${esc(roleName)}」暂无专属世界书词条；可在上方添加关键词按需唤醒设定，或直接导入带世界书的 SillyTavern 角色卡。</span>`;
+    return;
+  }
+  box.innerHTML = list.map((ent, idx) => {
+    const keys = Array.isArray(ent.key) ? ent.key.join(', ') : String(ent.key || '');
+    const secKeys = Array.isArray(ent.keysecondary) && ent.keysecondary.length
+      ? ` · 条件(${LORE_LOGIC_LABELS[ent.selectiveLogic] || '全部包含'}): ${ent.keysecondary.join(', ')}`
+      : '';
+    const sticky = Number(ent.sticky) >= 0 ? Number(ent.sticky) : 2;
+    const on = ent.enabled !== false;
+    const stPill = on ? '<span class="pill g">启用</span>' : '<span class="pill">已停用</span>';
+    return `<div class="v20-row-item" data-lore-idx="${idx}">`
+      + `<div style="flex:1;min-width:200px">`
+      + `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">${stPill}<strong>${esc(keys || '未填关键词')}</strong><span class="meta">余温 ${sticky} 轮${esc(secKeys)}</span></div>`
+      + `<div class="meta" style="margin-top:3px;white-space:pre-wrap;overflow-wrap:anywhere">${esc(String(ent.content || '').slice(0, 180))}</div>`
+      + `</div>`
+      + `<div class="row" style="gap:6px;flex-shrink:0">`
+      + `<button type="button" class="small" data-lore-act="edit" data-lore-idx="${idx}">编辑</button>`
+      + `<button type="button" class="small" data-lore-act="toggle" data-lore-idx="${idx}">${on ? '停用' : '启用'}</button>`
+      + `<button type="button" class="small is-subtle-danger" data-lore-act="delete" data-lore-idx="${idx}">移除</button>`
+      + `</div></div>`;
+  }).join('');
+}
+
+async function persistRoleLorebook(roleName, nextEntries, toastMsg = '') {
+  const msg = document.getElementById('loreStatusMsg');
+  const r = await api('/api/roles/lorebook', 'POST', { role: roleName, entries: nextEntries });
+  if (!r?.ok) {
+    if (msg) { msg.textContent = r?.error || '保存世界书失败'; msg.className = 'meta err'; }
+    showConsoleToast(r?.error || '保存世界书失败');
+    return false;
+  }
+  roleLorebookEntries = Array.isArray(r.entries) ? r.entries : nextEntries;
+  renderRoleLorebookList(roleName);
+  if (msg) { msg.textContent = `已保存「${roleName}」世界书（共 ${roleLorebookEntries.length} 条）`; msg.className = 'meta ok'; }
+  if (toastMsg) showConsoleToast(toastMsg);
+  return true;
+}
+
+async function loadRoleLorebook(name, expectedSeq = roleEditReqSeq) {
+  if (!document.getElementById('roleLorebookList') || !name) return;
+  try {
+    const r = await api('/api/roles/lorebook?role=' + encodeURIComponent(name));
+    if (expectedSeq !== roleEditReqSeq || (roleEditorState.mode === 'edit' && roleEditorState.name !== name)) return;
+    if (!r?.ok) {
+      clearRoleLorebookView('读取世界书失败');
+      return;
+    }
+    roleLorebookEntries = Array.isArray(r.entries) ? r.entries : [];
+    roleLorebookEditingUid = null;
+    const msg = document.getElementById('loreStatusMsg');
+    if (msg) { msg.textContent = `当前管理角色：${name}`; msg.className = 'meta'; }
+    renderRoleLorebookList(name);
+  } catch {
+    clearRoleLorebookView('读取世界书失败');
+  }
+}
+
+document.getElementById('loreAddEntryBtn')?.addEventListener('click', async function () {
+  const roleName = resolveCurrentLoreRoleName();
+  if (!roleName) {
+    showConsoleToast('请先选择或填写人格名后再添加世界书词条');
+    return;
+  }
+  const rawKeys = document.getElementById('loreKeyInput')?.value?.trim() || '';
+  const rawSec = document.getElementById('loreSecKeyInput')?.value?.trim() || '';
+  const content = document.getElementById('loreContentInput')?.value?.trim() || '';
+  const selectiveLogic = Number(document.getElementById('loreLogicSelect')?.value) || 0;
+  const sticky = Math.max(0, Math.min(12, Number(document.getElementById('loreStickyInput')?.value ?? 2)));
+  const keys = rawKeys.split(/[,，]+/).map((s) => s.trim()).filter(Boolean);
+  const keysecondary = rawSec ? rawSec.split(/[,，]+/).map((s) => s.trim()).filter(Boolean) : [];
+  if (!keys.length || !content) {
+    showConsoleToast('请填写触发关键词与唤醒设定正文');
+    return;
+  }
+  this.disabled = true;
+  try {
+    const next = [...roleLorebookEntries];
+    const newItem = {
+      uid: roleLorebookEditingUid ?? (Date.now() % 1000000),
+      key: keys,
+      keysecondary,
+      selectiveLogic,
+      sticky,
+      content,
+      enabled: true,
+      insertion_order: next.length * 10 + 10,
+    };
+    const existIdx = roleLorebookEditingUid != null
+      ? next.findIndex((x) => x.uid === roleLorebookEditingUid)
+      : -1;
+    if (existIdx >= 0) next[existIdx] = { ...next[existIdx], ...newItem };
+    else next.push(newItem);
+    const ok = await persistRoleLorebook(roleName, next, existIdx >= 0 ? '已更新世界书词条' : '已添加世界书词条');
+    if (ok) {
+      roleLorebookEditingUid = null;
+      document.getElementById('loreKeyInput').value = '';
+      document.getElementById('loreSecKeyInput').value = '';
+      document.getElementById('loreContentInput').value = '';
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('roleLorebookList')?.addEventListener('click', async (ev) => {
+  const btn = ev.target.closest('[data-lore-act]');
+  if (!btn) return;
+  const roleName = resolveCurrentLoreRoleName();
+  if (!roleName) return;
+  const idx = Number(btn.dataset.loreIdx);
+  const ent = roleLorebookEntries[idx];
+  if (!ent) return;
+  const act = btn.dataset.loreAct;
+  if (act === 'edit') {
+    roleLorebookEditingUid = ent.uid;
+    document.getElementById('loreKeyInput').value = Array.isArray(ent.key) ? ent.key.join(', ') : String(ent.key || '');
+    document.getElementById('loreSecKeyInput').value = Array.isArray(ent.keysecondary) ? ent.keysecondary.join(', ') : '';
+    document.getElementById('loreLogicSelect').value = String(ent.selectiveLogic ?? 0);
+    document.getElementById('loreStickyInput').value = String(ent.sticky ?? 2);
+    document.getElementById('loreContentInput').value = ent.content || '';
+    document.getElementById('loreContentInput')?.focus();
+    return;
+  }
+  if (act === 'toggle') {
+    const next = roleLorebookEntries.map((item, i) => (i === idx ? { ...item, enabled: item.enabled === false } : item));
+    await persistRoleLorebook(roleName, next, '已切换世界书词条状态');
+    return;
+  }
+  if (act === 'delete') {
+    const next = roleLorebookEntries.filter((_, i) => i !== idx);
+    await persistRoleLorebook(roleName, next, '已移除该世界书词条');
+  }
+});
+
+document.getElementById('roleImportCardBtn')?.addEventListener('click', () => {
+  document.getElementById('roleImportCardInput')?.click();
+});
+
+document.getElementById('roleImportCardInput')?.addEventListener('change', async function () {
+  const file = this.files && this.files[0];
+  this.value = '';
+  if (!file) return;
+  if (file.size > 12 * 1024 * 1024) {
+    showConsoleToast('角色卡文件过大（上限 12MB）');
+    return;
+  }
+  const btn = document.getElementById('roleImportCardBtn');
+  if (btn) btn.disabled = true;
+  setRoleMsg(`正在解析角色卡「${file.name}」…`);
+  try {
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('读取文件失败'));
+      reader.readAsDataURL(file);
+    });
+    const r = await api('/api/roles/import-card', 'POST', { data: dataUrl, overwrite: true });
+    if (!r?.ok) {
+      setRoleMsg(r?.error || '导入角色卡失败', false);
+      showConsoleToast(r?.error || '导入角色卡失败');
+      return;
+    }
+    const loreTip = r.loreEntriesSaved > 0 ? `（含内嵌世界书 ${r.loreEntriesSaved} 条）` : '';
+    showConsoleToast(`已导入角色卡「${r.role}」${loreTip}`);
+    await refreshRoles({ force: true });
+    await openRoleForEdit(r.role, { scrollToEditor: true });
+    if (r.loreEntriesSaved > 0) {
+      const loreDet = document.getElementById('roleLorebookDetails');
+      if (loreDet) loreDet.open = true;
+    }
+  } catch (err) {
+    setRoleMsg('导入失败：' + (err?.message ?? err), false);
+    showConsoleToast('导入失败：' + (err?.message ?? err));
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
 
 let lastRolesRenderSig = '';
 async function refreshRoles({ force = false } = {}) {

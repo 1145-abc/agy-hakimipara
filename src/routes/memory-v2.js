@@ -3,6 +3,7 @@
  */
 import path from 'node:path';
 import { normalizeAffectionConfig } from '../affection-system.js';
+import { extractPromisesFromText } from '../cat-memory-v20.js';
 import { isVirtualSystemFriend } from '../contacts-filter.js';
 import {
   cleanQqAccountRef,
@@ -10,6 +11,14 @@ import {
   normalizeIdentityLinkItem,
   normalizeIdentityLinks,
 } from '../identity-links.js';
+import {
+  computeNextSpecialDayOccurrence,
+  describeSpecialDayCountdown,
+  formatLunarMonthDay,
+  getUpcomingMajorFestival,
+  solarToLunar,
+  toBeijingYmd,
+} from '../lunar-days.js';
 
 /**
  * 创建权限矩阵 / 沉默判官 / SQLite 记忆路由处理器。
@@ -1001,6 +1010,172 @@ export function createMemoryV2Routes(ctx) {
         const explain = hasExplain ? sqliteMemory.explainRecall({ scope, query, speakerId, limit: 4 }) : null;
         sendJson({ ok: true, prompt, explain });
       }
+      return true;
+    }
+
+    function summarizeWordGraph(sc = '', wgQuery = '') {
+      const targetSc = String(sc || '').trim();
+      const wg = targetSc && typeof sqliteMemory.getWordGraph === 'function'
+        ? sqliteMemory.getWordGraph(targetSc)
+        : null;
+      if (!wg) {
+        return { scope: targetSc, hasGraph: false, wordCount: 0, edgeCount: 0, builtAt: 0, topEdges: [], expanded: [] };
+      }
+      const snap = wg.toSnapshot();
+      const edges = Array.isArray(snap.edges) ? snap.edges : [];
+      const q = String(wgQuery || '').trim();
+      return {
+        scope: targetSc,
+        hasGraph: edges.length > 0,
+        wordCount: wg.adj instanceof Map ? wg.adj.size : 0,
+        edgeCount: edges.length,
+        builtAt: Number(snap.builtAt) || 0,
+        topEdges: edges.slice(0, 16).map((e) => ({
+          a: e.a,
+          b: e.b,
+          co: e.co,
+          dayCount: Array.isArray(e.days) ? e.days.length : 0,
+          weight: e.weight,
+        })),
+        expanded: q ? wg.expandQuery(q, { topKPerWord: 5, maxTotal: 8, minWeight: 0.04 }) : [],
+      };
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/memory-v2/v20-hub') {
+      const now = Date.now();
+      const scope = String(url.searchParams.get('scope') ?? '').trim();
+      const wgScope = String(url.searchParams.get('wgScope') ?? scope).trim();
+      const wgQuery = String(url.searchParams.get('wgQuery') ?? '').trim();
+      const promiseStatus = String(url.searchParams.get('promiseStatus') ?? 'all').trim();
+      const bj = toBeijingYmd(now);
+      const lunarNow = solarToLunar(bj.year, bj.month, bj.day);
+      const todayLunarText = lunarNow
+        ? `农历${lunarNow.year}年${formatLunarMonthDay(lunarNow.month, lunarNow.day, lunarNow.isLeap)}`
+        : '';
+      const fest = getUpcomingMajorFestival(now, 7);
+      const selfFacts = typeof sqliteMemory.listSelfFacts === 'function'
+        ? sqliteMemory.listSelfFacts({ scope: scope || 'global', limit: 40 })
+        : [];
+      const promises = typeof sqliteMemory.listPromises === 'function'
+        ? sqliteMemory.listPromises({ scope, status: promiseStatus || 'all', limit: 40 })
+        : [];
+      const rawDays = typeof sqliteMemory.listSpecialDays === 'function'
+        ? sqliteMemory.listSpecialDays({ scope, limit: 50 })
+        : [];
+      const specialDays = rawDays.map((row) => {
+        const entry = {
+          id: row.id,
+          scope: row.scope,
+          ownerUid: row.owner_uid || '',
+          title: row.title,
+          kind: row.kind,
+          calendar: row.calendar,
+          year: Number(row.year) || 0,
+          month: Number(row.month) || 0,
+          day: Number(row.day) || 0,
+          isLeap: Boolean(row.is_leap),
+        };
+        const occ = computeNextSpecialDayOccurrence(entry, now);
+        const dateLabel = entry.calendar === 'lunar'
+          ? `农历${entry.year ? `${entry.year}年` : ''}${formatLunarMonthDay(entry.month, entry.day, entry.isLeap)}`
+          : `公历${entry.year ? `${entry.year}-` : ''}${String(entry.month).padStart(2, '0')}-${String(entry.day).padStart(2, '0')}`;
+        return {
+          ...entry,
+          dateLabel,
+          daysUntil: occ ? occ.daysUntil : 999,
+          nextSolar: occ?.solarDate || null,
+          countdownText: occ ? describeSpecialDayCountdown(entry, occ) : dateLabel,
+        };
+      }).sort((a, b) => a.daysUntil - b.daysUntil || a.id - b.id);
+      sendJson({
+        ok: true,
+        todaySolar: `${bj.year}-${String(bj.month).padStart(2, '0')}-${String(bj.day).padStart(2, '0')}`,
+        todayLunar: todayLunarText,
+        upcomingFestival: fest || null,
+        selfFacts,
+        promises,
+        specialDays,
+        wordGraph: summarizeWordGraph(wgScope, wgQuery),
+      });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/memory-v2/self-fact-delete') {
+      const body = await readBody();
+      const ok = typeof sqliteMemory.deleteSelfFact === 'function'
+        ? sqliteMemory.deleteSelfFact(body?.id)
+        : false;
+      sendJson({ ok }, ok ? 200 : 400);
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/memory-v2/promise') {
+      const body = await readBody();
+      const action = String(body?.action || 'add').trim().toLowerCase();
+      if (action === 'complete') {
+        const ok = sqliteMemory.completePromise?.(body?.id) || false;
+        sendJson({ ok }, ok ? 200 : 400);
+        return true;
+      }
+      if (action === 'cancel') {
+        const ok = sqliteMemory.cancelPromise?.(body?.id) || false;
+        sendJson({ ok }, ok ? 200 : 400);
+        return true;
+      }
+      const now = Date.now();
+      const content = String(body?.content || '').trim();
+      let dueAt = Number(body?.dueAt) || 0;
+      const dueMin = Number(body?.dueMin) || 0;
+      if (!dueAt && dueMin > 0) {
+        dueAt = now + Math.round(dueMin * 60_000);
+      } else if (!dueAt && content) {
+        const parsed = extractPromisesFromText(content, { isSelf: body?.actor === 'bot', nowMs: now });
+        if (parsed[0]?.dueAt > 0) dueAt = parsed[0].dueAt;
+      }
+      const res = sqliteMemory.addPromise?.({
+        scope: String(body?.scope || 'global').trim() || 'global',
+        ownerUid: String(body?.ownerUid || '').trim(),
+        actor: body?.actor === 'bot' ? 'bot' : 'owner',
+        content,
+        dueAt,
+        nowMs: now,
+      }) || { ok: false, reason: 'not_supported' };
+      sendJson(res, res.ok ? 200 : 400);
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/memory-v2/special-day') {
+      const body = await readBody();
+      const action = String(body?.action || 'add').trim().toLowerCase();
+      if (action === 'delete') {
+        const ok = sqliteMemory.removeSpecialDay?.(body?.id) || false;
+        sendJson({ ok }, ok ? 200 : 400);
+        return true;
+      }
+      const added = sqliteMemory.addSpecialDay?.({
+        scope: String(body?.scope || 'global').trim() || 'global',
+        ownerUid: String(body?.ownerUid || '').trim(),
+        title: String(body?.title || '').trim(),
+        kind: String(body?.kind || '生日').trim(),
+        calendar: body?.calendar === 'lunar' ? 'lunar' : 'solar',
+        year: Number(body?.year) || 0,
+        month: Number(body?.month) || 0,
+        day: Number(body?.day) || 0,
+        isLeap: Boolean(body?.isLeap),
+      });
+      sendJson(added ? { ok: true, item: added } : { ok: false, error: '请填写有效标题与月份(1-12)/日期(1-31)' }, added ? 200 : 400);
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/memory-v2/word-graph-rebuild') {
+      const body = await readBody();
+      const scope = String(body?.scope || '').trim();
+      if (!scope) {
+        sendJson({ ok: false, error: '请先选择要构建词图的会话作用域' }, 400);
+        return true;
+      }
+      sqliteMemory.rebuildWordGraphForScope?.(scope);
+      sendJson({ ok: true, wordGraph: summarizeWordGraph(scope, String(body?.wgQuery || '')) });
       return true;
     }
 

@@ -1608,9 +1608,13 @@
       </div>
       <div class="meta u-mt-4">当前人格：<span id="roleText">-</span> ｜ 状态：<span id="roleModeText">-</span> · 仅负责「AI 是谁、什么性格、怎么说话」，保存后下一轮生效。</div>
 
-      <div class="row" style="justify-content:space-between;align-items:center;margin-top:10px;margin-bottom:4px">
+      <div class="row" style="justify-content:space-between;align-items:center;margin-top:10px;margin-bottom:4px;gap:8px;flex-wrap:wrap">
         <h3 class="u-m-0">人格列表 <span class="meta" id="roleListHint"></span></h3>
-        <button type="button" class="small" id="refreshRolesBtn">刷新列表</button>
+        <div class="row" style="gap:6px;flex-wrap:wrap">
+          <input type="file" id="roleImportCardInput" data-no-autosave="1" accept=".png,.json,image/png,application/json" hidden>
+          <button type="button" class="small" id="roleImportCardBtn" title="导入 SillyTavern V2/V3 PNG (chara/ccv3) 或 JSON 角色卡与内嵌世界书"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>导入角色卡 (.png/.json)</button>
+          <button type="button" class="small" id="refreshRolesBtn">刷新列表</button>
+        </div>
       </div>
       <div class="meta u-mb-8">点击卡片上的「启用此人格」即可立即切换生效；点击卡片或「编辑内容」可在下方直接修改并保存。</div>
       <div id="roleList" class="persona-list"><div class="skeleton-list" aria-hidden="true" style="grid-column:1 / -1"><div class="skeleton-line is-tall is-full"></div><div class="skeleton-line is-mid"></div></div></div>
@@ -1650,6 +1654,46 @@
             <summary><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/></svg>人设历史快照与一键回滚 <span class="meta" id="roleSnapshotsCount"></span></summary>
             <div class="settings-content">
               <div id="roleSnapshotsList" class="meta">选择编辑某个人格后查看历史版本（每次保存前自动留档，最多保留 20 份）。</div>
+            </div>
+          </details>
+          <details class="settings-group u-mt-10" id="roleLorebookDetails">
+            <summary><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/></svg>角色专属世界书（关键词触发 · Sticky 余温 · 平时 0 字） <span class="meta" id="roleLorebookCount"></span></summary>
+            <div class="settings-content">
+              <div class="meta" style="margin-bottom:8px">仅在对话提到关键词时按需唤醒对应背景设定，并在后续 Sticky 余温轮数内保持连贯，平时严格 0 Token 占用。导入 SillyTavern 角色卡会自动提取内嵌世界书。</div>
+              <div class="lg-inset-box" style="padding:10px 12px;margin-bottom:10px">
+                <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end">
+                  <div style="flex:2;min-width:180px">
+                    <label for="loreKeyInput">触发关键词（逗号分隔，支持 /正则/）</label>
+                    <input type="text" id="loreKeyInput" data-no-autosave="1" placeholder="如：旧书店, 银怀表">
+                  </div>
+                  <div style="flex:1.4;min-width:150px">
+                    <label for="loreSecKeyInput">次级条件词（可选）</label>
+                    <input type="text" id="loreSecKeyInput" data-no-autosave="1" placeholder="可选过滤词">
+                  </div>
+                  <div style="width:120px">
+                    <label for="loreLogicSelect">次级逻辑</label>
+                    <select id="loreLogicSelect" data-no-autosave="1">
+                      <option value="0">全部包含</option>
+                      <option value="3">任一包含</option>
+                      <option value="2">全部排除</option>
+                      <option value="1">不全包含</option>
+                    </select>
+                  </div>
+                  <div style="width:92px">
+                    <label for="loreStickyInput">余温轮数</label>
+                    <input type="number" id="loreStickyInput" data-no-autosave="1" min="0" max="12" value="2">
+                  </div>
+                </div>
+                <div style="margin-top:8px">
+                  <label for="loreContentInput">唤醒设定正文（支持 {{char}} / {{user}} 占位符与 1 层递归关联）</label>
+                  <textarea id="loreContentInput" data-no-autosave="1" rows="2" placeholder="提到该关键词时才注入上下文的设定细节…"></textarea>
+                </div>
+                <div class="row" style="margin-top:8px;gap:8px;align-items:center;flex-wrap:wrap">
+                  <button type="button" class="small primary" id="loreAddEntryBtn">添加 / 更新词条</button>
+                  <span class="meta" id="loreStatusMsg">选择或保存角色后即可管理专属世界书</span>
+                </div>
+              </div>
+              <div id="roleLorebookList" class="v20-stack-list"><span class="meta">选择编辑某个人格后查看专属世界书词条。</span></div>
             </div>
           </details>
         </div>
@@ -2661,6 +2705,7 @@
           <button type="button" class="mem-top-tab v2-main-tab" data-mem-top="groups" id="memTabGroups" role="tab" aria-selected="false">群共享记忆 <span class="mem-tab-badge" id="memTabFactsCnt">0</span></button>
           <button type="button" class="mem-top-tab v2-main-tab" data-mem-top="conflicts" id="memTabConflicts" role="tab" aria-selected="false">冲突裁决 <span class="mem-tab-badge" id="memTabConflictsCnt">0</span></button>
           <button type="button" class="mem-top-tab v2-main-tab" data-mem-top="events" id="memTabEvents" role="tab" aria-selected="false">原始流 <span class="mem-tab-badge" id="memTabEventsCnt">0</span></button>
+          <button type="button" class="mem-top-tab v2-main-tab" data-mem-top="v20" id="memTabV20" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="16" rx="2.4"/><path d="M8 3v3M16 3v3M3 9.5h18"/><path d="m9.5 14.5 1.8 1.8 3.5-3.6"/></svg>约定与纪念 <span class="mem-tab-badge" id="memTabV20Cnt">0</span></button>
           <button type="button" class="mem-top-tab v2-main-tab" data-mem-top="recalls" id="memTabRecalls" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.8"/><path d="m20 20-3.6-3.6"/></svg>注入透视 <span class="mem-tab-badge" id="memTabRecallsCnt">0</span></button>
           <button type="button" class="mem-top-tab v2-main-tab" data-mem-top="wiki" id="memTabWiki" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6a3 3 0 0 1 3 3v12a2.5 2.5 0 0 0-2.5-2.5H3Z"/><path d="M21 5h-6a3 3 0 0 0-3 3v12a2.5 2.5 0 0 1 2.5-2.5H21Z"/></svg>Wiki 知识页 <span class="mem-tab-badge" id="memTabWikiCnt">0</span></button>
           <button type="button" class="mem-top-tab v2-main-tab" data-mem-top="dlq" id="memTabDlq" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.4"/><path d="M3 13h5l1.6 2.2h4.8L16 13h5"/></svg>死信队列 <span class="mem-tab-badge" id="memTabDlqCnt">0</span></button>
@@ -3027,6 +3072,96 @@
             <aside class="mem-starmap-inspector" id="memStarmapInspector">
               <div class="mem-empty-hint"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="5.5" r="1.8"/><circle cx="16.5" cy="7.5" r="1.8"/><circle cx="6" cy="8.5" r="1.8"/><path d="M8 16.5c0-2.4 2-4.5 4.3-4.5s4.2 2.1 4.2 4.5c0 1.8-1.4 2.8-3 2.5-.8-.2-1.7-.2-2.5 0-1.6.3-3-.7-3-2.5Z"/></svg>点击图谱中任意头像或记忆节点，查看好感羁绊、近期原话，或在侧栏置顶 ★5 核心记忆与永久卡。</div>
             </aside>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab v20：猫的记忆 · 重要日子与农历节令 / 未了约定 / 猫猫自述 / 跨天关联词图 -->
+      <div class="mem-panel" id="memPaneV20" hidden>
+        <div class="mem-glass-card">
+          <div class="mem-card-head" style="flex-wrap:wrap;gap:10px">
+            <div>
+              <strong><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="16" rx="2.4"/><path d="M8 3v3M16 3v3M3 9.5h18"/><path d="m9.5 14.5 1.8 1.8 3.5-3.6"/></svg>猫的记忆 · 约定、农历纪念、自述设定与跨天词图</strong>
+              <div class="meta" id="memV20CalendarBanner">全程 0-Token 本地提取与按需注入，平时不占任何对话上下文。</div>
+            </div>
+            <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+              <input type="text" id="memV20ScopeInput" data-no-autosave="1" placeholder="筛选会话 (如 group:123 / private:456，留空全部)" style="width:250px">
+              <button type="button" class="small primary" id="memV20RefreshBtn">刷新面板</button>
+            </div>
+          </div>
+          <div class="v20-hub-grid">
+            <!-- 1. 天文农历与重要日子 -->
+            <div class="lg-inset-box v20-hub-card">
+              <div class="v20-hub-card-head">
+                <strong>重要日子与公历/农历生日纪念</strong>
+                <span class="pill b" id="memV20DaysCountPill">0 项</span>
+              </div>
+              <div class="meta">日常聊天提到「我生日是农历八月十五」「纪念日是 5 月 20 日」自动入账；提前 3 天倒计时提醒，当天联动主动祝福（单日防重）。</div>
+              <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px;align-items:flex-end">
+                <input type="text" id="memV20DayTitle" data-no-autosave="1" placeholder="名称（如 主人的生日）" style="flex:1.5;min-width:130px">
+                <select id="memV20DayKind" data-no-autosave="1" style="width:88px">
+                  <option value="生日">生日</option>
+                  <option value="纪念日">纪念日</option>
+                  <option value="其他">其他</option>
+                </select>
+                <select id="memV20DayCal" data-no-autosave="1" style="width:88px">
+                  <option value="solar">公历</option>
+                  <option value="lunar">农历</option>
+                </select>
+                <input type="number" id="memV20DayYear" data-no-autosave="1" placeholder="年(选填)" min="1930" max="2100" style="width:82px">
+                <input type="number" id="memV20DayMonth" data-no-autosave="1" placeholder="月" min="1" max="12" style="width:62px">
+                <input type="number" id="memV20DayDay" data-no-autosave="1" placeholder="日" min="1" max="31" style="width:62px">
+                <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;margin:0;cursor:pointer" title="仅农历闰月勾选"><input type="checkbox" class="u-w-auto" id="memV20DayLeap" data-no-autosave="1">闰月</label>
+                <button type="button" class="small primary" id="memV20DayAddBtn">登记</button>
+              </div>
+              <div id="memV20DaysList" class="v20-stack-list u-mt-8"><span class="meta">加载中…</span></div>
+            </div>
+
+            <!-- 2. 未了约定账本 -->
+            <div class="lg-inset-box v20-hub-card">
+              <div class="v20-hub-card-head">
+                <strong>未了约定账本（到期唤醒 &amp; 自动核销）</strong>
+                <span class="pill g" id="memV20PromisesCountPill">0 项待办</span>
+              </div>
+              <div class="meta">自动记录猫猫答应的事与双方口头约定，支持口语时间解析；到点联动自驱引擎兑现，聊完自动核销。</div>
+              <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px;align-items:flex-end">
+                <select id="memV20PromiseActor" data-no-autosave="1" style="width:106px">
+                  <option value="bot">猫猫答应</option>
+                  <option value="owner">对方约好</option>
+                </select>
+                <input type="text" id="memV20PromiseContent" data-no-autosave="1" placeholder="约定内容（如 明早八点叫我起床背单词）" style="flex:2;min-width:160px">
+                <input type="number" id="memV20PromiseDueMin" data-no-autosave="1" placeholder="分钟后(选填)" min="0" max="43200" style="width:104px">
+                <button type="button" class="small primary" id="memV20PromiseAddBtn">记一笔</button>
+              </div>
+              <div id="memV20PromisesList" class="v20-stack-list u-mt-8"><span class="meta">加载中…</span></div>
+            </div>
+
+            <!-- 3. 猫猫自述一致性记忆 -->
+            <div class="lg-inset-box v20-hub-card">
+              <div class="v20-hub-card-head">
+                <strong>猫猫自述一致性记忆（防前后吃书）</strong>
+                <span class="pill" id="memV20SelfFactsCountPill">0 条</span>
+              </div>
+              <div class="meta">0-Token 自动捕获猫猫在回复里亲口说过的喜好、讨厌、习惯与身世细节（自动剔除疑问句与角色卡原文，改口自动记下旧说法）。</div>
+              <div id="memV20SelfFactsList" class="v20-stack-list u-mt-8"><span class="meta">加载中…</span></div>
+            </div>
+
+            <!-- 4. 跨天 NPMI 关联词图 -->
+            <div class="lg-inset-box v20-hub-card">
+              <div class="v20-hub-card-head">
+                <strong>跨天 NPMI 关联词图（二跳联想检索）</strong>
+                <span class="pill" id="memV20WgStatsPill">未构建</span>
+              </div>
+              <div class="meta">夜间 Sleep 自动从会话语料挖掘跨天稳定共现词对（压制单日刷屏与万能水词），为 recall() 提供 &lt;0.3ms 二跳联想召回。</div>
+              <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px">
+                <input type="text" id="memV20WgScopeInput" data-no-autosave="1" placeholder="会话作用域（如 group:123456）" style="flex:1;min-width:145px">
+                <input type="text" id="memV20WgQueryInput" data-no-autosave="1" placeholder="输入句子实测二跳联想词…" style="flex:1.3;min-width:155px">
+                <button type="button" class="small" id="memV20WgTestBtn">实测联想</button>
+                <button type="button" class="small primary" id="memV20WgRebuildBtn">构建词图</button>
+              </div>
+              <div id="memV20WgExpandedBox" class="meta u-mt-8"></div>
+              <div id="memV20WgEdgesList" class="v20-wg-chip-wrap u-mt-8"><span class="meta">填写上方群聊或私聊作用域后可查看高频跨天关联词对。</span></div>
+            </div>
           </div>
         </div>
       </div>
@@ -3853,6 +3988,26 @@
               </div>
               <div style="font-size:12.5px;line-height:1.45;color:var(--text-strong)" id="v2OpNextEventSummary">结合最近聊天、作息过渡与冲浪动态自动匹配切口</div>
               <div class="meta" id="v2OpRecentEventTrail">近期已用切口：暂无记录（自动防复读轮换）</div>
+            </div>
+          </div>
+
+          <!-- 零空转自驱引擎 v20：0-Token 本地静默门卫 & 30 天买账度自学习实时遥测 -->
+          <div class="v2-op-lifecycle-grid u-mt-8" id="v2OpAutonomyV20Strip">
+            <div class="v2-op-lifecycle-card" id="v2OpGateCard">
+              <div class="v2-op-lifecycle-top">
+                <span class="v2-op-label">0-Token 本地静默门卫与状态镜像</span>
+                <span class="mem-clarity-pill is-clear" id="v2OpGateBadge">放行就绪</span>
+              </div>
+              <div style="font-size:12.5px;line-height:1.45;color:var(--text-strong)" id="v2OpGateSummary">忙碌、道别 8h 静默与低精力均在本地 0 Token 短路拦截，零后台空转消耗</div>
+              <div class="meta" id="v2OpTransientHint">瞬时状态镜像：暂无 · 到期约定：0 项</div>
+            </div>
+            <div class="v2-op-lifecycle-card" id="v2OpReceptivityCard">
+              <div class="v2-op-lifecycle-top">
+                <span class="v2-op-label">30 天买账度自学习与社交精力</span>
+                <span class="mem-clarity-pill is-vivid" id="v2OpReceptivityBadge">买账度 58% · ×1.0</span>
+              </div>
+              <div class="v2-op-circ-meter" aria-hidden="true"><i id="v2OpSocialEnergyBar" style="width:88%"></i></div>
+              <div class="meta" id="v2OpReceptivityHint">社交精力 88% · 动态未回上限 2 条 · 念头队列 0 项</div>
             </div>
           </div>
 

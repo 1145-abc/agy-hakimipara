@@ -1279,3 +1279,277 @@ document.getElementById('memIdLinkList')?.addEventListener('click', async (ev) =
     }
   }
 });
+
+// ── 猫的记忆 v20：天文农历与重要日子 / 未了约定账本 / 猫猫自述设定 / 跨天关联词图 ──
+const SELF_FACT_CAT_LABELS = {
+  like: '喜欢',
+  dislike: '讨厌',
+  habit: '习惯',
+  origin: '身世设定',
+};
+
+function renderMemV20WordGraph(wg) {
+  const pill = document.getElementById('memV20WgStatsPill');
+  const expBox = document.getElementById('memV20WgExpandedBox');
+  const edgesEl = document.getElementById('memV20WgEdgesList');
+  if (!edgesEl) return;
+  if (!wg || !wg.scope) {
+    if (pill) { pill.textContent = '待选会话'; pill.className = 'pill'; }
+    if (expBox) expBox.textContent = '';
+    edgesEl.innerHTML = '<span class="meta">在上方输入具体会话作用域（如 group:123456 或 private:10001），点击「构建词图」或「实测联想」。</span>';
+    return;
+  }
+  if (!wg.hasGraph) {
+    if (pill) { pill.textContent = '暂无词图'; pill.className = 'pill'; }
+    if (expBox) expBox.textContent = '';
+    edgesEl.innerHTML = `<span class="meta">会话 ${esc(wg.scope)} 尚未生成关联词图（累计 ≥6 条非自身聊天后，夜间 Sleep 自动构建，也可点「构建词图」立即生成）。</span>`;
+    return;
+  }
+  if (pill) {
+    pill.textContent = `${wg.wordCount || 0} 词 · ${wg.edgeCount || 0} 关联边`;
+    pill.className = 'pill g';
+  }
+  if (expBox) {
+    const q = document.getElementById('memV20WgQueryInput')?.value?.trim() || '';
+    if (q) {
+      const exp = Array.isArray(wg.expanded) ? wg.expanded : [];
+      expBox.innerHTML = exp.length
+        ? `二跳联想命中：${exp.map((x) => `<span class="pill b" style="margin-right:4px">${esc(x.word)} (${Number(x.weight).toFixed(2)})</span>`).join('')}`
+        : '该句子未触发额外二跳关联词（无高置信共现邻边）。';
+    } else {
+      expBox.textContent = '';
+    }
+  }
+  const topEdges = Array.isArray(wg.topEdges) ? wg.topEdges : [];
+  edgesEl.innerHTML = topEdges.length
+    ? topEdges.map((e) => `<span class="v20-wg-chip" title="共现 ${e.co} 次 · 跨 ${e.dayCount || 1} 天 · 权重 ${Number(e.weight).toFixed(3)}"><b>${esc(e.a)}</b> ↔ <b>${esc(e.b)}</b> <span class="meta">${Number(e.weight).toFixed(2)}</span></span>`).join('')
+    : '<span class="meta">语料规模较小，暂未发现过槛的跨天高凝聚度共现词对。</span>';
+}
+
+let memV20ReqSeq = 0;
+
+async function loadMemV20Tab() {
+  if (!document.getElementById('memPaneV20')) return;
+  const seq = ++memV20ReqSeq;
+  const scope = document.getElementById('memV20ScopeInput')?.value?.trim() || '';
+  const wgInput = document.getElementById('memV20WgScopeInput');
+  if (wgInput && !wgInput.value.trim()) {
+    const fallbackSc = scope
+      || (memUiState?.selectedGroupScope && memUiState.selectedGroupScope !== 'global' ? memUiState.selectedGroupScope : '')
+      || (Array.isArray(memUiState?.overview?.groups) && memUiState.overview.groups[0] ? `group:${String(memUiState.overview.groups[0]).replace(/\D/g, '')}` : '');
+    if (fallbackSc) wgInput.value = fallbackSc;
+  }
+  const wgScope = wgInput?.value?.trim() || scope;
+  const wgQuery = document.getElementById('memV20WgQueryInput')?.value?.trim() || '';
+  try {
+    const qs = new URLSearchParams();
+    if (scope) qs.set('scope', scope);
+    if (wgScope) qs.set('wgScope', wgScope);
+    if (wgQuery) qs.set('wgQuery', wgQuery);
+    const r = await api('/api/memory-v2/v20-hub?' + qs.toString());
+    if (seq !== memV20ReqSeq || !r?.ok) return;
+
+    const banner = document.getElementById('memV20CalendarBanner');
+    if (banner) {
+      const festTip = r.upcomingFestival?.label ? ` ｜ 近期节令：${r.upcomingFestival.label}` : '';
+      banner.textContent = `今日东八区：${r.todaySolar || '--'}（${r.todayLunar || '农历就绪'}）${festTip} ｜ 平时 0 字不占上下文`;
+    }
+
+    const days = Array.isArray(r.specialDays) ? r.specialDays : [];
+    const promises = Array.isArray(r.promises) ? r.promises : [];
+    const selfFacts = Array.isArray(r.selfFacts) ? r.selfFacts : [];
+    const openPromCnt = promises.filter((p) => p.status === 'open').length;
+
+    const tabCnt = document.getElementById('memTabV20Cnt');
+    if (tabCnt && !scope) tabCnt.textContent = String(days.length + openPromCnt + selfFacts.length);
+
+    const daysPill = document.getElementById('memV20DaysCountPill');
+    if (daysPill) daysPill.textContent = `${days.length} 项`;
+    const daysList = document.getElementById('memV20DaysList');
+    if (daysList) {
+      daysList.innerHTML = days.length
+        ? days.map((d) => {
+            const urgentCls = d.daysUntil === 0 ? 'pill g' : (d.daysUntil <= 3 ? 'pill y' : 'pill');
+            const cdBadge = d.daysUntil === 0 ? '就在今天' : `${d.daysUntil} 天后`;
+            return `<div class="v20-row-item">`
+              + `<div style="flex:1;min-width:180px">`
+              + `<div><span class="${urgentCls}" style="margin-right:6px">${esc(cdBadge)}</span><strong>${esc(d.title)}</strong> <span class="meta">(${esc(d.dateLabel)})</span></div>`
+              + `<div class="meta">${esc(d.countdownText)} · <code>${esc(d.scope || 'global')}</code></div>`
+              + `</div>`
+              + `<button type="button" class="small is-subtle-danger" data-v20-day-del="${Number(d.id)}">移除</button>`
+              + `</div>`;
+          }).join('')
+        : '<span class="meta">暂无已登记生日或纪念日。聊天自然提及或上方手动登记后自动追踪公历/农历倒计时。</span>';
+    }
+
+    const promPill = document.getElementById('memV20PromisesCountPill');
+    if (promPill) {
+      promPill.textContent = `${openPromCnt} 项待办`;
+      promPill.className = openPromCnt > 0 ? 'pill y' : 'pill g';
+    }
+    const promList = document.getElementById('memV20PromisesList');
+    if (promList) {
+      promList.innerHTML = promises.length
+        ? promises.map((p) => {
+            const isOpen = p.status === 'open';
+            const actorTag = p.actor === 'bot' ? '<span class="pill b">猫猫答应</span>' : '<span class="pill">对方约好</span>';
+            const stTag = isOpen
+              ? (Number(p.due_at) > 0 && Number(p.due_at) <= Date.now()
+                  ? '<span class="pill y">已到点待兑现</span>'
+                  : '<span class="pill g">进行中</span>')
+              : (p.status === 'done' ? '<span class="pill">已核销</span>' : '<span class="pill">已取消</span>');
+            const dueTxt = Number(p.due_at) > 0
+              ? ` · 约定时间 ${new Date(Number(p.due_at)).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}`
+              : '';
+            const btns = isOpen
+              ? `<div class="row" style="gap:4px"><button type="button" class="small primary" data-v20-promise-act="complete" data-v20-promise-id="${Number(p.id)}">核销</button><button type="button" class="small is-subtle-danger" data-v20-promise-act="cancel" data-v20-promise-id="${Number(p.id)}">取消</button></div>`
+              : '';
+            return `<div class="v20-row-item">`
+              + `<div style="flex:1;min-width:180px">`
+              + `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">${actorTag}${stTag}<span>${esc(p.content)}</span></div>`
+              + `<div class="meta"><code>${esc(p.scope || 'global')}</code>${esc(dueTxt)}</div>`
+              + `</div>${btns}</div>`;
+          }).join('')
+        : '<span class="meta">暂无约定记录。日常聊到「明早叫我」「回头给你发」会自动登记。</span>';
+    }
+
+    const sfPill = document.getElementById('memV20SelfFactsCountPill');
+    if (sfPill) sfPill.textContent = `${selfFacts.length} 条`;
+    const sfList = document.getElementById('memV20SelfFactsList');
+    if (sfList) {
+      sfList.innerHTML = selfFacts.length
+        ? selfFacts.map((sf) => {
+            const catLbl = SELF_FACT_CAT_LABELS[sf.category] || sf.category || '设定';
+            const wasBadge = sf.was_value ? ` <span class="pill y">曾说：${esc(sf.was_value)}</span>` : '';
+            return `<div class="v20-row-item">`
+              + `<div style="flex:1;min-width:180px">`
+              + `<div><span class="pill b" style="margin-right:6px">${esc(catLbl)}</span><strong>${esc(sf.statement || sf.value)}</strong>${wasBadge}</div>`
+              + `<div class="meta">印证 ×${Number(sf.hits) || 1} · <code>${esc(sf.scope || 'global')}</code></div>`
+              + `</div>`
+              + `<button type="button" class="small is-subtle-danger" data-v20-selffact-del="${Number(sf.id)}">移除</button>`
+              + `</div>`;
+          }).join('')
+        : '<span class="meta">暂无猫猫口头自述补充设定。猫猫在聊天中自称喜欢/讨厌/习惯的事会自动记录防吃书。</span>';
+    }
+
+    renderMemV20WordGraph(r.wordGraph);
+  } catch {}
+}
+
+document.getElementById('memV20RefreshBtn')?.addEventListener('click', () => void loadMemV20Tab());
+document.getElementById('memV20ScopeInput')?.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') { ev.preventDefault(); void loadMemV20Tab(); }
+});
+
+document.getElementById('memV20DayAddBtn')?.addEventListener('click', async function () {
+  const title = document.getElementById('memV20DayTitle')?.value?.trim() || '';
+  const kind = document.getElementById('memV20DayKind')?.value || '生日';
+  const calendar = document.getElementById('memV20DayCal')?.value || 'solar';
+  const year = Number(document.getElementById('memV20DayYear')?.value) || 0;
+  const month = Number(document.getElementById('memV20DayMonth')?.value) || 0;
+  const day = Number(document.getElementById('memV20DayDay')?.value) || 0;
+  const isLeap = Boolean(document.getElementById('memV20DayLeap')?.checked);
+  const scope = document.getElementById('memV20ScopeInput')?.value?.trim() || 'global';
+  if (!title || month < 1 || day < 1) {
+    showConsoleToast('请填写重要日子名称与有效月/日');
+    return;
+  }
+  this.disabled = true;
+  try {
+    const r = await api('/api/memory-v2/special-day', 'POST', { action: 'add', scope, title, kind, calendar, year, month, day, isLeap });
+    if (r?.ok) {
+      document.getElementById('memV20DayTitle').value = '';
+      showConsoleToast('已登记重要日子并启用倒计时追踪');
+      await loadMemV20Tab();
+      void refreshSqliteMemoryOverview();
+    } else {
+      showConsoleToast(r?.error || '登记失败');
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('memV20PromiseAddBtn')?.addEventListener('click', async function () {
+  const actor = document.getElementById('memV20PromiseActor')?.value || 'bot';
+  const content = document.getElementById('memV20PromiseContent')?.value?.trim() || '';
+  const dueMin = Number(document.getElementById('memV20PromiseDueMin')?.value) || 0;
+  const scope = document.getElementById('memV20ScopeInput')?.value?.trim() || 'global';
+  if (!content) {
+    showConsoleToast('请填写约定内容');
+    return;
+  }
+  this.disabled = true;
+  try {
+    const r = await api('/api/memory-v2/promise', 'POST', { action: 'add', scope, actor, content, dueMin });
+    if (r?.ok) {
+      document.getElementById('memV20PromiseContent').value = '';
+      document.getElementById('memV20PromiseDueMin').value = '';
+      showConsoleToast('已记入未了约定账本');
+      await loadMemV20Tab();
+      void refreshSqliteMemoryOverview();
+    } else {
+      showConsoleToast('添加失败：内容过短或未过门控');
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('memV20WgTestBtn')?.addEventListener('click', () => void loadMemV20Tab());
+document.getElementById('memV20WgQueryInput')?.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') { ev.preventDefault(); void loadMemV20Tab(); }
+});
+document.getElementById('memV20WgRebuildBtn')?.addEventListener('click', async function () {
+  const scope = document.getElementById('memV20WgScopeInput')?.value?.trim()
+    || document.getElementById('memV20ScopeInput')?.value?.trim()
+    || '';
+  if (!scope) {
+    showConsoleToast('请先填写会话作用域（如 group:123456）');
+    return;
+  }
+  this.disabled = true;
+  try {
+    const wgQuery = document.getElementById('memV20WgQueryInput')?.value?.trim() || '';
+    const r = await api('/api/memory-v2/word-graph-rebuild', 'POST', { scope, wgQuery });
+    if (r?.ok) {
+      renderMemV20WordGraph(r.wordGraph);
+      showConsoleToast(`已完成 ${scope} 跨天关联词图构建（${r.wordGraph?.edgeCount || 0} 条关联边）`);
+    } else {
+      showConsoleToast(r?.error || '构建词图失败');
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('memPaneV20')?.addEventListener('click', async (ev) => {
+  const dayDel = ev.target.closest('[data-v20-day-del]');
+  if (dayDel) {
+    dayDel.disabled = true;
+    await api('/api/memory-v2/special-day', 'POST', { action: 'delete', id: Number(dayDel.dataset.v20DayDel) });
+    showConsoleToast('已移除该重要日子');
+    void loadMemV20Tab();
+    void refreshSqliteMemoryOverview();
+    return;
+  }
+  const promBtn = ev.target.closest('[data-v20-promise-act]');
+  if (promBtn) {
+    promBtn.disabled = true;
+    const action = promBtn.dataset.v20PromiseAct;
+    await api('/api/memory-v2/promise', 'POST', { action, id: Number(promBtn.dataset.v20PromiseId) });
+    showConsoleToast(action === 'complete' ? '已标记约定兑现核销' : '已取消该约定');
+    void loadMemV20Tab();
+    void refreshSqliteMemoryOverview();
+    return;
+  }
+  const sfDel = ev.target.closest('[data-v20-selffact-del]');
+  if (sfDel) {
+    sfDel.disabled = true;
+    await api('/api/memory-v2/self-fact-delete', 'POST', { id: Number(sfDel.dataset.v20SelffactDel) });
+    showConsoleToast('已移除该条猫猫自述设定');
+    void loadMemV20Tab();
+    void refreshSqliteMemoryOverview();
+  }
+});
+

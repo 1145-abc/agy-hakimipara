@@ -386,9 +386,15 @@ function renderSlangPanel(opts) {
       actions.push(`<button type="button" class="small" data-slang-restore="${esc(e.id)}">恢复候选</button>`);
     }
     actions.push(`<button type="button" class="small is-subtle-danger" data-slang-del="${esc(e.id)}">删</button>`);
+    const goodCnt = Number(e.goodCount) || 0;
+    const coldCnt = Number(e.coldCount) || 0;
+    const isColdDemoted = (goodCnt + coldCnt) >= 2 && coldCnt >= goodCnt * 1.5 + 1.5;
+    const reactionHtml = (goodCnt + coldCnt) > 0
+      ? `<br><span class="meta">接梗 +${goodCnt} / 冷场 ${coldCnt}</span>${isColdDemoted ? ' <span class="pill y" title="连续冷场后日常自动隐藏不硬刷，仅对方主动提起时带出释义">冷场降权</span>' : ''}`
+      : '';
     html += `<tr>
       <td class="slang-col-sel"><input type="checkbox" data-slang-select="${esc(e.id)}"${checked}></td>
-      <td class="slang-col-term"><b>${esc(e.content)}</b><br><span class="${slangStatusClass(status)}">${slangStatusLabel(status)}</span></td>
+      <td class="slang-col-term"><b>${esc(e.content)}</b><br><span class="${slangStatusClass(status)}">${slangStatusLabel(status)}</span>${reactionHtml}</td>
       <td class="slang-col-count">${esc(e.count)}</td>
       <td class="slang-col-source">${esc(slangSourceLabel(e))}</td>
       <td class="slang-col-meaning">${meaning}${e.usage ? '<br><span class="meta">用法：' + esc(e.usage) + '</span>' : ''}${e.example ? '<br><span class="meta">例：' + esc(e.example) + '</span>' : ''}${e.risk ? '<br><span class="meta">风险：' + esc(e.risk) + '</span>' : ''}${srcHtml ? '<br>' + srcHtml : ''}</td>

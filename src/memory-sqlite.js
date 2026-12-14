@@ -7120,6 +7120,10 @@ export function createSqliteMemoryEngine({
     const wikiCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_wiki`).get()?.c) || 0;
     const dlqPendingCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_dlq WHERE status = 'pending'`).get()?.c) || 0;
     const watermarkCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_watermarks`).get()?.c) || 0;
+    const selfFactsCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM cat_self_facts`).get()?.c) || 0;
+    const openPromisesCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM cat_promises WHERE status = 'open'`).get()?.c) || 0;
+    const specialDaysCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM cat_special_days`).get()?.c) || 0;
+    const wordGraphsCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM cat_word_graphs`).get()?.c) || 0;
     const lastSleep = db.prepare(`SELECT * FROM sleep_runs ORDER BY id DESC LIMIT 1`).get() || null;
     const rawScope = String(scope || '').trim();
     const cleanGroup = normalizeProfileGroupId(groupId);
@@ -7170,6 +7174,11 @@ export function createSqliteMemoryEngine({
         wikiPages: wikiCount,
         dlqPending: dlqPendingCount,
         watermarks: watermarkCount,
+        selfFacts: selfFactsCount,
+        openPromises: openPromisesCount,
+        specialDays: specialDaysCount,
+        wordGraphs: wordGraphsCount,
+        v20Total: selfFactsCount + openPromisesCount + specialDaysCount,
       },
       lastSleep,
       watermarks: listWatermarks({ limit: 20 }),

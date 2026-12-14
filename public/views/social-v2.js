@@ -2062,6 +2062,8 @@ function renderOwnerProactiveLiveCards(st) {
   if (nextEvBadge && nextEvSum && recentEvTrail) {
     const ev = st.nextCandidateEvent || null;
     const evIcons = {
+      due_promise: '⏰',
+      special_day: '🎂',
       busy_guard: '🛡️',
       follow_up: '💬',
       circadian_care: '🍵',
@@ -2091,6 +2093,46 @@ function renderOwnerProactiveLiveCards(st) {
     } else {
       recentEvTrail.textContent = '近期已用切口：暂无已发送主动记录（自动防复读轮换）';
     }
+  }
+
+  const gateBadge = document.getElementById('v2OpGateBadge');
+  const gateSum = document.getElementById('v2OpGateSummary');
+  const transHint = document.getElementById('v2OpTransientHint');
+  if (gateBadge && gateSum && transHint) {
+    const lg = st.localGate || null;
+    if (!st.configured) {
+      gateBadge.className = 'mem-clarity-pill is-trace';
+      gateBadge.textContent = '待配置';
+      gateSum.textContent = '配置管理员账号后，忙碌、道别 8h 静默与低精力均在本地 0 Token 短路拦截';
+    } else if (lg && lg.allowWake === false) {
+      const gateMap = { busy_guard: '忙碌免打扰拦截', bye_quiet: '道别 8h 静默中', low_social_energy: '社交精力休整中' };
+      gateBadge.className = 'mem-clarity-pill is-fuzzy';
+      gateBadge.textContent = gateMap[lg.gate] || '0-Token 静默拦截';
+      gateSum.textContent = lg.reason || '本地门卫已短路拦截本轮唤醒（0 LLM Token 消耗）';
+    } else {
+      gateBadge.className = 'mem-clarity-pill is-clear';
+      gateBadge.textContent = (Number(st.duePromisesCount) || 0) > 0 ? '到期约定优先放行' : '放行就绪 (0 空转)';
+      gateSum.textContent = lg?.reason || '当前无忙碌/道别静默阻断，到达排期时间点才会按需唤醒';
+    }
+    const tsState = st.transientUserState;
+    const tsLabel = tsState?.label ? `${tsState.label}（2h 镜像生效中）` : '暂无';
+    transHint.textContent = `瞬时状态镜像：${tsLabel} · 到期约定：${Number(st.duePromisesCount) || 0} 项`;
+  }
+
+  const recBadge = document.getElementById('v2OpReceptivityBadge');
+  const socBar = document.getElementById('v2OpSocialEnergyBar');
+  const recHint = document.getElementById('v2OpReceptivityHint');
+  if (recBadge && socBar && recHint) {
+    const rec = st.receptivity || {};
+    const recPct = Math.round((Number(rec.score ?? 0.58) || 0) * 100);
+    const mult = Number(rec.intervalMultiplier ?? 1).toFixed(2).replace(/\.00$/, '.0');
+    const socPct = Math.round(Math.max(0, Math.min(1, Number(st.socialEnergy ?? 0.88))) * 100);
+    const outboxList = Array.isArray(st.thoughtOutbox) ? st.thoughtOutbox : [];
+    const pendingThoughts = outboxList.filter((t) => t && (t.state === 'thought' || t.state === 'attempted')).length;
+    recBadge.className = recPct >= 50 ? 'mem-clarity-pill is-vivid' : 'mem-clarity-pill is-fuzzy';
+    recBadge.textContent = `买账度 ${recPct}% · 间隔 ×${mult}`;
+    socBar.style.width = `${Math.max(8, socPct)}%`;
+    recHint.textContent = `社交精力 ${socPct}% · 动态未回上限 ${rec.effectiveMaxUnanswered ?? st.maxUnanswered ?? 2} 条 · 念头队列 ${pendingThoughts} 项`;
   }
 
   const covWarn = document.getElementById('v2OpCoverageWarn');

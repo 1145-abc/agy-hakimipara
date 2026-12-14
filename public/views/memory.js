@@ -487,6 +487,7 @@ function runMemTopTabLoader(tab) {
   else if (tab === 'events') void loadRawEventsTimeline();
   else if (tab === 'recalls') void loadMemRecallsTab();
   else if (tab === 'starmap') void loadMemStarmapTab();
+  else if (tab === 'v20' && typeof loadMemV20Tab === 'function') void loadMemV20Tab();
   else if (tab === 'wiki') void loadMemWikiTab();
   else if (tab === 'dlq') void loadMemDlqTab();
 }
@@ -507,6 +508,7 @@ function setMemTopTab(tab, { animate = true, forceRefresh = false } = {}) {
     groups: 'memPaneGroups',
     conflicts: 'memPaneConflicts',
     events: 'memPaneEvents',
+    v20: 'memPaneV20',
     recalls: 'memPaneRecalls',
     wiki: 'memPaneWiki',
     dlq: 'memPaneDlq',
@@ -1475,6 +1477,7 @@ async function refreshSqliteMemoryOverview() {
     const cCnt = document.getElementById('memTabConflictsCnt');
     const eCnt = document.getElementById('memTabEventsCnt');
     const sCnt = document.getElementById('memTabStarmapCnt');
+    const v20Cnt = document.getElementById('memTabV20Cnt');
     const wCnt = document.getElementById('memTabWikiCnt');
     const dCnt = document.getElementById('memTabDlqCnt');
     if (uCnt) uCnt.textContent = String(totalVisibleProfiles);
@@ -1486,6 +1489,10 @@ async function refreshSqliteMemoryOverview() {
     }
     if (eCnt) eCnt.textContent = String(c.l0 || 0);
     if (sCnt) sCnt.textContent = String((totalVisibleProfiles || 0) + (c.l1 || 0));
+    if (v20Cnt) {
+      const totalV20 = c.v20Total ?? ((Number(c.selfFacts) || 0) + (Number(c.openPromises) || 0) + (Number(c.specialDays) || 0));
+      v20Cnt.textContent = String(totalV20);
+    }
     if (wCnt && c.wikiPages !== undefined) wCnt.textContent = String(c.wikiPages || 0);
     if (dCnt && c.dlqPending !== undefined) {
       dCnt.textContent = String(c.dlqPending || 0);
@@ -1512,6 +1519,7 @@ async function refreshSqliteMemoryOverview() {
         void loadMemStarmapTab({ softRefresh: memStarmapState.nodes.length > 0 });
       }
     }
+    if (memUiState.topTab === 'v20' && typeof loadMemV20Tab === 'function') void loadMemV20Tab();
     if (memUiState.topTab === 'wiki') void loadMemWikiTab();
     if (memUiState.topTab === 'dlq') void loadMemDlqTab();
   } catch {}

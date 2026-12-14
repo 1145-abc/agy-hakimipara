@@ -3920,6 +3920,60 @@ button:active:not(:disabled) {
     min-width: 180px;
   }
 
+  /* 猫的记忆 v20 约定与纪念 / 角色专属世界书通用排版 */
+  .v20-hub-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
+    gap: 12px;
+    margin-top: 10px;
+  }
+  .v20-hub-card {
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+  }
+  .v20-hub-card-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 4px;
+  }
+  .v20-stack-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 290px;
+    overflow-y: auto;
+  }
+  .v20-row-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: var(--surface-2, rgba(148, 163, 184, 0.08));
+    font-size: 12.5px;
+  }
+  .v20-wg-chip-wrap {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .v20-wg-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: var(--surface-2, rgba(148, 163, 184, 0.12));
+    font-size: 11.5px;
+    color: var(--text-strong);
+  }
+
+
 
 
 
