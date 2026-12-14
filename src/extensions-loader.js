@@ -15,7 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runObservation } from './plugin-host.js';
-import { createPluginHosts } from './plugin-hosts.js';
+import { createPluginHosts, hostForEntry } from './plugin-hosts.js';
 import { normalizeCapabilities, normalizeExtensionModule } from './extension-modules.js';
 
 const HOOK_TIMEOUT_MS = 3000;
@@ -695,10 +695,14 @@ export function createExtensionManager({
     }
   }
 
-  async function doReloadSandboxed(prevStats) {
+  async function doReloadSandboxed(prevStats, scope) {
     const nextMap = new Map();
-    const manifests = await sandboxHost.reload({ disabledIds: [...disabledIds] });
+    const manifests = await sandboxHost.reload({ scope, disabledIds: [...disabledIds] });
     for (const m of manifests) {
+      if (scope && hostForEntry(m.fileName) !== scope && registry.has(m.id)) {
+        nextMap.set(m.id, registry.get(m.id));
+        continue;
+      }
       const prev = prevStats.get(m.id);
       const modNorm = normalizeExtensionModule(m.module);
       const caps = normalizeCapabilities(m.capabilities);
@@ -1117,8 +1121,10 @@ export function createExtensionManager({
     return nextMap;
   }
 
-  async function doReload() {
-    for (const id of observers.keys()) discardObservations(id);
+  async function doReload(scope) {
+    for (const [id, rec] of registry) {
+      if (!scope || hostForEntry(rec.fileName) === scope) discardObservations(id);
+    }
     ensureDirAndTemplate();
     loadDisabledState();
     loadConfigStore();
@@ -1139,7 +1145,7 @@ export function createExtensionManager({
     }
 
     const nextMap = useSandbox
-      ? await doReloadSandboxed(prevStats)
+      ? await doReloadSandboxed(prevStats, scope)
       : await doReloadInProcess(prevStats);
 
     registry.clear();
@@ -1149,8 +1155,15 @@ export function createExtensionManager({
     return list();
   }
 
-  async function reload() {
-    reloadChain = reloadChain.then(() => doReload(), () => doReload());
+  let initialized = false;
+  async function reload({ changedEntry } = {}) {
+    const scope = useSandbox && initialized && changedEntry ? hostForEntry(changedEntry) : null;
+    const run = async () => {
+      const result = await doReload(scope);
+      initialized = true;
+      return result;
+    };
+    reloadChain = reloadChain.then(run, run);
     return reloadChain;
   }
 
@@ -1368,7 +1381,7 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
     } finally {
       resumeWatch();
     }
-    const nextList = await reload();
+    const nextList = await reload({ changedEntry: cleanId });
     return {
       ok: true,
       id: cleanId,
@@ -1389,10 +1402,11 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
       disabledIds.add(clean);
       discardObservations(clean);
     }
+    const wasEnabled = rec.enabled;
     rec.enabled = Boolean(enabled) && !rec.loadFailed;
     saveDisabledState();
-    if (enabled && rec.skippedDisabled) {
-      void reload().catch(() => {});
+    if ((enabled && rec.skippedDisabled) || (wasEnabled !== rec.enabled && useSandbox && hostForEntry(rec.fileName) !== 'shared')) {
+      void reload({ changedEntry: rec.fileName }).catch(() => {});
     }
     return { ok: true, id: clean, enabled: rec.enabled };
   }

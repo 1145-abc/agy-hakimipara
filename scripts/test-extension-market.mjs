@@ -1007,7 +1007,7 @@ test('本地安装关键词哨兵 1.1.0 后异步命中，不产生聊天回复'
 });
 
 test('编曲进程同步阻塞时普通命令仍可执行，跨进程钩子按原顺序执行', async t => {
-  const { mgr, dir } = await mockMarketRoutes(t, true);
+  const { mgr, dir, publish, post } = await mockMarketRoutes(t, true);
   const id = 'fluidsynth-composer';
   const folder = path.join(dir, id);
   const marker = path.join(dir, '.started');
@@ -1049,13 +1049,19 @@ test('编曲进程同步阻塞时普通命令仍可执行，跨进程钩子按�
     while (!fs.existsSync(marker) && Date.now() < until) await new Promise(r=>setTimeout(r,10));
     assert.ok(fs.existsSync(marker));
     assert.equal((await mgr.runCommand('/aaa')).reply, String(shared.pid));
+    publish('extra', '1.0.0');
+    assert.equal((await post('install', { id:'extra' })).status, 200);
+    publish('extra', '2.0.0', { broken:true });
+    assert.equal((await post('install', { id:'extra' })).status, 500);
+    assert.equal((await mgr.runCommand('/extra')).reply, '1.0.0');
+    assert.equal(hosts()[1].pid, composer.pid);
     assert.equal(hosts()[1].pending, 1);
   } finally {
     fs.writeFileSync(release, 'go');
   }
   assert.deepEqual((await rendering).result, {pid:composer.pid,released:true,last:'fixture'});
   mgr.setEnabled(id, false);
-  await mgr.reload();
+  await mgr.hasHook('onMessage');
   assert.equal(hosts()[1].pid, 0);
   assert.equal((await mgr.runCommand('/middle')).handled, false);
 });
@@ -1089,7 +1095,11 @@ test('编曲动作超时只恢复编曲宿主，共享宿主状态不丢失', as
 });
 
 test('本地编曲工坊安装后可在独立宿主读取提示词，卸载后释放专用进程', async t => {
-  const { mgr } = await mockMarketRoutes(t, true);
+  const { mgr, dir } = await mockMarketRoutes(t, true);
+  fs.writeFileSync(path.join(dir,'keep.mjs'), "let n=0; export default {id:'keep',name:'keep',commands:{'/keep':()=>String(++n)}}");
+  await mgr.reload();
+  const pid = mgr.getStats().diagnostics.hosts[0].pid;
+  assert.equal((await mgr.runCommand('/keep')).reply, '1');
   const market = createExtensionMarket({
     extensionManager: mgr, localCatalogDir: path.join(ROOT, 'market-catalog'), pluginVersion: '3.5.0-beta.80',
     getConfig: () => ({ extensions: { market: { sourceMode: 'local' } } }),
@@ -1100,12 +1110,13 @@ test('本地编曲工坊安装后可在独立宿主读取提示词，卸载后�
   const installed = await market.install(id, { confirmCapabilities:true, approvalId:approval.approvalId });
   assert.ok(installed.ok, installed.error);
   const hosts = () => mgr.getStats().diagnostics.hosts;
-  assert.equal(hosts()[0].pid, 0);
+  assert.equal(hosts()[0].pid, pid);
   assert.ok(hosts()[1].pid);
   const rule = await mgr.runAction(id, 'getScorePromptRule');
   assert.ok(rule.ok, rule.error);
   assert.match(rule.result.promptSnippet, /HAKIMI_SCORE/);
   assert.equal((await market.remove(id)).ok, true);
+  assert.equal((await mgr.runCommand('/keep')).reply, '2');
   assert.equal(hosts().length, 1);
-  assert.equal(hosts()[0].pid, 0);
+  assert.equal(hosts()[0].pid, pid);
 });

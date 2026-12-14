@@ -4,6 +4,10 @@ import { createSandboxedPluginHost, listCandidateExtensionFiles } from './plugin
 // 专用宿主由主程序分配，插件不能自行申请无限进程。未安装或停用时不启动。
 const COMPOSER = 'fluidsynth-composer';
 
+export function hostForEntry(name) {
+  return String(name).split(path.sep)[0] === COMPOSER ? COMPOSER : 'shared';
+}
+
 export function createPluginHosts(options) {
   const shared = createSandboxedPluginHost(options);
   const composer = createSandboxedPluginHost({
@@ -14,13 +18,15 @@ export function createPluginHosts(options) {
   let hasComposer = false;
   let composerFailed = false;
 
-  async function reload({ disabledIds = [] } = {}) {
+  let snapshot;
+  async function reload({ disabledIds = [], scope } = {}) {
+    if (!snapshot) scope = null;
     const entries = listCandidateExtensionFiles(options.extensionsDir);
     const dedicated = entries.find(entry => entry.isDirectory && entry.name === COMPOSER);
     const normal = entries.filter(entry => entry !== dedicated);
     const [common, heavy] = await Promise.all([
-      shared.reload({ disabledIds, candidates: normal }),
-      composer.reload({ disabledIds, candidates: dedicated ? [dedicated] : [] })
+      scope === COMPOSER ? snapshot.common : shared.reload({ disabledIds, candidates: normal }),
+      scope === 'shared' ? snapshot.heavy : composer.reload({ disabledIds, candidates: dedicated ? [dedicated] : [] })
         .catch(err => {
           if (!dedicated) throw err;
           // 编曲插件初始化失败不应导致其他插件无法注册。市场仍可据此回滚。
@@ -39,7 +45,8 @@ export function createPluginHosts(options) {
       next.set(m.id, host);
     }
     routes = next;
-    hasComposer = Boolean(dedicated);
+    if (scope !== 'shared') hasComposer = Boolean(dedicated);
+    snapshot = { common, heavy };
     composerFailed = heavy.some(m => m.loadFailed);
     return manifests;
   }

@@ -699,7 +699,7 @@ export function createExtensionMarket({
 
   // 已停用的插件不会执行入口，宿主也可能沿用旧显示版本；以本次读取的来源记录校验。
   async function reloadAndVerify(id, expected) {
-    await extensionManager.reload();
+    await extensionManager.reload({ changedEntry: id });
     const rec = extensionManager.list().find((item) => item.id === id);
     if (!expected) {
       if (rec) throw new Error('卸载失败版本后仍有注册记录');
@@ -1016,7 +1016,7 @@ export function createExtensionMarket({
       extensionManager.resumeWatch?.();
     }
 
-    await extensionManager.reload();
+    await extensionManager.reload({ changedEntry: id });
     log(`[market] 已卸载市场插件「${id}」，源码已归档至 ${archiveRel}${purge ? '（已清理设置）' : ''}`);
     return {
       ok: true,
