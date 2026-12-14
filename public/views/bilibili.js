@@ -632,6 +632,8 @@ window.addEventListener('beforeunload', () => {
   var frostedCardAlphaWrap = document.getElementById('frostedCardAlphaWrap');
   var frostedPanelBlurWrap = document.getElementById('frostedPanelBlurWrap');
   var simpleCardAlphaWrap = document.getElementById('simpleCardAlphaWrap');
+  var ccLiquidTierBar = document.getElementById('ccLiquidTierBar');
+  var ccLiquidSliders = document.getElementById('ccLiquidSliders');
   var bgFileInput = document.getElementById('customBgFileInput');
   var bgDropzone = document.getElementById('customBgDropzone');
   var bgUploadBtn = document.getElementById('customBgUploadBtn');
@@ -729,6 +731,12 @@ window.addEventListener('beforeunload', () => {
     }
     if (simpleCardAlphaWrap) {
       simpleCardAlphaWrap.hidden = !simple;
+    }
+    if (ccLiquidTierBar) {
+      ccLiquidTierBar.hidden = simple || frosted;
+    }
+    if (ccLiquidSliders) {
+      ccLiquidSliders.hidden = simple || frosted;
     }
     if (bgStyleTabs) {
       var tabs = bgStyleTabs.querySelectorAll('[data-style-mode]');

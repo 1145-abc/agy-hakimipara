@@ -378,7 +378,7 @@ export function createExtensionsAndStickersRoutes(ctx) {
           const body = await readBody();
           const id = String(body?.id ?? '').trim();
           const confirmCapabilities = body?.confirmCapabilities === true;
-          const res = await extensionMarket.install(id, { confirmCapabilities });
+          const res = await extensionMarket.install(id, { confirmCapabilities, approvalId: body?.approvalId });
           sendJson(
             { ...res, extensions: extensionManager.list(), stats: extensionManager.getStats() },
             res.ok || res.needConfirm ? 200 : (res.status || 400),

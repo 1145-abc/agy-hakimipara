@@ -343,7 +343,7 @@ test('extension-market: 完整安装、权限确认、升级、撤回提示、�
     assert.deepEqual(needConfirm.capabilities, ['network']);
 
     // 4. 确认后原子安装并立即可执行命令
-    const installed = await market.install('cat-weather', { confirmCapabilities: true });
+    const installed = await market.install('cat-weather', { confirmCapabilities: true, approvalId: needConfirm.approvalId });
     assert.equal(installed.ok, true);
     assert.equal(installed.module, 'daily');
     assert.ok(fs.existsSync(path.join(extDir, 'cat-weather', SOURCE_FILE)));
@@ -426,11 +426,11 @@ async function mockMarketRoutes(t, sandbox, fetcher) {
   await mgr.init();
   const packages = new Map();
   const requests = [];
-  function publish(id, version, { broken = false, unavailable = false, capabilities = [] } = {}) {
+  function publish(id, version, { broken = false, unavailable = false, capabilities = [], declared = capabilities } = {}) {
     const files = buildMockExtensionFiles({ id, version, replyPrefix: version, capabilities });
     if (broken) files.set('index.mjs', Buffer.from("throw new Error('fixture initialization failed');"));
     const zip = createZipBuffer(files);
-    const entry = { id, version, capabilities, path: id + '.zip', sha256: crypto.createHash('sha256').update(zip).digest('hex') };
+    const entry = { id, version, capabilities: declared, path: id + '.zip', sha256: crypto.createHash('sha256').update(zip).digest('hex') };
     packages.set(id, { entry, zip, unavailable });
   }
   let config = { sourceMode: 'custom', registryUrl: 'https://fixture.invalid/index.json' };
@@ -874,3 +874,238 @@ export default {
   }
 });
 
+
+test('安装确认绑定包和权限，不可重放，清单冲突拒绝落位', async t => {
+  const { publish, post, dir } = await mockMarketRoutes(t, true);
+  const id = 'approval-fixture';
+  const install = approvalId => post('install', { id, confirmCapabilities: Boolean(approvalId), approvalId });
+  publish(id, '1.0.0', { capabilities: ['network'] });
+  const a = (await install()).payload.approvalId;
+  assert.ok(a);
+  publish(id, '2.0.0', { capabilities: ['network'] });
+  assert.equal((await install(a)).status, 409);
+  publish(id, '2.0.0', { capabilities: ['network'], declared: [] });
+  assert.equal((await install()).payload.ok, false);
+  assert.equal(fs.existsSync(path.join(dir, id)), false);
+  publish(id, '2.0.0', { capabilities: ['future-capability'] });
+  assert.equal((await install()).status, 400);
+  publish(id, '2.0.0', { capabilities: ['network'] });
+  const b = (await install()).payload.approvalId;
+  assert.equal((await install(b)).payload.ok, true);
+  assert.equal((await install(b)).status, 409);
+});
+
+test('宿主超时后十次调用共享恢复，保留禁用项，诊断不含消息内容', async t => {
+  const { createSandboxedPluginHost } = await import('../src/plugin-host.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'market-recover-'));
+  const host = createSandboxedPluginHost({ extensionsDir: root });
+  t.after(async () => { await host.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  for (const id of ['active', 'disabled']) {
+    fs.writeFileSync(path.join(root, id + '.mjs'), `export default {id:'${id}',name:'${id}',hooks:{
+      async onMessage(ctx){ if(ctx.delay) await new Promise(r=>setTimeout(r,1000));
+        if(ctx.fail) throw Error('private-fixture'); return {reply:'ok'} }
+    }}`);
+  }
+  await host.init({ disabledIds: ['disabled'] });
+  const run = (ctx, timeoutMs) => host.runHook('onMessage', { ctx, timeoutMs });
+  assert.deepEqual((await run({})).hits, ['active']);
+  await assert.rejects(run({ delay: true }, 200), /timed out/);
+  const replies = await Promise.all(Array.from({ length: 10 }, () => run({})));
+  for (const reply of replies) assert.deepEqual(reply.hits, ['active']);
+  await run({ fail: true });
+  const d = host.diagnostics();
+  assert.equal(d.timeouts, 1);
+  assert.equal(d.recoveries, 1);
+  assert.equal(d.plugins[0].count, 12);
+  assert.equal(d.plugins[0].errors, 1);
+  assert.ok(d.plugins[0].p95 >= d.plugins[0].p50);
+  await Promise.all(Array.from({ length: 130 }, () => run({})));
+  assert.equal(host.diagnostics().plugins[0].count, 128);
+  assert.equal(host.diagnostics().plugins[0].errors, 0);
+  await assert.rejects(run({ delay: true }, 200), /timed out/);
+  fs.unlinkSync(path.join(root, 'active.mjs'));
+  await assert.rejects(run({}), /清单不一致/);
+  assert.equal(host.diagnostics().state, 'backoff');
+  await assert.rejects(run({}), /暂不可用/);
+  assert.doesNotMatch(JSON.stringify(d), /private-fixture/);
+  await host.close();
+  await assert.rejects(run({}));
+});
+
+async function waitForObservation(mgr, predicate) {
+  const until = Date.now() + 4000;
+  while (!predicate(mgr.getStats().chatDiagnostics)) {
+    assert.ok(Date.now() < until, JSON.stringify(mgr.getStats().chatDiagnostics));
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
+
+for (const sandbox of [true, false]) {
+  test('后台观察与消息决策分离、保序、超时和停用清队列 sandbox=' + sandbox, async t => {
+    const { mgr, dir } = await mockMarketRoutes(t, sandbox);
+    fs.writeFileSync(path.join(dir, 'watcher.mjs'), `
+      const seen = [];
+      export default { id:'watcher', name:'watcher', observeMessages:true,
+        hooks:{async onMessage({text}) {
+          if (text === 'hang') await new Promise(()=>{});
+          if (text === 'error') throw Error('expected');
+          seen.push(text);
+          return {block:true,skip:true,reply:'unexpected'};
+        }},
+        commands:{'/seen':async()=>({handled:true,reply:seen.join(',')})}
+      };`);
+    fs.writeFileSync(path.join(dir, 'normal.mjs'), `
+      export default { id:'normal',name:'normal',hooks:{
+        onMessage:async({text})=>({block:text==='block',reply:'normal'}),
+        onBeforeWake:async()=>({skip:true}),
+      }};`);
+    await mgr.reload();
+    const send = text => mgr.runHook('onMessage', { text });
+    assert.deepEqual(await send('one'), { blocked:false,skip:false,replies:[{extensionId:'normal',reply:'normal'}] });
+    assert.equal((await send('block')).blocked, true);
+    await send('error');
+    await waitForObservation(mgr, s => s.completed === 2 && s.errors === 1);
+    assert.equal((await mgr.runCommand('/seen')).reply, 'one,block');
+    assert.equal((await mgr.runHook('onBeforeWake')).skip, true);
+    await send('hang');
+    await waitForObservation(mgr, s => s.active === 1);
+    assert.equal((await send('two')).blocked, false);
+    await waitForObservation(mgr, s => s.timeouts === 1 && s.dropped === 1);
+    assert.equal((await mgr.runCommand('/seen')).reply, 'one,block');
+    mgr.setEnabled('normal', false);
+    await Promise.all(Array.from({length:40}, () => send('sample')));
+    assert.equal(mgr.getStats().chatDiagnostics.queued, 32);
+    mgr.setEnabled('watcher', false);
+    const stats = mgr.getStats().chatDiagnostics;
+    assert.equal(stats.queued, 0);
+    assert.equal(stats.dropped, 41);
+    mgr.setEnabled('watcher', true);
+    await send('x'.repeat(32769));
+    assert.equal(mgr.getStats().chatDiagnostics.dropped, 42);
+    await send('pre-reload');
+    await mgr.reload();
+    assert.equal(mgr.getStats().chatDiagnostics.queued, 0);
+    assert.equal(mgr.getStats().chatDiagnostics.dropped, 43);
+    assert.equal(stats.stages.find(s=>s.name==='command').count, 2);
+    assert.doesNotMatch(JSON.stringify(stats), /sample|one,block/);
+  });
+}
+
+test('本地安装关键词哨兵 1.1.0 后异步命中，不产生聊天回复', async t => {
+  const { mgr } = await mockMarketRoutes(t, true);
+  const market = createExtensionMarket({
+    extensionManager: mgr, localCatalogDir: path.join(ROOT, 'market-catalog'),
+    getConfig: () => ({ extensions: { market: { sourceMode:'local' } } }),
+  });
+  const id = 'live-keyword-watch';
+  const result = await market.install(id);
+  assert.equal(result.version, '1.1.0', result.error);
+  const response = await mgr.runHook('onMessage', { sessionKey:'test', text:'更新' });
+  assert.deepEqual(response, { blocked:false, skip:false, replies:[] });
+  await waitForObservation(mgr, s => s.completed === 1);
+  assert.equal((await mgr.runAction(id, 'inspect')).result.totalBuffered, 1);
+});
+
+test('编曲进程同步阻塞时普通命令仍可执行，跨进程钩子按原顺序执行', async t => {
+  const { mgr, dir } = await mockMarketRoutes(t, true);
+  const id = 'fluidsynth-composer';
+  const folder = path.join(dir, id);
+  const marker = path.join(dir, '.started');
+  const release = path.join(dir, '.release');
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, 'extension.json'), JSON.stringify({ id, version: '1.0.0' }));
+  fs.writeFileSync(path.join(folder, 'index.mjs'), `
+    import fs from 'node:fs';
+    let last = '';
+    export default {
+      id: '${id}', name: 'composer',
+      hooks: { onMessage({text}) { last = text; return {reply:'middle'}; } },
+      commands: { '/middle': () => last, '/same': () => 'middle' },
+      actions: { render: { label:'render', run(){
+        fs.writeFileSync(${JSON.stringify(marker)}, 'ready');
+        const until = Date.now() + 4000;
+        const control = new Int32Array(new SharedArrayBuffer(4));
+        while (!fs.existsSync(${JSON.stringify(release)}) && Date.now() < until) Atomics.wait(control,0,0,10);
+        return { pid:process.pid, released:fs.existsSync(${JSON.stringify(release)}), last };
+      } } }
+    };`);
+  for (const name of ['aaa','zzz']) {
+    fs.writeFileSync(path.join(dir, name + '.mjs'), `
+      export default { id:'${name}', name:'${name}', hooks:{ onMessage:()=>({reply:'${name}'}) },
+        commands:{ '/same':()=>({handled:false}), '/${name}':()=> String(process.pid) } };`);
+  }
+  await mgr.reload();
+  const hosts = () => mgr.getStats().diagnostics.hosts;
+  const [shared, composer] = hosts();
+  assert.ok(shared.pid && composer.pid && shared.pid !== composer.pid);
+  assert.ok(composer.resources.rss > 0 && composer.resources.cpuMs >= 0);
+  const hook = await mgr.runHook('onMessage', {text:'fixture'});
+  assert.deepEqual(hook.replies.map(r=>r.reply), ['aaa','middle','zzz']);
+  assert.equal((await mgr.runCommand('/same')).reply, 'middle');
+  assert.equal((await mgr.runCommand('/middle')).reply, 'fixture');
+  const rendering = mgr.runAction(id, 'render');
+  try {
+    const until = Date.now() + 2500;
+    while (!fs.existsSync(marker) && Date.now() < until) await new Promise(r=>setTimeout(r,10));
+    assert.ok(fs.existsSync(marker));
+    assert.equal((await mgr.runCommand('/aaa')).reply, String(shared.pid));
+    assert.equal(hosts()[1].pending, 1);
+  } finally {
+    fs.writeFileSync(release, 'go');
+  }
+  assert.deepEqual((await rendering).result, {pid:composer.pid,released:true,last:'fixture'});
+  mgr.setEnabled(id, false);
+  await mgr.reload();
+  assert.equal(hosts()[1].pid, 0);
+  assert.equal((await mgr.runCommand('/middle')).handled, false);
+});
+
+test('编曲动作超时只恢复编曲宿主，共享宿主状态不丢失', async t => {
+  const { createPluginHosts } = await import('../src/plugin-hosts.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),'market-hosts-'));
+  const dir = path.join(root,'extensions');
+  const id = 'fluidsynth-composer';
+  const folder = path.join(dir,id);
+  fs.mkdirSync(folder, {recursive:true});
+  const hosts = createPluginHosts({ extensionsDir:dir, sandboxHomeDir:path.join(root,'home') });
+  t.after(async()=>{ await hosts.close(); fs.rmSync(root,{recursive:true,force:true,maxRetries:4}); });
+  fs.writeFileSync(path.join(dir,'counter.mjs'), `let count=0; export default {id:'counter',name:'counter',
+    actions:{next:{label:'next',run:()=> ++count}}}`);
+  fs.writeFileSync(path.join(folder,'index.mjs'), `export default {id:'${id}',name:'composer',
+    actions:{delay:{label:'delay',run:()=>new Promise(()=>{})},ping:{label:'ping',run:()=> 'ok'}}}`);
+  await hosts.reload();
+  const before = hosts.diagnostics().hosts;
+  assert.equal((await hosts.runAction('counter','next')).result,1);
+  await assert.rejects(hosts.runAction(id,'delay',{timeoutMs:220}),/timed out/);
+  assert.equal((await hosts.runAction('counter','next')).result,2);
+  const responses = await Promise.all(Array.from({length:5},()=>hosts.runAction(id,'ping')));
+  assert.ok(responses.every(r=>r.result === 'ok'));
+  const [shared, composer] = hosts.diagnostics().hosts;
+  assert.equal(shared.pid,before[0].pid);
+  assert.equal(shared.recoveries,0);
+  assert.equal(composer.timeouts,1);
+  assert.equal(composer.recoveries,1);
+  assert.equal((await hosts.runAction('counter','next')).result,3);
+});
+
+test('本地编曲工坊安装后可在独立宿主读取提示词，卸载后释放专用进程', async t => {
+  const { mgr } = await mockMarketRoutes(t, true);
+  const market = createExtensionMarket({
+    extensionManager: mgr, localCatalogDir: path.join(ROOT, 'market-catalog'), pluginVersion: '3.5.0-beta.80',
+    getConfig: () => ({ extensions: { market: { sourceMode: 'local' } } }),
+  });
+  const id = 'fluidsynth-composer';
+  const approval = await market.install(id);
+  assert.equal(approval.needConfirm, true);
+  const installed = await market.install(id, { confirmCapabilities:true, approvalId:approval.approvalId });
+  assert.ok(installed.ok, installed.error);
+  const hosts = () => mgr.getStats().diagnostics.hosts;
+  assert.equal(hosts()[0].pid, 0);
+  assert.ok(hosts()[1].pid);
+  const rule = await mgr.runAction(id, 'getScorePromptRule');
+  assert.ok(rule.ok, rule.error);
+  assert.match(rule.result.promptSnippet, /HAKIMI_SCORE/);
+  assert.equal((await market.remove(id)).ok, true);
+  assert.equal(hosts().length, 1);
+  assert.equal(hosts()[0].pid, 0);
+});

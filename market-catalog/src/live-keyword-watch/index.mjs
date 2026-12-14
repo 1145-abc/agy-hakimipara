@@ -11,7 +11,8 @@ function parseKeywords(raw) {
 export default {
   id: 'live-keyword-watch',
   name: '日常围观 · 关键词哨兵',
-  version: '1.0.0',
+  version: '1.1.0',
+  observeMessages: true,
   description: '围观群聊时自动统计关注关键词命中记录，不拦截正常聊天，支持控制台查看最近命中。',
   module: 'daily',
   capsuleId: 'live',

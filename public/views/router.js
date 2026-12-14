@@ -427,7 +427,7 @@ function triggerPageCardCascade(page, { dirY = 1, span = 1 } = {}) {
     __dockPopTimer = setTimeout(() => {
       __dockPopTimer = 0;
       dockHost.classList.remove('is-dock-page-pop');
-    }, 410);
+    }, 560);
   }
 }
 window.triggerPageCardCascade = triggerPageCardCascade;

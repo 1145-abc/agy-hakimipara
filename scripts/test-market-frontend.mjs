@@ -138,7 +138,7 @@ test('权限确认覆盖整个安装锁；阶段之间暂停轮询，取消时�
   ctx.uiConfirm = () => answer.promise;
   const install = ctx.installMarketExtension('a');
   assert.equal(calls[0].body.confirmCapabilities, false);
-  calls[0].resolve({ needConfirm: true, name: 'a', version: '1.0.0', capabilityDetails: [] });
+  calls[0].resolve({ needConfirm: true, approvalId: 'fixture-id', name: 'a', version: '1.0.0', capabilityDetails: [] });
   await flush();
   assert.equal(pending(350).length, 0);
   assert.equal(elements.marketProgressWrap.hidden, true);
@@ -147,6 +147,7 @@ test('权限确认覆盖整个安装锁；阶段之间暂停轮询，取消时�
   answer.resolve(true);
   await flush();
   assert.equal(calls[1].body.confirmCapabilities, true);
+  assert.equal(calls[1].body.approvalId, 'fixture-id');
   assert.equal(pending(350).length, 1);
   calls[1].resolve({ ok: true });
   await flush();
@@ -211,4 +212,35 @@ test('慢进度请求不重叠；网络异常可恢复，旧任务尾包不会�
   await batch;
   assert.equal(pending(350).length, 0);
   assert.equal(elements.marketProgressWrap.hidden, true);
+});
+
+test('已安装页按 P95 展示诊断，手动刷新仅读取本地统计', async () => {
+  const { ctx, calls } = harness();
+  ctx.esc = s => String(s).replaceAll('<', '&lt;');
+  const diagnostics = { state: 'ready', pending: 0, timeouts: 2, failures: 0, recoveries: 1,
+    plugins: [{ id: 'quick', count: 3, errors: 0, p50: 1, p95: 2 },
+      { id: '<slow>', count: 5, errors: 1, p50: 20, p95: 90 }] };
+  diagnostics.hosts = [
+    { name: 'shared', state: 'ready', pid: 12, pending: 0, timeouts: 0, recoveries: 0 },
+    { name: 'fluidsynth-composer', state: 'ready', pid: 13, pending: 1, timeouts: 2, recoveries: 1,
+      resources: { rss: 10485760, cpuMs: 35 } },
+  ];
+  const chatDiagnostics = { queued: 4, active: 1, completed: 8, dropped: 2, timeouts: 1, errors: 0,
+    stages: [{ name: 'onMessage', count: 11, p50: 0.4, p95: 2.5 }] };
+  ctx.marketState = { list: [], stats: { diagnostics, chatDiagnostics } };
+  const button = {};
+  const panelInstalled = { querySelector: () => button };
+  ctx.renderMarketInstalledPanel({ panelInstalled });
+  assert.match(panelInstalled.innerHTML, /宿主超时 2/);
+  assert.match(panelInstalled.innerHTML, /共享宿主.*编曲工坊.*10.0 MiB · CPU 35 ms/s);
+  assert.match(panelInstalled.innerHTML, /消息 0.4 \/ 2.5/);
+  assert.match(panelInstalled.innerHTML, /后台观察.*等待 4.*丢弃 2/);
+  assert.match(panelInstalled.innerHTML, /&lt;slow>.*quick/s);
+  const task = button.onclick();
+  assert.equal(calls[0].url, '/api/extensions');
+  calls[0].resolve({ ok: true, stats: { diagnostics: { ...diagnostics, state: 'recovering' } } });
+  await task;
+  assert.match(panelInstalled.innerHTML, /恢复中/);
+  assert.equal(button.disabled, false);
+  assert.equal(ctx.renderPluginDiagnostics({}), '');
 });

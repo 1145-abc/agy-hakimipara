@@ -2995,7 +2995,18 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
   };
 
   if (typeof ResizeObserver === 'function') {
-    new ResizeObserver(() => { if (!st.dragging) sync({ immediate: true }); }).observe(track);
+    let lastObsW = -1;
+    let lastObsH = -1;
+    new ResizeObserver(() => {
+      const cw = Number(track.offsetWidth) || 0;
+      const ch = Number(track.offsetHeight) || 0;
+      if (cw === lastObsW && ch === lastObsH) return;
+      lastObsW = cw;
+      lastObsH = ch;
+      if (st.dragging || st.pressed) return;
+      // 飞行途中因下方内容增减触发滚动条显隐微调宽度时，仅更新目标终点，严禁 immediate:true 掐断弹簧动画
+      sync({ immediate: !st.raf });
+    }).observe(track);
   }
 
   let suppressClick = false;
@@ -3526,6 +3537,39 @@ window.mountLiquidSegmented = mountLiquidSegmented;
   }
   if (typeof window.ensureSessLiquidTabs === 'function') {
     window.ensureSessLiquidTabs();
+  }
+  document.querySelectorAll('#usageChartControls .lg-tag-seg').forEach((segBar) => {
+    if (!segBar || segBar.__lgSeg) return;
+    const seg = mountLiquidSegmented(segBar, {
+      itemSelector: '.tag',
+      activeClass: 'active',
+      onPick: (btn) => {
+        if (btn && !btn.classList.contains('active')) btn.click();
+      },
+    });
+    if (seg) requestAnimationFrame(() => seg.sync({ immediate: true }));
+  });
+  const petSizeBar = document.getElementById('petFloatSizeGroup');
+  if (petSizeBar && !petSizeBar.__lgSeg) {
+    const seg = mountLiquidSegmented(petSizeBar, {
+      itemSelector: '[data-pet-size]',
+      activeClass: 'is-active',
+      onPick: (btn) => {
+        if (btn && !btn.classList.contains('is-active')) btn.click();
+      },
+    });
+    if (seg) requestAnimationFrame(() => seg.sync({ immediate: true }));
+  }
+  const wpKindBar = document.getElementById('wpKindTabs');
+  if (wpKindBar && !wpKindBar.__lgSeg) {
+    const seg = mountLiquidSegmented(wpKindBar, {
+      itemSelector: '[data-wp-kind]',
+      activeClass: 'is-active',
+      onPick: (btn) => {
+        if (btn && !btn.classList.contains('is-active')) btn.click();
+      },
+    });
+    if (seg) requestAnimationFrame(() => seg.sync({ immediate: true }));
   }
 })();
 

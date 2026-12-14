@@ -21,8 +21,8 @@
   function isEmbeddedClientPanel() {
     return Boolean(window.__CAT_MCP_APP__ || (window.__CAT_SIDECAR__ && window.__CAT_SIDECAR__.embedded));
   }
-  var DEFAULT_OPTICS = { refract: 1.20, disp: 0.32, rim: 0.82, mag: 0.28, svgScale: 22, curvature: 1.00, vibrancy: 1.35 };
-  var opts = { refract: 1.20, disp: 0.32, rim: 0.82, mag: 0.28, svgScale: 22, curvature: 1.00, vibrancy: 1.35 };
+  var DEFAULT_OPTICS = { refract: 1.20, disp: 0.32, rim: 0.82, mag: 0.28, svgScale: 22, curvature: 1.00, vibrancy: 1.35, frost: 8 };
+  var opts = { refract: 1.20, disp: 0.32, rim: 0.82, mag: 0.28, svgScale: 22, curvature: 1.00, vibrancy: 1.35, frost: 8 };
   var opticsUserEdited = false;
   var opticsRemoteTimer = 0;
   var sdfCurvRebuildTimer = 0;
@@ -43,6 +43,12 @@
     }
     if (src.curvature !== undefined) opts.curvature = clampOptFloat(src.curvature, 0.4, 1.8, 2, opts.curvature);
     if (src.vibrancy !== undefined) opts.vibrancy = clampOptFloat(src.vibrancy, 0.8, 2.2, 2, opts.vibrancy);
+    if (src.frost !== undefined) {
+      opts.frost = clampOptFloat(src.frost, 0, 16, 1, opts.frost);
+    } else if (src.refract !== undefined && Number.isFinite(Number(src.refract))) {
+      var rInfer = Number(src.refract);
+      opts.frost = rInfer < 1.33 ? 8 : (rInfer < 1.58 ? 5 : 3);
+    }
   }
   function getOpticsSnapshot() {
     return {
@@ -51,7 +57,8 @@
       rim: opts.rim,
       svgScale: opts.svgScale,
       curvature: opts.curvature,
-      vibrancy: opts.vibrancy
+      vibrancy: opts.vibrancy,
+      frost: opts.frost
     };
   }
   try {
@@ -269,27 +276,23 @@
     setFeNodeScaleCached(idG, gVal.toFixed(3));
     setFeNodeScaleCached(idB, bVal.toFixed(3));
   }
-  // v3.5.0-beta.72: 四档由弱到强严格单调递增光学阶梯（1. 标准 regular -> 2. 清透 clear -> 3. 棱镜 prism -> 4. 全透 crystal）
+  // 三档实用液态玻璃阶梯（1. 标准 regular -> 2. 清透 clear -> 3. 棱镜 prism；移除不实用的全透 crystal 档，历史 crystal 自动平滑迁移至 prism）
   var OPTICS_PRESETS = {
-    regular: { refract: 1.20, disp: 0.32, rim: 0.82, svgScale: 22, curvature: 1.00, vibrancy: 1.35 },
-    clear:   { refract: 1.45, disp: 0.46, rim: 0.98, svgScale: 28, curvature: 1.18, vibrancy: 1.52 },
-    prism:   { refract: 1.72, disp: 0.64, rim: 1.16, svgScale: 34, curvature: 1.38, vibrancy: 1.72 },
-    crystal: { refract: 2.00, disp: 0.84, rim: 1.35, svgScale: 42, curvature: 1.60, vibrancy: 1.95 }
+    regular: { refract: 1.20, disp: 0.32, rim: 0.82, svgScale: 22, curvature: 1.00, vibrancy: 1.35, frost: 8 },
+    clear:   { refract: 1.45, disp: 0.46, rim: 0.98, svgScale: 28, curvature: 1.18, vibrancy: 1.52, frost: 5 },
+    prism:   { refract: 1.72, disp: 0.64, rim: 1.16, svgScale: 34, curvature: 1.38, vibrancy: 1.72, frost: 3 }
   };
   var activeMaterialTier = 'regular';
   var lastOpticsBaseAttr = null;
   function detectActiveOpticsPreset() {
-    var keys = ['regular', 'clear', 'prism', 'crystal'];
+    var keys = ['regular', 'clear', 'prism'];
     for (var i = 0; i < keys.length; i++) {
       var k = keys[i];
       var p = OPTICS_PRESETS[k];
       if (
-        Math.abs(opts.refract - p.refract) <= 0.015 &&
-        Math.abs(opts.disp - p.disp) <= 0.015 &&
-        Math.abs(opts.rim - p.rim) <= 0.015 &&
-        Math.abs(opts.curvature - p.curvature) <= 0.015 &&
-        Math.abs(opts.vibrancy - p.vibrancy) <= 0.015 &&
-        Math.abs(opts.svgScale - p.svgScale) <= 1
+        Math.abs(opts.frost - p.frost) <= 0.25 &&
+        Math.abs(opts.rim - p.rim) <= 0.025 &&
+        Math.abs(opts.vibrancy - p.vibrancy) <= 0.025
       ) {
         return k;
       }
@@ -420,14 +423,26 @@
       var satCard = (1.75 * vibRatio).toFixed(2);
       var satFallback = Math.round(192 * vibRatio) + '%';
 
-      // v3.5.0-beta.72: 四档由弱到强单调递减雾度半径（Regular 8px/4.5px -> Clear 5px/3px -> Prism 3px/1.5px -> Crystal 0px）+ 零横向越界纯纵向胶囊弯曲折射
+      // 三档材质 + 实时用户雾度滑块（opts.frost 0~16px 直接驱动全站卡片、顶栏、侧边栏与底部 Dock 的模糊半径与饱和度）
       var tierKey = presetKey || activeMaterialTier || 'regular';
-      var cardBlurPx = tierKey === 'crystal' ? 0 : (tierKey === 'prism' ? 3 : (tierKey === 'clear' ? 5 : 8));
-      var barBlurPx = tierKey === 'crystal' ? 0 : (tierKey === 'prism' ? 4 : (tierKey === 'clear' ? 6 : 9));
-      var dockBlurPx = tierKey === 'crystal' ? 0 : (tierKey === 'prism' ? 1.5 : (tierKey === 'clear' ? 3 : 4.5));
+      if (tierKey === 'crystal') tierKey = 'prism';
+      var frostPx = Math.max(0, Math.min(16, Number.isFinite(Number(opts.frost)) ? Number(opts.frost) : (tierKey === 'prism' ? 3 : (tierKey === 'clear' ? 5 : 8))));
+      var cardBlurPx = Math.round(frostPx);
+      var barBlurPx = Math.round(Math.max(2, frostPx * 1.75));
+      var dockBlurPx = Math.round(Math.max(1.5, frostPx * 0.75) * 10) / 10;
       var satDock = (1.96 * vibRatio).toFixed(2);
-      var pillBlurPx = tierKey === 'crystal' ? 2 : (tierKey === 'prism' ? 5 : (tierKey === 'clear' ? 7 : 8));
-      var capBlurPx = tierKey === 'crystal' ? 4 : (tierKey === 'prism' ? 8 : (tierKey === 'clear' ? 11 : 14));
+      var pillBlurPx = Math.round(Math.max(2, frostPx));
+      var capBlurPx = Math.round(Math.max(4, frostPx * 1.6));
+      var rootStyleLive = document.documentElement && document.documentElement.style;
+      if (rootStyleLive) {
+        setRootOpticVar(rootStyleLive, '--lg-card-blur', cardBlurPx + 'px');
+        setRootOpticVar(rootStyleLive, '--lg-bar-blur', barBlurPx + 'px');
+        setRootOpticVar(rootStyleLive, '--lg-sidebar-blur', Math.round(Math.max(2, frostPx * 1.55) * 10) / 10 + 'px');
+        setRootOpticVar(rootStyleLive, '--lg-dock-blur', dockBlurPx + 'px');
+        setRootOpticVar(rootStyleLive, '--lg-bar-sat', Math.round(145 * vibRatio) + '%');
+        setRootOpticVar(rootStyleLive, '--lg-sidebar-sat', Math.round(168 * vibRatio) + '%');
+        setRootOpticVar(rootStyleLive, '--lg-dock-sat', Math.round(210 * vibRatio) + '%');
+      }
 
       var curvBoost = 0.72 + opts.curvature * 0.28;
       var effScale = baseScale * curvBoost;
@@ -1368,12 +1383,12 @@
       };
     }
     return {
-      k: 560, c: 28.5,
-      hover: { tx: 0, ty: -0.9, sx: 1.014, sy: 1.014, magX: 0.65, magY: 0.45 },
-      hoverKick: { vy: -10, vsx: 0.12, vsy: 0.12 },
-      press: { tx: 0, ty: 0.9, sx: 0.972, sy: 0.968 },
-      downVel: { vx: 0, vy: 34, vsx: -0.62, vsy: -0.72 },
-      upVel: { vx: 0, vy: -64, vsx: 0.72, vsy: 0.86 }
+      k: 500, c: 16.5,
+      hover: { tx: 0, ty: -2.2, sx: 1.048, sy: 1.048, magX: 4.0, magY: 2.6 },
+      hoverKick: { vy: -28, vsx: 0.36, vsy: 0.36 },
+      press: { tx: 0, ty: 2.2, sx: 1.075, sy: 0.885 },
+      downVel: { vx: 0, vy: 68, vsx: 1.35, vsy: -2.15 },
+      upVel: { vx: 0, vy: -128, vsx: -1.85, vsy: 2.95 }
     };
   }
 
@@ -1724,15 +1739,17 @@
       if (chk) {
         if (!allowDisabled && chk.disabled) return null;
         if (chk.matches && chk.matches(EXCLUDED_CHK_SEL)) return null;
-        if (chk.closest('.ob-contact-item, .apple-check-chip')) return null;
-        return { input: chk, wrap: chk, kind: 'pill', travelPx: 16, viaLabelText: false };
+        if (chk.closest('.ob-contact-item')) return null;
+        var isChip = Boolean(chk.closest('.apple-check-chip'));
+        return { input: chk, wrap: chk, kind: 'pill', travelPx: isChip ? 12 : 16, viaLabelText: false };
       }
-      // 支持点击包裹式 <label> 文字（如「展开思考 / 思考中译 / 锁定底部 / 工具开关」）同步触发液滴按压与顺滑滑行
+      // 支持点击包裹式 <label> 文字（如「展开思考 / 思考中译 / 锁定底部 / 芯片开关」）同步触发液滴按压与顺滑滑行
       var wrapLbl = target.closest('label');
-      if (wrapLbl && !wrapLbl.closest('.ob-contact-item, .apple-check-chip') && !target.closest('a, button, select, textarea, input:not([type="checkbox"])')) {
+      if (wrapLbl && !wrapLbl.closest('.ob-contact-item') && !target.closest('a, button, select, textarea, input:not([type="checkbox"])')) {
         var lblChk = wrapLbl.querySelector('input[type="checkbox"]');
         if (lblChk && (allowDisabled || !lblChk.disabled) && !(lblChk.matches && lblChk.matches(EXCLUDED_CHK_SEL))) {
-          return { input: lblChk, wrap: lblChk, kind: 'pill', travelPx: 16, viaLabelText: true };
+          var lblIsChip = Boolean(wrapLbl.classList && wrapLbl.classList.contains('apple-check-chip'));
+          return { input: lblChk, wrap: lblChk, kind: 'pill', travelPx: lblIsChip ? 12 : 16, viaLabelText: true };
         }
       }
       return null;
@@ -2289,6 +2306,7 @@
     },
     applyPreset: function (presetKey, cfg) {
       var normKey = String(presetKey || '').toLowerCase();
+      if (normKey === 'crystal') normKey = 'prism';
       var p = OPTICS_PRESETS[normKey];
       if (!p) return false;
       activeMaterialTier = normKey;
@@ -2304,7 +2322,7 @@
       if (opticsUserEdited || !remoteObj || typeof remoteObj !== 'object') return;
       var rNum = Number(remoteObj.refract);
       if (Number.isFinite(rNum)) {
-        activeMaterialTier = rNum < 1.33 ? 'regular' : (rNum < 1.58 ? 'clear' : (rNum < 1.86 ? 'prism' : 'crystal'));
+        activeMaterialTier = rNum < 1.33 ? 'regular' : (rNum < 1.58 ? 'clear' : 'prism');
       }
       window.__lgOptics.apply(remoteObj, { skipRemote: true, persistLocal: true });
     },
@@ -2319,158 +2337,243 @@
       });
     }
   };
-  if (tunerBtn && tunerPop) {
-    var inRef = document.getElementById('lgInRefract');
-    var inDisp = document.getElementById('lgInDisp');
-    var inRim = document.getElementById('lgInRim');
-    var inCurv = document.getElementById('lgInCurv');
-    var inVib = document.getElementById('lgInVib');
-    var inSvg = document.getElementById('lgInSvg');
-    var presetWrap = document.getElementById('lgTunerPresets');
-    var vRef = document.getElementById('lgValRefract');
-    var vDisp = document.getElementById('lgValDisp');
-    var vRim = document.getElementById('lgValRim');
-    var vCurv = document.getElementById('lgValCurv');
-    var vVib = document.getElementById('lgValVib');
-    var vSvg = document.getElementById('lgValSvg');
-    var lastUiPreset = null;
-    function setLabelIfChanged(el, txt) {
-      if (el && el.__lastOptTxt !== txt) {
-        el.__lastOptTxt = txt;
-        el.textContent = txt;
+  // ── 控制中心竖向粗胶囊滑块（.cc-vslider）1:1 跟手拖拽与数值柱高同步 ──
+  function syncCcVSliderVisual(input) {
+    if (!input) return;
+    var wrap = input.closest ? input.closest('.cc-vslider') : null;
+    if (!wrap) return;
+    var min = Number(input.min); if (!Number.isFinite(min)) min = 0;
+    var max = Number(input.max); if (!Number.isFinite(max) || max <= min) max = 100;
+    var val = Number(input.value); if (!Number.isFinite(val)) val = min;
+    var pct = Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100));
+    if (wrap.style && wrap.style.setProperty) {
+      wrap.style.setProperty('--cc-pct', pct.toFixed(2) + '%');
+    }
+    if (wrap.classList) wrap.classList.toggle('is-disabled', Boolean(input.disabled));
+  }
+  function initCcVerticalSliders() {
+    if (!document.querySelectorAll) return;
+    var nodes = document.querySelectorAll('.cc-vslider');
+    for (var ci = 0; ci < nodes.length; ci++) {
+      (function (wrap) {
+        if (!wrap || wrap.__ccSliderBound) return;
+        wrap.__ccSliderBound = true;
+        var track = wrap.querySelector('.cc-vslider-track');
+        var input = wrap.querySelector('input[type="range"]');
+        if (!track || !input) return;
+        try {
+          var proto = Object.getPrototypeOf(input);
+          var valDesc = (proto && Object.getOwnPropertyDescriptor(proto, 'value'))
+            || (typeof HTMLInputElement !== 'undefined' && Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value'));
+          if (valDesc && typeof valDesc.get === 'function' && typeof valDesc.set === 'function') {
+            Object.defineProperty(input, 'value', {
+              configurable: true,
+              enumerable: true,
+              get: function () { return valDesc.get.call(this); },
+              set: function (v) { valDesc.set.call(this, v); syncCcVSliderVisual(this); }
+            });
+          }
+          var disDesc = (proto && Object.getOwnPropertyDescriptor(proto, 'disabled'))
+            || (typeof HTMLInputElement !== 'undefined' && Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'disabled'));
+          if (disDesc && typeof disDesc.get === 'function' && typeof disDesc.set === 'function') {
+            Object.defineProperty(input, 'disabled', {
+              configurable: true,
+              enumerable: true,
+              get: function () { return disDesc.get.call(this); },
+              set: function (v) { disDesc.set.call(this, v); syncCcVSliderVisual(this); }
+            });
+          }
+        } catch (e) {}
+        syncCcVSliderVisual(input);
+        input.addEventListener('input', function () { syncCcVSliderVisual(input); });
+        input.addEventListener('change', function () { syncCcVSliderVisual(input); });
+
+        var dragging = false;
+        function applyClientY(clientY) {
+          if (input.disabled) return;
+          var r = track.getBoundingClientRect();
+          if (!r || r.height <= 4) return;
+          var ratio = Math.max(0, Math.min(1, (r.bottom - clientY) / r.height));
+          var min = Number(input.min); if (!Number.isFinite(min)) min = 0;
+          var max = Number(input.max); if (!Number.isFinite(max) || max <= min) max = 100;
+          var step = Number(input.step); if (!Number.isFinite(step) || step <= 0) step = 1;
+          var raw = min + ratio * (max - min);
+          var stepped = Math.round((raw - min) / step) * step + min;
+          var decimals = (String(step).split('.')[1] || '').length;
+          var clamped = Math.max(min, Math.min(max, Number(stepped.toFixed(decimals))));
+          if (String(clamped) !== String(input.value)) {
+            input.value = String(clamped);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+          } else {
+            syncCcVSliderVisual(input);
+          }
+        }
+        track.addEventListener('pointerdown', function (ev) {
+          if (input.disabled || ev.button === 2) return;
+          dragging = true;
+          window.__lgRangeDragging = true;
+          if (wrap.classList) wrap.classList.add('is-dragging');
+          if (track.setPointerCapture && ev.pointerId !== undefined) {
+            try { track.setPointerCapture(ev.pointerId); } catch (e) {}
+          }
+          applyClientY(ev.clientY);
+          ev.preventDefault();
+        });
+        track.addEventListener('pointermove', function (ev) {
+          if (!dragging) return;
+          applyClientY(ev.clientY);
+          ev.preventDefault();
+        });
+        function endDrag(ev) {
+          if (!dragging) return;
+          dragging = false;
+          window.__lgRangeDragging = false;
+          if (wrap.classList) wrap.classList.remove('is-dragging');
+          if (track.releasePointerCapture && ev && ev.pointerId !== undefined) {
+            try { track.releasePointerCapture(ev.pointerId); } catch (e) {}
+          }
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        track.addEventListener('pointerup', endDrag);
+        track.addEventListener('pointercancel', endDrag);
+      })(nodes[ci]);
+    }
+  }
+  initCcVerticalSliders();
+
+  var inFrost = document.getElementById('lgInFrost');
+  var inRim = document.getElementById('lgInRim');
+  var inVib = document.getElementById('lgInVib');
+  var presetWrap = document.getElementById('lgTunerPresets');
+  var vFrost = document.getElementById('lgValFrost');
+  var vRim = document.getElementById('lgValRim');
+  var vVib = document.getElementById('lgValVib');
+  var lastUiPreset = null;
+  function setLabelIfChanged(el, txt) {
+    if (el && el.__lastOptTxt !== txt) {
+      el.__lastOptTxt = txt;
+      el.textContent = txt;
+    }
+  }
+  syncTunerUiFn = function (skipInput) {
+    if (inFrost && inFrost !== skipInput) inFrost.value = String(opts.frost);
+    if (inRim && inRim !== skipInput) inRim.value = String(opts.rim);
+    if (inVib && inVib !== skipInput) inVib.value = String(opts.vibrancy);
+    setLabelIfChanged(vFrost, (Math.round(opts.frost * 10) / 10) + 'px');
+    setLabelIfChanged(vRim, opts.rim.toFixed(2));
+    setLabelIfChanged(vVib, opts.vibrancy.toFixed(2));
+    syncCcVSliderVisual(inFrost);
+    syncCcVSliderVisual(inRim);
+    syncCcVSliderVisual(inVib);
+    var activePreset = detectActiveOpticsPreset();
+    var displayPreset = activePreset || 'custom';
+    if (lastUiPreset !== displayPreset && presetWrap && presetWrap.children) {
+      lastUiPreset = displayPreset;
+      for (var pi = 0; pi < presetWrap.children.length; pi++) {
+        var pb = presetWrap.children[pi];
+        if (!pb || !pb.dataset) continue;
+        var pk = pb.dataset.opticsPreset || (pb.getAttribute && pb.getAttribute('data-optics-preset')) || '';
+        if (!pk) continue;
+        var matched = pk === displayPreset;
+        if (pb.classList) pb.classList.toggle('is-active', matched);
+        if (pb.setAttribute) pb.setAttribute('aria-pressed', matched ? 'true' : 'false');
+      }
+      if (presetWrap.__lgSeg && typeof presetWrap.__lgSeg.sync === 'function') {
+        presetWrap.__lgSeg.sync({ immediate: false });
       }
     }
-    syncTunerUiFn = function (skipInput) {
-      if (inRef && inRef !== skipInput) inRef.value = String(opts.refract);
-      if (inDisp && inDisp !== skipInput) inDisp.value = String(opts.disp);
-      if (inRim && inRim !== skipInput) inRim.value = String(opts.rim);
-      if (inCurv && inCurv !== skipInput) inCurv.value = String(opts.curvature);
-      if (inVib && inVib !== skipInput) inVib.value = String(opts.vibrancy);
-      if (inSvg && inSvg !== skipInput) inSvg.value = String(opts.svgScale);
-      setLabelIfChanged(vRef, opts.refract.toFixed(2));
-      setLabelIfChanged(vDisp, opts.disp.toFixed(2));
-      setLabelIfChanged(vRim, opts.rim.toFixed(2));
-      setLabelIfChanged(vCurv, opts.curvature.toFixed(2));
-      setLabelIfChanged(vVib, opts.vibrancy.toFixed(2));
-      setLabelIfChanged(vSvg, String(opts.svgScale));
-      var activePreset = detectActiveOpticsPreset();
-      if (lastUiPreset !== activePreset && presetWrap && presetWrap.children) {
-        lastUiPreset = activePreset;
-        for (var pi = 0; pi < presetWrap.children.length; pi++) {
-          var pb = presetWrap.children[pi];
-          if (!pb || !pb.dataset) continue;
-          var pk = pb.dataset.opticsPreset || (pb.getAttribute && pb.getAttribute('data-optics-preset')) || '';
-          if (!pk) continue;
-          var matched = pk === activePreset;
-          if (pb.classList) pb.classList.toggle('is-active', matched);
-          if (pb.setAttribute) pb.setAttribute('aria-pressed', matched ? 'true' : 'false');
+  };
+  syncTunerUiFn();
+  if (presetWrap) {
+    var handlePresetSelect = function (btn) {
+      if (!btn) return;
+      var pk = (btn.dataset && btn.dataset.opticsPreset) || (btn.getAttribute && btn.getAttribute('data-optics-preset')) || '';
+      if (!pk) return;
+      if (pk === 'custom') {
+        lastUiPreset = 'custom';
+        var kids = presetWrap.querySelectorAll ? presetWrap.querySelectorAll('.lg-tuner-preset') : [];
+        for (var ci = 0; ci < kids.length; ci++) {
+          var on = kids[ci] === btn;
+          if (kids[ci].classList) kids[ci].classList.toggle('is-active', on);
+          if (kids[ci].setAttribute) kids[ci].setAttribute('aria-pressed', on ? 'true' : 'false');
         }
+        if (presetWrap.__lgSeg && typeof presetWrap.__lgSeg.sync === 'function') {
+          presetWrap.__lgSeg.sync({ immediate: false });
+        }
+        return;
       }
+      window.__lgOptics.applyPreset(pk, { immediateRemote: true });
     };
-    syncTunerUiFn();
-    if (presetWrap) {
-      presetWrap.addEventListener('click', function (ev) {
-        var t = ev && ev.target;
-        var btn = (t && t.closest) ? t.closest('.lg-tuner-preset') : t;
-        if (!btn) return;
-        var pk = (btn.dataset && btn.dataset.opticsPreset) || (btn.getAttribute && btn.getAttribute('data-optics-preset')) || '';
-        if (pk) window.__lgOptics.applyPreset(pk, { immediateRemote: true });
-      });
-    }
-    function tunerContainsNode(rootNode, target) {
-      if (!rootNode || !target) return false;
-      if (rootNode === target) return true;
-      if (typeof rootNode.contains === 'function') return Boolean(rootNode.contains(target));
-      var cur = target.parentNode || target.parentElement;
-      while (cur) {
-        if (cur === rootNode) return true;
-        cur = cur.parentNode || cur.parentElement;
-      }
-      return false;
-    }
-    function isTunerPopOpen() {
-      return window.__lgPopover ? window.__lgPopover.isOpen(tunerPop) : !tunerPop.hidden;
-    }
-    function syncTunerBtnActive() {
-      var open = isTunerPopOpen();
-      if (tunerBtn.classList) tunerBtn.classList.toggle('is-active', open);
-      if (tunerBtn.setAttribute) tunerBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
-    }
-    function setTunerPopOpen(wantOpen) {
-      var popCtrl = window.__lgPopover;
-      if (wantOpen) {
-        if (popCtrl && typeof popCtrl.open === 'function') {
-          popCtrl.open(tunerPop, tunerBtn, { exclusiveGroup: 'topbar-pop', onClosed: syncTunerBtnActive });
-        } else {
-          tunerPop.hidden = false;
-        }
-        syncTunerBtnActive();
-      } else {
-        if (popCtrl && typeof popCtrl.close === 'function') {
-          popCtrl.close(tunerPop, tunerBtn, { onClosed: syncTunerBtnActive });
-        } else {
-          tunerPop.hidden = true;
-        }
-        syncTunerBtnActive();
-      }
-    }
-    tunerBtn.addEventListener('click', function (ev) {
-      ev.stopPropagation();
-      setTunerPopOpen(!isTunerPopOpen());
-    });
-    var tunerCloseBtn = document.getElementById('lgTunerClose');
-    if (tunerCloseBtn) {
-      tunerCloseBtn.addEventListener('click', function (ev) {
-        ev.stopPropagation();
-        setTunerPopOpen(false);
-      });
-    }
-    function handleOutsideTunerDismiss(ev) {
-      if (!isTunerPopOpen()) return;
+    presetWrap.addEventListener('click', function (ev) {
       var t = ev && ev.target;
-      if (tunerContainsNode(tunerPop, t) || tunerContainsNode(tunerBtn, t)) return;
-      setTunerPopOpen(false);
+      var btn = (t && t.closest) ? t.closest('.lg-tuner-preset') : t;
+      handlePresetSelect(btn);
+    });
+    if (typeof window.mountLiquidSegmented === 'function' && !presetWrap.__lgSeg) {
+      window.mountLiquidSegmented(presetWrap, {
+        itemSelector: '.lg-tuner-preset',
+        activeClass: 'is-active',
+        onPick: handlePresetSelect
+      });
     }
-    // 捕获阶段 (capture: true) 监听 pointerdown 与 click，确保点击任何调用了 stopPropagation() 的顶栏按钮（如 🎨 主题按钮）、下拉框或空白区都能 100% 自动收起
-    document.addEventListener('pointerdown', handleOutsideTunerDismiss, true);
-    document.addEventListener('click', handleOutsideTunerDismiss, true);
-    document.addEventListener('keydown', function (ev) {
-      if (ev && ev.key === 'Escape' && isTunerPopOpen()) {
-        setTunerPopOpen(false);
+  }
+  var ccFitTabs = document.getElementById('customBgFitTabs');
+  if (ccFitTabs && typeof window.mountLiquidSegmented === 'function' && !ccFitTabs.__lgSeg) {
+    window.mountLiquidSegmented(ccFitTabs, {
+      itemSelector: '.bg-fit-tab',
+      activeClass: 'is-active',
+      onPick: function (btn) {
+        if (btn && typeof btn.click === 'function') btn.click();
       }
-    }, true);
-    if (typeof window.addEventListener === 'function') {
-      window.addEventListener('hashchange', function () {
-        if (isTunerPopOpen()) setTunerPopOpen(false);
-      });
-    }
-    function bindTunerRangeInput(el, key, extraCfg) {
-      if (!el) return;
-      el.addEventListener('input', function () {
-        opticsUserEdited = true;
-        var patch = {};
-        patch[key] = this.value;
-        assignNormalizedOptics(patch);
-        var cfg = { interactiveInput: true, skipInput: this };
-        if (extraCfg && extraCfg.debounceCurvMap) cfg.debounceCurvMap = true;
-        persistAndRefreshOptics(cfg);
-      });
-      el.addEventListener('change', function () {
-        flushOpticsLocalPersist();
-      });
-    }
-    bindTunerRangeInput(inRef, 'refract');
-    bindTunerRangeInput(inDisp, 'disp');
-    bindTunerRangeInput(inRim, 'rim');
-    bindTunerRangeInput(inCurv, 'curvature', { debounceCurvMap: true });
-    bindTunerRangeInput(inVib, 'vibrancy');
-    bindTunerRangeInput(inSvg, 'svgScale');
-    var resetBtn = document.getElementById('lgTunerReset');
-    if (resetBtn) resetBtn.addEventListener('click', function () {
-      opticsUserEdited = true;
-      window.__lgOptics.reset({ skipRemote: false });
+    });
+    ccFitTabs.addEventListener('click', function () {
+      if (ccFitTabs.__lgSeg && typeof ccFitTabs.__lgSeg.sync === 'function') {
+        requestAnimationFrame(function () { ccFitTabs.__lgSeg.sync({ immediate: false }); });
+      }
     });
   }
+  var ccPopEl = document.getElementById('bgSettingsPopover');
+  if (ccPopEl && typeof MutationObserver === 'function') {
+    new MutationObserver(function () {
+      if (!ccPopEl.hidden) {
+        requestAnimationFrame(function () {
+          if (presetWrap && presetWrap.__lgSeg && typeof presetWrap.__lgSeg.sync === 'function') {
+            presetWrap.__lgSeg.sync({ immediate: true });
+          }
+          if (ccFitTabs && ccFitTabs.__lgSeg && typeof ccFitTabs.__lgSeg.sync === 'function') {
+            ccFitTabs.__lgSeg.sync({ immediate: true });
+          }
+        });
+      }
+    }).observe(ccPopEl, { attributes: true, attributeFilter: ['hidden'] });
+  }
+  function bindCcOpticInput(el, handler) {
+    if (!el) return;
+    el.addEventListener('input', function () {
+      opticsUserEdited = true;
+      handler(this.value);
+      persistAndRefreshOptics({ interactiveInput: true, skipInput: this });
+    });
+    el.addEventListener('change', function () {
+      flushOpticsLocalPersist();
+    });
+  }
+  bindCcOpticInput(inFrost, function (val) {
+    assignNormalizedOptics({ frost: val });
+  });
+  bindCcOpticInput(inRim, function (val) {
+    var r = clampOptFloat(val, 0, 1.5, 2, 0.82);
+    var linkedDisp = clampOptFloat(r * 0.48, 0, 0.85, 2, 0.32);
+    assignNormalizedOptics({ rim: r, disp: linkedDisp });
+  });
+  bindCcOpticInput(inVib, function (val) {
+    assignNormalizedOptics({ vibrancy: val });
+  });
+  var resetBtn = document.getElementById('lgTunerReset');
+  if (resetBtn) resetBtn.addEventListener('click', function () {
+    opticsUserEdited = true;
+    window.__lgOptics.reset({ skipRemote: false });
+  });
 
   // ── 4. WebGL 真光路七步渲染器（Auroraqua 极光流体 FBO + Cyt-56 Snell 折射 & BK7 色散）──
   var canvas = document.getElementById('lgWebglCanvas');

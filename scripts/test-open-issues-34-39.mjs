@@ -1103,21 +1103,18 @@ test('Liquid Glass Batch 2–4 前端物理与调参: LiquidSlider、分段导�
   h.window.dispatch('pointerup', {});
   assert.equal(metricCard.getAttribute('data-card-pressed'), null);
 
-  // Batch 4: #lgTunerPop Curvature & Vibrancy + /api/ui-prefs Sync
-  inCurv.value = '1.55'; inCurv.dispatch('input', {});
+  // Batch 4: 合并进控制中心后的光学滑块 (Vibrancy + Frost) & /api/ui-prefs Sync
   inVib.value = '1.90'; inVib.dispatch('input', {});
-  assert.equal(h.docEl.style.getPropertyValue('--lg-curvature'), '1.55');
   assert.equal(h.docEl.style.getPropertyValue('--lg-vibrancy'), '1.90');
   assert.match(h.docEl.style.getPropertyValue('--lg-card-filter'), /saturate\(2\.46\)/);
   h.advanceTime(260);
   await Promise.resolve();
   const opticsPosts = h.apiRecords.filter((c) => c.path.includes('api/ui-prefs') && c.method === 'POST' && c.body?.optics);
   assert.ok(opticsPosts.length >= 1);
-  assert.equal(opticsPosts.at(-1).body.optics.curvature, 1.55);
   assert.equal(opticsPosts.at(-1).body.optics.vibrancy, 1.90);
   tunerReset.dispatch('click', {});
   assert.deepEqual({ ...h.window.__lgOptics.get() }, {
-    refract: 1.20, disp: 0.32, rim: 0.82, svgScale: 22, curvature: 1.00, vibrancy: 1.35,
+    refract: 1.20, disp: 0.32, rim: 0.82, svgScale: 22, curvature: 1.00, vibrancy: 1.35, frost: 8,
   });
 });
 
@@ -1175,7 +1172,7 @@ test('Liquid Glass Batch 4 后端 /api/ui-prefs 6 维光学参数归一化持久
   }
 
   const mcpHtml = buildMcpConsoleHtml();
-  assert.ok(mcpHtml.includes('id="lgInCurv"') && mcpHtml.includes('id="lgInVib"'));
+  assert.ok(mcpHtml.includes('id="lgInFrost"') && mcpHtml.includes('id="lgInRim"') && mcpHtml.includes('id="lgInVib"'));
   assert.ok(mcpHtml.includes('__lgToggleEngine') && mcpHtml.includes('__lgSliderEngine') && mcpHtml.includes('__lgOptics'));
   const inlineScripts = [...mcpHtml.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]);
   assert.ok(inlineScripts.length >= 1);
@@ -1190,16 +1187,19 @@ test('Liquid Glass v3.5.0-beta.4: 顶栏光学按钮露出、侧边栏折射通�
   const memoryJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/memory.js'), 'utf8');
   const updaterJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/updater-shared.js'), 'utf8');
 
-  // 1) 顶栏 💧 光学调参按钮不再硬编码 hidden，且简洁/磨砂模式仍由 CSS 屏蔽
-  const tunerBtnTag = consoleHtml.match(/<button\b[^>]*\bid="lgTunerBtn"[^>]*>/i)?.[0] || '';
-  assert.ok(tunerBtnTag, 'console.html 应包含 #lgTunerBtn');
-  assert.ok(!/\bhidden\b/i.test(tunerBtnTag), '#lgTunerBtn 不应硬编码 hidden 属性');
-  assert.match(lgCss, /html\[data-theme-variant\^="google-"\]\s+#lgTunerBtn/);
+  // 1) 外观控制中心按钮 #simpleModeToggle 与内嵌光学预设 #lgTunerPresets 完整存在
+  const hubBtnTag = consoleHtml.match(/<button\b[^>]*\bid="simpleModeToggle"[^>]*>/i)?.[0] || '';
+  assert.ok(hubBtnTag, 'console.html 应包含 #simpleModeToggle 外观控制中心按钮');
+  assert.ok(!/\bhidden\b/i.test(hubBtnTag), '#simpleModeToggle 不应硬编码 hidden 属性');
+  assert.ok(consoleHtml.includes('id="lgTunerPresets"'), '外观控制中心应内嵌 #lgTunerPresets 三档材质切换');
 
-  // 2) console.html 与 memory.js 中所有 <input type="range"> 全部挂载 lg-slider
+  // 2) console.html 中主画布横向滑块挂载 lg-slider，控制中心竖向粗胶囊滑块挂载于 .cc-vslider
   const htmlRanges = [...consoleHtml.matchAll(/<input\b[^>]*\btype="range"[^>]*>/gi)].map((m) => m[0]);
-  assert.ok(htmlRanges.length >= 20, `console.html 应至少包含 20 个 range 滑块，实际 ${htmlRanges.length}`);
+  assert.ok(htmlRanges.length >= 16, `console.html 应至少包含 16 个 range 滑块，实际 ${htmlRanges.length}`);
+  const ccRangeIds = new Set(['lgInFrost', 'lgInRim', 'lgInVib', 'frostedCardAlphaRange', 'frostedPanelBlurRange', 'simpleCardAlphaRange', 'customBgBlurRange', 'customBgScrimRange']);
   for (const tag of htmlRanges) {
+    const rid = tag.match(/\bid="([^"]+)"/i)?.[1] || '';
+    if (ccRangeIds.has(rid)) continue;
     assert.match(tag, /\bclass="[^"]*\blg-slider\b[^"]*"/, `发现未挂载 lg-slider 的滑块: ${tag}`);
   }
   const memRanges = [...memoryJs.matchAll(/<input\b[^>]*\btype="range"[^>]*>/gi)].map((m) => m[0]);
@@ -1865,7 +1865,6 @@ test('Liquid Glass v3.5.0-beta.26 (P1): 顶栏操作胶囊分组 (.lg-capsule-gr
     'statusText',
     'openUpdaterBtn',
     'openFeedbackBtn',
-    'lgTunerBtn',
     'simpleModeToggle',
     'themeToggle',
     'openExternalBrowser',
@@ -2304,21 +2303,19 @@ test('Liquid Glass v3.5.0-beta.30 (P5-1 ~ P5-4): 光学实验室三档官方材�
   assert.equal(btnClear.classList.contains('is-active'), true);
   assert.equal(btnClear.getAttribute('aria-pressed'), 'true');
   assert.equal(btnRegular.classList.contains('is-active'), false);
-  assert.equal(vRef.textContent, '1.45');
-  assert.equal(vDisp.textContent, '0.46');
-  assert.equal(vSvg.textContent, '28');
+  assert.equal(vRim.textContent, '0.98');
+  assert.equal(vVib.textContent, '1.52');
 
   // 点击「棱镜 Prism」胶囊（第 3 档高透棱镜）
   btnPrism.dispatch('click', { target: btnPrism });
   assert.equal(h.window.__lgOptics.getActivePreset(), 'prism');
   assert.equal(btnPrism.classList.contains('is-active'), true);
-  assert.equal(vRef.textContent, '1.72');
-  assert.equal(vDisp.textContent, '0.64');
-  assert.equal(vCurv.textContent, '1.38');
+  assert.equal(vRim.textContent, '1.16');
+  assert.equal(vVib.textContent, '1.72');
 
-  // 手动拖动任意单根滑块偏离预设值 -> 自动解除三档预设高亮
-  inDisp.value = '0.50';
-  inDisp.dispatch('input', { target: inDisp });
+  // 手动拖动单根有效滑块偏离预设值 -> 自动解除三档预设高亮
+  inRim.value = '0.50';
+  inRim.dispatch('input', { target: inRim });
   assert.equal(h.window.__lgOptics.getActivePreset(), '');
   assert.equal(btnRegular.classList.contains('is-active'), false);
   assert.equal(btnClear.classList.contains('is-active'), false);
@@ -2328,8 +2325,8 @@ test('Liquid Glass v3.5.0-beta.30 (P5-1 ~ P5-4): 光学实验室三档官方材�
   resetBtn.dispatch('click', { target: resetBtn });
   assert.equal(h.window.__lgOptics.getActivePreset(), 'regular');
   assert.equal(btnRegular.classList.contains('is-active'), true);
-  assert.equal(vRef.textContent, '1.20');
-  assert.equal(vDisp.textContent, '0.32');
+  assert.equal(vRim.textContent, '0.82');
+  assert.equal(vVib.textContent, '1.35');
 });
 
 test('Liquid Glass v3.5.0-beta.31: Apple iOS 26 宽胶囊滑块开关 (48×26 / 24×20)、(3,4,2) 点击层防覆盖、轻点手抖防吞击、捕获态弹簧存活与黑话开关原地 DOM 保活', () => {
@@ -2456,17 +2453,17 @@ test('Liquid Glass v3.5.0-beta.32: 「去白雾 · 真水晶折射」光学重�
     }
   });
 
-  // 默认 Regular 预设：data-optics-preset="regular"，采用贴合圆角裁切的纯净 GPU Dual-Kawase blur(8px) / blur(9px)（零四角方形外溢）
+  // 默认 Regular 预设：data-optics-preset="regular"，采用贴合圆角裁切的纯净 GPU Dual-Kawase blur(8px)
   assert.equal(h.docEl.dataset.opticsPreset, 'regular');
   assert.match(h.docEl.style.getPropertyValue('--lg-card-filter'), /^blur\(8px\)\s+saturate\(/, 'Regular 档大卡片必须采用零四角外溢的 8px 低雾度硬件柔焦');
-  assert.match(h.docEl.style.getPropertyValue('--lg-bar-filter'), /^blur\(9px\)\s+saturate\(/, 'Regular 档顶栏必须采用零四角外溢的 9px 低雾度硬件柔焦');
+  assert.match(h.docEl.style.getPropertyValue('--lg-bar-filter'), /^blur\(14px\)\s+saturate\(/, 'Regular 档顶栏必须按 frost*1.75 输出 14px 硬件柔焦');
   assert.equal(h.docEl.style.getPropertyValue('--lg-rim-gain'), '1.000');
 
-  // 切换至第 2 档「清透 Clear」预设：data-optics-preset="clear"，柔焦递减至 blur(5px) / blur(6px)
+  // 切换至第 2 档「清透 Clear」预设：data-optics-preset="clear"，柔焦递减至 blur(5px)
   h.window.__lgOptics.applyPreset('clear', { skipRemote: true });
   assert.equal(h.docEl.dataset.opticsPreset, 'clear');
   assert.match(h.docEl.style.getPropertyValue('--lg-card-filter'), /^blur\(5px\)\s+saturate\(/, 'Clear 档（第 2 档）大卡片应降至 blur(5px) 柔透玻璃档');
-  assert.match(h.docEl.style.getPropertyValue('--lg-bar-filter'), /^blur\(6px\)\s+saturate\(/, 'Clear 档（第 2 档）顶栏应降至 blur(6px) 柔透玻璃档');
+  assert.match(h.docEl.style.getPropertyValue('--lg-bar-filter'), /^blur\(9px\)\s+saturate\(/, 'Clear 档（第 2 档）顶栏应降至 blur(9px) 柔透玻璃档');
 
   // 切换至第 3 档「棱镜 Prism」预设：data-optics-preset="prism"，进一步降至 blur(3px) 超清透高色散档
   h.window.__lgOptics.applyPreset('prism', { skipRemote: true });
@@ -2548,12 +2545,13 @@ test('Liquid Glass v3.5.0-beta.34: 根除顶栏搜索框与卡片四角方形溢
     '搜索胶囊样式必须挂载在 999px 圆角 .topbar-search input 上'
   );
 
-  // 2) 新增第四档「全透 Crystal」预设、浅色壁纸去黑灰幕布与 9px 镂空圆角 3D 弧面折光环校验
+  // 2) 精简为三档实用预设（标准 / 清透 / 棱镜，移除无用的全透 Crystal）
   assert.match(
     consoleHtml,
-    /id="lgTunerPresets"[\s\S]*?data-optics-preset="regular"[\s\S]*?data-optics-preset="clear"[\s\S]*?data-optics-preset="prism"[\s\S]*?data-optics-preset="crystal"/,
-    '#lgTunerPresets 必须包含 标准 / 清透 / 棱镜 / 全透 四档材质预设按钮'
+    /id="lgTunerPresets"[\s\S]*?data-optics-preset="regular"[\s\S]*?data-optics-preset="clear"[\s\S]*?data-optics-preset="prism"/,
+    '#lgTunerPresets 必须包含 标准 / 清透 / 棱镜 三档实用材质预设按钮'
   );
+  assert.equal(consoleHtml.includes('data-optics-preset="crystal"'), false, '已移除不实用的全透 Crystal 按钮');
   assert.match(
     lgCss,
     /html\[data-optics-preset="crystal"\]:not\(\[data-theme="dark"\]\)[\s\S]*?--card:\s*rgba\(255,\s*255,\s*255,\s*0\.02\);/,
@@ -2598,14 +2596,13 @@ test('Liquid Glass v3.5.0-beta.34: 根除顶栏搜索框与卡片四角方形溢
     }
   });
 
+  // 旧版 crystal 预设平滑回落至 prism（不再使用可读性崩塌的 0px 全透）
   btnCrystal.dispatch('click', { target: btnCrystal });
-  assert.equal(h.docEl.dataset.opticsPreset, 'crystal');
-  assert.equal(btnCrystal.classList.contains('is-active'), true);
-  assert.equal(btnCrystal.getAttribute('aria-pressed'), 'true');
+  assert.equal(h.docEl.dataset.opticsPreset, 'prism');
   const cardFilter = h.docEl.style.getPropertyValue('--lg-card-filter');
   const barFilter = h.docEl.style.getPropertyValue('--lg-bar-filter');
-  assert.match(cardFilter, /^blur\(0px\)\s+saturate\(/, `Crystal 全透档卡片必须为 blur(0px) 零雾全透: ${cardFilter}`);
-  assert.match(barFilter, /^blur\(0px\)\s+saturate\(/, `Crystal 全透档顶栏必须为 blur(0px) 零雾全透: ${barFilter}`);
+  assert.match(cardFilter, /^blur\(3px\)\s+saturate\(/, `回落 prism 档卡片必须为 blur(3px): ${cardFilter}`);
+  assert.match(barFilter, /^blur\(5px\)\s+saturate\(/, `回落 prism 档顶栏必须为 blur(5px): ${barFilter}`);
   assert.equal(/url\(#lg-lens-(?:card|bar)\)/.test(cardFilter + ' ' + barFilter), false, '大卡片与顶栏主底严禁挂载产生直角方形外溢的 SVG url(#lg-lens-card/bar)');
 });
 
@@ -2822,7 +2819,7 @@ test('Liquid Glass v3.5.0-beta.41: 单色 SF 矢量光学图标、零静态 dash
   assert.match(modelsJs, /buildEffortSfGlyph/, 'models.js 必须通过 buildEffortSfGlyph 渲染单色 SF 矢量图标');
   assert.match(modelsJs, /ms-effort-badge/, 'models.js 必须使用独立 .ms-effort-badge 渲染精简「慢速」微胶囊');
   assert.match(consoleHtml, /id="openUpdaterBtn"[\s\S]{0,420}class="lg-sf-ico"/, '顶栏更新按钮必须内嵌单色 .lg-sf-ico 矢量图标');
-  assert.match(consoleHtml, /id="lgTunerBtn"[\s\S]{0,420}class="lg-sf-ico"/, '顶栏液态光学按钮必须内嵌单色 .lg-sf-ico 矢量图标');
+  assert.match(consoleHtml, /id="simpleModeToggle"[\s\S]{0,420}class="lg-sf-ico"/, '顶栏外观控制中心按钮必须内嵌单色 .lg-sf-ico 矢量图标');
 
   let toastEl = null;
   const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
@@ -2886,7 +2883,7 @@ test('Liquid Glass v3.5.0-beta.42 (P1): 苹果 HIG 空间呼吸感、无框行�
   assert.match(liquidCss, /#ovPresetTile\s+\.ov-flag:not\(\.is-on\)[\s\S]*?opacity:\s*0\.42/, '未启用发言档位微标签应降噪淡化并移除独立胶囊框');
   assert.match(liquidCss, /#section-engine\s+\.ms-step-num\s*\{\s*display:\s*none/, '液态玻璃模式下模型工作室应隐藏向导式数字圆圈 1/2');
   assert.equal(consoleHtml.includes('Reasoning Effort'), false, '模型工作室小标题不应再残留冗余英文括号（Reasoning Effort）');
-  assert.match(modelsJs, /已聚合 \$\{msFamilies\.length\} 款基座模型 · 应用后自动热同步全部活跃会话/, '模型工作室底部提示语应收敛为平静单句');
+  assert.match(modelsJs, /已聚合 \$\{msFamilies\.length\} 款基座模型 · 选择后自动保存并热同步/, '模型工作室底部提示语应收敛为平静单句');
 
   // 2) P1-B: 顶栏语义瘦身（合并重复 #themeToggle 至主题设置浮层，保持 2+2+2 三胶囊簇平衡，同时保留 DOM 节点兼容省电模式）
   assert.match(liquidCss, /html:not\(\[data-theme-variant\^="google-"\]\)\s+\.topbar-actions\s+#themeToggle\s*\{\s*display:\s*none/, '液态玻璃模式下顶栏应隐藏与主题浮层重复的 #themeToggle 按钮');
@@ -4275,17 +4272,14 @@ test('Liquid Glass v3.5.0-beta.56: 7 项连续拖拽与弹窗开关满帧压榨�
     return origStorageSet(k, v);
   };
   for (let stepIdx = 1; stepIdx <= 10; stepIdx += 1) {
-    inRef.value = (1.20 + stepIdx * 0.04).toFixed(2);
-    inRef.dispatch('input', { target: inRef });
     inRim.value = (0.82 + stepIdx * 0.03).toFixed(2);
     inRim.dispatch('input', { target: inRim });
   }
-  assert.equal(vRef.textContent, '1.60', '折射率读数应在交互首帧同步更新');
   assert.equal(vRim.textContent, '1.12', '高光读数应在交互首帧同步更新');
   assert.equal(localSetCalls, 0, '连续 input 拖拽途中严禁同步高频刷写 localStorage');
   h.stepFrames(1, 16);
-  assert.equal(cardFilterWrites, 0, '拖动折射率与边缘高光时严禁重写 :root --lg-card-filter 造成全页大卡片滤镜失效');
-  inRef.dispatch('change', { target: inRef });
+  assert.equal(cardFilterWrites, 0, '拖动边缘高光时严禁重写 :root --lg-card-filter 造成全页大卡片滤镜失效');
+  inRim.dispatch('change', { target: inRim });
   assert.equal(localSetCalls, 1, '松手 change 时应精确落盘 1 次 localStorage');
 
   // B) 优化 2 验证：通用连续滑块连续 25 次 pointermove 期间 0 次 getBoundingClientRect() 布局读取，且无连续重复 setProperty
@@ -4558,8 +4552,8 @@ test('47. v3.5.0-beta.63/79: Bottom floating capsule dock uses unified Apple Liq
     '.lg-bottom-dock must not use opaque 0.76 / 0.58 frosted plastic fills'
   );
   assert.ok(
-    dockSlice.includes('var(--lg-bottom-dock-bg,') && dockSlice.includes('backdrop-filter: blur(6px)'),
-    '.lg-bottom-dock must sync with liquid-clear --lg-bottom-dock-bg and low-haze 6px backdrop-filter'
+    dockSlice.includes('var(--lg-bottom-dock-bg,') && dockSlice.includes('backdrop-filter: blur(var(--lg-dock-blur, 6px))'),
+    '.lg-bottom-dock must sync with liquid-clear --lg-bottom-dock-bg and reactive --lg-dock-blur backdrop-filter'
   );
   assert.ok(
     dockSlice.includes('.lg-bottom-dock.v2-main-tabs:not([data-lg-hscroll-mask]))::before') &&
@@ -4729,9 +4723,9 @@ test('52. v3.5.0-beta.72: Eliminate topbar click left-cap black cone (xChannelSe
     'Light mode must fortify floating breadcrumb/sidebar typography and non-card panels (#section-live, .mem-split, .slang-scroll)'
   );
 
-  // 3) Strict weak-to-strong monotonic 4-preset progression (1. regular -> 2. clear -> 3. prism -> 4. crystal) + data-optics-base stability
+  // 3) Strict weak-to-strong monotonic 3-preset progression (1. regular -> 2. clear -> 3. prism) + data-optics-base stability + legacy crystal fallback to prism
   const orderMatch = [...html.matchAll(/class="lg-tuner-preset[^"]*"\s+data-optics-preset="([a-z]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(orderMatch, ['regular', 'clear', 'prism', 'crystal']);
+  assert.deepEqual(orderMatch, ['regular', 'clear', 'prism', 'custom']);
 
   const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
     const attach = (n) => { n._ownerDoc = document; return n; };
@@ -4747,7 +4741,7 @@ test('52. v3.5.0-beta.72: Eliminate topbar click left-cap black cone (xChannelSe
     }
   });
 
-  const orderedKeys = ['regular', 'clear', 'prism', 'crystal'];
+  const orderedKeys = ['regular', 'clear', 'prism'];
   const presets = h.window.__lgOptics.presets;
   for (let i = 1; i < orderedKeys.length; i += 1) {
     const prev = presets[orderedKeys[i - 1]];
@@ -4755,10 +4749,11 @@ test('52. v3.5.0-beta.72: Eliminate topbar click left-cap black cone (xChannelSe
     for (const dim of ['refract', 'disp', 'rim', 'curvature', 'vibrancy', 'svgScale']) {
       assert.ok(curr[dim] > prev[dim], `Expected ${orderedKeys[i]}.${dim} (${curr[dim]}) > ${orderedKeys[i - 1]}.${dim} (${prev[dim]})`);
     }
+    assert.ok(curr.frost < prev.frost, `Expected ${orderedKeys[i]}.frost (${curr.frost}) < ${orderedKeys[i - 1]}.frost (${prev.frost})`);
   }
 
-  const expectedCardBlurs = { regular: '8px', clear: '5px', prism: '3px', crystal: '0px' };
-  const expectedDockBlurs = { regular: '4.5px', clear: '3px', prism: '1.5px', crystal: '0px' };
+  const expectedCardBlurs = { regular: '8px', clear: '5px', prism: '3px' };
+  const expectedDockBlurs = { regular: '6px', clear: '3.8px', prism: '2.3px' };
   for (const k of orderedKeys) {
     h.window.__lgOptics.applyPreset(k, { skipRemote: true });
     assert.equal(h.docEl.dataset.opticsPreset, k);
@@ -4767,9 +4762,14 @@ test('52. v3.5.0-beta.72: Eliminate topbar click left-cap black cone (xChannelSe
     assert.ok(h.docEl.style.getPropertyValue('--lg-dock-filter').includes(`blur(${expectedDockBlurs[k]})`));
   }
 
+  // Legacy crystal preset gracefully falls back to prism
+  h.window.__lgOptics.applyPreset('crystal', { skipRemote: true });
+  assert.equal(h.docEl.dataset.opticsPreset, 'prism');
+  assert.equal(h.docEl.dataset.opticsBase, 'prism');
+
   // Nudging a slider from prism keeps data-optics-base="prism" and blur(3px) without snapping back to solid regular
   h.window.__lgOptics.applyPreset('prism', { skipRemote: true });
-  h.window.__lgOptics.apply({ ...presets.prism, disp: 0.72 }, { skipRemote: true });
+  h.window.__lgOptics.apply({ ...presets.prism, rim: 0.72 }, { skipRemote: true });
   assert.equal(h.docEl.dataset.opticsPreset, 'custom');
   assert.equal(h.docEl.dataset.opticsBase, 'prism');
   assert.ok(h.docEl.style.getPropertyValue('--lg-card-filter').startsWith('blur(3px)'));
@@ -4831,13 +4831,13 @@ test('54. v3.5.0-beta.76: Option B High-Backing Thick-Porcelain Micro-Translucen
     'Dark mode 4 presets must step card backing monotonically 0.72 -> 0.40 -> 0.18 -> 0.04'
   );
 
-  // 3) Specular frosted-porcelain lateral dispersion rim on Regular cards + updated Lab preset tooltips
+  // 3) Specular frosted-porcelain lateral dispersion rim on Regular cards + unified Control Center 3-tier tooltips
   assert.ok(
     lgCss.includes('border-color: rgba(255, 255, 255, 0.62) !important;') &&
     lgCss.includes('inset 0 1.2px 0.8px rgba(255, 255, 255, 0.94)') &&
-    html.includes('1 档（弱）：68% 高衬厚瓷微透卡 + 温润三坞液态玻璃') &&
-    html.includes('2 档（中）：40% 柔透半玻卡片 + 中等折射与色散'),
-    'Option B Regular cards must carry specular frosted-porcelain lateral dispersion rim and updated Lab preset tooltips'
+    html.includes('1 档：68% 温润微透厚瓷卡 + 清透三坞') &&
+    html.includes('2 档：40% 柔透半玻卡片 + 均衡折射'),
+    'Option B Regular cards must carry specular frosted-porcelain lateral dispersion rim and updated Control Center 3-tier tooltips'
   );
 });
 
@@ -5722,5 +5722,22 @@ test('Test 58: 模态弹窗打开与桌宠高频动画叠加时，顶部清透�
   assert.ok(
     lgCss.includes('html:not([data-theme-variant^="google-"]):has(.modal-overlay.open, .cat-modal-backdrop:not([hidden]), .wp-modal-backdrop:not([hidden])) :is(.topbar > .lg-topbar-lens, .sidebar > .lg-sidebar-lens, .topbar, .sidebar, .lg-bottom-dock.v2-main-tabs, .card, section.card, .overview-summary > .metric) { backdrop-filter: none !important;'),
     '全屏模态框打开期间必须冻结底层被遮罩玻璃的 backdrop-filter 回读，根除 Windows DWM 桌宠动画跨 256px 瓦片阴影断层',
+  );
+});
+
+test('Test 59: 苹果控制中心大一统外观面板（一屏零滚动网格、移除全透 Crystal 与独立水滴弹窗、3 根竖向粗胶囊滑块实时驱动全屏雾度/高光/鲜艳）', () => {
+  const html = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const compCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/components.css'), 'utf8');
+
+  assert.equal(html.includes('id="lgTunerBtn"'), false, '顶栏不应再保留独立水滴按钮 #lgTunerBtn');
+  assert.equal(html.includes('id="lgTunerPop"'), false, '不应再保留独立光学实验室弹窗 #lgTunerPop');
+  assert.equal(html.includes('data-optics-preset="crystal"'), false, '不应再保留不实用的全透 Crystal 预设按钮');
+  assert.ok(html.includes('id="bgSettingsPopover" class="bg-settings-pop cc-panel"'), '外观浮层必须升级为 .cc-panel 控制中心');
+  assert.ok(html.includes('id="lgInFrost"') && html.includes('id="lgInRim"') && html.includes('id="lgInVib"'), '控制中心必须包含 雾度/高光/鲜艳 三根竖向胶囊滑块');
+  assert.ok(compCss.includes('.cc-vslider-track') && compCss.includes('.cc-top-grid'), 'components.css 必须定义控制中心网格与竖向粗胶囊滑块');
+  assert.ok(
+    lgCss.includes('var(--lg-bar-blur,') && lgCss.includes('var(--lg-sidebar-blur,') && lgCss.includes('var(--lg-dock-blur,') && lgCss.includes('var(--lg-dock-sat,'),
+    '顶栏、侧边栏与底部 Dock 必须接通动态雾度与鲜艳度 CSS 变量实现滑块实时生效',
   );
 });

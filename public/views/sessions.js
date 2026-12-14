@@ -1751,23 +1751,32 @@ document.getElementById('dshModelRefresh').addEventListener('click', async funct
     this.disabled = false;
   }
 });
-document.getElementById('dshEffortSave').addEventListener('click', async function () {
+let __msAutoSaveTimer = 0;
+let __msSaveSeq = 0;
+async function saveModelAndEffortNow() {
+  const saveBtn = document.getElementById('dshEffortSave');
   const modelSel = document.getElementById('dshModelSelect');
   const model = modelSel ? modelSel.value.trim() : '';
-  const effort = document.getElementById('dshEffortSelect').value;
+  const effort = document.getElementById('dshEffortSelect')?.value || 'medium';
   const msg = document.getElementById('dshEffortMsg');
   const scopeKey = typeof msSelectedScopeKey === 'string' ? msSelectedScopeKey.trim() : '';
-  this.disabled = true;
-  msg.textContent = '保存中…';
-  msg.className = 'meta';
+  const seq = ++__msSaveSeq;
+  if (saveBtn) saveBtn.disabled = true;
+  if (msg) {
+    msg.textContent = '自动保存中…';
+    msg.className = 'meta';
+  }
   try {
     if (scopeKey && typeof saveSessionModelOverride === 'function') {
       const r = await saveSessionModelOverride(scopeKey, { model, effort });
+      if (seq !== __msSaveSeq) return;
       const savedModel = r.model || model || '-';
       const savedEffort = r.reasoningEffort === 'none' ? '不指定（跟随模型）' : (r.reasoningEffort || effort);
       const info = typeof resolveChatTargetMetaInfo === 'function' ? resolveChatTargetMetaInfo(scopeKey) : { displayName: scopeKey };
-      msg.textContent = `✅ 已为「${info.displayName}」独立设置 ${savedModel} · 思考强度 ${savedEffort}，下一条消息生效`;
-      msg.className = 'meta ok';
+      if (msg) {
+        msg.textContent = `已自动保存 · 「${info.displayName}」${savedModel} (${savedEffort})`;
+        msg.className = 'meta ok';
+      }
       if (typeof showConsoleToast === 'function') showConsoleToast(`已为 ${info.displayName} 切换为 ${savedModel}`);
       await refreshDshModel(false, { keepMsg: true });
       pulseElementClass(document.getElementById('dshModelText'), 'is-ms-chip-pulse', 600);
@@ -1780,28 +1789,49 @@ document.getElementById('dshEffortSave').addEventListener('click', async functio
     const payload = { reasoningEffort: effort };
     if (model) payload.model = model;
     const r = await api('/api/engine/model', 'POST', payload);
+    if (seq !== __msSaveSeq) return;
     const savedModel = r.model || model || '-';
     const savedEffort = r.reasoningEffort === 'none' ? '不指定（跟随模型）' : (r.reasoningEffort || effort);
     if (r.ok) {
-      msg.textContent = `✅ 已切换全局默认模型为 ${savedModel} · 思考强度 ${savedEffort}，下一条消息生效`;
-      msg.className = 'meta ok';
+      if (msg) {
+        msg.textContent = `已自动保存 · 全局 ${savedModel} (${savedEffort})，下一条消息生效`;
+        msg.className = 'meta ok';
+      }
       updateLiveModelChip(savedModel, r.reasoningEffort || effort);
-      if (typeof showConsoleToast === 'function') showConsoleToast(`全局模型已切换为 ${savedModel}`);
+      if (typeof showConsoleToast === 'function') showConsoleToast(`全局模型已自动保存为 ${savedModel}`);
       await refreshDshModel(false, { keepMsg: true });
       pulseElementClass(document.getElementById('dshModelText'), 'is-ms-chip-pulse', 600);
       pulseElementClass(document.getElementById('msActiveEffortChip'), 'is-ms-chip-pulse', 600);
       if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
       refresh();
-    } else {
-      msg.textContent = '❌ ' + (r.error || '保存失败');
+    } else if (msg) {
+      msg.textContent = '保存失败：' + (r.error || '未知错误');
       msg.className = 'meta err';
     }
   } catch (error) {
-    msg.textContent = '❌ ' + (error?.message ?? error);
-    msg.className = 'meta err';
+    if (seq === __msSaveSeq && msg) {
+      msg.textContent = '保存失败：' + (error?.message ?? error);
+      msg.className = 'meta err';
+    }
   } finally {
-    this.disabled = false;
+    if (seq === __msSaveSeq && saveBtn) saveBtn.disabled = false;
   }
+}
+window.autoSaveModelSelection = function autoSaveModelSelection({ delayMs = 160 } = {}) {
+  if (__msAutoSaveTimer) clearTimeout(__msAutoSaveTimer);
+  const msg = document.getElementById('dshEffortMsg');
+  if (msg) {
+    msg.textContent = '即将自动保存…';
+    msg.className = 'meta';
+  }
+  __msAutoSaveTimer = setTimeout(() => {
+    __msAutoSaveTimer = 0;
+    void saveModelAndEffortNow();
+  }, Math.max(0, Number(delayMs) || 0));
+};
+document.getElementById('dshEffortSave')?.addEventListener('click', () => {
+  if (__msAutoSaveTimer) { clearTimeout(__msAutoSaveTimer); __msAutoSaveTimer = 0; }
+  void saveModelAndEffortNow();
 });
 document.getElementById('silentOn').addEventListener('click', async () => { await api('/api/role-mode', 'POST', { mode: 'silent' }); refresh(); });
 document.getElementById('silentOff').addEventListener('click', async () => { await api('/api/role-mode', 'POST', { mode: 'active' }); refresh(); });

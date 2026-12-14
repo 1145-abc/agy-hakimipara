@@ -1050,11 +1050,15 @@ function getMarketModulesMeta() {
 function setMarketModuleFilter(nextMod, sc) {
   const normalized = String(nextMod || '').trim();
   const changed = marketFilterMod !== normalized;
+  if (!changed) return;
   marketFilterMod = normalized;
   const targetSc = sc || document.getElementById('marketBody')?.__mktScaffold;
   if (targetSc) {
-    renderMarketBrowseChips(targetSc, { animate: changed });
-    if (changed) renderMarketBrowseGrid(targetSc);
+    renderMarketBrowseChips(targetSc, { animate: true });
+    renderMarketBrowseGrid(targetSc);
+    if (typeof window.animateSubPanel === 'function' && targetSc.browseGridWrap) {
+      window.animateSubPanel(targetSc.browseGridWrap);
+    }
   }
 }
 
@@ -1143,6 +1147,38 @@ function renderMarketBrowseGrid(sc) {
   patchMarketHtml(sc.browseGridWrap, html);
 }
 
+function renderPluginDiagnostics(stats) {
+  const d = stats?.diagnostics;
+  const chat = stats?.chatDiagnostics;
+  const names = { onMessage: '消息', onBeforeWake: '唤醒前', command: '命令' };
+  const waitHtml = chat ? `<div class="meta">聊天等待 · P50 / P95（ms）</div>
+    <div>${chat.stages.map(s => `${names[s.name] || '其他'} ${Number(s.p50)} / ${Number(s.p95)}（${Number(s.count)} 次）`).join(' · ') || '暂无样本'}</div>
+    <div class="meta">后台观察 · 等待 ${Number(chat.queued)} · 执行 ${Number(chat.active)} · 完成 ${Number(chat.completed)} · 丢弃 ${Number(chat.dropped)} · 超时 ${Number(chat.timeouts)} · 异常 ${Number(chat.errors)}</div>` : '';
+  if (!d) return waitHtml ? `<section class="market-diagnostics">${waitHtml}<button type="button" class="small" data-refresh-diagnostics>刷新诊断</button></section>` : '';
+  const labels = { ready: '运行中', recovering: '恢复中', backoff: '恢复失败，稍后重试',
+    idle: '空闲', offline: '离线，下次调用时恢复', closed: '已关闭', failed: '加载失败' };
+  const hostRows = (d.hosts || []).map(h => {
+    const r = h.resources;
+    const usage = r ? `${(Number(r.rss) / 1048576).toFixed(1)} MiB · CPU ${Number(r.cpuMs)} ms` : '暂无采样';
+    return `<tr><td>${h.name === 'shared' ? '共享宿主' : '编曲工坊'}</td>
+      <td>${labels[h.state] || '未知'}</td><td>${Number(h.pid) || '—'}</td>
+      <td>${Number(h.pending)}</td><td>${Number(h.timeouts)} / ${Number(h.recoveries)}</td><td>${usage}</td></tr>`;
+  }).join('');
+  const rows = [...d.plugins].sort((a, b) => b.p95 - a.p95);
+  return `<section class="market-diagnostics">
+    <div><strong>插件运行诊断</strong> · ${labels[d.state] || '未知'}
+      <button type="button" class="small" data-refresh-diagnostics>刷新诊断</button></div>
+    <div class="meta">在途 ${Number(d.pending)} · 宿主超时 ${Number(d.timeouts)} · 自动恢复 ${Number(d.recoveries)} · 恢复失败 ${Number(d.failures)}</div>
+    ${hostRows ? `<table><thead><tr><th>进程</th><th>状态</th><th>PID</th><th>在途</th><th>超时 / 恢复</th><th>内存与累计 CPU</th></tr></thead>
+      <tbody>${hostRows}</tbody></table>
+      <div class="meta">最近一次调用返回时采样，仅统计宿主进程，不含外部渲染程序。</div>` : ''}
+    ${waitHtml}
+    ${rows.length ? `<table><thead><tr><th>插件</th><th>样本</th><th>异常</th><th>P50 (ms)</th><th>P95 (ms)</th></tr></thead>
+      <tbody>${rows.map(r => `<tr><td>${esc(r.id)}</td><td>${Number(r.count)}</td><td>${Number(r.errors)}</td><td>${Number(r.p50)}</td><td>${Number(r.p95)}</td></tr>`).join('')}</tbody></table>` : ''}
+    <div class="meta">每个插件最近 128 次已完成调用，含抛出异常的调用。宿主超时单独统计。</div>
+  </section>`;
+}
+
 function renderMarketInstalledPanel(sc) {
   if (!sc?.panelInstalled) return;
   if (!marketState) {
@@ -1156,6 +1192,7 @@ function renderMarketInstalledPanel(sc) {
   const mktInstalled = allItems.filter((it) => Boolean(it.installed));
   const localExts = Array.isArray(marketState.localExtensions) ? marketState.localExtensions : [];
   const htmlParts = [
+    renderPluginDiagnostics(marketState.stats),
     `<div class="meta u-mb-8">商店已装：<b>${mktInstalled.length}</b> 个 · 本地自写扩展：<b>${localExts.length}</b> 个</div>`,
   ];
   if (mktInstalled.length || localExts.length) {
@@ -1172,6 +1209,22 @@ function renderMarketInstalledPanel(sc) {
     }));
   }
   patchMarketHtml(sc.panelInstalled, htmlParts.join(''));
+  const refresh = sc.panelInstalled.querySelector?.('[data-refresh-diagnostics]');
+  if (refresh) refresh.onclick = async () => {
+    const snapshot = marketState;
+    refresh.disabled = true;
+    try {
+      const result = await api('/api/extensions');
+      if (snapshot !== marketState) return;
+      if (!result?.ok) throw new Error(result?.error || '刷新诊断失败');
+      snapshot.stats = result.stats;
+      renderMarketInstalledPanel(sc);
+    } catch (err) {
+      showConsoleToast(err.message);
+    } finally {
+      refresh.disabled = false;
+    }
+  };
 }
 
 function renderMarketSourcePanel(sc) {
@@ -1269,8 +1322,16 @@ function setMarketTab(targetTab, { animate = true } = {}) {
     || Boolean(marketSec && !marketSec.hidden);
   const canAnimate = Boolean(animate && motion.changed && onMarketPage && sc);
 
+  // 同一点击会先由 pointerup(onPick) 触发切换再冒泡到 click，未变更且面板已就位时直接跳过，避免掐断滑块与切页过渡动画
+  if (!motion.changed && sc) {
+    const curPanel = [sc.panelBrowse, sc.panelInstalled, sc.panelSource].find((el) => el.dataset?.marketPanel === nextTab);
+    if (curPanel && !curPanel.hidden) return;
+  }
+
   // Read-Before-Write：先测量轨道按钮并启动水滴滑块弹簧，再更新分栏内容与空间切换动画
-  track?.__lgSeg?.sync?.({ immediate: !canAnimate });
+  if (motion.changed || !track?.__lgSeg) {
+    track?.__lgSeg?.sync?.({ immediate: !canAnimate });
+  }
 
   if (!sc) return;
   renderMarketPanelsContent(sc);
@@ -1458,13 +1519,13 @@ async function runMarketOperation(operation) {
 async function installMarketExtension(id) {
   if (!id) return;
   await runMarketOperation(async () => {
-    const install = (confirmCapabilities) => postMarketWithProgress('/api/extensions/market/install', { id, confirmCapabilities });
+    const install = (confirmCapabilities, approvalId) => postMarketWithProgress('/api/extensions/market/install', { id, confirmCapabilities, approvalId });
     let r = await install(false);
     if (r?.needConfirm) {
       const caps = (r.capabilityDetails || []).map((c) => `• ${c.label}：${c.description}`).join('\n');
       const ok = await uiConfirm(`插件「${r.name || id}」v${r.version} 声明了以下运行权限：\n\n${caps}\n\n确认信任并安装该插件吗？`);
       if (!ok) return;
-      r = await install(true);
+      r = await install(true, r.approvalId);
     }
     if (!r?.ok) {
       await uiAlert(r?.error || r?.message || '安装失败');
@@ -1533,6 +1594,13 @@ document.getElementById('extOpenMarketBtn')?.addEventListener('click', () => {
 document.getElementById('marketRefreshBtn')?.addEventListener('click', () => {
   void refreshExtensionMarket({ force: true });
 });
+const __marketSourcePill = document.getElementById('marketSourcePill');
+if (__marketSourcePill) {
+  if (__marketSourcePill.style) __marketSourcePill.style.cursor = 'pointer';
+  __marketSourcePill.addEventListener?.('click', () => {
+    void refreshExtensionMarket({ force: true });
+  });
+}
 document.getElementById('marketUpdateAllBtn')?.addEventListener('click', updateAllMarketExtensions);
 document.getElementById('marketMainTabs')?.addEventListener('click', (ev) => {
   const track = document.getElementById('marketMainTabs');

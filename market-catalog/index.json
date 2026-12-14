@@ -38,7 +38,7 @@
     {
       "id": "live-keyword-watch",
       "name": "日常围观 · 关键词哨兵",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "description": "围观群聊时自动统计关注关键词命中记录，不拦截正常聊天，支持控制台查看最近命中。",
       "module": "daily",
       "capsuleId": "live",
@@ -55,10 +55,10 @@
       "minPluginVersion": "3.1.5",
       "requires": [],
       "capabilities": [],
-      "path": "packages/live-keyword-watch-v1.0.0.zip",
-      "sha256": "d14c5a8ae34c1135a4117f62b3a624523eaf5f79b7b52a1a5885a2025bfdd76e",
-      "sizeBytes": 2744,
-      "publishedAt": "2026-12-10"
+      "path": "packages/live-keyword-watch-v1.1.0.zip",
+      "sha256": "44e7df601ffbcf75bc9ff8cfc4848572cc00ba2b7a6e0cbbdea4468cf1f6beda",
+      "sizeBytes": 2971,
+      "publishedAt": "2026-12-14"
     },
     {
       "id": "ops-ping-doctor",

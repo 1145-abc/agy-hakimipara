@@ -14,7 +14,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createSandboxedPluginHost } from './plugin-host.js';
+import { runObservation } from './plugin-host.js';
+import { createPluginHosts } from './plugin-hosts.js';
 import { normalizeCapabilities, normalizeExtensionModule } from './extension-modules.js';
 
 const HOOK_TIMEOUT_MS = 3000;
@@ -48,6 +49,7 @@ export default {
     },
   },
   hooks: {
+    // 仅统计的插件可在顶层设 observeMessages: true，忽略 onMessage 返回值。
     // onMessage: async ({ sessionKey, text, config }) => ({ block: false }),
     // onBeforeWake: async ({ sessionKey, reason, config }) => ({ skip: false }),
     // onAfterReply: async ({ sessionKey, text, config }) => {},
@@ -334,6 +336,10 @@ function normalizeExtensionDef(rawMod, fileName, manifest = null) {
     }
   }
 
+  if (def.observeMessages === true && hooks.onMessage) {
+    hooks.onMessageObserved = hooks.onMessage;
+    delete hooks.onMessage;
+  }
   const onConfigChange = typeof rawHooks?.onConfigChange === 'function'
     ? rawHooks.onConfigChange
     : (typeof def.onConfigChange === 'function' ? def.onConfigChange : null);
@@ -438,7 +444,7 @@ export function createExtensionManager({
   const useSandbox = sandbox !== false;
 
   const sandboxHost = useSandbox
-    ? createSandboxedPluginHost({
+    ? createPluginHosts({
         extensionsDir: extDir,
         sandboxHomeDir: resolvedSandboxHome,
         callTimeoutMs: HOOK_TIMEOUT_MS,
@@ -454,6 +460,99 @@ export function createExtensionManager({
   let reloadTimer = null;
   let watchPaused = false;
   let reloadChain = Promise.resolve();
+  let closed = false;
+  const observers = new Map();
+  const busyObservers = new WeakSet();
+  const observation = { queued: 0, active: 0, completed: 0, dropped: 0, timeouts: 0, errors: 0 };
+  const waits = new Map();
+
+  function discardObservations(id) {
+    const lane = observers.get(id);
+    if (!lane) return;
+    observers.delete(id);
+    clearImmediate(lane.timer);
+    observation.dropped += lane.queue.length;
+    observation.queued -= lane.queue.length;
+    lane.queue.length = 0;
+  }
+
+  function scheduleObservation(rec, lane) {
+    if (lane.running || lane.timer || !lane.queue.length || observers.get(rec.id) !== lane) return;
+    lane.timer = setImmediate(async () => {
+      lane.timer = null;
+      if (closed || registry.get(rec.id) !== rec || disabledIds.has(rec.id)) {
+        discardObservations(rec.id);
+        return;
+      }
+      const ctx = lane.queue.shift();
+      observation.queued--;
+      observation.active++;
+      lane.running = true;
+      try {
+        const config = getConfig(rec.id, { maskSecrets: false });
+        const status = useSandbox
+          ? await sandboxHost.observeMessage(rec.id, ctx, config)
+          : await runObservation(busyObservers, rec.hooks.onMessageObserved, {
+              ...ctx, config, getConfig: () => ({ ...config }), log,
+            });
+        if (status === 'done') {
+          observation.completed++;
+          rec.hitCount++;
+        } else if (status === 'timeout') {
+          observation.timeouts++;
+          rec.errorCount++;
+        } else observation.dropped++;
+      } catch {
+        observation.errors++;
+        rec.errorCount++;
+      } finally {
+        lane.running = false;
+        observation.active--;
+        scheduleObservation(rec, lane);
+      }
+    });
+  }
+
+  function enqueueObservations(ctx) {
+    if (closed) return;
+    for (const rec of registry.values()) {
+      if ((useSandbox && !rec.observeMessages) || !rec.hooks?.onMessageObserved || rec.loadFailed || disabledIds.has(rec.id)) continue;
+      let lane = observers.get(rec.id);
+      if (!lane) {
+        lane = { running: false, timer: null, queue: [] };
+        observers.set(rec.id, lane);
+      }
+      if (lane.queue.length >= 32 || observation.queued + observation.active >= 128
+        || (ctx.text?.length || 0) + (ctx.rawText?.length || 0) > 32768) {
+        observation.dropped++;
+        continue;
+      }
+      lane.queue.push({ ...ctx });
+      observation.queued++;
+      scheduleObservation(rec, lane);
+    }
+  }
+
+  async function trackWait(stage, fn) {
+    const start = performance.now();
+    try { return await fn(); }
+    finally {
+      const rows = waits.get(stage) || [];
+      if (rows.length === 128) rows.shift();
+      rows.push(performance.now() - start);
+      waits.set(stage, rows);
+    }
+  }
+
+  function chatDiagnostics() {
+    const stages = [];
+    for (const [name, rows] of waits) {
+      const sorted = [...rows].sort((a, b) => a - b);
+      const read = p => Number(sorted[Math.ceil(p * sorted.length) - 1].toFixed(2));
+      stages.push({ name, count: rows.length, p50: read(0.5), p95: read(0.95) });
+    }
+    return { ...observation, stages };
+  }
 
   function pauseWatch() {
     watchPaused = true;
@@ -564,9 +663,10 @@ export function createExtensionManager({
     return out;
   }
 
-  function getAllConfigsMap() {
+  function getMatchingConfigs(field, name) {
     const out = Object.create(null);
-    for (const id of registry.keys()) {
+    for (const [id, rec] of registry) {
+      if (rec.loadFailed || disabledIds.has(id) || !rec[field]?.[name]) continue;
       out[id] = getConfig(id, { maskSecrets: false });
     }
     return out;
@@ -725,6 +825,7 @@ export function createExtensionManager({
         filePath: m.filePath,
         commands: isDisabled ? {} : cmdMap,
         hooks: isDisabled ? {} : hookMap,
+        observeMessages: m.observeMessages === true,
         settings: Array.isArray(m.settings) ? m.settings : [],
         defaultConfig: isPlainObject(m.defaultConfig) ? m.defaultConfig : {},
         actions: isDisabled ? {} : actionMap,
@@ -1017,6 +1118,7 @@ export function createExtensionManager({
   }
 
   async function doReload() {
+    for (const id of observers.keys()) discardObservations(id);
     ensureDirAndTemplate();
     loadDisabledState();
     loadConfigStore();
@@ -1093,6 +1195,8 @@ export function createExtensionManager({
   }
 
   function close() {
+    closed = true;
+    for (const id of observers.keys()) discardObservations(id);
     stopWatch();
     return sandboxHost ? Promise.resolve(sandboxHost.close()) : Promise.resolve();
   }
@@ -1281,7 +1385,10 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
     const rec = registry.get(clean);
     if (!rec) return { ok: false, error: '扩展不存在' };
     if (enabled) disabledIds.delete(clean);
-    else disabledIds.add(clean);
+    else {
+      disabledIds.add(clean);
+      discardObservations(clean);
+    }
     rec.enabled = Boolean(enabled) && !rec.loadFailed;
     saveDisabledState();
     if (enabled && rec.skippedDisabled) {
@@ -1619,7 +1726,11 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
     }
   }
 
-  async function runCommand(text, ctx = {}) {
+  function runCommand(text, ctx = {}) {
+    return trackWait('command', () => dispatchCommand(text, ctx));
+  }
+
+  async function dispatchCommand(text, ctx) {
     await reloadChain;
     const raw = String(text ?? '').trim();
     if (!raw.startsWith('/')) return { handled: false };
@@ -1633,7 +1744,7 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
       try {
         const res = await sandboxHost.runCommand(raw, {
           ctx,
-          configs: getAllConfigsMap(),
+          configs: getMatchingConfigs('commands', cmdToken),
           disabledIds: [...disabledIds],
           timeoutMs: HOOK_TIMEOUT_MS,
         });
@@ -1704,8 +1815,17 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
     );
   }
 
-  async function runHook(hookName, ctx = {}) {
-    await reloadChain;
+  function runHook(hookName, ctx = {}) {
+    const dispatch = async () => {
+      await reloadChain;
+      if (hookName === 'onMessage') enqueueObservations(ctx);
+      return dispatchHook(hookName, ctx);
+    };
+    return hookName === 'onMessage' || hookName === 'onBeforeWake'
+      ? trackWait(hookName, dispatch) : dispatch();
+  }
+
+  async function dispatchHook(hookName, ctx) {
     let blocked = false;
     let skip = false;
     const replies = [];
@@ -1715,7 +1835,7 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
       try {
         const res = await sandboxHost.runHook(hookName, {
           ctx,
-          configs: getAllConfigsMap(),
+          configs: getMatchingConfigs('hooks', hookName),
           disabledIds: [...disabledIds],
           timeoutMs: HOOK_TIMEOUT_MS,
         });
@@ -1784,6 +1904,8 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
       errorTotal: items.reduce((acc, x) => acc + (Number(x.errorCount) || 0), 0),
       sandboxed: useSandbox,
       sandboxPid: sandboxHost?.getChildPid?.() || 0,
+      diagnostics: sandboxHost?.diagnostics() ?? null,
+      chatDiagnostics: chatDiagnostics(),
     };
   }
 

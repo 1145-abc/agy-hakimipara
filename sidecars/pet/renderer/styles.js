@@ -30,17 +30,21 @@ HAGEMI.css = `
     --lg-shadow: 0 16px 40px -6px rgba(0, 0, 0, 0.54);
   }
 }
-:host([data-home="desktop"]) {
+:host([data-home="desktop"]), :host([data-home="window"]) {
   --lg-surface: rgba(252, 253, 255, 0.95);
   --lg-surface-soft: rgba(244, 247, 252, 0.92);
 }
 @media (prefers-color-scheme: dark) {
-  :host([data-home="desktop"]) {
+  :host([data-home="desktop"]), :host([data-home="window"]) {
     --lg-surface: rgba(15, 23, 42, 0.94);
     --lg-surface-soft: rgba(22, 32, 56, 0.90);
   }
 }
 :host([data-home="desktop"]) :is(.bubble, .hud, .menu, .panel, .chat, .balance-panel) {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+:host([data-home="window"]) :is(.bubble, .hud, .menu, .panel, .chat, .balance-panel) {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
