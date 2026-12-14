@@ -458,7 +458,21 @@ export function createExtensionManager({
   const registry = new Map(); // id -> record
   let watcher = null;
   let reloadTimer = null;
-  let watchPaused = false;
+  const pausedEntries = [];
+  const watchedChanges = new Map();
+  const pendingReloads = new Map();
+
+  function waitForPlugin(id) {
+    const rec = registry.get(String(id || '').trim());
+    if (!rec || !useSandbox || !pendingReloads.size) return reloadChain;
+    const scope = hostForEntry(rec.fileName);
+    // 全量重载、同宿主重载仍需等待。不同宿主的已注册动作可以继续。
+    let barrier;
+    for (const [job, affected] of pendingReloads) {
+      if (!affected || affected === scope) barrier = job;
+    }
+    return barrier;
+  }
   let reloadChain = Promise.resolve();
   let closed = false;
   const observers = new Map();
@@ -554,8 +568,8 @@ export function createExtensionManager({
     return { ...observation, stages };
   }
 
-  function pauseWatch() {
-    watchPaused = true;
+  function pauseWatch(entry = '') {
+    pausedEntries.push(entry);
     if (reloadTimer) {
       clearTimeout(reloadTimer);
       reloadTimer = null;
@@ -563,7 +577,19 @@ export function createExtensionManager({
   }
 
   function resumeWatch() {
-    watchPaused = false;
+    pausedEntries.pop();
+    if (!pausedEntries.length && watchedChanges.size) scheduleWatchReload();
+  }
+
+  function scheduleWatchReload() {
+    if (reloadTimer) clearTimeout(reloadTimer);
+    reloadTimer = setTimeout(() => {
+      reloadTimer = null;
+      const changedEntry = watchedChanges.size === 1 ? watchedChanges.values().next().value : null;
+      watchedChanges.clear();
+      void reload({ changedEntry }).catch(err => log('[extensions] 自动重载失败 ' + err.message));
+    }, 200);
+    reloadTimer.unref?.();
   }
 
   function loadDisabledState() {
@@ -1163,8 +1189,11 @@ export function createExtensionManager({
       initialized = true;
       return result;
     };
-    reloadChain = reloadChain.then(run, run);
-    return reloadChain;
+    const job = reloadChain.then(run, run);
+    reloadChain = job;
+    pendingReloads.set(job, scope);
+    try { return await job; }
+    finally { pendingReloads.delete(job); }
   }
 
   async function init() {
@@ -1176,15 +1205,11 @@ export function createExtensionManager({
     ensureDirAndTemplate();
     try {
       watcher = fs.watch(extDir, (_eventType, fileName) => {
-        if (watchPaused) return;
         const fn = String(fileName || '');
+        if (pausedEntries.some(entry => !entry || entry === fn)) return;
         if (fn && (fn.startsWith('_') || fn.startsWith('.') || /\.example\./i.test(fn))) return;
-        if (reloadTimer) clearTimeout(reloadTimer);
-        reloadTimer = setTimeout(() => {
-          reloadTimer = null;
-          void reload().catch(() => {});
-        }, 200);
-        reloadTimer.unref?.();
+        watchedChanges.set(fn ? hostForEntry(fn) : '*', fn);
+        if (!pausedEntries.length) scheduleWatchReload();
       });
       watcher.on('error', (err) => {
         log(`[extensions] 热监听降级关闭: ${err?.message ?? err}`);
@@ -1197,6 +1222,7 @@ export function createExtensionManager({
   }
 
   function stopWatch() {
+    watchedChanges.clear();
     if (reloadTimer) {
       clearTimeout(reloadTimer);
       reloadTimer = null;
@@ -1371,7 +1397,7 @@ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
 `;
 
-    pauseWatch();
+    pauseWatch(cleanId);
     try {
       fs.mkdirSync(targetDir, { recursive: true });
       fs.writeFileSync(path.join(targetDir, 'extension.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
@@ -1412,7 +1438,7 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
   }
 
   async function updateConfig(id, patch = {}, { clearSecrets = [], replaceAll = false } = {}) {
-    await reloadChain;
+    await waitForPlugin(id);
     const clean = String(id || '').trim();
     const rec = registry.get(clean);
     if (!rec) return { ok: false, status: 404, error: '扩展不存在' };
@@ -1486,7 +1512,7 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
   }
 
   async function runAction(id, actionId, payload = {}) {
-    await reloadChain;
+    await waitForPlugin(id);
     const clean = String(id || '').trim();
     const actKey = String(actionId || '').trim();
     const rec = registry.get(clean);
@@ -1578,7 +1604,7 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
   }
 
   async function getSetupGuide(id) {
-    await reloadChain;
+    await waitForPlugin(id);
     const clean = String(id || '').trim();
     const rec = registry.get(clean);
     if (!rec) return { ok: false, status: 404, error: '扩展不存在' };
@@ -1636,7 +1662,7 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
   }
 
   async function testCommand(id, rawText, ctx = {}) {
-    await reloadChain;
+    await waitForPlugin(id);
     const clean = String(id || '').trim();
     const rec = registry.get(clean);
     if (!rec) return { ok: false, status: 404, error: '扩展不存在' };

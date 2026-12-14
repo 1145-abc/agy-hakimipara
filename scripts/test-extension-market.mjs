@@ -1120,3 +1120,42 @@ test('本地编曲工坊安装后可在独立宿主读取提示词，卸载后�
   assert.equal(hosts().length, 1);
   assert.equal(hosts()[0].pid, pid);
 });
+
+test('文件监听合并普通插件变动，加载期间编曲动作可立即返回', async t => {
+  const { mgr, dir } = await mockMarketRoutes(t, true);
+  const id = 'fluidsynth-composer';
+  const folder = path.join(dir, id);
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, 'extension.json'), JSON.stringify({id, version:'1.0.0'}));
+  fs.writeFileSync(path.join(folder, 'index.mjs'), `
+    export default {id:'${id}',name:'composer',actions:{ping:{label:'ping',run:()=>process.pid}}};`);
+  await mgr.reload();
+  const pid = mgr.getStats().diagnostics.hosts[1].pid;
+  const marker = path.join(dir, '.loading');
+  const release = path.join(dir, '.continue');
+  mgr.startWatch();
+  mgr.pauseWatch(id);
+  try {
+    fs.writeFileSync(path.join(dir,'slow.mjs'), `
+      import fs from 'node:fs';
+      fs.appendFileSync(${JSON.stringify(marker)}, 'x');
+      const until = Date.now()+3500;
+      while (!fs.existsSync(${JSON.stringify(release)}) && Date.now()<until)
+        await new Promise(r=>setTimeout(r,10));
+      export default {id:'slow',name:'slow',commands:{'/slow':()=> 'loaded'}};`);
+    fs.writeFileSync(path.join(dir,'other.mjs'), "export default {id:'other',name:'other'}");
+    await new Promise(resolve => setTimeout(resolve, 60));
+    mgr.resumeWatch();
+    const until = Date.now()+4000;
+    while (!fs.existsSync(marker) && Date.now()<until) await new Promise(r=>setTimeout(r,10));
+    assert.ok(fs.existsSync(marker));
+    const ping = await mgr.runAction(id,'ping');
+    assert.equal(ping.result, pid);
+    assert.ok(mgr.getStats().diagnostics.hosts[0].pending);
+  } finally {
+    mgr.stopWatch();
+    fs.writeFileSync(release, 'ok');
+  }
+  assert.equal((await mgr.runCommand('/slow')).reply, 'loaded');
+  assert.equal(fs.readFileSync(marker,'utf8'), 'x');
+});

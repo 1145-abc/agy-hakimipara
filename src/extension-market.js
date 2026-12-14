@@ -885,7 +885,7 @@ export function createExtensionMarket({
     const files = readZipBuffer(zipBuf);
 
     progress = { ...(progress || {}), id: entry.id, name: entry.name, stage: 'install', received: zipBuf.length, total: zipBuf.length };
-    extensionManager.pauseWatch?.();
+    extensionManager.pauseWatch?.(entry.id);
     try {
       await placePackageAtomic(entry, files, {
         id: entry.id,
@@ -1006,7 +1006,7 @@ export function createExtensionMarket({
     const archiveAbs = path.join(trashRoot, archiveName);
     const archiveRel = `extensions/.trash/${archiveName}`;
 
-    extensionManager.pauseWatch?.();
+    extensionManager.pauseWatch?.(id);
     try {
       renameWithWinRetry(targetDir, archiveAbs);
       if (purge) {
