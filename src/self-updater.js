@@ -193,6 +193,7 @@ const ITEMS_TO_SYNC = [
   'cat-workspace',
   'desktop',
   'hooks',
+  'market-catalog',
   'public',
   'roles',
   'scripts',

@@ -1398,7 +1398,7 @@ export function createExtensionsAndStickersRoutes(ctx) {
             }
             const stripped = rawB64.replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '');
             const decoded = Buffer.from(stripped, 'base64');
-            if (!Buffer.isBuffer(decoded) || decoded.length === 0 || !detectRefImageMime(decoded)) {
+            if (!Buffer.isBuffer(decoded) || decoded.length === 0) {
               throw new Error('仅支持有效的 PNG / JPG / WEBP 图片');
             }
             if (decoded.length > 10 * 1024 * 1024) {
@@ -1406,6 +1406,11 @@ export function createExtensionsAndStickersRoutes(ctx) {
             }
             sourceBuf = decoded;
           }
+          const mimeType = detectRefImageMime(sourceBuf);
+          if (!mimeType) {
+            throw new Error('仅支持有效的 PNG / JPG / WEBP 图片');
+          }
+          const referenceImages = [{ buffer: sourceBuf, mimeType }];
 
           const style = String(body?.style || 'flatlay').trim() || 'flatlay';
           const includeAccessories = body?.includeAccessories !== false;
@@ -1425,7 +1430,7 @@ export function createExtensionsAndStickersRoutes(ctx) {
             engineLabel = 'Custom';
             genRes = await extractImageImpl({
               prompt: promptUsed,
-              referenceImages: [sourceBuf],
+              referenceImages,
               outputDir: outDir,
               shape: '3:4 portrait',
               style,
@@ -1442,7 +1447,7 @@ export function createExtensionsAndStickersRoutes(ctx) {
               cfg: studioCfg.comfyuiCfg,
               workflowJson: studioCfg.comfyuiWorkflowJson || '',
               prompt: promptUsed,
-              referenceImages: [sourceBuf],
+              referenceImages,
               shape: '3:4 portrait',
               outputDir: outDir,
               timeoutMs: 180_000,
@@ -1454,7 +1459,7 @@ export function createExtensionsAndStickersRoutes(ctx) {
               authToken: studioCfg.apiKey,
               model: studioCfg.model || 'gpt-image-1',
               prompt: promptUsed,
-              referenceImages: [sourceBuf],
+              referenceImages,
               shape: '3:4 portrait',
               outputDir: outDir,
               timeoutMs: 90_000,
@@ -1463,7 +1468,7 @@ export function createExtensionsAndStickersRoutes(ctx) {
             try {
               genRes = await generateImageWithCodex({
                 prompt: promptUsed,
-                referenceImages: [sourceBuf],
+                referenceImages,
                 shape: '3:4 portrait',
                 outputDir: outDir,
                 timeoutMs: 135_000,

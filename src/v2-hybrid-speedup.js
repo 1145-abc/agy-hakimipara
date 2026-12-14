@@ -273,7 +273,7 @@ export function extractSafeSentencePrefix(rawBodyPortion, {
 } = {}) {
   const safeXml = String(rawBodyPortion || '').replace(/&[a-zA-Z0-9#]{0,7}$/, '');
   const decoded = decodeXmlEntities(safeXml).trimStart();
-  if (decoded.length < minFirstChars + minTrailingChars + 1) return '';
+  if (decoded.length < minFirstChars + minTrailingChars) return '';
 
   const headWindow = decoded.slice(0, maxFirstChars + 16);
   if (/https?:\/\/|www\.|`/i.test(headWindow)) return '';
@@ -326,8 +326,10 @@ export function extractSafeSentencePrefix(rawBodyPortion, {
     else if (ch === '”') curlyQuoteDepth = Math.max(0, curlyQuoteDepth - 1);
     else if (ch === '"') straightQuoteOpen = !straightQuoteOpen;
 
+    const isNumericTildeRange = (ch === '~' || ch === '～') && i > 0 && /\d/.test(decoded[i - 1]) && /\d/.test(decoded[i + 1] || '');
     if (
       isStrongEndPunct(ch)
+      && !isNumericTildeRange
       && parenDepth === 0
       && bracketDepth === 0
       && braceDepth === 0
@@ -440,7 +442,10 @@ export function extractStreamableFastReplyPrefix(rawPartialText, {
 
   if (!bodyPortion.includes('||')) {
     if (allowSentenceSplit) {
-      const sentenceFirst = extractSafeSentencePrefix(bodyPortion);
+      const sentenceFirst = extractSafeSentencePrefix(
+        bodyPortion,
+        guidedWake ? { minFirstChars: 6, minTrailingChars: 4 } : undefined,
+      );
       if (sentenceFirst) {
         return {
           matched: true,

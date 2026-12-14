@@ -172,18 +172,54 @@ function syncV2PresetCards(activeId) {
     v2LastActiveCustomPresetId = '';
   }
 
+  const isManualTuning = normActive === '';
+  const customCardEl = document.getElementById('v2CustomPresetCard');
+  if (customCardEl) {
+    const customBadgeEl = document.getElementById('v2CustomPresetBadge');
+    const customDescEl = document.getElementById('v2CustomPresetDesc');
+    const customCapEl = document.getElementById('v2CustomPresetCap');
+    if (isManualTuning) {
+      customCardEl.hidden = false;
+      customCardEl.dataset.manualTuning = '1';
+      if (customBadgeEl) customBadgeEl.textContent = '手动微调';
+      if (customDescEl) {
+        customDescEl.textContent = v2CustomPresetsCache.length > 0
+          ? '当前微调已热生效 · 未覆盖已存预设'
+          : '当前微调已热生效 · 点此可另存为预设';
+      }
+      if (customCapEl) customCapEl.textContent = '✓ 生效中';
+    } else {
+      delete customCardEl.dataset.manualTuning;
+      if (v2CustomPresetsCache.length === 0) {
+        customCardEl.hidden = false;
+        if (customBadgeEl) customBadgeEl.textContent = '未存';
+        if (customDescEl) customDescEl.textContent = '支持保存多套 · 不会被覆盖';
+        if (customCapEl) customCapEl.textContent = '点此新建';
+      } else {
+        customCardEl.hidden = true;
+      }
+    }
+  }
+
   document.querySelectorAll('[data-v2-eco-preset]').forEach((btn) => {
     if (btn.hidden) {
       btn.classList.remove('primary', 'is-active');
       return;
     }
-    const isCustomEmpty = btn.dataset.v2EcoPreset === 'custom' && v2CustomPresetsCache.length === 0;
-    const on = !isCustomEmpty && btn.dataset.v2EcoPreset === normActive;
+    const isCustomBtn = btn.dataset.v2EcoPreset === 'custom';
+    const isCustomEmpty = isCustomBtn && v2CustomPresetsCache.length === 0;
+    const on = isCustomBtn
+      ? (isManualTuning || (!isCustomEmpty && normActive === 'custom'))
+      : (btn.dataset.v2EcoPreset === normActive);
     btn.classList.toggle('primary', on);
     btn.classList.toggle('is-active', on);
     const act = btn.querySelector('.v2-preset-action');
-    if (act) act.textContent = isCustomEmpty ? '新建' : (on ? '✓ 生效中' : '切换');
-    if (on) {
+    if (act) {
+      act.textContent = isCustomBtn
+        ? (isManualTuning ? '另存预设' : (isCustomEmpty ? '新建' : (on ? '✓ 生效中' : '切换')))
+        : (on ? '✓ 生效中' : '切换');
+    }
+    if (on && !isManualTuning) {
       activeTitle = btn.querySelector('.v2-preset-top strong')?.textContent || '';
       activeDetail = btn.dataset.fullDesc || btn.title || '';
     }
@@ -2330,11 +2366,17 @@ async function openOwnerProactivePage() {
     if (hint) hint.textContent = '读取状态失败：' + (err?.message ?? err);
   }
   if (version !== ownerProactivePageVersion) return;
+  let __catOwnerProactivePollBusy = false;
+  const isOwnerProactiveVisible = () => !document.hidden && !page.hidden && (typeof currentConsolePage === 'undefined' || currentConsolePage === 'social-v2' || currentConsolePage === 'v2');
   ownerProactiveTickTimer = setInterval(() => {
-    if (ownerProactiveLastStatus && !page.hidden) renderOwnerProactiveLiveCards(ownerProactiveLastStatus);
+    if (ownerProactiveLastStatus && isOwnerProactiveVisible()) renderOwnerProactiveLiveCards(ownerProactiveLastStatus);
   }, 1000);
   ownerProactivePollTimer = setInterval(() => {
-    if (!page.hidden) void fetchOwnerProactiveStatus({ hydrateForm: false, version }).catch(() => {});
+    if (!isOwnerProactiveVisible() || __catOwnerProactivePollBusy) return;
+    __catOwnerProactivePollBusy = true;
+    Promise.resolve(fetchOwnerProactiveStatus({ hydrateForm: false, version })).catch(() => {}).finally(() => {
+      __catOwnerProactivePollBusy = false;
+    });
   }, 5000);
 }
 

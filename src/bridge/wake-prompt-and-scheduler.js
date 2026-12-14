@@ -1637,12 +1637,13 @@ export function createWakePromptAndScheduler(deps) {
     st.pendingWakeTimer.unref?.();
     if (typeof prewarmWakeInputs === 'function' && cfg.socialV2?.fastPath?.enabled !== false
       && cfg.socialV2?.fastPath?.debouncePrewarm !== false
-      && cleanDelay >= 100 && /^(?:private|atMention|nameMention|direct)(?:[:@]|$)/.test(fallbackReason)) {
+      && cleanDelay >= 45 && /^(?:private|atMention|nameMention|direct)(?:[:@]|$)/.test(fallbackReason)) {
       const timer = st.pendingWakeTimer;
-      // 给连发消息留一个短暂的取消窗口。被替换的计时器不能启动旧查询。
+      // 完句/短防抖(<=620ms)在收包 15ms 后即刻抢跑预热；未完结长合并窗口(>620ms)维持尾段启动。
+      const prewarmLeadDelay = cleanDelay <= 620 ? 15 : Math.max(45, cleanDelay - 500);
       setTimeout(() => {
         if (timer === st.pendingWakeTimer) void prepareDuringMerge(key, st, fallbackReason, timer, prepTicket).catch(() => {});
-      }, Math.max(45, cleanDelay - 500)).unref?.();
+      }, prewarmLeadDelay).unref?.();
     }
   }
 
@@ -1696,7 +1697,7 @@ export function createWakePromptAndScheduler(deps) {
     const rawPunctFast = Number(cfg.socialV2?.wake?.punctFastWaitMs);
     const defaultPunctMs = typeof DEFAULT_PUNCT_FAST_WAIT_MS === 'number' ? DEFAULT_PUNCT_FAST_WAIT_MS : 220;
     let punctFastMs = punctFastEnabled
-      ? Math.min(2000, Math.max(150, Math.round(Number.isFinite(rawPunctFast) && rawPunctFast > 0 ? rawPunctFast : defaultPunctMs)))
+      ? Math.min(2000, Math.max(50, Math.round(Number.isFinite(rawPunctFast) && rawPunctFast > 0 ? rawPunctFast : defaultPunctMs)))
       : 0;
     if (cadence && !Number.isFinite(rawPunctFast) && punctFastMs > 150 && adaptiveQuestions
       && cfg.socialV2?.fastPath?.adaptiveMerge !== false

@@ -598,6 +598,9 @@ export function createSendChainAndPromptQueue(deps) {
     const recallQuery = idle ? texts.at(-1) : context;
     const fast = cfg.socialV2?.fastPath;
     const history = /记得|以前|之前|上次|去年|当时|说过|聊过|回忆|旧账|档案|谁是|印象/i.test(query);
+    const deepFactCue = history || /喜欢|最爱|讨厌|爱好|生日|约定|答应|叫什么|忌口|过敏|在哪|什么梗/i.test(query);
+    const hasAnyMedia = incoming.some(m => m.hasMedia || m.media?.length || m.hasForward);
+    const skipRemoteEmbed = Boolean(fast?.shortChatSkipRemoteEmbed !== false && !deepFactCue && !hasAnyMedia && query.length > 0 && query.length <= 24);
     const { explicit, defer } = classifyWakeVision({
       isGroup: isGroupSessionKey(key), wakeReason: reason, unreadMessages: st?.unread,
     });
@@ -607,7 +610,7 @@ export function createSendChainAndPromptQueue(deps) {
       : Number(fast?.preCacheTimeoutMs) || 250;
     const cap = Number(fast?.wakePrepareTimeoutMs) || Math.max(recall, image);
     const ownerInterop = wakeAccess(key);
-    return { start: Date.now(), deferVision: fast?.asyncVisionBackfill !== false && defer, access: accessKey(ownerInterop), ownerInterop, recallQuery,
+    return { start: Date.now(), deferVision: fast?.asyncVisionBackfill !== false && defer, access: accessKey(ownerInterop), ownerInterop, recallQuery, skipRemoteEmbed,
       recall: Math.max(1, Math.min(cap, recall)), image: Math.max(1, Math.min(cap, image)) };
   }
 
@@ -639,7 +642,7 @@ export function createSendChainAndPromptQueue(deps) {
         recentContext: (st.recentMessages || []).filter(m => m && !m.isSelf)
           .slice(-4).map(m => String(m.plain || m.text || '')),
         ownerUid: speaker || (isPriv ? parsePlatformKey(key)?.id : '') || '',
-        historyBudgetMs: 30, ownerInterop: plan.ownerInterop, embedFn: currentEmbedder(), embedTimeoutMs, timing: info,
+        historyBudgetMs: 30, ownerInterop: plan.ownerInterop, embedFn: currentEmbedder(), embedTimeoutMs, skipRemoteEmbed: Boolean(plan.skipRemoteEmbed), timing: info,
       });
     }, null);
   }

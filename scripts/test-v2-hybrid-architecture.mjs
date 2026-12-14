@@ -1310,7 +1310,7 @@ test('Batch 3 & Phase 4 Final: Pure <2,000-line bridge.js assembly layer + all 2
     assert.ok(wakeHelpers.findSplitBoundaryWarning(['我觉得这件事是', '真的挺离谱'])?.includes('同一句话拆开'));
 
     const bridgeModFiles = fs.readdirSync(path.join(__dirname, '..', 'src', 'bridge')).filter((f) => f.endsWith('.js'));
-    assert.equal(bridgeModFiles.length, 29, `expected 29 src/bridge/*.js modules, got ${bridgeModFiles.length}`);
+    assert.equal(bridgeModFiles.length, 31, `expected 31 src/bridge/*.js modules, got ${bridgeModFiles.length}`);
 
     const bridgeLines = fs.readFileSync(path.join(__dirname, '..', 'src', 'bridge.js'), 'utf8').split('\n').length;
     assert.ok(bridgeLines < 2000, `src/bridge.js must be slimmed to a pure assembly layer under 2,000 lines, got ${bridgeLines}`);

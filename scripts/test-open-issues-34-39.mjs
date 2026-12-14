@@ -5560,7 +5560,7 @@ test('Test 57: 前端优化批次 A + B + C 全闭环（ext 路由 hashchange、
   const fakeFieldRow = h.document.createElement('div');
   fakeFieldRow.className = 'ext-field-row';
   const fakeSelect = h.document.createElement('select');
-  fakeSelect.id = 'ext_cap_cfg_fluidsynth-composer_sampleRate';
+  fakeSelect.id = ['ext_cap_cfg', 'fluidsynth-composer', 'sampleRate'].join('_');
   fakeFieldRow.appendChild(fakeSelect);
   capsulePageEl.appendChild(fakeFieldRow);
 

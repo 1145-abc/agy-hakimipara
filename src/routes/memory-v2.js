@@ -473,8 +473,8 @@ export function createMemoryV2Routes(ctx) {
       const ok = sqliteMemory.upsertProfile({
         groupId: targetGroupId,
         userId: targetUserId,
-        nickname: String(body?.nickname || '').trim(),
-        summary: body?.summary !== undefined ? String(body.summary || '').trim() : '',
+        nickname: body?.nickname !== undefined ? String(body.nickname || '').trim() : '',
+        summary: body?.summary !== undefined ? String(body.summary || '').trim() : undefined,
         tags: Array.isArray(body?.tags) ? body.tags : null,
         aliases: Array.isArray(body?.aliases) ? body.aliases : null,
         relation: body?.relation,
@@ -482,6 +482,7 @@ export function createMemoryV2Routes(ctx) {
         dmRelation: body?.dmRelation,
         dmSummary: body?.dmSummary,
         jokes: Array.isArray(body?.jokes) ? body.jokes : null,
+        archivedJokes: Array.isArray(body?.archivedJokes) ? body.archivedJokes : null,
         affinity: body?.affinity,
         affinityLocked: body?.affinityLocked,
         affinityNote: body?.affinityNote,

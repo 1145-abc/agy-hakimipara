@@ -11,6 +11,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { parseV2FastEnvelope, isDefaultInternalSummaryOutput } from './v2-hybrid-speedup.js';
+import {
+  DEFAULT_MAX_EXTERNAL_TOOL_ROUNDS,
+  buildDefaultExternalChatToolset,
+  sniffExternalToolIntents,
+  finalizeOpenAiToolCalls,
+  isUnsupportedToolsErrorText,
+  mergeOpenAiToolCallDeltas,
+  toGeminiToolsPayload,
+  toOpenAiToolsPayload,
+  truncateToolResultText,
+} from './external-chat-tools.js';
 
 export const EXTERNAL_CHAT_PROVIDERS = Object.freeze(['openai-compat', 'gemini-api']);
 
@@ -496,7 +507,12 @@ export function isGroupWakePrompt(promptText, sessionKey = '') {
   return /【目标会话】\s*(?:(?:qq|wechat):)?group:\d+/i.test(String(promptText || ''));
 }
 
-export function buildExternalSystemInstruction({ promptText = '', workspaceDir = '', sessionKey = '' } = {}) {
+export function buildExternalSystemInstruction({
+  promptText = '',
+  workspaceDir = '',
+  sessionKey = '',
+  hasFunctionTools = false,
+} = {}) {
   if (sessionKey === 'slang:learner') {
     return '你是精准的中文群聊语境分析助手，请严格按用户提示词要求的格式输出结果。';
   }
@@ -510,11 +526,15 @@ export function buildExternalSystemInstruction({ promptText = '', workspaceDir =
     : '快照中的readThroughSeq数字';
   const lookupAlreadyUsed = String(promptText).includes('<lookup-result ');
 
+  const modeNotice = hasFunctionTools
+    ? '当前回合发言与标已读走极速 XML 收尾协议（**不可调用** `qq_send_message`、`qq_mark_read`、`qq_wait_for_messages` 等发文字函数；若需查当前时间、联网搜索、搜图发图、查猫的记忆、发表情包或设闹钟提醒，可先发起原生函数调用，获取结果后再用下方 XML 标签完成最终回复，严禁输出伪代码或行动总结）。'
+    : '当前回合运行在纯对话 API 模式，**没有挂载任何 MCP 工具**（不可调用 `qq_send_message`、`qq_mark_read`、`qq_wait_for_messages` 等函数，严禁输出伪工具调用代码或行动总结）。';
+
   const v2ProtocolLines = [
     '',
     '## 三、纯 API 后端单轮回复协议（最高优先级，严格遵守）',
-    '当前回合运行在纯对话 API 模式，**没有挂载任何 MCP 工具**（不可调用 `qq_send_message`、`qq_mark_read`、`qq_wait_for_messages` 等函数，严禁输出伪工具调用代码或行动总结）。',
-    '你必须在**单轮回复**中仅输出以下三种 XML 闭合标签之一（标签外不要附带任何解释或代码块围栏）：',
+    modeNotice,
+    '你必须在**最终文字回复**中仅输出以下三种 XML 闭合标签之一（标签外不要附带任何解释或代码块围栏）：',
     `1. **发言并标已读**：\`<cat-reply seq="${seqVal}">第一条短消息||第二条短消息</cat-reply>\``,
     '   - 单条发言直接写文本；多气泡分条发送用 `||` 分隔（普通闲聊 1~2 条即可，自然简短）。',
     '   - 可选属性：引用特定旧消息加 `reply="消息messageId"`；配表情包加 `sticker="表情ID"`；顺手拍一拍加 `poke="对方QQ号或昵称"`；好感度明显变化时加 `affection="+1" target="对方昵称或QQ号" reason="简短原因"`。',
@@ -726,6 +746,20 @@ function normalizeGeminiUsagePayload(usageMeta, promptChars = 0, outputChars = 0
   };
 }
 
+function mergeNormalizedUsage(acc, next) {
+  if (!acc) return { ...next };
+  if (!next) return { ...acc };
+  return {
+    input_tokens: (Number(acc.input_tokens) || 0) + (Number(next.input_tokens) || 0),
+    cache_read_tokens: (Number(acc.cache_read_tokens) || 0) + (Number(next.cache_read_tokens) || 0),
+    output_tokens: (Number(acc.output_tokens) || 0) + (Number(next.output_tokens) || 0),
+    thinking_tokens: (Number(acc.thinking_tokens) || 0) + (Number(next.thinking_tokens) || 0),
+    total_tokens: (Number(acc.total_tokens) || 0) + (Number(next.total_tokens) || 0),
+    cacheKnown: Boolean(acc.cacheKnown || next.cacheKnown),
+    ...(acc.estimated && next.estimated ? { estimated: true } : {}),
+  };
+}
+
 async function runOpenAiCompatRequest({
   extCfg,
   model,
@@ -733,11 +767,18 @@ async function runOpenAiCompatRequest({
   historyMessages,
   promptText,
   images,
+  tools = [],
+  executeToolCall = null,
+  maxToolRounds = DEFAULT_MAX_EXTERNAL_TOOL_ROUNDS,
+  isV2EnvelopeTurn = false,
   timeoutMs,
   signal,
   fetchImpl,
   onThinking,
   onTextDelta,
+  onToolCall,
+  onToolResult,
+  onIntermediateStep,
 }) {
   const endpoint = buildOpenAiChatUrl(extCfg.openaiBaseUrl);
   const apiKey = String(extCfg.openaiApiKey || '').trim();
@@ -771,12 +812,31 @@ async function runOpenAiCompatRequest({
     messages.push({ role: 'user', content: promptText });
   }
 
-  const buildBody = (withStreamOptions) => {
+  const openAiTools = typeof executeToolCall === 'function' ? toOpenAiToolsPayload(tools) : undefined;
+  const safeMaxRounds = Math.max(0, Math.min(8, Number.isFinite(Number(maxToolRounds)) ? Math.round(Number(maxToolRounds)) : DEFAULT_MAX_EXTERNAL_TOOL_ROUNDS));
+  let withStreamOptions = true;
+  let withTools = Boolean(openAiTools && openAiTools.length > 0);
+  let actualModel = model;
+  let cumUsage = null;
+  let lastRoundUsage = null;
+  let lastStepPromptTokens = 0;
+  let lastNonEmptyText = '';
+  let stepCounter = 0;
+
+  const basePromptChars = (systemInstruction?.length || 0)
+    + historyMessages.reduce((acc, m) => acc + (m?.text?.length || 0), 0)
+    + promptText.length;
+
+  const buildBody = (useStreamOpts, useTools, forceNoToolCall) => {
     const payload = {
       model,
       messages,
       stream: true,
-      ...(withStreamOptions ? { stream_options: { include_usage: true } } : {}),
+      ...(useStreamOpts ? { stream_options: { include_usage: true } } : {}),
+      ...(useTools ? {
+        tools: openAiTools,
+        ...(forceNoToolCall ? { tool_choice: 'none' } : {}),
+      } : {}),
     };
     if (extCfg.temperature !== null && Number.isFinite(Number(extCfg.temperature))) {
       payload.temperature = Number(extCfg.temperature);
@@ -787,93 +847,218 @@ async function runOpenAiCompatRequest({
     return payload;
   };
 
-  const doFetch = async (withStreamOptions) => {
+  const doFetch = async (useStreamOpts, useTools, forceNoToolCall) => {
     const timeoutSig = AbortSignal.timeout(Math.max(5000, Number(timeoutMs) || 120_000));
     const combinedSignal = signal ? AbortSignal.any([signal, timeoutSig]) : timeoutSig;
     return fetchImpl(endpoint, {
       method: 'POST',
       headers,
-      body: JSON.stringify(buildBody(withStreamOptions)),
+      body: JSON.stringify(buildBody(useStreamOpts, useTools, forceNoToolCall)),
       signal: combinedSignal,
     });
   };
 
-  let res = await doFetch(true);
-  if (!res.ok && res.status === 400) {
-    const errTxt = await res.text().catch(() => '');
-    if (/stream_options|include_usage|unknown.*field|extra_forbidden|unrecognized/i.test(errTxt)) {
-      res = await doFetch(false);
-    } else {
+  for (let round = 0; round <= safeMaxRounds; round += 1) {
+    if (signal?.aborted) break;
+    let forceNoToolCall = withTools && round >= safeMaxRounds;
+    let res = await doFetch(withStreamOptions, withTools, forceNoToolCall);
+
+    for (let retry400 = 0; !res.ok && res.status === 400 && retry400 < 3; retry400 += 1) {
+      const errTxt = await res.text().catch(() => '');
+      if (withTools && round === 0 && isUnsupportedToolsErrorText(errTxt)) {
+        withTools = false;
+        forceNoToolCall = false;
+        res = await doFetch(withStreamOptions, false, false);
+        continue;
+      }
+      if (forceNoToolCall && /tool_choice/i.test(errTxt)) {
+        forceNoToolCall = false;
+        res = await doFetch(withStreamOptions, withTools, false);
+        continue;
+      }
+      if (withStreamOptions && /stream_options|include_usage|unknown.*field|extra_forbidden|unrecognized/i.test(errTxt)) {
+        withStreamOptions = false;
+        res = await doFetch(false, withTools, forceNoToolCall);
+        continue;
+      }
       throw new Error(`OpenAI 兼容接口 HTTP 400: ${redactSecretsFromError(errTxt || res.statusText, [apiKey])}`);
     }
-  }
-  if (!res.ok) {
-    const errTxt = await res.text().catch(() => '');
-    throw new Error(`OpenAI 兼容接口 HTTP ${res.status}: ${redactSecretsFromError(errTxt || res.statusText, [apiKey])}`);
-  }
 
-  const contentType = String(res.headers?.get?.('content-type') || '').toLowerCase();
-  let fullText = '';
-  let rawUsage = null;
-  let actualModel = model;
+    if (!res.ok) {
+      const errTxt = await res.text().catch(() => '');
+      throw new Error(`OpenAI 兼容接口 HTTP ${res.status}: ${redactSecretsFromError(errTxt || res.statusText, [apiKey])}`);
+    }
 
-  if (contentType.includes('application/json') && !contentType.includes('event-stream')) {
-    const data = await res.json();
-    if (data?.error) {
-      const msg = typeof data.error === 'string' ? data.error : (data.error.message || JSON.stringify(data.error));
-      throw new Error(`OpenAI 兼容接口返回错误: ${redactSecretsFromError(msg, [apiKey])}`);
-    }
-    if (typeof data?.model === 'string' && data.model.trim()) actualModel = data.model.trim();
-    const choice = data?.choices?.[0];
-    const reasoning = choice?.message?.reasoning_content ?? choice?.message?.reasoning ?? '';
-    if (typeof reasoning === 'string' && reasoning) {
-      onThinking?.(reasoning);
-    }
-    const content = choice?.message?.content;
-    const textOut = typeof content === 'string'
-      ? content
-      : (Array.isArray(content) ? content.map((p) => (typeof p === 'string' ? p : (p?.text || ''))).join('') : '');
-    if (textOut) {
-      fullText = textOut;
-      onTextDelta?.(textOut, 0, fullText);
-    }
-    rawUsage = data?.usage || null;
-  } else {
-    await consumeSseDataEvents(res.body, (jsonStr) => {
-      let chunk;
-      try { chunk = JSON.parse(jsonStr); } catch { return; }
-      if (!chunk || typeof chunk !== 'object') return;
-      if (chunk.error) {
-        const msg = typeof chunk.error === 'string' ? chunk.error : (chunk.error.message || JSON.stringify(chunk.error));
-        throw new Error(`OpenAI 兼容流式错误: ${redactSecretsFromError(msg, [apiKey])}`);
+    const contentType = String(res.headers?.get?.('content-type') || '').toLowerCase();
+    let roundText = '';
+    let rawUsage = null;
+    let roundToolCalls = [];
+
+    if (contentType.includes('application/json') && !contentType.includes('event-stream')) {
+      const data = await res.json();
+      if (data?.error) {
+        const msg = typeof data.error === 'string' ? data.error : (data.error.message || JSON.stringify(data.error));
+        throw new Error(`OpenAI 兼容接口返回错误: ${redactSecretsFromError(msg, [apiKey])}`);
       }
-      if (typeof chunk.model === 'string' && chunk.model.trim()) actualModel = chunk.model.trim();
-      if (chunk.usage && typeof chunk.usage === 'object') rawUsage = chunk.usage;
-      const choice = Array.isArray(chunk.choices) ? chunk.choices[0] : null;
-      const delta = choice?.delta ?? choice?.message ?? null;
-      if (!delta || typeof delta !== 'object') return;
-      const rDelta = delta.reasoning_content ?? delta.reasoning ?? '';
-      if (typeof rDelta === 'string' && rDelta) {
-        onThinking?.(rDelta);
+      if (typeof data?.model === 'string' && data.model.trim()) actualModel = data.model.trim();
+      const choice = data?.choices?.[0];
+      const reasoning = choice?.message?.reasoning_content ?? choice?.message?.reasoning ?? '';
+      if (typeof reasoning === 'string' && reasoning) {
+        onThinking?.(reasoning);
       }
-      const tDelta = typeof delta.content === 'string'
-        ? delta.content
-        : (Array.isArray(delta.content) ? delta.content.map((p) => (typeof p === 'string' ? p : (p?.text || ''))).join('') : '');
-      if (tDelta) {
-        fullText += tDelta;
-        onTextDelta?.(tDelta, 0, fullText);
+      if (Array.isArray(choice?.message?.tool_calls) && choice.message.tool_calls.length > 0) {
+        roundToolCalls = finalizeOpenAiToolCalls(choice.message.tool_calls);
       }
+      const content = choice?.message?.content;
+      const textOut = typeof content === 'string'
+        ? content
+        : (Array.isArray(content) ? content.map((p) => (typeof p === 'string' ? p : (p?.text || ''))).join('') : '');
+      if (textOut) {
+        roundText = textOut;
+        if (roundToolCalls.length === 0) {
+          onTextDelta?.(textOut, stepCounter, roundText);
+        }
+      }
+      rawUsage = data?.usage || null;
+    } else {
+      const toolCallAcc = new Map();
+      const gatePreToolChatter = Boolean(withTools && isV2EnvelopeTurn);
+      let streamUnlocked = !gatePreToolChatter;
+      await consumeSseDataEvents(res.body, (jsonStr) => {
+        let chunk;
+        try { chunk = JSON.parse(jsonStr); } catch { return; }
+        if (!chunk || typeof chunk !== 'object') return;
+        if (chunk.error) {
+          const msg = typeof chunk.error === 'string' ? chunk.error : (chunk.error.message || JSON.stringify(chunk.error));
+          throw new Error('OpenAI 兼容流式错误: ' + redactSecretsFromError(msg, [apiKey]));
+        }
+        if (typeof chunk.model === 'string' && chunk.model.trim()) actualModel = chunk.model.trim();
+        if (chunk.usage && typeof chunk.usage === 'object') rawUsage = chunk.usage;
+        const choice = Array.isArray(chunk.choices) ? chunk.choices[0] : null;
+        const delta = choice?.delta ?? choice?.message ?? null;
+        if (!delta || typeof delta !== 'object') return;
+        const rDelta = delta.reasoning_content ?? delta.reasoning ?? '';
+        if (typeof rDelta === 'string' && rDelta) {
+          onThinking?.(rDelta);
+        }
+        if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
+          mergeOpenAiToolCallDeltas(toolCallAcc, delta.tool_calls);
+        }
+        const tDelta = typeof delta.content === 'string'
+          ? delta.content
+          : (Array.isArray(delta.content) ? delta.content.map((p) => (typeof p === 'string' ? p : (p?.text || ''))).join('') : '');
+        if (tDelta) {
+          roundText += tDelta;
+          if (toolCallAcc.size === 0) {
+            if (!streamUnlocked) {
+              if (/^<(?:cat-reply|reply)\b[^>]*>/i.test(roundText.trimStart())) {
+                streamUnlocked = true;
+                onTextDelta?.(roundText, stepCounter, roundText);
+              }
+            } else {
+              onTextDelta?.(tDelta, stepCounter, roundText);
+            }
+          }
+        }
+      });
+      if (toolCallAcc.size > 0) {
+        roundToolCalls = finalizeOpenAiToolCalls(toolCallAcc);
+      } else if (!streamUnlocked && roundText) {
+        onTextDelta?.(roundText, stepCounter, roundText);
+      }
+    }
+
+    const toolArgChars = roundToolCalls.reduce((n, tc) => n + (tc.argumentsText?.length || 0), 0);
+    const stepUsage = normalizeOpenAiUsagePayload(rawUsage, basePromptChars, roundText.length + toolArgChars);
+    cumUsage = mergeNormalizedUsage(cumUsage, stepUsage);
+    lastRoundUsage = stepUsage;
+    lastStepPromptTokens = Number(stepUsage.input_tokens) || 0;
+    if (roundToolCalls.length === 0 && roundText.trim()) lastNonEmptyText = roundText;
+
+    if (!withTools || roundToolCalls.length === 0 || round >= safeMaxRounds) {
+      return {
+        response: roundText || lastNonEmptyText,
+        model: actualModel,
+        usage: cumUsage,
+        lastRoundUsage: stepUsage,
+        lastStepPromptTokens,
+        finalStepIndex: stepCounter,
+        toolRoundsUsed: round,
+      };
+    }
+
+    onIntermediateStep?.({
+      stepIndex: stepCounter,
+      model: actualModel,
+      usage: stepUsage,
+      cacheKnown: Boolean(stepUsage.cacheKnown),
     });
+
+    messages.push({
+      role: 'assistant',
+      content: roundText || '',
+      tool_calls: roundToolCalls.map((tc) => ({
+        id: tc.callId,
+        type: 'function',
+        function: {
+          name: tc.name,
+          arguments: tc.argumentsText,
+        },
+      })),
+    });
+
+    for (const tc of roundToolCalls) {
+      if (signal?.aborted) break;
+      stepCounter += 1;
+      const toolStepIdx = stepCounter;
+      onToolCall?.({
+        stepIndex: toolStepIdx,
+        callId: tc.callId,
+        name: tc.name,
+        args: tc.args,
+      });
+      const t0 = Date.now();
+      let isError = false;
+      let errMsg = '';
+      let outputText = '';
+      try {
+        const resObj = await executeToolCall({ name: tc.name, args: tc.args, callId: tc.callId });
+        isError = Boolean(resObj && typeof resObj === 'object' && resObj.ok === false && resObj.error);
+        if (isError) errMsg = String(resObj.error);
+        outputText = truncateToolResultText(resObj);
+      } catch (err) {
+        isError = true;
+        errMsg = redactSecretsFromError(err?.message ?? String(err), [apiKey]);
+        outputText = JSON.stringify({ ok: false, error: errMsg });
+      }
+      const durationSeconds = Number(((Date.now() - t0) / 1000).toFixed(3));
+      onToolResult?.({
+        stepIndex: toolStepIdx,
+        callId: tc.callId,
+        name: tc.name,
+        output: outputText,
+        isError,
+        error: isError ? errMsg : undefined,
+        durationSeconds,
+      });
+      messages.push({
+        role: 'tool',
+        tool_call_id: tc.callId,
+        content: outputText,
+      });
+    }
+    stepCounter += 1;
   }
 
-  const promptChars = (systemInstruction?.length || 0)
-    + historyMessages.reduce((acc, m) => acc + (m?.text?.length || 0), 0)
-    + promptText.length;
-  const normUsage = normalizeOpenAiUsagePayload(rawUsage, promptChars, fullText.length);
+  const fallbackUsage = cumUsage || normalizeOpenAiUsagePayload(null, basePromptChars, lastNonEmptyText.length);
   return {
-    response: fullText,
+    response: lastNonEmptyText,
     model: actualModel,
-    usage: normUsage,
+    usage: fallbackUsage,
+    lastRoundUsage: lastRoundUsage || fallbackUsage,
+    lastStepPromptTokens,
+    finalStepIndex: stepCounter,
+    toolRoundsUsed: 0,
   };
 }
 
@@ -884,11 +1069,18 @@ async function runGeminiNativeRequest({
   historyMessages,
   promptText,
   images,
+  tools = [],
+  executeToolCall = null,
+  maxToolRounds = DEFAULT_MAX_EXTERNAL_TOOL_ROUNDS,
+  isV2EnvelopeTurn = false,
   timeoutMs,
   signal,
   fetchImpl,
   onThinking,
   onTextDelta,
+  onToolCall,
+  onToolResult,
+  onIntermediateStep,
 }) {
   const endpoint = buildGeminiGenerateUrl(extCfg.geminiBaseUrl, model, { stream: true });
   const apiKey = String(extCfg.geminiApiKey || '').trim();
@@ -937,90 +1129,262 @@ async function runGeminiNativeRequest({
     generationConfig.maxOutputTokens = Number(extCfg.maxTokens);
   }
 
-  const body = {
-    ...(systemInstruction ? { systemInstruction: { parts: [{ text: systemInstruction }] } } : {}),
-    contents,
-    ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
-  };
-
-  const timeoutSig = AbortSignal.timeout(Math.max(5000, Number(timeoutMs) || 120_000));
-  const combinedSignal = signal ? AbortSignal.any([signal, timeoutSig]) : timeoutSig;
-
-  const res = await fetchImpl(endpoint, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(body),
-    signal: combinedSignal,
-  });
-
-  if (!res.ok) {
-    const errTxt = await res.text().catch(() => '');
-    throw new Error(`Google Gemini API HTTP ${res.status}: ${redactSecretsFromError(errTxt || res.statusText, [apiKey])}`);
-  }
-
-  const contentType = String(res.headers?.get?.('content-type') || '').toLowerCase();
-  let fullText = '';
-  let rawUsageMeta = null;
+  const geminiTools = typeof executeToolCall === 'function' ? toGeminiToolsPayload(tools) : undefined;
+  const safeMaxRounds = Math.max(0, Math.min(8, Number.isFinite(Number(maxToolRounds)) ? Math.round(Number(maxToolRounds)) : DEFAULT_MAX_EXTERNAL_TOOL_ROUNDS));
+  let withTools = Boolean(geminiTools && geminiTools.length > 0);
   let actualModel = model;
+  let cumUsage = null;
+  let lastRoundUsage = null;
+  let lastStepPromptTokens = 0;
+  let lastNonEmptyText = '';
+  let stepCounter = 0;
 
-  const ingestGeminiFrame = (frame) => {
-    if (!frame || typeof frame !== 'object') return;
-    if (frame.error) {
-      const msg = typeof frame.error === 'string' ? frame.error : (frame.error.message || JSON.stringify(frame.error));
-      throw new Error(`Google Gemini API 错误: ${redactSecretsFromError(msg, [apiKey])}`);
-    }
-    if (typeof frame.modelVersion === 'string' && frame.modelVersion.trim()) {
-      actualModel = frame.modelVersion.trim();
-    }
-    if (frame.usageMetadata && typeof frame.usageMetadata === 'object') {
-      rawUsageMeta = frame.usageMetadata;
-    }
-    const cand = Array.isArray(frame.candidates) ? frame.candidates[0] : null;
-    const parts = Array.isArray(cand?.content?.parts) ? cand.content.parts : [];
-    for (const part of parts) {
-      if (!part || typeof part.text !== 'string' || !part.text) continue;
-      if (part.thought === true) {
-        onThinking?.(part.text);
-      } else {
-        fullText += part.text;
-        onTextDelta?.(part.text, 0, fullText);
-      }
-    }
-  };
-
-  if (contentType.includes('application/json') && !contentType.includes('event-stream')) {
-    const data = await res.json();
-    if (Array.isArray(data)) {
-      for (const item of data) ingestGeminiFrame(item);
-    } else {
-      ingestGeminiFrame(data);
-    }
-  } else {
-    await consumeSseDataEvents(res.body, (jsonStr) => {
-      let parsed;
-      try { parsed = JSON.parse(jsonStr); } catch { return; }
-      if (Array.isArray(parsed)) {
-        for (const item of parsed) ingestGeminiFrame(item);
-      } else {
-        ingestGeminiFrame(parsed);
-      }
-    });
-  }
-
-  const promptChars = (systemInstruction?.length || 0)
+  const basePromptChars = (systemInstruction?.length || 0)
     + historyMessages.reduce((acc, m) => acc + (m?.text?.length || 0), 0)
     + promptText.length;
-  const normUsage = normalizeGeminiUsagePayload(rawUsageMeta, promptChars, fullText.length);
+
+  const doGeminiFetch = async (useTools, forceModeNone) => {
+    const body = {
+      ...(systemInstruction ? { systemInstruction: { parts: [{ text: systemInstruction }] } } : {}),
+      contents,
+      ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
+      ...(useTools ? {
+        tools: geminiTools,
+        ...(forceModeNone ? { toolConfig: { functionCallingConfig: { mode: 'NONE' } } } : {}),
+      } : {}),
+    };
+    const timeoutSig = AbortSignal.timeout(Math.max(5000, Number(timeoutMs) || 120_000));
+    const combinedSignal = signal ? AbortSignal.any([signal, timeoutSig]) : timeoutSig;
+    return fetchImpl(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: combinedSignal,
+    });
+  };
+
+  for (let round = 0; round <= safeMaxRounds; round += 1) {
+    if (signal?.aborted) break;
+    const forceModeNone = withTools && round >= safeMaxRounds;
+    let res = await doGeminiFetch(withTools, forceModeNone);
+    if (!res.ok && res.status === 400 && withTools && round === 0) {
+      const errTxt = await res.text().catch(() => '');
+      if (isUnsupportedToolsErrorText(errTxt)) {
+        withTools = false;
+        res = await doGeminiFetch(false, false);
+      } else {
+        throw new Error(`Google Gemini API HTTP 400: ${redactSecretsFromError(errTxt || res.statusText, [apiKey])}`);
+      }
+    }
+    if (!res.ok) {
+      const errTxt = await res.text().catch(() => '');
+      throw new Error(`Google Gemini API HTTP ${res.status}: ${redactSecretsFromError(errTxt || res.statusText, [apiKey])}`);
+    }
+
+    const contentType = String(res.headers?.get?.('content-type') || '').toLowerCase();
+    let roundText = '';
+    let rawUsageMeta = null;
+    const modelParts = [];
+    const roundFunctionCalls = [];
+    const gatePreToolChatter = Boolean(withTools && isV2EnvelopeTurn);
+    let streamUnlocked = !gatePreToolChatter;
+
+    const ingestGeminiFrame = (frame) => {
+      if (!frame || typeof frame !== 'object') return;
+      if (frame.error) {
+        const msg = typeof frame.error === 'string' ? frame.error : (frame.error.message || JSON.stringify(frame.error));
+        throw new Error(`Google Gemini API 错误: ${redactSecretsFromError(msg, [apiKey])}`);
+      }
+      if (typeof frame.modelVersion === 'string' && frame.modelVersion.trim()) {
+        actualModel = frame.modelVersion.trim();
+      }
+      if (frame.usageMetadata && typeof frame.usageMetadata === 'object') {
+        rawUsageMeta = frame.usageMetadata;
+      }
+      const cand = Array.isArray(frame.candidates) ? frame.candidates[0] : null;
+      const parts = Array.isArray(cand?.content?.parts) ? cand.content.parts : [];
+      for (const part of parts) {
+        if (!part || typeof part !== 'object') continue;
+        if (part.functionCall && typeof part.functionCall === 'object') {
+          const fcName = String(part.functionCall.name || '').trim();
+          if (fcName) {
+            const rawId = typeof part.functionCall.id === 'string' ? part.functionCall.id.trim() : '';
+            const callId = rawId || `gem_call_${randomUUID().slice(0, 12)}`;
+            const fcArgs = (part.functionCall.args && typeof part.functionCall.args === 'object' && !Array.isArray(part.functionCall.args))
+              ? part.functionCall.args
+              : {};
+            roundFunctionCalls.push({ callId, rawId, name: fcName, args: fcArgs });
+            modelParts.push({ ...part });
+          }
+          continue;
+        }
+        if (typeof part.text === 'string' && part.text.length > 0) {
+          if (part.thought === true) {
+            onThinking?.(part.text);
+          } else {
+            roundText += part.text;
+            if (roundFunctionCalls.length === 0) {
+              if (!streamUnlocked) {
+                if (/^<(?:cat-reply|reply)\b[^>]*>/i.test(roundText.trimStart())) {
+                  streamUnlocked = true;
+                  onTextDelta?.(roundText, stepCounter, roundText);
+                }
+              } else {
+                onTextDelta?.(part.text, stepCounter, roundText);
+              }
+            }
+          }
+          const prevPart = modelParts[modelParts.length - 1];
+          if (
+            prevPart
+            && typeof prevPart.text === 'string'
+            && !prevPart.functionCall
+            && !prevPart.thoughtSignature
+            && !part.thoughtSignature
+            && Boolean(prevPart.thought) === Boolean(part.thought)
+          ) {
+            prevPart.text += part.text;
+          } else {
+            modelParts.push({ ...part });
+          }
+          continue;
+        }
+        if (part.thoughtSignature) {
+          modelParts.push({ ...part });
+        }
+      }
+    };
+
+    if (contentType.includes('application/json') && !contentType.includes('event-stream')) {
+      const data = await res.json();
+      if (Array.isArray(data)) {
+        for (const item of data) ingestGeminiFrame(item);
+      } else {
+        ingestGeminiFrame(data);
+      }
+    } else {
+      await consumeSseDataEvents(res.body, (jsonStr) => {
+        let parsed;
+        try { parsed = JSON.parse(jsonStr); } catch { return; }
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) ingestGeminiFrame(item);
+        } else {
+          ingestGeminiFrame(parsed);
+        }
+      });
+    }
+
+    if (roundFunctionCalls.length === 0 && !streamUnlocked && roundText) {
+      onTextDelta?.(roundText, stepCounter, roundText);
+    }
+    const fcChars = roundFunctionCalls.reduce((n, fc) => n + JSON.stringify(fc.args || {}).length, 0);
+    const stepUsage = normalizeGeminiUsagePayload(rawUsageMeta, basePromptChars, roundText.length + fcChars);
+    cumUsage = mergeNormalizedUsage(cumUsage, stepUsage);
+    lastRoundUsage = stepUsage;
+    lastStepPromptTokens = Number(stepUsage.input_tokens) || 0;
+    if (roundFunctionCalls.length === 0 && roundText.trim()) lastNonEmptyText = roundText;
+
+    if (!withTools || roundFunctionCalls.length === 0 || round >= safeMaxRounds) {
+      return {
+        response: roundText || lastNonEmptyText,
+        model: actualModel,
+        usage: cumUsage,
+        lastRoundUsage: stepUsage,
+        lastStepPromptTokens,
+        finalStepIndex: stepCounter,
+        toolRoundsUsed: round,
+      };
+    }
+
+    onIntermediateStep?.({
+      stepIndex: stepCounter,
+      model: actualModel,
+      usage: stepUsage,
+      cacheKnown: Boolean(stepUsage.cacheKnown),
+    });
+
+    pushContent('model', modelParts);
+
+    const responseParts = [];
+    for (const fc of roundFunctionCalls) {
+      if (signal?.aborted) break;
+      stepCounter += 1;
+      const toolStepIdx = stepCounter;
+      onToolCall?.({
+        stepIndex: toolStepIdx,
+        callId: fc.callId,
+        name: fc.name,
+        args: fc.args,
+      });
+      const t0 = Date.now();
+      let isError = false;
+      let errMsg = '';
+      let outputText = '';
+      let responseObj = {};
+      try {
+        const resObj = await executeToolCall({ name: fc.name, args: fc.args, callId: fc.callId });
+        isError = Boolean(resObj && typeof resObj === 'object' && resObj.ok === false && resObj.error);
+        if (isError) errMsg = String(resObj.error);
+        outputText = truncateToolResultText(resObj);
+        responseObj = (resObj && typeof resObj === 'object' && !Array.isArray(resObj))
+          ? JSON.parse(truncateToolResultText(JSON.stringify(resObj)))
+          : { result: outputText };
+      } catch (err) {
+        if (err instanceof SyntaxError && outputText) {
+          responseObj = { result: outputText };
+        } else {
+          isError = true;
+          errMsg = redactSecretsFromError(err?.message ?? String(err), [apiKey]);
+          outputText = JSON.stringify({ ok: false, error: errMsg });
+          responseObj = { ok: false, error: errMsg };
+        }
+      }
+      const durationSeconds = Number(((Date.now() - t0) / 1000).toFixed(3));
+      onToolResult?.({
+        stepIndex: toolStepIdx,
+        callId: fc.callId,
+        name: fc.name,
+        output: outputText,
+        isError,
+        error: isError ? errMsg : undefined,
+        durationSeconds,
+      });
+      responseParts.push({
+        functionResponse: {
+          ...(fc.rawId ? { id: fc.rawId } : {}),
+          name: fc.name,
+          response: responseObj,
+        },
+      });
+    }
+    pushContent('user', responseParts);
+    stepCounter += 1;
+  }
+
+  const fallbackUsage = cumUsage || normalizeGeminiUsagePayload(null, basePromptChars, lastNonEmptyText.length);
   return {
-    response: fullText,
+    response: lastNonEmptyText,
     model: actualModel,
-    usage: normUsage,
+    usage: fallbackUsage,
+    lastRoundUsage: lastRoundUsage || fallbackUsage,
+    lastStepPromptTokens,
+    finalStepIndex: stepCounter,
+    toolRoundsUsed: 0,
   };
 }
 
+function shouldMountBuiltinExternalTools(sessionKey = '', enableBuiltinTools = 'auto') {
+  if (enableBuiltinTools === false) return false;
+  if (enableBuiltinTools === true) return true;
+  const clean = String(sessionKey || '').trim();
+  if (!clean) return false;
+  if (clean === 'semantic-aux' || clean === 'slang:learner' || clean.startsWith('internal:')) return false;
+  return true;
+}
+
 /**
- * 执行单轮外部聊天 API 请求（OpenAI 兼容 / Google Gemini 官方 API），
- * 完整对齐 `executeClientLsTurn` 的流式回调与会话轮转语义。
+ * 执行单轮或多步受控 Function Calling 外部聊天 API 请求（OpenAI 兼容 / Google Gemini 官方 API），
+ * 完整对齐 `executeClientLsTurn` 的流式回调、工具事件与会话轮转语义。
  */
 export async function executeExternalChatTurn({
   provider = 'openai-compat',
@@ -1028,11 +1392,17 @@ export async function executeExternalChatTurn({
   conversationStore,
   conversationId = '',
   sessionKey = '',
+  boundToken = '',
+  bridgeControlUrl = '',
   requestedModel = '',
   isQuotaFallback = false,
   promptText = '',
   workspaceDir = '',
   stateDir = '',
+  tools = null,
+  executeToolCall = null,
+  enableBuiltinTools = 'auto',
+  maxToolRounds = DEFAULT_MAX_EXTERNAL_TOOL_ROUNDS,
   timeoutMs = 120_000,
   turnState = null,
   timeline = null,
@@ -1041,6 +1411,8 @@ export async function executeExternalChatTurn({
   onInit = null,
   onThinking = null,
   onTextDelta = null,
+  onToolCall = null,
+  onToolResult = null,
   onAssistantStep = null,
 } = {}) {
   const startedAt = Date.now();
@@ -1056,7 +1428,12 @@ export async function executeExternalChatTurn({
 
   const resolvedModel = resolveExternalTurnModel(effProvider, normCfg, requestedModel, { isQuotaFallback });
   const prefix = effProvider === 'gemini-api' ? 'ext-gemini-' : 'ext-openai-';
-  let activeConvId = (typeof conversationId === 'string' && conversationId.startsWith(prefix) && conversationStore?.has(conversationId))
+  const hadExistingExtConv = Boolean(
+    typeof conversationId === 'string'
+    && conversationId.startsWith(prefix)
+    && conversationStore?.has(conversationId),
+  );
+  let activeConvId = hadExistingExtConv
     ? conversationId
     : `${prefix}${randomUUID()}`;
 
@@ -1074,11 +1451,45 @@ export async function executeExternalChatTurn({
     }
   }
 
+  const effectiveEnableBuiltinTools = enableBuiltinTools !== 'auto'
+    ? enableBuiltinTools
+    : (extCfg?.enableBuiltinTools !== undefined ? extCfg.enableBuiltinTools : 'auto');
+  const isV2EnvelopeTurn = isSocialV2WakePrompt(promptText);
+  let activeTools = [];
+  let activeExecutor = null;
+  if (Array.isArray(tools) && typeof executeToolCall === 'function') {
+    activeTools = tools;
+    activeExecutor = executeToolCall;
+  } else if (shouldMountBuiltinExternalTools(sessionKey, effectiveEnableBuiltinTools)) {
+    const useIntentGate = effectiveEnableBuiltinTools === 'auto' && isV2EnvelopeTurn;
+    const hasBridgeSessionAuth = Boolean(
+      sessionKey && boundToken && sessionKey !== 'semantic-aux' && !String(sessionKey).startsWith('internal:'),
+    );
+    const intentRes = useIntentGate
+      ? sniffExternalToolIntents(promptText, { hasBridgeSessionAuth })
+      : null;
+    if (!useIntentGate || intentRes?.hasAnyIntent) {
+      const built = buildDefaultExternalChatToolset({
+        sessionKey,
+        boundToken,
+        bridgeControlUrl,
+        stateDir,
+        workspaceDir,
+        fetchImpl,
+        ...(useIntentGate && intentRes ? { intentFilter: intentRes.matchedTools } : {}),
+      });
+      activeTools = built.tools;
+      activeExecutor = built.executeToolCall;
+    }
+  }
+  const hasFunctionTools = activeTools.length > 0 && typeof activeExecutor === 'function';
+
   const historyMessages = conversationStore ? conversationStore.getMessages(activeConvId) : [];
   const systemInstruction = buildExternalSystemInstruction({
     promptText,
     workspaceDir,
     sessionKey,
+    hasFunctionTools,
   });
   const images = normCfg.visionEnabled
     ? extractPreCachedImagesFromPrompt(promptText, { stateDir, workspaceDir })
@@ -1095,6 +1506,10 @@ export async function executeExternalChatTurn({
     historyMessages,
     promptText,
     images,
+    tools: activeTools,
+    executeToolCall: activeExecutor,
+    maxToolRounds,
+    isV2EnvelopeTurn,
     timeoutMs,
     signal: abortCtrl.signal,
     fetchImpl,
@@ -1106,6 +1521,20 @@ export async function executeExternalChatTurn({
       }
       onTextDelta?.(delta, stepIdx, fullSoFar);
     },
+    onToolCall: (ev) => {
+      if (timeline) timeline.tools = true;
+      onToolCall?.(ev);
+    },
+    onToolResult,
+    onIntermediateStep: ({ stepIndex, model: stepModel, usage: stepUsage, cacheKnown }) => {
+      onAssistantStep?.({
+        stepIndex,
+        text: '',
+        model: stepModel || resolvedModel,
+        usage: stepUsage,
+        cacheKnown: Boolean(cacheKnown),
+      });
+    },
   });
 
   if (timeline) timeline.completedAt = Date.now();
@@ -1115,7 +1544,7 @@ export async function executeExternalChatTurn({
     sessionKey,
   });
 
-  if (conversationStore && !turnState?.aborted && normalizedResponse) {
+  if (conversationStore && !turnState?.aborted && normalizedResponse && (!hadExistingExtConv || conversationStore.has(activeConvId))) {
     conversationStore.appendTurn(activeConvId, {
       provider: effProvider,
       model: rawResult.model || resolvedModel,
@@ -1124,16 +1553,17 @@ export async function executeExternalChatTurn({
     });
   }
 
+  const finalStepUsage = rawResult.lastRoundUsage || rawResult.usage;
   onAssistantStep?.({
-    stepIndex: 0,
+    stepIndex: Number.isInteger(rawResult.finalStepIndex) ? rawResult.finalStepIndex : 0,
     text: normalizedResponse,
     model: rawResult.model || resolvedModel,
-    usage: rawResult.usage,
-    cacheKnown: Boolean(rawResult.usage?.cacheKnown),
+    usage: finalStepUsage,
+    cacheKnown: Boolean(finalStepUsage?.cacheKnown),
   });
 
   const totalTurnMs = Math.max(1, Date.now() - startedAt);
-  const lastStepPromptTokens = (Number(rawResult.usage?.input_tokens) || 0);
+  const lastStepPromptTokens = Number(rawResult.lastStepPromptTokens ?? rawResult.usage?.input_tokens) || 0;
 
   return {
     conversationId: activeConvId,
@@ -1141,6 +1571,7 @@ export async function executeExternalChatTurn({
     response: normalizedResponse,
     usage: rawResult.usage,
     lastStepPromptTokens,
+    toolRoundsUsed: Number(rawResult.toolRoundsUsed) || 0,
     timings: {
       backend: effProvider,
       totalTurnMs,
@@ -1313,5 +1744,54 @@ export async function testExternalChatConnectivity(extCfg, provider = 'openai-co
       latencyMs: Math.max(1, Date.now() - startedAt),
       error: redactSecretsFromError(error?.message ?? String(error), [cfg.openaiApiKey, cfg.geminiApiKey]),
     };
+  }
+}
+
+const PREWARM_ORIGIN_AT = new Map();
+
+export async function prewarmExternalChatConnection(extCfg, provider = 'openai-compat', {
+  fetchImpl = fetch,
+  timeoutMs = 2500,
+  minIntervalMs = 45_000,
+  nowMs = Date.now(),
+} = {}) {
+  const cfg = normalizeExternalApiConfig(extCfg);
+  const effProvider = provider === 'gemini-api' ? 'gemini-api' : 'openai-compat';
+  if (!isExternalProviderConfigured(cfg, effProvider)) {
+    return { prewarmed: false, reason: 'not_configured', provider: effProvider };
+  }
+  const probeUrl = effProvider === 'gemini-api'
+    ? buildGeminiModelsUrl(cfg.geminiBaseUrl)
+    : buildOpenAiModelsUrl(cfg.openaiBaseUrl);
+  let originKey = effProvider + ':' + probeUrl;
+  try {
+    originKey = effProvider + ':' + new URL(probeUrl).origin;
+  } catch {}
+  const lastAt = PREWARM_ORIGIN_AT.get(originKey) || 0;
+  if (minIntervalMs > 0 && lastAt > 0 && (nowMs - lastAt) < minIntervalMs) {
+    return { prewarmed: false, cached: true, reason: 'recently_warm', provider: effProvider };
+  }
+  PREWARM_ORIGIN_AT.set(originKey, nowMs);
+  while (PREWARM_ORIGIN_AT.size > 32) {
+    const oldest = PREWARM_ORIGIN_AT.keys().next().value;
+    if (!oldest) break;
+    PREWARM_ORIGIN_AT.delete(oldest);
+  }
+  try {
+    const headers = { accept: 'application/json' };
+    if (effProvider === 'gemini-api') {
+      if (cfg.geminiApiKey) headers['x-goog-api-key'] = cfg.geminiApiKey;
+    } else if (cfg.openaiApiKey) {
+      headers.authorization = 'Bearer ' + cfg.openaiApiKey;
+    }
+    const res = await fetchImpl(probeUrl, {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(Math.max(500, Number(timeoutMs) || 2500)),
+    });
+    try { await res.body?.cancel?.(); } catch {}
+    return { prewarmed: true, status: res.status, provider: effProvider };
+  } catch {
+    return { prewarmed: false, reason: 'probe_failed', provider: effProvider };
   }
 }

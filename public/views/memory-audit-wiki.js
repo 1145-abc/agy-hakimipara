@@ -213,7 +213,19 @@ function bindFactRowActions(root, onReload) {
   });
 }
 
-async function fetchSelectedMemberDetail(p) {
+const MEM_DRAFT_INPUT_IDS = [
+  'memEditNickname',
+  'memEditRelation',
+  'memEditSummary',
+  'memEditDmNickname',
+  'memEditDmRelation',
+  'memEditDmSummary',
+  'memNewJokeInput',
+  'memQuickGroupFactInput',
+  'memDmFactInput',
+];
+
+async function fetchSelectedMemberDetail(p, { preserveDrafts = false } = {}) {
   if (!p) return;
   const seq = ++memUiState.detailReqSeq;
   try {
@@ -223,7 +235,20 @@ async function fetchSelectedMemberDetail(p) {
     if (r?.ok) memUiState.memberDetail = r;
   } catch {}
   if (seq === memUiState.detailReqSeq) {
-    renderMemDetailPane(p, false);
+    const draftValues = {};
+    if (preserveDrafts && memUiState.innerTab === 'profile') {
+      for (const id of MEM_DRAFT_INPUT_IDS) {
+        const el = document.getElementById(id);
+        if (el && typeof el.value === 'string') draftValues[id] = el.value;
+      }
+    }
+    renderMemDetailPane(p, false, preserveDrafts);
+    if (preserveDrafts && memUiState.innerTab === 'profile') {
+      for (const [id, val] of Object.entries(draftValues)) {
+        const el = document.getElementById(id);
+        if (el) el.value = val;
+      }
+    }
   }
 }
 
@@ -247,41 +272,66 @@ function renderArchivedFactRowHtml(f) {
 
 function renderJokeRowsHtml(jokes = []) {
   return Array.isArray(jokes) && jokes.length
-    ? jokes.map((j, idx) => `<div class="mem-joke-row"><span>${esc(j)}</span><button type="button" class="small is-subtle-danger" data-joke-rm="${idx}" style="white-space:nowrap;flex-shrink:0">移除</button></div>`).join('')
+    ? jokes.map((j, idx) => `<div class="mem-joke-row"><span style="flex:1;min-width:0">${esc(j)}</span><button type="button" class="small is-subtle-danger" data-joke-archive="${idx}" data-joke-rm="${idx}" style="white-space:nowrap;flex-shrink:0" title="归档后可在「关系与归档」中恢复或彻底删除">归档</button></div>`).join('')
     : '<div class="meta">暂无共同梗记录</div>';
 }
 
-async function persistDraftJokesAndRefresh(prof, nextJokes, toastText) {
+function renderArchivedJokeRowsHtml(archivedJokes = []) {
+  return Array.isArray(archivedJokes) && archivedJokes.length
+    ? archivedJokes.map((j, idx) => `<div class="mem-joke-row"><span style="flex:1;min-width:0">${esc(j)}</span><div class="row" style="gap:4px;flex-shrink:0"><button type="button" class="small" data-arch-joke-restore="${idx}">↺ 恢复</button><button type="button" class="small is-subtle-danger" data-arch-joke-del="${idx}">彻底删除</button></div></div>`).join('')
+    : '<div class="meta">暂无已归档共同梗。</div>';
+}
+
+async function persistDraftJokesAndRefresh(prof, nextJokes, toastText, nextArchivedJokes = undefined) {
   const cleanJokes = Array.isArray(nextJokes) ? nextJokes.map((x) => String(x || '').trim()).filter(Boolean) : [];
-  const nickVal = document.getElementById('memEditNickname')?.value?.trim() || prof.nickname || '';
-  const sumInput = document.getElementById('memEditSummary');
-  const sumVal = sumInput ? sumInput.value.trim() : (prof.summary || '');
-  const r = await api('/api/memory-v2/profile', 'POST', {
+  const hasArchivedPatch = Array.isArray(nextArchivedJokes);
+  const cleanArchived = hasArchivedPatch
+    ? nextArchivedJokes.map((x) => String(x || '').trim()).filter(Boolean)
+    : undefined;
+  const payload = {
     groupId: prof.groupId,
     userId: prof.userId,
-    nickname: nickVal,
-    summary: sumVal,
     jokes: cleanJokes,
-  });
+  };
+  if (hasArchivedPatch) payload.archivedJokes = cleanArchived;
+  const r = await api('/api/memory-v2/profile', 'POST', payload);
   if (!r?.ok) {
     showConsoleToast('⚠️ 共同梗保存失败');
     return false;
   }
   memUiState.draftJokes = [...cleanJokes];
   prof.jokes = [...cleanJokes];
+  if (hasArchivedPatch) {
+    memUiState.draftArchivedJokes = [...cleanArchived];
+    prof.archivedJokes = [...cleanArchived];
+  }
   if (memUiState.memberDetail?.profile
     && String(memUiState.memberDetail.profile.groupId) === String(prof.groupId)
     && String(memUiState.memberDetail.profile.userId) === String(prof.userId)) {
     memUiState.memberDetail.profile.jokes = [...cleanJokes];
+    if (hasArchivedPatch) memUiState.memberDetail.profile.archivedJokes = [...cleanArchived];
   }
   if (Array.isArray(memUiState.overview?.profiles)) {
     const targetProf = memUiState.overview.profiles.find(
       (item) => String(item.groupId) === String(prof.groupId) && String(item.userId) === String(prof.userId),
     );
-    if (targetProf) targetProf.jokes = [...cleanJokes];
+    if (targetProf) {
+      targetProf.jokes = [...cleanJokes];
+      if (hasArchivedPatch) targetProf.archivedJokes = [...cleanArchived];
+    }
   }
   const listEl = document.getElementById('memJokesList');
   if (listEl) listEl.innerHTML = renderJokeRowsHtml(cleanJokes);
+  const archListEl = document.getElementById('memArchivedJokesList');
+  if (archListEl && hasArchivedPatch) archListEl.innerHTML = renderArchivedJokeRowsHtml(cleanArchived);
+  const archSecTitle = document.getElementById('memArchJokeSecTitle');
+  if (archSecTitle && hasArchivedPatch) archSecTitle.textContent = `🤣 已归档共同梗（${cleanArchived.length} 个）`;
+  const archTabBtn = document.querySelector('#memDetailPane [data-mem-inner="archive"]');
+  if (archTabBtn) {
+    const baseCnt = Number(archTabBtn.dataset.baseArchCount) || 0;
+    const archJokeCnt = Array.isArray(memUiState.draftArchivedJokes) ? memUiState.draftArchivedJokes.length : 0;
+    archTabBtn.textContent = `关系与归档 (${baseCnt + archJokeCnt})`;
+  }
   const badgeEl = document.getElementById('memPubSecBadge');
   if (badgeEl) {
     const factCnt = Number(badgeEl.dataset.factCount) || 0;

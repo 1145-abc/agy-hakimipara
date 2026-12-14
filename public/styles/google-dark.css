@@ -1091,6 +1091,16 @@
     color: var(--text-strong) !important;
     box-shadow: none !important;
   }
+  html[data-theme][data-theme-variant^="google-"] button.v2-speed-pill.is-active,
+  html[data-theme][data-theme-variant^="google-"] button.mem-filter-pill.is-active,
+  html[data-theme][data-theme-variant^="google-"] button.live-outcome-chip.is-active,
+  html[data-theme][data-theme-variant^="google-"] .wp-kind-tabs:not(.has-lg-thumb) button.wp-kind-tab.is-active {
+    background: var(--m3-tonal-bg) !important;
+    border-color: var(--accent) !important;
+    color: var(--m3-tonal-fg) !important;
+    font-weight: 600;
+    box-shadow: inset 0 0 0 1px var(--accent) !important;
+  }
   html[data-theme][data-theme-variant^="google-"] .pill {
     background: var(--surface-chip);
     color: var(--m3-pill-fg);

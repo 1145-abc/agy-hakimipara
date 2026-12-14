@@ -15,6 +15,9 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
+import { compositeScenePkgEntries, decodePngToRgba } from './wallpaper/scene-compositor.js';
+
+export { compositeScenePkgEntries, decodePngToRgba };
 
 export const WALLPAPER_MODES = Object.freeze(['none', 'upload', 'item', 'prism_sync']);
 export const WALLPAPER_KINDS = Object.freeze(['image', 'video', 'slideshow', 'scene', 'web']);
@@ -1486,8 +1489,8 @@ export function resolveScenePrimaryMedia(item, cacheDir) {
     let pkgStat;
     try { pkgStat = fs.statSync(scenePkgAbs); } catch { pkgStat = null; }
     if (pkgStat && pkgStat.size <= 384 * 1024 * 1024) {
-      // v2 缓存键：引入 PNG 真实透明采样与 scene.json 底层/体积排序后自动淘汰旧碎片缓存
-      const cacheKey = crypto.createHash('sha1').update(`v2:${scenePkgAbs}:${pkgStat.size}:${pkgStat.mtimeMs}`).digest('hex').slice(0, 16);
+      // v3 缓存键：引入多图层 scene.json RGBA 画家算法合成后自动淘汰旧单图层碎片缓存
+      const cacheKey = crypto.createHash('sha1').update(`v3:${scenePkgAbs}:${pkgStat.size}:${pkgStat.mtimeMs}`).digest('hex').slice(0, 16);
       for (const [ext, mime, mediaKind] of [
         ['.mp4', 'video/mp4', 'video'],
         ['.webm', 'video/webm', 'video'],
@@ -1502,7 +1505,6 @@ export function resolveScenePrimaryMedia(item, cacheDir) {
       try {
         const pkgBuf = fs.readFileSync(scenePkgAbs);
         const { entries } = parsePkgArchive(pkgBuf);
-        const sceneHints = buildSceneTextureHints(entries);
 
         // 1. 优先检查包内直接视频文件
         for (const ent of entries) {
@@ -1513,6 +1515,26 @@ export function resolveScenePrimaryMedia(item, cacheDir) {
             return { filePath: outPath, mime: VIDEO_EXT_MIMES[ext], mediaKind: 'video' };
           }
         }
+
+        // 1.5 多图层 Scene 画家算法 RGBA Alpha 合成（根治 Issue #55 多图层人物/背景分离只显示单层局部问题）
+        const composited = compositeScenePkgEntries(entries, {
+          decodeTexBuffer,
+          encodeRgbaToPng,
+          isLikelyMaskOrHelperPath,
+          hasPreviewFallback: Boolean(previewAbs && fs.existsSync(previewAbs)),
+        });
+        if (composited?.kind === 'video' && composited.buffer) {
+          const outPath = path.join(cacheDir, `scene_${cacheKey}.mp4`);
+          fs.writeFileSync(outPath, composited.buffer);
+          return { filePath: outPath, mime: 'video/mp4', mediaKind: 'video' };
+        }
+        if (composited?.kind === 'composited' && composited.pngBuffer) {
+          const outPath = path.join(cacheDir, `scene_${cacheKey}.png`);
+          fs.writeFileSync(outPath, composited.pngBuffer);
+          return { filePath: outPath, mime: 'image/png', mediaKind: 'image' };
+        }
+
+        const sceneHints = buildSceneTextureHints(entries);
 
         // 2. 扫描 .tex 纹理：结合真实不透明占比、scene.json 底层顺序与压缩体积（信息熵）综合选出主背景
         let bestOpaque = null;

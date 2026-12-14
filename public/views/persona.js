@@ -1412,15 +1412,18 @@ function renderPetFloatStatus(fl) {
     if (mirrorBtn) mirrorBtn.hidden = true;
     if (pauseBtn) pauseBtn.hidden = true;
     if (!petFloatPollTimer) {
+      let __catPetFloatPollBusy = false;
       petFloatPollTimer = setInterval(() => {
-        if (currentPersonaTab !== 'pet') { clearInterval(petFloatPollTimer); petFloatPollTimer = null; return; }
+        if (currentPersonaTab !== 'pet' || (typeof currentConsolePage !== 'undefined' && currentConsolePage !== 'persona')) { clearInterval(petFloatPollTimer); petFloatPollTimer = null; return; }
+        if (document.hidden || __catPetFloatPollBusy) return;
+        __catPetFloatPollBusy = true;
         void api('/api/pet/float-status').then((res) => {
           renderPetFloatStatus(res);
           if (!res?.sidecar?.desktop?.installing && petFloatPollTimer) {
             clearInterval(petFloatPollTimer);
             petFloatPollTimer = null;
           }
-        }).catch(() => {});
+        }).catch(() => {}).finally(() => { __catPetFloatPollBusy = false; });
       }, 1500);
     }
     return;

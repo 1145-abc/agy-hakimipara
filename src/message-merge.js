@@ -119,8 +119,12 @@ export function classifySmartMergeWaitMs(text = '', {
   if (cadenceStyle === 'burst') {
     return Math.min(Math.round(base * 1.25), 1800);
   }
+  if (body.length >= 2 && body.length <= 28 && (hasTerminalSentencePunctuation(body) || isCompleteQuestion(body))) {
+    const isStrongQueryOrExclaim = /[？?！!]$/u.test(body) || isCompleteQuestion(body);
+    return Math.min(base, (isStrongQueryOrExclaim || cadenceStyle === 'single') ? 65 : 85);
+  }
   if (cadenceStyle === 'single' && hasTerminalSentencePunctuation(body)) {
-    return Math.min(base, 120);
+    return Math.min(base, 85);
   }
   return null;
 }
@@ -213,7 +217,7 @@ export function resolveSmartDirectMergeWaitMs({
     if (smartMs !== null) return Math.min(baseWait, smartMs);
   }
   if (Number(punctFastMs) > 0 && (hasTerminalSentencePunctuation(lastMessageText) || (adaptiveQuestions && isCompleteQuestion(lastMessageText)))) {
-    const sprintWait = Math.max(150, Math.round(Number(punctFastMs)));
+    const sprintWait = Math.max(50, Math.round(Number(punctFastMs)));
     return Math.min(baseWait, fastWait, sprintWait);
   }
   return Math.min(baseWait, fastWait);
@@ -250,7 +254,7 @@ export function resolvePrivateFastMergeWaitMs({
     if (smartMs !== null) return Math.min(baseWait, smartMs);
   }
   if (Number(punctFastMs) > 0 && (hasTerminalSentencePunctuation(lastMessageText) || (adaptiveQuestions && isCompleteQuestion(lastMessageText)))) {
-    const sprintWait = Math.max(150, Math.round(Number(punctFastMs)));
+    const sprintWait = Math.max(50, Math.round(Number(punctFastMs)));
     return Math.min(clampedPriv, sprintWait);
   }
   return clampedPriv;
@@ -299,7 +303,7 @@ export function computeMessageMergeDelay({
   maxWaitMs = DEFAULT_MESSAGE_MERGE_MAX_WAIT_MS,
 } = {}) {
   const rawWaitNum = Number(waitMs);
-  const cleanWait = Math.max(150, Math.round(Number.isFinite(rawWaitNum) && rawWaitNum > 0 ? rawWaitNum : DEFAULT_MESSAGE_MERGE_WAIT_MS));
+  const cleanWait = Math.max(45, Math.round(Number.isFinite(rawWaitNum) && rawWaitNum > 0 ? rawWaitNum : DEFAULT_MESSAGE_MERGE_WAIT_MS));
   const cleanMax = Math.max(cleanWait, Math.round(Number(maxWaitMs) || DEFAULT_MESSAGE_MERGE_MAX_WAIT_MS));
   const firstAt = Number(firstMessageAt) || 0;
   if (firstAt <= 0) {
@@ -381,7 +385,7 @@ export function resolveExistingWakeUpdate({
   if (mergeEnabled) {
     const rawWaitNum = Number(waitMs);
     const fastTargetMs = Number.isFinite(rawWaitNum) && rawWaitNum > 0
-      ? Math.min(normalTargetMs, Math.max(150, Math.round(rawWaitNum)))
+      ? Math.min(normalTargetMs, Math.max(45, Math.round(rawWaitNum)))
       : normalTargetMs;
     if (nextDirectFast && fastTargetMs + 20 < effectiveRemaining) {
       return {

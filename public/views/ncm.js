@@ -191,7 +191,7 @@
 
   // 本地平滑进度条推进（仅在 ncm 页可见时）
   ncmTickTimer = setInterval(() => {
-    if (typeof currentConsolePage !== 'undefined' && currentConsolePage === 'ncm' && ncmLastSnap?.room?.playing) {
+    if (!document.hidden && typeof currentConsolePage !== 'undefined' && currentConsolePage === 'ncm' && ncmLastSnap?.room?.playing) {
       renderNcmStage(ncmLastSnap);
     }
   }, 1000);

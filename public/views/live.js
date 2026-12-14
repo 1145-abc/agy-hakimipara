@@ -572,6 +572,7 @@ function stopLiveActivityTickerIfIdle() {
 function ensureLiveActivityTicker() {
   if (liveActivityTicker) return;
   liveActivityTicker = setInterval(() => {
+    if (document.hidden) return;
     let anyRunning = false;
     const now = Date.now();
     for (const view of liveTurnViews.values()) {
@@ -1538,10 +1539,14 @@ async function connectLiveStream() {
     setLiveConnState('online', window.__CAT_MCP_APP__ ? '已连接 · MCP 实时流' : '已连接 · 内嵌实时流');
     await refreshLiveStatus();
     if (!mcpLivePollTimer) {
+      let __catMcpLivePollBusy = false;
       mcpLivePollTimer = setInterval(() => {
-        if (document.hidden) return;
+        if (document.hidden || __catMcpLivePollBusy) return;
         if (currentConsolePage === 'live' || currentActiveTurns > 0) {
-          void refreshLiveStatus();
+          __catMcpLivePollBusy = true;
+          Promise.resolve(refreshLiveStatus()).catch(() => {}).finally(() => {
+            __catMcpLivePollBusy = false;
+          });
         }
       }, 1500);
     }

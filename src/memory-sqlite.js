@@ -73,542 +73,36 @@ import { WordGraph } from './word-graph.js';
 
 export const MEMORY_SCHEMA_VERSION = 3;
 
-/**
- * 为 SQLite FTS5 unicode61 构建无损 CJK 二元分词 + 英文数字词元索引串，
- * 解决原生 unicode61 对无空格连续中文按整句切词导致深层历史检索退化的问题。
- */
-export function buildCjkFtsTerms(rawText = '') {
-  const clean = String(rawText ?? '')
-    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
-    .trim();
-  if (!clean) return '';
-  const tokens = tokenizeMultilingual(clean);
-  if (!tokens.length) return '';
-  return [...new Set(tokens)].join(' ');
-}
+import {
+  AUTO_RULE_RELATIONS,
+  BOT_SELF_SPECULATION_RE,
+  STOP_TAGS,
+  TRIVIAL_NOISE_RE,
+  buildCjkFtsTerms,
+  computeMemberBehaviorStats,
+  cosineSimilarity,
+  extractInterestTagsFromTexts,
+  extractMemberAliasesFromContext,
+  extractMemberFactsFromTexts,
+  extractNicknameRoots,
+  filterEventsWithAntiFeedbackFirewall,
+  isCleanTagToken,
+  jaccardBigram,
+  normalizeProfileGroupId,
+  passesMemoryQualityGate,
+  sanitizeDisplayName,
+  summarizeActiveTimeSlot,
+} from './memory/text-and-member-heuristics.js';
+import { buildMemoryStarMapGraph, runBackfillFromSocialV2 } from './memory/star-map-and-backfill.js';
 
-const TRIVIAL_NOISE_RE = /^(?:[哈啊哦嗯哼啧呃额呵嘿嘻呀哇草艹卧槽牛批6？?！!。.、,~～]+|好的|收到|行吧|可以|确实|谢谢|晚安|早安|哈哈+|111+|[\d\s\p{P}]+)$/iu;
-
-/**
- * 写入质量门控：拒绝过短水词、纯标点与含敏感凭据/路径的内容。
- */
-const BOT_SELF_SPECULATION_RE = /(?:\[Bot提问(?:参考|上下文)-[^\]]*\]|我猜你|本喵猜|本猫猜|本喵觉得|本猫觉得|瞎猜|八成是|多半在|口胡|哼，才不是|喵呜~)/i;
-
-/**
- * 记忆「防反馈防火墙」（Anti-Feedback Firewall）：
- * 在将对话流送入记忆提炼器前，严格剔除 Bot 自身随口编的傲娇吐槽、口癖与主观臆测，
- * 仅保留极短提问作为对话上下文对齐（且打上禁止提炼标签），彻底阻断「把自身幻觉写回长期事实账本」的自激循环。
- */
-export function filterEventsWithAntiFeedbackFirewall(events = []) {
-  const list = Array.isArray(events) ? events : [];
-  const filtered = [];
-  let droppedBotMessages = 0;
-  let taggedBotQuestions = 0;
-  for (const ev of list) {
-    if (!ev || typeof ev !== 'object') continue;
-    const isSelf = Boolean(ev.isSelf || ev.is_self === 1);
-    const rawText = String(ev.text ?? ev.plain ?? '').trim();
-    if (!rawText) continue;
-    if (!isSelf) {
-      filtered.push(ev);
-      continue;
-    }
-    if (BOT_SELF_SPECULATION_RE.test(rawText) || !/[?？]/.test(rawText) || rawText.length > 72) {
-      droppedBotMessages += 1;
-      continue;
-    }
-    taggedBotQuestions += 1;
-    filtered.push({
-      ...ev,
-      isSelf: true,
-      firewallContextOnly: true,
-      text: `[Bot提问参考-严禁作为群友既定事实提炼] ${rawText.slice(0, 60)}`,
-    });
-  }
-  return {
-    events: filtered,
-    droppedBotMessages,
-    taggedBotQuestions,
-  };
-}
-
-export function passesMemoryQualityGate(text) {
-  const s = String(text ?? '').trim();
-  if (s.length < 4 || s.length > 500) return false;
-  if (TRIVIAL_NOISE_RE.test(s)) return false;
-  if (SENSITIVE_RE.test(s)) return false;
-  return true;
-}
-
-/**
- * 计算两个数值向量的余弦相似度（支持任意同维数组，异常返回 0）。
- */
-export function cosineSimilarity(vecA, vecB) {
-  if (!Array.isArray(vecA) || !Array.isArray(vecB) || vecA.length === 0 || vecA.length !== vecB.length) {
-    return 0;
-  }
-  let dot = 0;
-  let normA = 0;
-  let normB = 0;
-  for (let i = 0; i < vecA.length; i += 1) {
-    const a = Number(vecA[i]) || 0;
-    const b = Number(vecB[i]) || 0;
-    dot += a * b;
-    normA += a * a;
-    normB += b * b;
-  }
-  const denom = Math.sqrt(normA) * Math.sqrt(normB);
-  if (!Number.isFinite(denom) || denom <= 0) return 0;
-  return Math.max(-1, Math.min(1, dot / denom));
-}
-
-function extractBigramsAndWords(text) {
-  const low = String(text ?? '').toLowerCase().trim();
-  const set = new Set();
-  if (!low) return set;
-  const words = low.match(/[a-z0-9_]{2,}/g);
-  if (words) {
-    for (const w of words) set.add(w);
-  }
-  const cjkRuns = low.match(/[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]+/g);
-  if (cjkRuns) {
-    for (const run of cjkRuns) {
-      if (run.length === 1) {
-        set.add(run);
-      } else {
-        for (let i = 0; i < run.length - 1; i += 1) {
-          set.add(run.slice(i, i + 2));
-        }
-      }
-    }
-  }
-  return set;
-}
-
-function jaccardBigram(a, b) {
-  const ta = extractBigramsAndWords(a);
-  const tb = extractBigramsAndWords(b);
-  if (ta.size === 0 || tb.size === 0) return 0;
-  let inter = 0;
-  for (const x of ta) if (tb.has(x)) inter += 1;
-  return inter / (ta.size + tb.size - inter);
-}
-
-const ZH_WORD_SEGMENTER = (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function')
-  ? new Intl.Segmenter('zh-CN', { granularity: 'word' })
-  : null;
-
-const EDGE_NOISE_CHARS = new Set([...'的了着过和与跟在把被给让从往向吗呢吧啊呀哦嗯我你他她它这那谁啥哪都也还又就才再已正刚常很太真挺蛮超最是还没无有去来打看买带玩做写说聊问想觉得新老大小个只条张次天年上中下前后高低好坏']);
-
-const STOP_TAGS = new Set([
-  '你们', '我们', '他们', '咱们', '大家', '自己', '别人', '这个', '那个', '怎么', '什么',
-  '这么', '那么', '是不是', '有没有', '能不能', '要不要', '为什么', '干嘛', '在哪',
-  '没有', '还是', '可以', '真的', '感觉', '觉得', '已经', '现在', '时候', '今天',
-  '明天', '昨天', '后天', '前天', '本周', '上周', '下周', '这周', '今年', '明年', '去年',
-  '早上', '上午', '中午', '下午', '晚上', '刚才', '刚刚', '以前', '之后', '然后', '现在',
-  '哈哈', '哈哈哈', '确实', '不过', '就是', '因为', '所以', '而且', '如果', '虽然', '但是',
-  '一下', '一点', '一个', '一些', '一样', '一直', '一起', '这样', '那样', '知道', '看到',
-  '东西', '出来', '起来', '下去', '回去', '过来', '过去', '开始', '发现', '问题', '意思',
-  '应该', '可能', '大概', '估计', '其实', '反正', '居然', '竟然', '好像', '简直', '直接',
-  '分析一下', '看一下', '看看', '试试', '说说', '聊聊', '问问', '搞一下', '弄一下', '等一下',
-  '哈基米', '哈基', '基米', '猫猫', '猫娘', '星空猫娘', '双子星猫', '极其星芒猫', '双子', '群友', '群里', '私聊', '视频', '图片', '消息', '表情', '动画表情',
-  '群主', '管理', '管理员', '红包', '撤回', '转发', '合并转发', '视屏', '截图', '小心', '注意',
-  'gt', 'lt', 'amp', 'nbsp', 'quot', 'apos', 'cq', 'at', 'face', 'image', 'record', 'reply', 'json', 'xml', 'http', 'https', 'www', 'com', 'cn', 'net',
-]);
-
-const AUTO_RULE_RELATIONS = new Set([
-  '私聊好友',
-  '私聊常联系好友',
-  '私聊认识的好友',
-  '高频互动活跃群友',
-  '熟识群友',
-  '群里冒泡群友',
-  '群聊成员',
-]);
-
-const GENERIC_HONORIFICS = new Set([
-  '大哥', '二哥', '三哥', '老哥', '小哥', '表哥', '堂哥', '帅哥', '哥哥',
-  '大姐', '小姐', '老姐', '学姐', '师姐', '姐姐',
-  '老大', '老板', '老师', '大神', '大佬', '大爷', '大叔', '大妈', '大家', '大伙', '大师', '大夫', '大学', '大概', '大多', '大圣归来',
-  '老夫', '老子', '老婆', '老公', '老铁', '老乡', '老人', '老实', '老是',
-  '小弟', '小妹', '小孩', '朋友', '小心', '小时', '小说', '小红书', '小红车', '小黑盒', '小本本',
-  '阿姨', '阿婆', '阿公', '阿猫', '阿狗',
-]);
-
-function stripChatMarkupForAnalysis(raw = '') {
-  return String(raw ?? '')
-    .replace(/&(?:gt|lt|amp|quot|nbsp|apos);/gi, ' ')
-    .replace(/&#x?[0-9a-f]+;/gi, ' ')
-    .replace(/\[CQ:[^\]]+\]/gi, ' ')
-    .replace(/\[(?:图片|视频|语音|表情|动画表情|合并转发|文件|红包|卡片消息)\]/g, ' ')
-    .replace(/https?:\/\/\S+/gi, ' ')
-    .replace(/@[^\s@]{1,32}/g, ' ');
-}
-
-function isCleanTagToken(raw) {
-  const w = String(raw || '').trim().toLowerCase();
-  if (!w || w.length < 2) return false;
-  if (STOP_TAGS.has(w)) return false;
-  // 拒绝以结构助词、连词、介词或语气词开头/结尾的碎片（如「的xx」「xx的」「友和圣哥的」）
-  if (/^[的和与跟在把被给让对从往向了着过吗呢吧啊呀哦嗯]/.test(w) || /[的和与跟在把被给让对从往向了着过吗呢吧啊呀哦嗯]$/.test(w)) return false;
-  // 拒绝中文词内部夹带结构助词/连词导致的机械断句残片（如「圣哥的女朋」「友和圣哥的」）
-  if (/^[\u4e00-\u9fff]+$/.test(w) && /[的了着过和]/.test(w)) return false;
-  // 拒绝明显残缺的动词短语与带指代词的碎片（如「分析一下这」「看一下」「什么的」）
-  if (/(?:一下|一下这|一下那|的是|了的|吗的|的吗|这玩意)$/.test(w)) return false;
-  if (/^(?:分析|看看|怎么|为啥|啥时候|这是|那是|那个)/.test(w) && w.length <= 5) return false;
-  if (/^\d+$/.test(w)) return false;
-  return true;
-}
-
-function extractInterestTagsFromTexts(texts = [], limit = 6) {
-  const freq = new Map();
-  const countToken = (token) => {
-    const w = String(token || '').trim().toLowerCase();
-    if (!w || !isCleanTagToken(w)) return;
-    freq.set(w, (freq.get(w) || 0) + 1);
-  };
-  for (const raw of texts) {
-    const s = stripChatMarkupForAnalysis(raw);
-    // 按标点与常见虚词切块，绝不跨「的/和/了」等边界拼词
-    const chunks = s.split(/[的了着过和与跟在把被给让吗呢吧啊呀哦嗯，。！？、,.!?;；:："'“”‘’（）()【】《》<>\/\\|+\s]+/);
-    for (const chunk of chunks) {
-      if (!chunk) continue;
-      const tokens = ZH_WORD_SEGMENTER
-        ? [...ZH_WORD_SEGMENTER.segment(chunk)].filter((seg) => seg.isWordLike).map((seg) => seg.segment.trim())
-        : [chunk];
-      for (const t of tokens) {
-        if (/^[a-zA-Z][a-zA-Z0-9_-]{1,13}$/.test(t)) countToken(t);
-      }
-      if (ZH_WORD_SEGMENTER) {
-        // 词边界对齐短语：按分词边界拼接连续 1~4 个汉字词元，兼容未知音译名/专有名词（如「瓦罗兰特」「黑神话悟空」）
-        for (let i = 0; i < tokens.length; i += 1) {
-          if (!/^[\u4e00-\u9fff]+$/.test(tokens[i])) continue;
-          if (EDGE_NOISE_CHARS.has(tokens[i]) || STOP_TAGS.has(tokens[i])) continue;
-          let combined = '';
-          for (let j = i; j < tokens.length && j < i + 4; j += 1) {
-            const tk = tokens[j];
-            if (!/^[\u4e00-\u9fff]+$/.test(tk)) break;
-            if (STOP_TAGS.has(tk)) break;
-            combined += tk;
-            if (combined.length > 6) break;
-            if (j > i && EDGE_NOISE_CHARS.has(tk)) continue;
-            if (combined.length >= 2) countToken(combined);
-          }
-        }
-      } else {
-        const matches = chunk.match(/^[\u4e00-\u9fff]{2,5}$|^[a-zA-Z][a-zA-Z0-9_-]{1,13}$/g) || [];
-        for (const m of matches) countToken(m);
-      }
-    }
-  }
-  const cands = [...freq.entries()]
-    .filter(([, cnt]) => cnt >= 2)
-    .sort((a, b) => (b[1] - a[1]) || (b[0].length - a[0].length));
-  // 子串归并：若短碎片只是同频/高频长专有名词的子串（如「罗兰」被「瓦罗兰特」包含），只保留完整长词
-  const kept = [];
-  for (const [w, cnt] of cands) {
-    const shadowed = cands.some(([lw, lcnt]) => lw !== w && lw.length > w.length && lw.includes(w) && cnt <= Math.ceil(lcnt * 1.1));
-    if (!shadowed) kept.push(w);
-    if (kept.length >= limit) break;
-  }
-  return kept;
-}
-
-/**
- * 从带花体边框、括号备注或修仙/等级尾巴的昵称中提取核心词根与单字根（用于上下文检索与称呼派生）。
- */
-function extractNicknameRoots(nickname = '') {
-  const clean = sanitizeDisplayName(nickname, 40);
-  if (!clean) return { phrases: [], chars: [] };
-  // 优先取花体符号或括号前的首段主昵称（如「༺圣子喵喵༻炼气五层183.9」->「圣子喵喵」）
-  const bracketMatch = /[༺༻〖〗【】「」『』《》‹›«»]([\u4e00-\u9fffA-Za-z0-9_]{1,12})[༺༻〖〗【】「」『』《》‹›«»]/.exec(clean);
-  const basePart = bracketMatch
-    ? bracketMatch[1]
-    : clean.split(/[（(【\[|｜·•—\-~～]/)[0].replace(/(?:炼气|筑基|金丹|元婴|化神|渡劫|大乘|飞升|[lvLV]\.?\d+|\d+(?:\.\d+)?).*$/, '');
-  const cjkRuns = (basePart || clean).match(/[\u4e00-\u9fff]{1,8}/g) || [];
-  const phrases = [];
-  const chars = [];
-  const COMMON_DECOR_CHARS = new Set([...'的了是一人大小老阿哥姐神爷总喵猫狗子儿仙圣魔君王皇星月风花雪雨云水火山海天']);
-  for (const run of cjkRuns) {
-    if (run.length >= 2 && run.length <= 6) phrases.push(run);
-    if (run.length >= 3) phrases.push(run.slice(0, 2));
-    for (const ch of run) {
-      if (!chars.includes(ch) && !['的', '了', '是', '一', '我', '你', '他', '她'].includes(ch)) {
-        chars.push(ch);
-      }
-    }
-  }
-  // 把首字排在最前（中文外号最常取首字派生，如「圣子喵喵」->「圣哥 / 大圣」）
-  return {
-    phrases: [...new Set(phrases)].slice(0, 4),
-    chars: chars.slice(0, 4),
-    decorSet: COMMON_DECOR_CHARS,
-  };
-}
-
-/**
- * 从群友/机器人上下文互动与本人自述中提取该成员的常用称呼/外号（如「圣哥」「大圣」）。
- */
-function extractMemberAliasesFromContext({
-  nickname = '',
-  ownTexts = [],
-  contextEvents = [],
-  limit = 6,
-} = {}) {
-  const cleanNick = sanitizeDisplayName(nickname, 40);
-  const { phrases, chars } = extractNicknameRoots(cleanNick);
-  const scores = new Map();
-  const bump = (alias, weight = 1) => {
-    const a = String(alias || '').trim().slice(0, 16);
-    if (!a || a.length < 2 || a === cleanNick) return;
-    if (GENERIC_HONORIFICS.has(a) || STOP_TAGS.has(a.toLowerCase())) return;
-    if (/^(?:哈基米|猫猫|猫娘|群主|管理员|机器人)$/.test(a)) return;
-    scores.set(a, (scores.get(a) || 0) + weight);
-  };
-
-  // 1. 本人明确自称
-  for (const raw of ownTexts) {
-    const s = stripChatMarkupForAnalysis(raw);
-    const m = /(?:大家都?叫我|平时叫我|可以叫我|外号叫?|人称|自称)\s*[「“"']?([\u4e00-\u9fffA-Za-z0-9]{2,8})[」”"']?/.exec(s);
-    if (m && m[1]) bump(m[1], 4);
-  }
-
-  // 2. 群友或机器人在上下文里对 TA 的称呼派生（如昵称含「圣」->「圣哥」「大圣」「老圣」「小圣」）
-  if (chars.length > 0 || phrases.length > 0) {
-    const candidateForms = new Set();
-    for (const p of phrases) {
-      if (p.length >= 2 && p !== cleanNick) candidateForms.add(p);
-    }
-    for (const ch of chars) {
-      for (const suf of ['哥', '姐', '总', '神', '佬', '爷', '叔', '宝', '酱', '师', '老师', '老板']) {
-        candidateForms.add(`${ch}${suf}`);
-      }
-      for (const pre of ['大', '小', '老', '阿']) {
-        candidateForms.add(`${pre}${ch}`);
-      }
-    }
-    for (const ev of contextEvents) {
-      const txt = stripChatMarkupForAnalysis(ev?.text || '');
-      if (!txt) continue;
-      // 非机器人群友的真实称呼权重更高（2 分），机器人顺着群友喊的称呼给 1 分
-      const w = ev?.isSelf ? 1 : 2;
-      for (const cand of candidateForms) {
-        if (GENERIC_HONORIFICS.has(cand)) continue;
-        if (!txt.includes(cand)) continue;
-        // 防止「朝圣」「神圣」「圣诞」「大圣归来」之类普通词汇误判为称呼「大圣」
-        if (cand.length === 2 && txt.includes(`${cand}归来`)) continue;
-        bump(cand, w);
-      }
-    }
-  }
-
-  return [...scores.entries()]
-    .filter(([, sc]) => sc >= 3) // 至少被群友叫过 2 次（4分）或 1次群友+1次机器人（3分）或机器人多次确认
-    .sort((a, b) => b[1] - a[1])
-    .map(([name]) => name)
-    .slice(0, limit);
-}
-
-export function extractMemberFactsFromTexts(texts = [], limit = 5) {
-  const out = [];
-  const seen = new Set();
-  const pushFact = (content, category, factKey, kind = 'fact') => {
-    const c = String(content || '').trim().slice(0, 120);
-    if (!c || c.length < 5 || seen.has(c)) return;
-    if (!passesMemoryQualityGate(c)) return;
-    if (/token|password|apikey|密钥|密码/i.test(c)) return;
-    seen.add(c);
-    out.push({ content: c, category, factKey, kind });
-  };
-  for (const raw of texts) {
-    const s = stripChatMarkupForAnalysis(raw).replace(/\s+/g, ' ').trim();
-    if (!s || s.length > 160) continue;
-    let m = s.match(/我(?:很|超|特别|蛮|比较|挺|最)?喜欢([^\n，。！？,.!?；;]{2,20})/);
-    if (m && m[1] && !/^(?:你|他|她|它|这|那|什么|哪个)/.test(m[1].trim())) {
-      pushFact(`喜欢 ${m[1].trim()}`, '喜好', '');
-    }
-    m = s.match(/我(?:最近|平时|每天|经常|一般|老是)?(?:在|常)(?:玩|看|用|学|做|写|追)([^\n，。！？,.!?；;]{2,20})/);
-    if (m && m[1] && !/^(?:这|那|什么|啥)/.test(m[1].trim())) {
-      pushFact(`平时常接触 ${m[1].trim()}`, '生活', '');
-    }
-    m = s.match(/我不?(?:太)?(?:爱|喜欢)吃([^\n，。！？,.!?；;]{1,14})/);
-    if (m && m[1]) {
-      const neg = m[0].includes('不');
-      pushFact(`${neg ? '不太吃 ' : '爱吃 '}${m[1].trim()}`, '喜好', '');
-    }
-    if (/(?:我女朋友|女朋友说的|陪女朋友|跟女朋友)/.test(s)) {
-      pushFact('有女朋友', '关系', '情感.状态');
-    } else if (/(?:我男朋友|男朋友说的|陪男朋友|跟男朋友)/.test(s)) {
-      pushFact('有男朋友', '关系', '情感.状态');
-    } else if (/(?:我老婆|陪老婆|跟老婆)/.test(s)) {
-      pushFact('已婚（常提到老婆）', '关系', '情感.状态');
-    }
-    m = s.match(/(?:我家|养了?(?:一只|两只)?|带)(宠物狗|宠物猫|猫猫|小狗|小猫|修勾|布偶|银渐层|金毛|柴犬|柯基)/);
-    if (m && m[1]) {
-      pushFact(`养有宠物（${m[1]}）`, '生活', '');
-    }
-    if (out.length >= limit) break;
-  }
-  return out.slice(0, limit);
-}
-
-/**
- * WeFlow 风格客观行为与互动画像指标（0 Token 实时统计）。
- */
-function computeMemberBehaviorStats({ ownEvents = [], contextEvents = [], uid = '' } = {}) {
-  const buckets = { 凌晨: 0, 上午: 0, 下午: 0, 晚间: 0, 深夜: 0 };
-  const hourCounts = new Array(24).fill(0);
-  const daySet = new Set();
-  let timedCount = 0;
-  let totalChars = 0;
-  let textMsgCount = 0;
-  let mediaMsgCount = 0;
-  let atBotCount = 0;
-
-  for (const ev of ownEvents) {
-    const raw = String(ev?.text || '');
-    if (/\[(?:图片|视频|表情|动画表情)\]/.test(raw)) mediaMsgCount += 1;
-    if (/@哈基米|哈基米/.test(raw)) atBotCount += 1;
-    const stripped = stripChatMarkupForAnalysis(raw).replace(/\s+/g, ' ').trim();
-    if (stripped) {
-      totalChars += stripped.length;
-      textMsgCount += 1;
-    }
-    const ts = Number(ev?.createdAt ?? ev?.ts) || 0;
-    if (ts > 0) {
-      const d = new Date(ts);
-      const h = d.getHours();
-      hourCounts[h] += 1;
-      timedCount += 1;
-      daySet.add(`${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`);
-      if (h >= 0 && h < 6) buckets.凌晨 += 1;
-      else if (h >= 6 && h < 12) buckets.上午 += 1;
-      else if (h >= 12 && h < 18) buckets.下午 += 1;
-      else if (h >= 18 && h < 23) buckets.晚间 += 1;
-      else buckets.深夜 += 1;
-    }
-  }
-
-  let peakSlot = '';
-  let peakHour = null;
-  if (timedCount >= 2) {
-    const topSlot = Object.entries(buckets).sort((a, b) => b[1] - a[1])[0];
-    if (topSlot && topSlot[1] > 0) peakSlot = topSlot[0];
-    let bestH = 0;
-    for (let h = 1; h < 24; h += 1) {
-      if (hourCounts[h] > hourCounts[bestH]) bestH = h;
-    }
-    if (hourCounts[bestH] > 0) peakHour = bestH;
-  }
-
-  const totalOwn = ownEvents.length;
-  const avgLength = textMsgCount > 0 ? Math.round(totalChars / textMsgCount) : 0;
-  const mediaRatio = totalOwn > 0 ? Math.round((mediaMsgCount / totalOwn) * 100) : 0;
-  let styleLabel = '自然交流';
-  if (totalOwn > 0) {
-    if (avgLength <= 10) styleLabel = mediaRatio >= 35 ? '短句斗图派' : '短句快聊派';
-    else if (avgLength <= 28) styleLabel = mediaRatio >= 35 ? '图文并茂派' : '日常畅聊派';
-    else styleLabel = '长句深度表达';
-  }
-
-  let mentionedByOthersCount = 0;
-  for (const ev of contextEvents) {
-    if (String(ev?.userId || '') !== String(uid || '') && !ev?.isSelf) {
-      mentionedByOthersCount += 1;
-    }
-  }
-
-  const slotPercents = {};
-  for (const [k, v] of Object.entries(buckets)) {
-    slotPercents[k] = timedCount > 0 ? Math.round((v / timedCount) * 100) : 0;
-  }
-
-  return {
-    sampleCount: totalOwn,
-    activeDays: daySet.size,
-    peakSlot,
-    peakHour,
-    buckets,
-    slotPercents,
-    avgLength,
-    mediaRatio,
-    styleLabel,
-    atBotCount,
-    mentionedByOthersCount,
-  };
-}
-
-function summarizeActiveTimeSlot(timestamps = []) {
-  if (!Array.isArray(timestamps) || !timestamps.length) return '';
-  const buckets = { 凌晨: 0, 上午: 0, 下午: 0, 晚间: 0, 深夜: 0 };
-  for (const ts of timestamps) {
-    const n = Number(ts);
-    if (!Number.isFinite(n) || n <= 0) continue;
-    const h = new Date(n).getHours();
-    if (h >= 0 && h < 6) buckets.凌晨 += 1;
-    else if (h >= 6 && h < 12) buckets.上午 += 1;
-    else if (h >= 12 && h < 18) buckets.下午 += 1;
-    else if (h >= 18 && h < 23) buckets.晚间 += 1;
-    else buckets.深夜 += 1;
-  }
-  const top = Object.entries(buckets).sort((a, b) => b[1] - a[1])[0];
-  return top && top[1] >= 2 ? top[0] : '';
-}
-
-function readProtoVarint(buf, offset) {
-  let val = 0;
-  let shift = 0;
-  let pos = offset;
-  while (pos < buf.length && shift < 28) {
-    const b = buf[pos++];
-    val |= (b & 0x7f) << shift;
-    if ((b & 0x80) === 0) return { val, next: pos };
-    shift += 7;
-  }
-  return null;
-}
-
-function extractNtqqProtobufCardName(buf) {
-  const candidates = buf[0] === 0x0a ? [1, 0] : [0];
-  for (const start of candidates) {
-    const outer = readProtoVarint(buf, start);
-    if (!outer || outer.val <= 0 || outer.next >= buf.length) continue;
-    if (buf[outer.next] !== 0x12) continue;
-    const inner = readProtoVarint(buf, outer.next + 1);
-    if (!inner || inner.val <= 0) continue;
-    const end = inner.next + inner.val;
-    if (end > buf.length || outer.next + outer.val < end) continue;
-    const decoded = buf.subarray(inner.next, end).toString('utf8');
-    if (decoded && !decoded.includes('\uFFFD')) return decoded;
-  }
-  return '';
-}
-
-export function sanitizeDisplayName(raw = '', maxLen = 40) {
-  let str = String(raw ?? '');
-  if (/[\u0000-\u001F]/.test(str)) {
-    const extracted = extractNtqqProtobufCardName(Buffer.from(str, 'utf8'));
-    if (extracted) str = extracted;
-  }
-  return str
-    .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\uFFFD]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, maxLen);
-}
-
-function normalizeProfileGroupId(v) {
-  const s = String(v || '').trim();
-  if (!s) return '';
-  const low = s.toLowerCase();
-  if (low === 'private' || low === 'qq:private' || low.startsWith('private:') || low.startsWith('qq:private:')) return 'private';
-  if (low === 'wechat:private' || low.startsWith('wechat:private:')) return 'wechat:private';
-  const wcMatch = /^wechat:(?:group:)?(\d+)$/i.exec(s);
-  if (wcMatch) return `wechat:${wcMatch[1]}`;
-  const qqMatch = /^qq:(?:group:)?(\d+)$/i.exec(s);
-  if (qqMatch) return qqMatch[1];
-  return s.replace(/\D/g, '');
-}
+export {
+  buildCjkFtsTerms,
+  cosineSimilarity,
+  extractMemberFactsFromTexts,
+  filterEventsWithAntiFeedbackFirewall,
+  passesMemoryQualityGate,
+  sanitizeDisplayName,
+};
 
 export function createSqliteMemoryEngine({
   stateDir = '',
@@ -627,6 +121,24 @@ export function createSqliteMemoryEngine({
   let affCfg = normalizeAffectionConfig(affectionConfig);
   const recentInjectionTracker = createRecentInjectionTracker();
   let hasSupersededFactsCache = null;
+  const preparedStmtPool = new Map();
+  const MAX_PREPARED_STMT_POOL = 320;
+  function prepareCached(sql) {
+    let stmt = preparedStmtPool.get(sql);
+    if (stmt) {
+      preparedStmtPool.delete(sql);
+      preparedStmtPool.set(sql, stmt);
+      return stmt;
+    }
+    stmt = db.prepare(sql);
+    if (preparedStmtPool.size >= MAX_PREPARED_STMT_POOL) {
+      const oldestKey = preparedStmtPool.keys().next().value;
+      if (oldestKey !== undefined) preparedStmtPool.delete(oldestKey);
+    }
+    preparedStmtPool.set(sql, stmt);
+    return stmt;
+  }
+  db.prepareCached = prepareCached;
 
   function resolveOwnerQq() {
     try {
@@ -774,6 +286,9 @@ export function createSqliteMemoryEngine({
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;
+    PRAGMA busy_timeout = 5000;
+    PRAGMA temp_store = MEMORY;
+    PRAGMA cache_size = -16000;
 
     CREATE TABLE IF NOT EXISTS raw_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1027,6 +542,7 @@ export function createSqliteMemoryEngine({
     ['dm_relation', "TEXT NOT NULL DEFAULT ''"],
     ['dm_summary', "TEXT NOT NULL DEFAULT ''"],
     ['jokes_json', "TEXT NOT NULL DEFAULT '[]'"],
+    ['archived_jokes_json', "TEXT NOT NULL DEFAULT '[]'"],
     ['affinity_locked', 'INTEGER NOT NULL DEFAULT 0'],
     ['affinity_note', "TEXT NOT NULL DEFAULT ''"],
     ['affinity_updated_at', 'INTEGER NOT NULL DEFAULT 0'],
@@ -1148,7 +664,7 @@ export function createSqliteMemoryEngine({
   function getSchemaVersion() {
     if (closed) return 0;
     try {
-      return Number(db.prepare('PRAGMA user_version').get()?.user_version) || 0;
+      return Number(db.prepareCached('PRAGMA user_version').get()?.user_version) || 0;
     } catch {
       return 0;
     }
@@ -1189,9 +705,9 @@ export function createSqliteMemoryEngine({
     const prevSchemaVer = getSchemaVersion();
     if (prevSchemaVer < MEMORY_SCHEMA_VERSION) {
       const existingDataCount = (
-        (Number(db.prepare('SELECT COUNT(*) AS c FROM raw_events').get()?.c) || 0)
-        + (Number(db.prepare('SELECT COUNT(*) AS c FROM memory_facts').get()?.c) || 0)
-        + (Number(db.prepare('SELECT COUNT(*) AS c FROM member_profiles').get()?.c) || 0)
+        (Number(db.prepareCached('SELECT COUNT(*) AS c FROM raw_events').get()?.c) || 0)
+        + (Number(db.prepareCached('SELECT COUNT(*) AS c FROM memory_facts').get()?.c) || 0)
+        + (Number(db.prepareCached('SELECT COUNT(*) AS c FROM member_profiles').get()?.c) || 0)
       );
       if (existingDataCount > 0) {
         createHotBackup({ reason: `migrate_v${prevSchemaVer}_to_v${MEMORY_SCHEMA_VERSION}` });
@@ -1199,14 +715,14 @@ export function createSqliteMemoryEngine({
       db.exec('BEGIN IMMEDIATE');
       try {
         db.exec('DELETE FROM raw_events_seg_fts; DELETE FROM memory_facts_seg_fts;');
-        const insRawSeg = db.prepare('INSERT INTO raw_events_seg_fts(rowid, terms) VALUES (?, ?)');
-        const allEvents = db.prepare('SELECT id, nickname, text FROM raw_events').all();
+        const insRawSeg = db.prepareCached('INSERT INTO raw_events_seg_fts(rowid, terms) VALUES (?, ?)');
+        const allEvents = db.prepareCached('SELECT id, nickname, text FROM raw_events').all();
         for (const ev of allEvents) {
           const terms = buildCjkFtsTerms(`${ev.nickname || ''} ${ev.text || ''}`);
           if (terms) insRawSeg.run(ev.id, terms);
         }
-        const insFactSeg = db.prepare('INSERT INTO memory_facts_seg_fts(rowid, terms) VALUES (?, ?)');
-        const allFacts = db.prepare('SELECT id, fact_key, hooks, content FROM memory_facts').all();
+        const insFactSeg = db.prepareCached('INSERT INTO memory_facts_seg_fts(rowid, terms) VALUES (?, ?)');
+        const allFacts = db.prepareCached('SELECT id, fact_key, hooks, content FROM memory_facts').all();
         for (const fc of allFacts) {
           const terms = buildCjkFtsTerms(`${fc.fact_key || ''} ${fc.hooks || ''} ${fc.content || ''}`);
           if (terms) insFactSeg.run(fc.id, terms);
@@ -1224,8 +740,8 @@ export function createSqliteMemoryEngine({
 
   // 清洗早期从协议端带入的 NTQQ 群名片 Protobuf 扩展字节与控制字符（如 □□□、$²、$®）
   try {
-    const dirtyEvents = db.prepare(`SELECT id, group_id, user_id, nickname FROM raw_events WHERE nickname <> ''`).all();
-    const stmtFixEventNick = db.prepare(`UPDATE raw_events SET nickname = ? WHERE id = ?`);
+    const dirtyEvents = db.prepareCached(`SELECT id, group_id, user_id, nickname FROM raw_events WHERE nickname <> ''`).all();
+    const stmtFixEventNick = db.prepareCached(`UPDATE raw_events SET nickname = ? WHERE id = ?`);
     const fixedByMember = new Map();
     for (const r of dirtyEvents) {
       if (/[\u0000-\u001F\u007F-\u009F\uFFFD]/.test(String(r.nickname || ''))) {
@@ -1238,12 +754,12 @@ export function createSqliteMemoryEngine({
         }
       }
     }
-    const stmtSetCleanNick = db.prepare(`UPDATE member_profiles SET nickname = ? WHERE group_id = ? AND user_id = ?`);
+    const stmtSetCleanNick = db.prepareCached(`UPDATE member_profiles SET nickname = ? WHERE group_id = ? AND user_id = ?`);
     for (const item of fixedByMember.values()) {
       stmtSetCleanNick.run(item.nick, item.gid, item.uid);
     }
-    const dirtyProfs = db.prepare(`SELECT group_id, user_id, nickname, dm_nickname FROM member_profiles`).all();
-    const stmtFixNick = db.prepare(`UPDATE member_profiles SET nickname = ?, dm_nickname = ? WHERE group_id = ? AND user_id = ?`);
+    const dirtyProfs = db.prepareCached(`SELECT group_id, user_id, nickname, dm_nickname FROM member_profiles`).all();
+    const stmtFixNick = db.prepareCached(`UPDATE member_profiles SET nickname = ?, dm_nickname = ? WHERE group_id = ? AND user_id = ?`);
     for (const r of dirtyProfs) {
       const stripLegacyTail = (s) => sanitizeDisplayName(String(s || '').replace(/\$[\u00A0-\u00FF]+$/g, ''), 40);
       const cn = stripLegacyTail(r.nickname);
@@ -1278,7 +794,7 @@ export function createSqliteMemoryEngine({
     const cleanUid = String(uid).trim();
     const { members } = getIdentityCluster(cleanUid, isWc);
     const where = buildClusterWhereSql(members, 'user_id', 'group_id');
-    const rows = db.prepare(`SELECT group_id, user_id FROM member_profiles WHERE ${where.sql}`).all(...where.args);
+    const rows = db.prepareCached(`SELECT group_id, user_id FROM member_profiles WHERE ${where.sql}`).all(...where.args);
     if (!rows.length) return 0;
     const aff = roundAffectionScore(snapshot.affinity ?? 0);
     const tru = roundDimensionScore(snapshot.trust ?? 0);
@@ -1294,7 +810,7 @@ export function createSqliteMemoryEngine({
     const msJson = typeof snapshot.milestones_json === 'string'
       ? snapshot.milestones_json
       : JSON.stringify(Array.isArray(snapshot.milestones_json) ? snapshot.milestones_json : []);
-    const res = db.prepare(`
+    const res = db.prepareCached(`
       UPDATE member_profiles SET
         affinity = ?,
         trust = ?,
@@ -1322,7 +838,7 @@ export function createSqliteMemoryEngine({
     const where = buildClusterWhereSql(members, 'user_id', 'group_id');
     // 新索引按群号排列。同等条件下仍按原表 rowid 顺序选取锁定值、备注等，
     // 下方各跨群 LIMIT 1 查询也用相同的末位排序，不改变平台或身份条件。
-    const rows = db.prepare(`SELECT * FROM member_profiles WHERE ${where.sql} ORDER BY rowid ASC`).all(...where.args);
+    const rows = db.prepareCached(`SELECT * FROM member_profiles WHERE ${where.sql} ORDER BY rowid ASC`).all(...where.args);
     if (rows.length <= 1) return { ok: true, mergedCount: 0 };
 
     const lockedRows = rows.filter((r) => Boolean(r.affinity_locked));
@@ -1417,7 +933,7 @@ export function createSqliteMemoryEngine({
       }
       return { ok: true, mergedUsers, mergedCount };
     }
-    const dupUsers = db.prepare(`
+    const dupUsers = db.prepareCached(`
       SELECT DISTINCT user_id
       FROM member_profiles
       GROUP BY user_id
@@ -1446,7 +962,7 @@ export function createSqliteMemoryEngine({
   function writeAudit(action, targetType, scope = '', targetId = '', detail = '', nowMs = Date.now()) {
     if (closed) return;
     try {
-      db.prepare(`
+      db.prepareCached(`
         INSERT INTO memory_audits(action, target_type, scope, target_id, detail, created_at)
         VALUES (?, ?, ?, ?, ?, ?)
       `).run(
@@ -1457,19 +973,19 @@ export function createSqliteMemoryEngine({
         String(detail || '').slice(0, 240),
         Number(nowMs) || Date.now(),
       );
-      const cnt = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_audits`).get()?.c) || 0;
+      const cnt = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM memory_audits`).get()?.c) || 0;
       if (cnt > 500) {
-        const cut = db.prepare(`SELECT id FROM memory_audits ORDER BY id DESC LIMIT 1 OFFSET 499`).get();
-        if (cut?.id) db.prepare(`DELETE FROM memory_audits WHERE id < ?`).run(cut.id);
+        const cut = db.prepareCached(`SELECT id FROM memory_audits ORDER BY id DESC LIMIT 1 OFFSET 499`).get();
+        if (cut?.id) db.prepareCached(`DELETE FROM memory_audits WHERE id < ?`).run(cut.id);
       }
     } catch {}
   }
 
-  const stmtInsertEvent = db.prepare(`
+  const stmtInsertEvent = db.prepareCached(`
     INSERT INTO raw_events(scope, group_id, user_id, nickname, text, is_self, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?)
   `);
-  const stmtUpsertActivity = db.prepare(`
+  const stmtUpsertActivity = db.prepareCached(`
     INSERT INTO member_profiles(group_id, user_id, nickname, summary, tags_json, msg_count, interaction_count, affinity, last_seen_at, updated_at)
     VALUES (?, ?, ?, '', '[]', 1, ?, MIN(?, ?), ?, ?)
     ON CONFLICT(group_id, user_id) DO UPDATE SET
@@ -1485,15 +1001,15 @@ export function createSqliteMemoryEngine({
       last_seen_at = MAX(member_profiles.last_seen_at, excluded.last_seen_at),
       updated_at = excluded.updated_at
   `);
-  const stmtSelectScopeFacts = db.prepare(`
+  const stmtSelectScopeFacts = db.prepareCached(`
     SELECT id, scope, kind, category, fact_key, event_date, owner_uid, visibility, no_inject, COALESCE(first_era, 0) AS first_era, superseded_by, content, hooks, quote, importance, COALESCE(intrinsic_weight, 0) AS intrinsic_weight, COALESCE(valence, 0) AS valence, COALESCE(rolled_into, 0) AS rolled_into, hits, created_at, updated_at
     FROM memory_facts WHERE scope = ? AND archived = 0 ORDER BY updated_at DESC LIMIT 150
   `);
-  const stmtInsertFact = db.prepare(`
+  const stmtInsertFact = db.prepareCached(`
     INSERT INTO memory_facts(scope, kind, category, fact_key, event_date, owner_uid, visibility, no_inject, first_era, archived, content, hooks, quote, importance, intrinsic_weight, valence, hits, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, 1, ?, ?)
   `);
-  const stmtBumpFact = db.prepare(`
+  const stmtBumpFact = db.prepareCached(`
     UPDATE memory_facts
     SET hits = hits + 1,
         importance = MAX(importance, ?),
@@ -1505,17 +1021,17 @@ export function createSqliteMemoryEngine({
         updated_at = ?
     WHERE id = ?
   `);
-  const stmtDeleteFact = db.prepare(`DELETE FROM memory_facts WHERE id = ?`);
-  const stmtDelRawSegFts = db.prepare(`DELETE FROM raw_events_seg_fts WHERE rowid = ?`);
-  const stmtInsRawSegFts = db.prepare(`INSERT INTO raw_events_seg_fts(rowid, terms) VALUES (?, ?)`);
-  const stmtDelFactSegFts = db.prepare(`DELETE FROM memory_facts_seg_fts WHERE rowid = ?`);
-  const stmtInsFactSegFts = db.prepare(`INSERT INTO memory_facts_seg_fts(rowid, terms) VALUES (?, ?)`);
+  const stmtDeleteFact = db.prepareCached(`DELETE FROM memory_facts WHERE id = ?`);
+  const stmtDelRawSegFts = db.prepareCached(`DELETE FROM raw_events_seg_fts WHERE rowid = ?`);
+  const stmtInsRawSegFts = db.prepareCached(`INSERT INTO raw_events_seg_fts(rowid, terms) VALUES (?, ?)`);
+  const stmtDelFactSegFts = db.prepareCached(`DELETE FROM memory_facts_seg_fts WHERE rowid = ?`);
+  const stmtInsFactSegFts = db.prepareCached(`INSERT INTO memory_facts_seg_fts(rowid, terms) VALUES (?, ?)`);
 
   function checkHasSupersededFacts() {
     if (closed) return false;
     if (hasSupersededFactsCache !== null) return hasSupersededFactsCache;
     try {
-      const row = db.prepare('SELECT 1 AS ok FROM memory_facts WHERE superseded_by > 0 LIMIT 1').get();
+      const row = db.prepareCached('SELECT 1 AS ok FROM memory_facts WHERE superseded_by > 0 LIMIT 1').get();
       hasSupersededFactsCache = Boolean(row?.ok);
     } catch {
       hasSupersededFactsCache = false;
@@ -1578,7 +1094,7 @@ export function createSqliteMemoryEngine({
     consider(candidateTs);
     let storedTs = 0;
     try {
-      const metaRow = db.prepare(`SELECT meta_value FROM memory_kv_meta WHERE meta_key = ?`).get(metaKey);
+      const metaRow = db.prepareCached(`SELECT meta_value FROM memory_kv_meta WHERE meta_key = ?`).get(metaKey);
       storedTs = Number(metaRow?.meta_value) || 0;
       consider(storedTs);
     } catch {}
@@ -1586,14 +1102,14 @@ export function createSqliteMemoryEngine({
       const privBare = `private:${cleanOwner}`;
       const privQq = `qq:private:${cleanOwner}`;
       try {
-        const rawMin = db.prepare(`
+        const rawMin = db.prepareCached(`
           SELECT MIN(created_at) AS min_ts FROM raw_events
           WHERE created_at > 0 AND ((user_id = ? AND LOWER(scope) NOT LIKE 'wechat:%') OR scope = ? OR scope = ? OR LOWER(scope) = 'desktop:pet')
         `).get(cleanOwner, privBare, privQq);
         consider(rawMin?.min_ts);
       } catch {}
       try {
-        const factMin = db.prepare(`
+        const factMin = db.prepareCached(`
           SELECT MIN(created_at) AS min_ts FROM memory_facts
           WHERE created_at > 0 AND ((owner_uid = ? AND LOWER(scope) NOT LIKE 'wechat:%') OR scope = ? OR scope = ? OR LOWER(scope) = 'desktop:pet')
         `).get(cleanOwner, privBare, privQq);
@@ -1603,14 +1119,14 @@ export function createSqliteMemoryEngine({
     if (ownerWx) {
       const privWx = `wechat:private:${ownerWx}`;
       try {
-        const rawMinWx = db.prepare(`
+        const rawMinWx = db.prepareCached(`
           SELECT MIN(created_at) AS min_ts FROM raw_events
           WHERE created_at > 0 AND ((user_id = ? AND LOWER(scope) LIKE 'wechat:%') OR scope = ?)
         `).get(ownerWx, privWx);
         consider(rawMinWx?.min_ts);
       } catch {}
       try {
-        const factMinWx = db.prepare(`
+        const factMinWx = db.prepareCached(`
           SELECT MIN(created_at) AS min_ts FROM memory_facts
           WHERE created_at > 0 AND ((owner_uid = ? AND LOWER(scope) LIKE 'wechat:%') OR scope = ?)
         `).get(ownerWx, privWx);
@@ -1619,7 +1135,7 @@ export function createSqliteMemoryEngine({
     }
     if (best > 0 && (storedTs <= 0 || best < storedTs)) {
       try {
-        db.prepare(`
+        db.prepareCached(`
           INSERT INTO memory_kv_meta(meta_key, meta_value, updated_at)
           VALUES (?, ?, ?)
           ON CONFLICT(meta_key) DO UPDATE SET
@@ -1653,7 +1169,7 @@ export function createSqliteMemoryEngine({
       conds.push("(owner_uid = ? AND LOWER(scope) LIKE 'wechat:%')", 'scope = ?');
       condArgs.push(ownerWx, `wechat:private:${ownerWx}`);
     }
-    const rows = db.prepare(`
+    const rows = db.prepareCached(`
       SELECT id, fact_key, content, created_at
       FROM memory_facts
       WHERE COALESCE(first_era, 0) = 0
@@ -1661,7 +1177,7 @@ export function createSqliteMemoryEngine({
         AND (${conds.join(' OR ')})
     `).all(windowStart, windowEnd, ...condArgs);
     if (!rows.length) return 0;
-    const stmtSetFirstEra = db.prepare(`UPDATE memory_facts SET first_era = 1 WHERE id = ?`);
+    const stmtSetFirstEra = db.prepareCached(`UPDATE memory_facts SET first_era = 1 WHERE id = ?`);
     let marked = 0;
     for (const r of rows) {
       const check = evaluateFirstEraProtection({
@@ -1706,7 +1222,7 @@ export function createSqliteMemoryEngine({
     if (ids.length === 0) return { ok: true, touched: 0, ids: [] };
     const ts = Number.isFinite(Number(nowMs)) && Number(nowMs) > 0 ? Math.round(Number(nowMs)) : Date.now();
     const holders = ids.map(() => '?').join(', ');
-    const res = db.prepare(`
+    const res = db.prepareCached(`
       UPDATE memory_facts
       SET hits = COALESCE(hits, 1) + 1,
           importance = MAX(importance, MIN(COALESCE(NULLIF(intrinsic_weight, 0), importance), 4)),
@@ -1738,16 +1254,16 @@ export function createSqliteMemoryEngine({
       let wasValue = '';
       const oppCat = getOppositeSelfCategory(item.category);
       if (oppCat) {
-        const oppRow = db.prepare(`
+        const oppRow = db.prepareCached(`
           SELECT id, category, value, statement FROM cat_self_facts
           WHERE scope = ? AND category = ? AND subject_key = ?
         `).get(sc, oppCat, item.subjectKey);
         if (oppRow) {
           wasValue = oppRow.statement || `${oppCat === 'like' ? '喜欢' : '讨厌'}${oppRow.value}`;
-          db.prepare('DELETE FROM cat_self_facts WHERE id = ?').run(oppRow.id);
+          db.prepareCached('DELETE FROM cat_self_facts WHERE id = ?').run(oppRow.id);
         }
       }
-      const curRow = db.prepare(`
+      const curRow = db.prepareCached(`
         SELECT id, value, statement, was_value FROM cat_self_facts
         WHERE scope = ? AND category = ? AND subject_key = ?
       `).get(sc, item.category, item.subjectKey);
@@ -1755,7 +1271,7 @@ export function createSqliteMemoryEngine({
         const nextWas = (item.singleValued && curRow.value !== item.value)
           ? (curRow.statement || curRow.value)
           : (wasValue || curRow.was_value || '');
-        db.prepare(`
+        db.prepareCached(`
           UPDATE cat_self_facts
           SET value = ?, statement = ?, was_value = ?, hits = hits + 1, updated_at = ?
           WHERE id = ?
@@ -1763,7 +1279,7 @@ export function createSqliteMemoryEngine({
         updated += 1;
         savedItems.push({ id: curRow.id, ...item, wasValue: nextWas });
       } else {
-        const ins = db.prepare(`
+        const ins = db.prepareCached(`
           INSERT INTO cat_self_facts(scope, category, subject_key, value, statement, was_value, hits, created_at, updated_at)
           VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
         `).run(sc, item.category, item.subjectKey, item.value, item.statement, wasValue, ts, ts);
@@ -1772,9 +1288,9 @@ export function createSqliteMemoryEngine({
       }
     }
     try {
-      const cnt = Number(db.prepare('SELECT COUNT(*) AS c FROM cat_self_facts WHERE scope = ?').get(sc)?.c) || 0;
+      const cnt = Number(db.prepareCached('SELECT COUNT(*) AS c FROM cat_self_facts WHERE scope = ?').get(sc)?.c) || 0;
       if (cnt > 60) {
-        db.prepare('DELETE FROM cat_self_facts WHERE scope = ? AND id NOT IN (SELECT id FROM cat_self_facts WHERE scope = ? ORDER BY hits DESC, updated_at DESC LIMIT 60)').run(sc, sc);
+        db.prepareCached('DELETE FROM cat_self_facts WHERE scope = ? AND id NOT IN (SELECT id FROM cat_self_facts WHERE scope = ? ORDER BY hits DESC, updated_at DESC LIMIT 60)').run(sc, sc);
       }
     } catch {}
     return { ok: true, added, updated, items: savedItems };
@@ -1788,13 +1304,13 @@ export function createSqliteMemoryEngine({
     const lim = Math.min(80, Math.max(1, Math.round(Number(limit) || 30)));
     const cat = String(category || '').trim();
     if (cat) {
-      return db.prepare(`
+      return db.prepareCached(`
         SELECT * FROM cat_self_facts
         WHERE scope IN (${holders}) AND category = ?
         ORDER BY hits DESC, updated_at DESC LIMIT ?
       `).all(...scopes, cat, lim);
     }
-    return db.prepare(`
+    return db.prepareCached(`
       SELECT * FROM cat_self_facts
       WHERE scope IN (${holders})
       ORDER BY hits DESC, updated_at DESC LIMIT ?
@@ -1805,7 +1321,7 @@ export function createSqliteMemoryEngine({
     if (closed) return false;
     const numId = Number(id);
     if (!Number.isSafeInteger(numId) || numId <= 0) return false;
-    return db.prepare('DELETE FROM cat_self_facts WHERE id = ?').run(numId).changes > 0;
+    return db.prepareCached('DELETE FROM cat_self_facts WHERE id = ?').run(numId).changes > 0;
   }
 
   function addPromise({
@@ -1831,7 +1347,7 @@ export function createSqliteMemoryEngine({
     const ts = Number(nowMs) || Date.now();
     const compatScopes = expandQqCompatibleScopes(sc);
     const holders = compatScopes.map(() => '?').join(', ');
-    const openRows = db.prepare(`
+    const openRows = db.prepareCached(`
       SELECT * FROM cat_promises
       WHERE status = 'open' AND scope IN (${holders})
       ORDER BY updated_at DESC LIMIT 30
@@ -1839,11 +1355,11 @@ export function createSqliteMemoryEngine({
     for (const row of openRows) {
       if ((row.owner_uid || '') === cleanOwner && row.actor === cleanActor && (row.content === cleanContent || jaccardBigram(row.content, cleanContent) >= 0.72)) {
         const nextDue = cleanDue > 0 ? cleanDue : (Number(row.due_at) || 0);
-        db.prepare('UPDATE cat_promises SET due_at = ?, updated_at = ? WHERE id = ?').run(nextDue, ts, row.id);
+        db.prepareCached('UPDATE cat_promises SET due_at = ?, updated_at = ? WHERE id = ?').run(nextDue, ts, row.id);
         return { ok: true, id: Number(row.id), merged: true, dueAt: nextDue };
       }
     }
-    const res = db.prepare(`
+    const res = db.prepareCached(`
       INSERT INTO cat_promises(scope, owner_uid, actor, content, source_quote, due_at, status, notified_at, completed_at, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, 'open', 0, 0, ?, ?)
     `).run(sc, cleanOwner, cleanActor, cleanContent, cleanQuote, cleanDue, ts, ts);
@@ -1855,7 +1371,7 @@ export function createSqliteMemoryEngine({
     const numId = Number(id);
     if (!Number.isSafeInteger(numId) || numId <= 0) return false;
     const ts = Number(nowMs) || Date.now();
-    return db.prepare(`UPDATE cat_promises SET status = 'done', completed_at = ?, updated_at = ? WHERE id = ? AND status = 'open'`).run(ts, ts, numId).changes > 0;
+    return db.prepareCached(`UPDATE cat_promises SET status = 'done', completed_at = ?, updated_at = ? WHERE id = ? AND status = 'open'`).run(ts, ts, numId).changes > 0;
   }
 
   function cancelPromise(id, { nowMs = Date.now() } = {}) {
@@ -1863,7 +1379,7 @@ export function createSqliteMemoryEngine({
     const numId = Number(id);
     if (!Number.isSafeInteger(numId) || numId <= 0) return false;
     const ts = Number(nowMs) || Date.now();
-    return db.prepare(`UPDATE cat_promises SET status = 'cancelled', updated_at = ? WHERE id = ? AND status = 'open'`).run(ts, numId).changes > 0;
+    return db.prepareCached(`UPDATE cat_promises SET status = 'cancelled', updated_at = ? WHERE id = ? AND status = 'open'`).run(ts, numId).changes > 0;
   }
 
   function markPromiseNotified(id, { nowMs = Date.now() } = {}) {
@@ -1871,7 +1387,7 @@ export function createSqliteMemoryEngine({
     const numId = Number(id);
     if (!Number.isSafeInteger(numId) || numId <= 0) return false;
     const ts = Number(nowMs) || Date.now();
-    return db.prepare(`UPDATE cat_promises SET notified_at = ?, updated_at = ? WHERE id = ?`).run(ts, ts, numId).changes > 0;
+    return db.prepareCached(`UPDATE cat_promises SET notified_at = ?, updated_at = ? WHERE id = ?`).run(ts, ts, numId).changes > 0;
   }
 
   function listPromises({ scope = '', ownerUid = '', status = 'open', limit = 20 } = {}) {
@@ -1895,7 +1411,7 @@ export function createSqliteMemoryEngine({
     }
     const whereSql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
     const lim = Math.min(100, Math.max(1, Math.round(Number(limit) || 20)));
-    return db.prepare(`
+    return db.prepareCached(`
       SELECT * FROM cat_promises ${whereSql}
       ORDER BY CASE WHEN due_at > 0 THEN 0 ELSE 1 END ASC, due_at ASC, updated_at DESC
       LIMIT ?
@@ -1936,7 +1452,7 @@ export function createSqliteMemoryEngine({
       args.push(cleanOwner);
     }
     const lim = Math.min(30, Math.max(1, Math.round(Number(limit) || 10)));
-    return db.prepare(`
+    return db.prepareCached(`
       SELECT * FROM cat_promises
       WHERE ${clauses.join(' AND ')}
       ORDER BY CASE WHEN due_at > 0 THEN due_at ELSE created_at END ASC
@@ -1970,20 +1486,20 @@ export function createSqliteMemoryEngine({
     const canonScope = compatScopes[0] || 'global';
     const cleanOwner = String(ownerUid || '').trim();
     const holders = compatScopes.map(() => '?').join(', ');
-    const existing = db.prepare(`
+    const existing = db.prepareCached(`
       SELECT * FROM cat_special_days
       WHERE scope IN (${holders}) AND owner_uid = ? AND title = ? AND calendar = ? AND month = ? AND day = ?
       LIMIT 1
     `).get(...compatScopes, cleanOwner, cleanTitle, cal, mNum, dNum);
     if (existing) {
       if (yNum > 0 && !existing.year) {
-        db.prepare('UPDATE cat_special_days SET year = ?, is_leap = ?, updated_at = ? WHERE id = ?')
+        db.prepareCached('UPDATE cat_special_days SET year = ?, is_leap = ?, updated_at = ? WHERE id = ?')
           .run(yNum, leapFlag, ts, existing.id);
       }
       return { ...existing, year: yNum || existing.year, is_leap: leapFlag };
     }
     const cleanKind = ['生日', '纪念日', '其他'].includes(kind) ? kind : '其他';
-    const res = db.prepare(`
+    const res = db.prepareCached(`
       INSERT INTO cat_special_days(scope, owner_uid, title, kind, calendar, year, month, day, is_leap, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(canonScope, cleanOwner, cleanTitle, cleanKind, cal, yNum, mNum, dNum, leapFlag, ts, ts);
@@ -2005,7 +1521,7 @@ export function createSqliteMemoryEngine({
     if (closed) return false;
     const numId = Number(id);
     if (!Number.isInteger(numId) || numId <= 0) return false;
-    return db.prepare('DELETE FROM cat_special_days WHERE id = ?').run(numId).changes > 0;
+    return db.prepareCached('DELETE FROM cat_special_days WHERE id = ?').run(numId).changes > 0;
   }
 
   function listSpecialDays({ scope = '', ownerUid = '', limit = 30 } = {}) {
@@ -2025,7 +1541,7 @@ export function createSqliteMemoryEngine({
     }
     const whereSql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
     const lim = Math.min(50, Math.max(1, Number(limit) || 30));
-    return db.prepare(`SELECT * FROM cat_special_days ${whereSql} ORDER BY id ASC LIMIT ?`).all(...args, lim);
+    return db.prepareCached(`SELECT * FROM cat_special_days ${whereSql} ORDER BY id ASC LIMIT ?`).all(...args, lim);
   }
 
   function listUpcomingSpecialDays({ scope = '', ownerUid = '', withinDays = 3, nowMs = Date.now() } = {}) {
@@ -2067,7 +1583,7 @@ export function createSqliteMemoryEngine({
     if (wordGraphCache.has(canonScope)) return wordGraphCache.get(canonScope);
     try {
       const compat = expandQqCompatibleScopes(canonScope);
-      const row = db.prepare(
+      const row = db.prepareCached(
         `SELECT snapshot_json FROM cat_word_graphs WHERE scope IN (${compat.map(() => '?').join(', ')}) ORDER BY updated_at DESC LIMIT 1`,
       ).get(...compat);
       if (!row?.snapshot_json) {
@@ -2088,12 +1604,12 @@ export function createSqliteMemoryEngine({
     const compat = expandQqCompatibleScopes(String(scope).trim());
     const canonScope = compat[0] || String(scope).trim();
     const holders = compat.map(() => '?').join(', ');
-    const evRows = db.prepare(`
+    const evRows = db.prepareCached(`
       SELECT id, text, created_at AS ts FROM raw_events
       WHERE scope IN (${holders}) AND is_self = 0
       ORDER BY id DESC LIMIT ?
     `).all(...compat, Math.max(20, Number(maxEvents) || 360));
-    const factRows = db.prepare(`
+    const factRows = db.prepareCached(`
       SELECT ('f_' || id) AS id, content AS text, updated_at AS ts FROM memory_facts
       WHERE scope IN (${holders}) AND archived = 0
       ORDER BY updated_at DESC LIMIT 160
@@ -2103,7 +1619,7 @@ export function createSqliteMemoryEngine({
     g.build(corpus);
     g.decay({ factor: 1.0, nowMs });
     const snapJson = JSON.stringify(g.toSnapshot());
-    db.prepare(`
+    db.prepareCached(`
       INSERT INTO cat_word_graphs(scope, snapshot_json, updated_at)
       VALUES (?, ?, ?)
       ON CONFLICT(scope) DO UPDATE SET snapshot_json = excluded.snapshot_json, updated_at = excluded.updated_at
@@ -2133,7 +1649,7 @@ export function createSqliteMemoryEngine({
     const visSql = allowDm
       ? '1 = 1'
       : "(COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%' AND LOWER(scope) <> 'desktop:pet')";
-    const rows = db.prepare(`
+    const rows = db.prepareCached(`
       SELECT * FROM memory_facts
       WHERE archived = 0 AND COALESCE(no_inject, 0) = 0 AND updated_at <= ?
         AND (importance >= 3 OR COALESCE(intrinsic_weight, 0) >= 3 OR COALESCE(first_era, 0) = 1)
@@ -2248,8 +1764,8 @@ export function createSqliteMemoryEngine({
     const baseWhere = baseClauses.join(' AND ');
 
     if (!q) {
-      const total = Number(db.prepare(`SELECT COUNT(*) AS c FROM raw_events e WHERE ${baseWhere}`).get(...baseParams)?.c) || 0;
-      const rows = db.prepare(`
+      const total = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM raw_events e WHERE ${baseWhere}`).get(...baseParams)?.c) || 0;
+      const rows = db.prepareCached(`
         SELECT e.* FROM raw_events e
         WHERE ${baseWhere}
         ORDER BY e.created_at DESC, e.id DESC
@@ -2274,7 +1790,7 @@ export function createSqliteMemoryEngine({
       if (quotedTokens.length >= 2) {
         const andExpr = quotedTokens.join(' AND ');
         try {
-          const segAndRows = db.prepare(`
+          const segAndRows = db.prepareCached(`
             SELECT e.* FROM raw_events e
             JOIN raw_events_seg_fts seg ON e.id = seg.rowid
             WHERE raw_events_seg_fts MATCH ? AND ${baseWhere}
@@ -2285,7 +1801,7 @@ export function createSqliteMemoryEngine({
         } catch {}
       }
       try {
-        const segOrRows = db.prepare(`
+        const segOrRows = db.prepareCached(`
           SELECT e.* FROM raw_events e
           JOIN raw_events_seg_fts seg ON e.id = seg.rowid
           WHERE raw_events_seg_fts MATCH ? AND ${baseWhere}
@@ -2297,7 +1813,7 @@ export function createSqliteMemoryEngine({
         }
       } catch {}
       try {
-        const ftsRows = db.prepare(`
+        const ftsRows = db.prepareCached(`
           SELECT e.* FROM raw_events e
           JOIN raw_events_fts fts ON e.id = fts.rowid
           WHERE raw_events_fts MATCH ? AND ${baseWhere}
@@ -2316,7 +1832,7 @@ export function createSqliteMemoryEngine({
       const likeOr = likeFragments.map(() => "e.text LIKE ? ESCAPE '\\'").join(' OR ');
       const likeArgs = likeFragments.map((f) => `%${f.replace(/[\\%_]/g, '\\$&')}%`);
       try {
-        const likeRows = db.prepare(`
+        const likeRows = db.prepareCached(`
           SELECT e.* FROM raw_events e
           WHERE (${likeOr}) AND ${baseWhere}
           ORDER BY e.created_at DESC, e.id DESC
@@ -2362,7 +1878,7 @@ export function createSqliteMemoryEngine({
     const compatScopes = expandQqCompatibleScopes(sc);
     const scopePlaceholders = compatScopes.map(() => '?').join(', ');
 
-    const anchor = db.prepare(`SELECT * FROM raw_events WHERE id = ? AND scope IN (${scopePlaceholders})`).get(anchorId, ...compatScopes);
+    const anchor = db.prepareCached(`SELECT * FROM raw_events WHERE id = ? AND scope IN (${scopePlaceholders})`).get(anchorId, ...compatScopes);
     if (!anchor) {
       return { ok: false, error: 'event_not_found_in_scope', items: [] };
     }
@@ -2372,10 +1888,10 @@ export function createSqliteMemoryEngine({
     const befLim = Math.min(20, Math.max(0, Number.isFinite(rawBef) ? Math.round(rawBef) : 6));
     const aftLim = Math.min(20, Math.max(0, Number.isFinite(rawAft) ? Math.round(rawAft) : 6));
     const prevRows = befLim > 0
-      ? db.prepare(`SELECT * FROM raw_events WHERE scope IN (${scopePlaceholders}) AND id < ? ORDER BY id DESC LIMIT ?`).all(...compatScopes, anchorId, befLim).reverse()
+      ? db.prepareCached(`SELECT * FROM raw_events WHERE scope IN (${scopePlaceholders}) AND id < ? ORDER BY id DESC LIMIT ?`).all(...compatScopes, anchorId, befLim).reverse()
       : [];
     const nextRows = aftLim > 0
-      ? db.prepare(`SELECT * FROM raw_events WHERE scope IN (${scopePlaceholders}) AND id > ? ORDER BY id ASC LIMIT ?`).all(...compatScopes, anchorId, aftLim)
+      ? db.prepareCached(`SELECT * FROM raw_events WHERE scope IN (${scopePlaceholders}) AND id > ? ORDER BY id ASC LIMIT ?`).all(...compatScopes, anchorId, aftLim)
       : [];
 
     return {
@@ -2407,7 +1923,7 @@ export function createSqliteMemoryEngine({
       params.push(bTs);
     }
 
-    const rowsDesc = db.prepare(`
+    const rowsDesc = db.prepareCached(`
       SELECT * FROM raw_events
       WHERE ${clauses.join(' AND ')}
       ORDER BY id DESC
@@ -2506,9 +2022,9 @@ export function createSqliteMemoryEngine({
         const clusterWhere = mergedUser
           ? buildClusterWhereSql(getIdentityCluster(uid, Boolean(wcFlag)).members, 'user_id', 'group_id')
           : null;
-        const curRow = db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(profileGid, uid)
+        const curRow = db.prepareCached(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(profileGid, uid)
           || (clusterWhere
-            ? db.prepare(`
+            ? db.prepareCached(`
                 SELECT * FROM member_profiles
                 WHERE ${clusterWhere.sql}
                 ORDER BY affinity_locked DESC, affinity DESC, updated_at DESC, rowid ASC LIMIT 1
@@ -2526,7 +2042,7 @@ export function createSqliteMemoryEngine({
             config: affCfg,
           });
           if (dec.decayed) {
-            db.prepare(`UPDATE member_profiles SET affinity = ?, intimacy = ? WHERE group_id = ? AND user_id = ?`)
+            db.prepareCached(`UPDATE member_profiles SET affinity = ?, intimacy = ? WHERE group_id = ? AND user_id = ?`)
               .run(dec.afterAffinity, dec.afterIntimacy, curRow.group_id, curRow.user_id);
             curRow.affinity = dec.afterAffinity;
             curRow.intimacy = dec.afterIntimacy;
@@ -2558,7 +2074,7 @@ export function createSqliteMemoryEngine({
         stmtUpsertActivity.run(profileGid, uid, cleanName, interDelta, warmCap, affDelta, now, now, warmCap, warmCap, warmCap);
 
         // 2. 跨天连续陪伴天数 + 亲密度被动滋养（受 passiveWarmupCap 封顶与锁定保护，并完整继承跨群初始档案）
-        const updatedCur = db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(profileGid, uid);
+        const updatedCur = db.prepareCached(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(profileGid, uid);
         if (updatedCur) {
           const todayDate = getAffectionBeijingDate(now);
           const prevDate = String(curRow?.last_interaction_date || updatedCur.last_interaction_date || '');
@@ -2615,7 +2131,7 @@ export function createSqliteMemoryEngine({
             Number(updatedCur?.first_met_at) > 0 ? Number(updatedCur.first_met_at) : Infinity,
             now,
           );
-          db.prepare(`
+          db.prepareCached(`
             UPDATE member_profiles
             SET affinity = ?, trust = ?, intimacy = ?, affinity_locked = ?, affinity_note = ?,
                 affinity_updated_at = ?, streak_days = ?, last_interaction_date = ?,
@@ -2638,7 +2154,7 @@ export function createSqliteMemoryEngine({
           );
 
           if (mergedUser) {
-            const freshRow = db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(profileGid, uid);
+            const freshRow = db.prepareCached(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(profileGid, uid);
             if (freshRow) syncUserAffectionRows(uid, freshRow, profileGid);
           }
         }
@@ -2670,13 +2186,13 @@ export function createSqliteMemoryEngine({
       if (!reason) continue;
       const a = Math.min(row.id, newRow.id);
       const b = Math.max(row.id, newRow.id);
-      const dupConf = db.prepare(`
+      const dupConf = db.prepareCached(`
         SELECT 1 FROM memory_conflicts
         WHERE ((left_fact_id = ? AND right_fact_id = ?) OR (left_fact_id = ? AND right_fact_id = ?))
         LIMIT 1
       `).get(a, b, b, a);
       if (dupConf) continue;
-      db.prepare(`
+      db.prepareCached(`
         INSERT INTO memory_conflicts(scope, owner_uid, fact_key, left_fact_id, right_fact_id, reason, status, created_at)
         VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
       `).run(newRow.scope, newRow.owner_uid || row.owner_uid || '', newRow.fact_key || row.fact_key || '', a, b, reason, nowMs);
@@ -2737,7 +2253,7 @@ export function createSqliteMemoryEngine({
     const compatScopes = expandQqCompatibleScopes(sc);
     const existingRows = compatScopes.length === 1
       ? stmtSelectScopeFacts.all(compatScopes[0])
-      : db.prepare(`
+      : db.prepareCached(`
           SELECT * FROM memory_facts
           WHERE scope IN (${compatScopes.map(() => '?').join(', ')}) AND archived = 0
           ORDER BY updated_at DESC LIMIT 150
@@ -2797,7 +2313,7 @@ export function createSqliteMemoryEngine({
       for (const oldRow of existing) {
         if (Number(oldRow.no_inject) === 1) continue;
         if (oldRow.fact_key === cleanKey && oldRow.content !== clean && imp >= (Number(oldRow.importance) || 3) - 1) {
-          const archRes = db.prepare(`
+          const archRes = db.prepareCached(`
             UPDATE memory_facts SET archived = 1, superseded_by = ?, updated_at = ?
             WHERE id = ? AND archived = 0
           `).run(newId, nowMs, oldRow.id);
@@ -2805,7 +2321,7 @@ export function createSqliteMemoryEngine({
             hasSupersededFactsCache = true;
             supersededIds.push(oldRow.id);
             try {
-              db.prepare(`
+              db.prepareCached(`
                 UPDATE memory_conflicts
                 SET status = 'resolved', resolution = 'auto_supersede', resolved_at = ?
                 WHERE status = 'pending' AND (left_fact_id = ? OR right_fact_id = ?)
@@ -2868,7 +2384,7 @@ export function createSqliteMemoryEngine({
     if (closed) return { ok: false, reason: 'closed' };
     const numId = Number(id);
     if (!Number.isSafeInteger(numId) || numId <= 0) return { ok: false, reason: 'invalid_id' };
-    const cur = db.prepare(`SELECT * FROM memory_facts WHERE id = ?`).get(numId);
+    const cur = db.prepareCached(`SELECT * FROM memory_facts WHERE id = ?`).get(numId);
     if (!cur) return { ok: false, reason: 'not_found' };
     const nextContent = content !== undefined ? String(content).trim() : cur.content;
     if (!passesMemoryQualityGate(nextContent)) return { ok: false, reason: 'rejected_by_quality_gate' };
@@ -2893,7 +2409,7 @@ export function createSqliteMemoryEngine({
       ? 'dm'
       : (visibility !== undefined ? (String(visibility) === 'dm' ? 'dm' : 'public') : (cur.visibility || 'public'));
     const nextNoInject = noInject !== undefined ? (noInject ? 1 : 0) : (Number(cur.no_inject) ? 1 : 0);
-    db.prepare(`
+    db.prepareCached(`
       UPDATE memory_facts
       SET content = ?, category = ?, kind = ?, importance = ?, intrinsic_weight = ?, fact_key = ?, event_date = ?,
           visibility = ?, no_inject = ?, hooks = ?, quote = ?, valence = ?, updated_at = ?
@@ -2902,7 +2418,7 @@ export function createSqliteMemoryEngine({
     if (nextContent !== cur.content || nextKey !== (cur.fact_key || '') || nextHooks !== (cur.hooks || '')) {
       upsertMemoryFactSegFts(numId, nextContent, nextKey, nextHooks);
       if (nextContent !== cur.content) {
-        try { db.prepare(`DELETE FROM memory_embeddings WHERE fact_id = ?`).run(numId); } catch {}
+        try { db.prepareCached(`DELETE FROM memory_embeddings WHERE fact_id = ?`).run(numId); } catch {}
       }
     }
     writeAudit('update', 'fact', cur.scope, String(numId), `[${nextCat}] ${nextContent.slice(0, 80)}`, nowMs);
@@ -2913,8 +2429,8 @@ export function createSqliteMemoryEngine({
     if (closed) return false;
     const numId = Number(id);
     if (!Number.isSafeInteger(numId) || numId <= 0) return false;
-    const cur = db.prepare(`SELECT scope, content FROM memory_facts WHERE id = ?`).get(numId);
-    const res = db.prepare(`UPDATE memory_facts SET archived = 1, updated_at = ? WHERE id = ? AND archived = 0`).run(nowMs, numId);
+    const cur = db.prepareCached(`SELECT scope, content FROM memory_facts WHERE id = ?`).get(numId);
+    const res = db.prepareCached(`UPDATE memory_facts SET archived = 1, updated_at = ? WHERE id = ? AND archived = 0`).run(nowMs, numId);
     if (res.changes > 0 && cur) writeAudit('archive', 'fact', cur.scope, String(numId), cur.content.slice(0, 80), nowMs);
     return res.changes > 0;
   }
@@ -2923,8 +2439,8 @@ export function createSqliteMemoryEngine({
     if (closed) return false;
     const numId = Number(id);
     if (!Number.isSafeInteger(numId) || numId <= 0) return false;
-    const cur = db.prepare(`SELECT scope, content FROM memory_facts WHERE id = ?`).get(numId);
-    const res = db.prepare(`UPDATE memory_facts SET archived = 0, superseded_by = 0, updated_at = ? WHERE id = ? AND archived = 1`).run(nowMs, numId);
+    const cur = db.prepareCached(`SELECT scope, content FROM memory_facts WHERE id = ?`).get(numId);
+    const res = db.prepareCached(`UPDATE memory_facts SET archived = 0, superseded_by = 0, updated_at = ? WHERE id = ? AND archived = 1`).run(nowMs, numId);
     if (res.changes > 0 && cur) writeAudit('restore', 'fact', cur.scope, String(numId), cur.content.slice(0, 80), nowMs);
     return res.changes > 0;
   }
@@ -2936,7 +2452,7 @@ export function createSqliteMemoryEngine({
     if (closed) return { ok: false, reason: 'closed' };
     const numId = Number(id);
     if (!Number.isSafeInteger(numId) || numId <= 0) return { ok: false, reason: 'invalid_id' };
-    const cur = db.prepare(`SELECT * FROM memory_facts WHERE id = ?`).get(numId);
+    const cur = db.prepareCached(`SELECT * FROM memory_facts WHERE id = ?`).get(numId);
     if (!cur) return { ok: false, reason: 'not_found' };
     const successorId = Number(cur.superseded_by) || 0;
     if (!cur.archived && successorId <= 0) {
@@ -2944,10 +2460,10 @@ export function createSqliteMemoryEngine({
     }
     db.exec('BEGIN IMMEDIATE');
     try {
-      db.prepare(`UPDATE memory_facts SET archived = 0, superseded_by = 0, updated_at = ? WHERE id = ?`).run(nowMs, numId);
+      db.prepareCached(`UPDATE memory_facts SET archived = 0, superseded_by = 0, updated_at = ? WHERE id = ?`).run(nowMs, numId);
       let archivedSuccessor = false;
       if (successorId > 0) {
-        const sRes = db.prepare(`UPDATE memory_facts SET archived = 1, updated_at = ? WHERE id = ? AND archived = 0`).run(nowMs, successorId);
+        const sRes = db.prepareCached(`UPDATE memory_facts SET archived = 1, updated_at = ? WHERE id = ? AND archived = 0`).run(nowMs, successorId);
         archivedSuccessor = sRes.changes > 0;
       }
       db.exec('COMMIT');
@@ -2976,10 +2492,10 @@ export function createSqliteMemoryEngine({
     if (closed) return false;
     const numId = Number(id);
     if (!Number.isSafeInteger(numId) || numId <= 0) return false;
-    const cur = db.prepare(`SELECT scope, content FROM memory_facts WHERE id = ?`).get(numId);
+    const cur = db.prepareCached(`SELECT scope, content FROM memory_facts WHERE id = ?`).get(numId);
     const res = stmtDeleteFact.run(numId);
-    try { db.prepare(`DELETE FROM memory_embeddings WHERE fact_id = ?`).run(numId); } catch {}
-    try { db.prepare(`DELETE FROM memory_conflicts WHERE left_fact_id = ? OR right_fact_id = ?`).run(numId, numId); } catch {}
+    try { db.prepareCached(`DELETE FROM memory_embeddings WHERE fact_id = ?`).run(numId); } catch {}
+    try { db.prepareCached(`DELETE FROM memory_conflicts WHERE left_fact_id = ? OR right_fact_id = ?`).run(numId, numId); } catch {}
     if (res.changes > 0 && cur) writeAudit('delete', 'fact', cur.scope, String(numId), cur.content.slice(0, 80));
     return res.changes > 0;
   }
@@ -2989,7 +2505,7 @@ export function createSqliteMemoryEngine({
     const fid = Number(factId);
     if (!Number.isSafeInteger(fid) || fid <= 0 || !Array.isArray(vector) || vector.length === 0) return false;
     const cleanVec = vector.map((n) => Number(Number(n).toFixed(6)) || 0);
-    db.prepare(`
+    db.prepareCached(`
       INSERT INTO memory_embeddings(fact_id, model, dim, vector_json, updated_at)
       VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(fact_id) DO UPDATE SET
@@ -3007,20 +2523,20 @@ export function createSqliteMemoryEngine({
     if (closed) return { totalFacts: 0, embeddedFacts: 0, missingFacts: 0, mismatchedFacts: 0, models: [] };
     const cleanTarget = String(targetModel || '').trim();
     const hasTarget = Boolean(cleanTarget && cleanTarget !== 'none');
-    const totalFacts = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_facts WHERE archived = 0`).get()?.c) || 0;
-    const embeddedFacts = Number(db.prepare(`
+    const totalFacts = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM memory_facts WHERE archived = 0`).get()?.c) || 0;
+    const embeddedFacts = Number(db.prepareCached(`
       SELECT COUNT(*) AS c FROM memory_embeddings e
       JOIN memory_facts f ON f.id = e.fact_id
       WHERE f.archived = 0
     `).get()?.c) || 0;
     const mismatchedFacts = hasTarget
-      ? (Number(db.prepare(`
+      ? (Number(db.prepareCached(`
           SELECT COUNT(*) AS c FROM memory_embeddings e
           JOIN memory_facts f ON f.id = e.fact_id
           WHERE f.archived = 0 AND COALESCE(e.model, '') <> ?
         `).get(cleanTarget)?.c) || 0)
       : 0;
-    const models = db.prepare(`
+    const models = db.prepareCached(`
       SELECT e.model AS model, e.dim AS dim, COUNT(*) AS count
       FROM memory_embeddings e
       JOIN memory_facts f ON f.id = e.fact_id
@@ -3057,7 +2573,7 @@ export function createSqliteMemoryEngine({
     const checkMismatch = Boolean(includeMismatched && cleanModel && cleanModel !== 'none');
     let rows;
     if (forceAll) {
-      rows = db.prepare(`
+      rows = db.prepareCached(`
         SELECT f.id, f.content, e.model AS prev_model FROM memory_facts f
         LEFT JOIN memory_embeddings e ON f.id = e.fact_id
         WHERE f.archived = 0
@@ -3065,7 +2581,7 @@ export function createSqliteMemoryEngine({
         LIMIT ?
       `).all(lim);
     } else if (checkMismatch) {
-      rows = db.prepare(`
+      rows = db.prepareCached(`
         SELECT f.id, f.content, e.model AS prev_model FROM memory_facts f
         LEFT JOIN memory_embeddings e ON f.id = e.fact_id
         WHERE f.archived = 0 AND (e.fact_id IS NULL OR COALESCE(e.model, '') <> ?)
@@ -3073,7 +2589,7 @@ export function createSqliteMemoryEngine({
         LIMIT ?
       `).all(cleanModel, lim);
     } else {
-      rows = db.prepare(`
+      rows = db.prepareCached(`
         SELECT f.id, f.content, e.model AS prev_model FROM memory_facts f
         LEFT JOIN memory_embeddings e ON f.id = e.fact_id
         WHERE f.archived = 0 AND e.fact_id IS NULL
@@ -3122,6 +2638,7 @@ export function createSqliteMemoryEngine({
     dmRelation = undefined,
     dmSummary = undefined,
     jokes = null,
+    archivedJokes = null,
     affinity = undefined,
     affinityLocked = undefined,
     affinityNote = undefined,
@@ -3136,13 +2653,13 @@ export function createSqliteMemoryEngine({
       : (/^\d+$/.test(rawUid) ? rawUid : '');
     if (!gid) return false;
     if (!uid && cleanName) {
-      const byName = db.prepare(`SELECT user_id FROM member_profiles WHERE group_id = ? AND nickname = ? LIMIT 1`).get(gid, cleanName);
+      const byName = db.prepareCached(`SELECT user_id FROM member_profiles WHERE group_id = ? AND nickname = ? LIMIT 1`).get(gid, cleanName);
       uid = byName?.user_id || `name:${cleanName}`;
     }
     if (!uid && rawUid) {
       const fallbackNick = sanitizeDisplayName(rawUid, 40);
       if (fallbackNick) {
-        const byRaw = db.prepare(`SELECT user_id FROM member_profiles WHERE group_id = ? AND nickname = ? LIMIT 1`).get(gid, fallbackNick);
+        const byRaw = db.prepareCached(`SELECT user_id FROM member_profiles WHERE group_id = ? AND nickname = ? LIMIT 1`).get(gid, fallbackNick);
         uid = byRaw?.user_id || `name:${fallbackNick}`;
       }
     }
@@ -3157,27 +2674,30 @@ export function createSqliteMemoryEngine({
     const jokesJson = JSON.stringify(
       Array.isArray(jokes) ? jokes.map((t) => String(t || '').trim()).filter(Boolean).slice(0, 12) : [],
     );
+    const archivedJokesJson = JSON.stringify(
+      Array.isArray(archivedJokes) ? archivedJokes.map((t) => String(t || '').trim()).filter(Boolean).slice(0, 30) : [],
+    );
     const cleanRel = relation !== undefined ? String(relation || '').trim().slice(0, 60) : null;
     const cleanDmNick = dmNickname !== undefined ? sanitizeDisplayName(dmNickname, 40) : null;
     const cleanDmRel = dmRelation !== undefined ? String(dmRelation || '').trim().slice(0, 60) : null;
     const cleanDmSum = dmSummary !== undefined ? String(dmSummary || '').trim().slice(0, 240) : null;
 
-    const cur = db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(gid, uid);
+    const cur = db.prepareCached(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(gid, uid);
     if (!cur) {
       const initAff = affinity !== undefined ? roundAffectionScore(affinity) : 0;
       const initLock = affinityLocked ? 1 : 0;
       const initNote = affinityNote !== undefined ? String(affinityNote || '').trim().slice(0, 120) : '';
-      db.prepare(`
+      db.prepareCached(`
         INSERT INTO member_profiles(
           group_id, user_id, nickname, summary, tags_json,
-          aliases_json, relation, dm_nickname, dm_relation, dm_summary, jokes_json,
+          aliases_json, relation, dm_nickname, dm_relation, dm_summary, jokes_json, archived_jokes_json,
           msg_count, interaction_count, affinity, affinity_locked, affinity_note, affinity_updated_at,
           last_seen_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)
       `).run(
         gid, uid, cleanName, cleanSum, tagsJson,
-        aliasesJson, cleanRel || '', cleanDmNick || '', cleanDmRel || '', cleanDmSum || '', jokesJson,
+        aliasesJson, cleanRel || '', cleanDmNick || '', cleanDmRel || '', cleanDmSum || '', jokesJson, archivedJokesJson,
         initAff, initLock, initNote, affinity !== undefined ? nowMs : 0,
         nowMs, nowMs,
       );
@@ -3186,6 +2706,7 @@ export function createSqliteMemoryEngine({
       const nextTags = tags !== null ? tagsJson : cur.tags_json;
       const nextAliases = aliases !== null ? aliasesJson : (cur.aliases_json || '[]');
       const nextJokes = jokes !== null ? jokesJson : (cur.jokes_json || '[]');
+      const nextArchivedJokes = archivedJokes !== null ? archivedJokesJson : (cur.archived_jokes_json || '[]');
       const nextRel = cleanRel !== null ? cleanRel : (cur.relation || '');
       const nextDmNick = cleanDmNick !== null ? cleanDmNick : (cur.dm_nickname || '');
       const nextDmRel = cleanDmRel !== null ? cleanDmRel : (cur.dm_relation || '');
@@ -3194,7 +2715,7 @@ export function createSqliteMemoryEngine({
       const nextLock = affinityLocked !== undefined ? (affinityLocked ? 1 : 0) : Number(cur.affinity_locked || 0);
       const nextNote = affinityNote !== undefined ? String(affinityNote || '').trim().slice(0, 120) : (cur.affinity_note || '');
       const nextAffTs = (affinity !== undefined || affinityLocked !== undefined) ? nowMs : (Number(cur.affinity_updated_at) || 0);
-      db.prepare(`
+      db.prepareCached(`
         UPDATE member_profiles SET
           nickname = CASE WHEN ? <> '' THEN ? ELSE nickname END,
           summary = ?,
@@ -3205,6 +2726,7 @@ export function createSqliteMemoryEngine({
           dm_relation = ?,
           dm_summary = ?,
           jokes_json = ?,
+          archived_jokes_json = ?,
           affinity = ?,
           affinity_locked = ?,
           affinity_note = ?,
@@ -3213,7 +2735,7 @@ export function createSqliteMemoryEngine({
         WHERE group_id = ? AND user_id = ?
       `).run(
         cleanName, cleanName, nextSum, nextTags,
-        nextAliases, nextRel, nextDmNick, nextDmRel, nextDmSum, nextJokes,
+        nextAliases, nextRel, nextDmNick, nextDmRel, nextDmSum, nextJokes, nextArchivedJokes,
         nextAff, nextLock, nextNote, nextAffTs,
         nowMs, gid, uid,
       );
@@ -3221,10 +2743,10 @@ export function createSqliteMemoryEngine({
     // 私聊专属字段（dm_*）同步维护到对应平台的 private 权威行（QQ -> private，微信 -> wechat:private），防止跨平台串线
     const privGid = isWechatGroupId(gid) ? 'wechat:private' : 'private';
     if (gid !== privGid && (cleanDmNick !== null || cleanDmRel !== null || cleanDmSum !== null)) {
-      const privCur = db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(privGid, uid);
+      const privCur = db.prepareCached(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(privGid, uid);
       if (!privCur) {
         if (cleanDmNick || cleanDmRel || cleanDmSum) {
-          db.prepare(`
+          db.prepareCached(`
             INSERT INTO member_profiles(
               group_id, user_id, nickname, summary, tags_json,
               aliases_json, relation, dm_nickname, dm_relation, dm_summary, jokes_json,
@@ -3235,7 +2757,7 @@ export function createSqliteMemoryEngine({
           `).run(privGid, uid, cleanName, cleanDmNick || '', cleanDmRel || '', cleanDmSum || '', nowMs, nowMs);
         }
       } else {
-        db.prepare(`
+        db.prepareCached(`
           UPDATE member_profiles SET
             dm_nickname = ?,
             dm_relation = ?,
@@ -3263,7 +2785,7 @@ export function createSqliteMemoryEngine({
     const digitUid = rawUid.replace(/\D/g, '');
     const uid = rawUid.startsWith('name:') ? rawUid : (digitUid || rawUid);
     if (!gid || !uid) return false;
-    const res = db.prepare(`DELETE FROM member_profiles WHERE group_id = ? AND user_id = ?`).run(gid, uid);
+    const res = db.prepareCached(`DELETE FROM member_profiles WHERE group_id = ? AND user_id = ?`).run(gid, uid);
     return Number(res.changes) > 0;
   }
 
@@ -3288,7 +2810,7 @@ export function createSqliteMemoryEngine({
       params.push(uid);
     }
     const whereSql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    const rows = db.prepare(`
+    const rows = db.prepareCached(`
       SELECT id, scope, group_id, user_id, nickname, text, is_self, created_at
       FROM raw_events
       ${whereSql}
@@ -3312,17 +2834,17 @@ export function createSqliteMemoryEngine({
     const lim = Math.min(300, Math.max(1, Number(limit) || 40));
     const gid = normalizeProfileGroupId(groupId);
     const rows = gid
-      ? db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? ORDER BY affinity DESC, msg_count DESC, last_seen_at DESC LIMIT ?`).all(gid, lim)
-      : db.prepare(`SELECT * FROM member_profiles ORDER BY affinity DESC, msg_count DESC, last_seen_at DESC LIMIT ?`).all(lim);
+      ? db.prepareCached(`SELECT * FROM member_profiles WHERE group_id = ? ORDER BY affinity DESC, msg_count DESC, last_seen_at DESC LIMIT ?`).all(gid, lim)
+      : db.prepareCached(`SELECT * FROM member_profiles ORDER BY affinity DESC, msg_count DESC, last_seen_at DESC LIMIT ?`).all(lim);
     return rows.map((r) => {
       const wcFlag = isWechatGroupId(r.group_id) ? 1 : 0;
       const dmScope = wcFlag ? `wechat:private:${r.user_id}` : `private:${r.user_id}`;
-      const dmFactsRow = db.prepare(`
+      const dmFactsRow = db.prepareCached(`
         SELECT COUNT(*) AS c FROM memory_facts
         WHERE archived = 0 AND visibility = 'dm' AND (owner_uid = ? OR scope = ?)
           AND ((? = 1 AND LOWER(scope) LIKE 'wechat:%') OR (? = 0 AND LOWER(scope) NOT LIKE 'wechat:%'))
       `).get(r.user_id, dmScope, wcFlag, wcFlag);
-      const factCntRow = db.prepare(`
+      const factCntRow = db.prepareCached(`
         SELECT COUNT(*) AS c FROM memory_facts
         WHERE archived = 0 AND (owner_uid = ? OR scope = ?)
           AND ((? = 1 AND LOWER(scope) LIKE 'wechat:%') OR (? = 0 AND LOWER(scope) NOT LIKE 'wechat:%'))
@@ -3339,6 +2861,7 @@ export function createSqliteMemoryEngine({
         dmRelation: r.dm_relation || '',
         dmSummary: r.dm_summary || '',
         jokes: safeParseJsonArray(r.jokes_json, 12),
+        archivedJokes: safeParseJsonArray(r.archived_jokes_json, 30),
         hasDm: Boolean(r.dm_summary || r.dm_nickname || r.dm_relation || (Number(dmFactsRow?.c) || 0) > 0),
         factCount: Number(factCntRow?.c) || 0,
         msgCount: r.msg_count,
@@ -3379,7 +2902,7 @@ export function createSqliteMemoryEngine({
       : (/^\d+$/.test(rawUid) ? rawUid : '');
 
     if (!gid && uid) {
-      const foundProf = db.prepare(`
+      const foundProf = db.prepareCached(`
         SELECT group_id FROM member_profiles WHERE user_id = ? ORDER BY updated_at DESC, rowid ASC LIMIT 1
       `).get(uid);
       gid = foundProf?.group_id || 'private';
@@ -3388,7 +2911,7 @@ export function createSqliteMemoryEngine({
 
     if (!uid && cleanNick) {
       // 1. 先按群内画像昵称（仅私聊允许匹配 dm_nickname）及 JS 精确解析 aliases_json 匹配，禁用未转义 SQL LIKE 通配符
-      const profCandidates = db.prepare(`
+      const profCandidates = db.prepareCached(`
         SELECT user_id, nickname, dm_nickname, aliases_json FROM member_profiles
         WHERE group_id = ?
         ORDER BY updated_at DESC
@@ -3404,7 +2927,7 @@ export function createSqliteMemoryEngine({
         uid = distinctUids[0];
       } else if (distinctUids.length === 0) {
         // 2. 再从 L0 最近发言记录反查真实数字 QQ 号，兼容隐藏 QQ 号隐私模式下的昵称定位
-        const byEvent = db.prepare(`
+        const byEvent = db.prepareCached(`
           SELECT user_id FROM raw_events
           WHERE group_id = ? AND nickname = ? AND is_self = 0 AND user_id <> ''
           ORDER BY id DESC LIMIT 1
@@ -3418,7 +2941,7 @@ export function createSqliteMemoryEngine({
       }
     }
     if (!uid) return null;
-    const cur = db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(gid, uid);
+    const cur = db.prepareCached(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(gid, uid);
     return {
       gid,
       uid,
@@ -3447,7 +2970,7 @@ export function createSqliteMemoryEngine({
     if (closed) return;
     try {
       const dateStr = getAffectionBeijingDate(nowMs);
-      db.prepare(`
+      db.prepareCached(`
         INSERT INTO member_affection_logs(
           scope, group_id, user_id, nickname, source,
           raw_delta, applied_delta, before_score, after_score,
@@ -3472,10 +2995,10 @@ export function createSqliteMemoryEngine({
         dateStr,
         Number(nowMs) || Date.now(),
       );
-      const cnt = Number(db.prepare(`SELECT COUNT(*) AS c FROM member_affection_logs`).get()?.c) || 0;
+      const cnt = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM member_affection_logs`).get()?.c) || 0;
       if (cnt > 1000) {
-        const cut = db.prepare(`SELECT id FROM member_affection_logs ORDER BY id DESC LIMIT 1 OFFSET 999`).get();
-        if (cut?.id) db.prepare(`DELETE FROM member_affection_logs WHERE id < ?`).run(cut.id);
+        const cut = db.prepareCached(`SELECT id FROM member_affection_logs ORDER BY id DESC LIMIT 1 OFFSET 999`).get();
+        if (cut?.id) db.prepareCached(`DELETE FROM member_affection_logs WHERE id < ?`).run(cut.id);
       }
     } catch {}
   }
@@ -3503,7 +3026,7 @@ export function createSqliteMemoryEngine({
       params.push(uid);
     }
     const whereSql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    return db.prepare(`
+    return db.prepareCached(`
       SELECT * FROM member_affection_logs ${whereSql} ORDER BY created_at DESC, id DESC LIMIT ?
     `).all(...params, lim).map((r) => ({
       id: r.id,
@@ -3550,7 +3073,7 @@ export function createSqliteMemoryEngine({
     const mergedUser = isMergedUser(uid, Boolean(wcFlag));
     const cwSet = mergedUser ? buildClusterWhereSql(getIdentityCluster(uid, Boolean(wcFlag)).members, 'user_id', 'group_id') : null;
     const authCur = cur || (cwSet
-      ? db.prepare(`
+      ? db.prepareCached(`
           SELECT * FROM member_profiles
           WHERE ${cwSet.sql}
           ORDER BY affinity_locked DESC, affinity DESC, updated_at DESC, rowid ASC LIMIT 1
@@ -3582,13 +3105,13 @@ export function createSqliteMemoryEngine({
     const nextMsJson = String(authCur?.milestones_json || '[]');
     const nextStreak = Math.max(0, Number(authCur?.streak_days) || 0);
     const nextLastDate = String(authCur?.last_interaction_date || '');
-    db.prepare(`
+    db.prepareCached(`
       UPDATE member_profiles
       SET trust = ?, intimacy = ?, emotion_imprint_json = ?, milestones_json = ?, streak_days = ?, last_interaction_date = ?
       WHERE group_id = ? AND user_id = ?
     `).run(afterTrust, afterIntimacy, nextImpJson, nextMsJson, nextStreak, nextLastDate, gid, uid);
     if (mergedUser) {
-      const syncedRow = db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(gid, uid);
+      const syncedRow = db.prepareCached(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(gid, uid);
       if (syncedRow) syncUserAffectionRows(uid, syncedRow, gid);
     }
 
@@ -3677,7 +3200,7 @@ export function createSqliteMemoryEngine({
       'group_id',
     );
     const authCur = cur || (mergedUser
-      ? db.prepare(`
+      ? db.prepareCached(`
           SELECT * FROM member_profiles
           WHERE ${cwApply.sql}
           ORDER BY affinity_locked DESC, affinity DESC, updated_at DESC, rowid ASC LIMIT 1
@@ -3707,12 +3230,12 @@ export function createSqliteMemoryEngine({
     }
 
     const dateStr = getAffectionBeijingDate(nowMs);
-    const negRow = db.prepare(`
+    const negRow = db.prepareCached(`
       SELECT COUNT(*) AS cnt, COALESCE(SUM(ABS(applied_delta)), 0) AS dropSum
       FROM member_affection_logs
       WHERE ${cwApply.sql} AND date_str = ? AND applied_delta < 0 AND source NOT IN ('manual', 'lock', 'unlock', 'decay')
     `).get(...cwApply.args, dateStr);
-    const posRow = db.prepare(`
+    const posRow = db.prepareCached(`
       SELECT COUNT(*) AS cnt
       FROM member_affection_logs
       WHERE ${cwApply.sql} AND date_str = ? AND applied_delta > 0 AND source NOT IN ('manual', 'lock', 'unlock', 'decay')
@@ -3809,7 +3332,7 @@ export function createSqliteMemoryEngine({
       });
     }
     if (!cur || Math.abs(calc.appliedDelta) >= 0.05 || afterTrust !== curTrust || afterIntimacy !== curIntimacy || cleanImpLabel || autoMsText) {
-      db.prepare(`
+      db.prepareCached(`
         UPDATE member_profiles
         SET affinity = ?, trust = ?, intimacy = ?, emotion_imprint_json = ?, milestones_json = ?,
             affinity_updated_at = ?, nickname = CASE WHEN ? <> '' THEN ? ELSE nickname END, updated_at = ?
@@ -3828,7 +3351,7 @@ export function createSqliteMemoryEngine({
         uid,
       );
       if (mergedUser) {
-        const latestRow = db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(gid, uid);
+        const latestRow = db.prepareCached(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(gid, uid);
         if (latestRow) syncUserAffectionRows(uid, latestRow, gid);
       }
     }
@@ -4294,7 +3817,7 @@ export function createSqliteMemoryEngine({
         minEvidenceC: effMinC,
       }).filter((x) => archivedSupPool.has(x.item.id));
       if (supRanked.length > 0) {
-        const stmtById = db.prepare('SELECT * FROM memory_facts WHERE id = ?');
+        const stmtById = db.prepareCached('SELECT * FROM memory_facts WHERE id = ?');
         const isRowDmCheck = (r) => (r.visibility || 'public') === 'dm'
           || /^desktop:pet$/i.test(String(r.scope || ''))
           || /^private:/i.test(String(r.scope || ''))
@@ -4485,7 +4008,7 @@ export function createSqliteMemoryEngine({
     const extraOwnerArgs = interopPlan.crossScopeOwnerPlain
       ? interopPlan.crossOwnerArgs
       : (cleanSpeaker ? [cleanSpeaker, wcFlag, wcFlag] : []);
-    const inspectRows = db.prepare(`
+    const inspectRows = db.prepareCached(`
       SELECT * FROM memory_facts
       WHERE scope IN (${placeholders})${extraOwnerSql}
       ORDER BY archived ASC, importance DESC, updated_at DESC
@@ -4714,12 +4237,12 @@ export function createSqliteMemoryEngine({
 
   // Keep the visibility query independent of the vector cache. A warm lookup
   // should not transfer megabytes of JSON from SQLite just to compare strings.
-  const readVersion = db.prepare('PRAGMA data_version');
-  const readVectors = db.prepare(`
+  const readVersion = db.prepareCached('PRAGMA data_version');
+  const readVectors = db.prepareCached(`
     SELECT fact_id, vector_json FROM memory_embeddings
     WHERE fact_id IN (SELECT value FROM json_each(?))
   `);
-  const readMatchedFacts = db.prepare(`
+  const readMatchedFacts = db.prepareCached(`
     SELECT f.* FROM json_each(?) ids JOIN memory_facts f ON f.id = ids.value
     ORDER BY ids.key
   `);
@@ -4885,14 +4408,17 @@ export function createSqliteMemoryEngine({
     ownerInterop = null,
     embedFn = null,
     embedTimeoutMs = 0,
+    skipRemoteEmbed = false,
     timing = null,
     vectorWeight = 0.35,
   } = {}) {
     if (closed) return [];
     const lim = Math.min(20, Math.max(1, Number(limit) || 6));
     const deadline = embedTimeoutMs > 0 ? Date.now()+embedTimeoutMs : Infinity;
+    const rawQueryTrimmed = String(query ?? '').trim();
+    const rawFailsGate = Boolean(rawQueryTrimmed && !includeNoInject && !passesMemoryQueryGate(rawQueryTrimmed));
     const q = expandQueryWithRecentContext(query, recentContext);
-    if (!q || typeof embedFn !== 'function' || (!includeNoInject && !passesMemoryQueryGate(q))) {
+    if (!q || typeof embedFn !== 'function' || skipRemoteEmbed === true || rawFailsGate || (!includeNoInject && !passesMemoryQueryGate(q))) {
       if (timing) timing.skipped = true;
       return recall({ scope, query: q, limit: lim, includeDm, includeNoInject, ownerUid, ownerInterop });
     }
@@ -4968,7 +4494,7 @@ export function createSqliteMemoryEngine({
         const select = `SELECT f.id, f.importance, f.updated_at, f.scope, f.visibility, f.owner_uid
           FROM memory_facts f INDEXED BY idx_facts_recall_rank WHERE ${filters} AND f.scope = ?`;
         const sql = scopes.map(() => select).join(' UNION ALL ');
-        const probe = db.prepare(`
+        const probe = db.prepareCached(`
           SELECT ranked.id, (SELECT dim FROM memory_embeddings WHERE fact_id = ranked.id) AS dim
           FROM (${sql} ORDER BY importance DESC, updated_at DESC, scope, visibility, owner_uid, id LIMIT ?) ranked
         `).all(...scopes, probeLimit);
@@ -4977,7 +4503,7 @@ export function createSqliteMemoryEngine({
       }
       // 向量稀疏或跨会话 owner 可能重叠时，完整查询保证不漏低排名有效向量。
       if (!embRows) {
-        embRows = db.prepare(`
+        embRows = db.prepareCached(`
           SELECT f.id FROM memory_facts f
           JOIN memory_embeddings e ON f.id = e.fact_id
           WHERE ${filters} AND (f.scope IN (${placeholders}) ${ownerClause}) AND e.dim = ?
@@ -5023,7 +4549,7 @@ export function createSqliteMemoryEngine({
       if (!hits) metrics.scanFallbacks++;
       else if (hits.length) {
         const scores = new Map(hits.map(h => [h.id, h]));
-        const current = db.prepare(`SELECT f.*, e.updated_at AS stamp FROM memory_facts f
+        const current = db.prepareCached(`SELECT f.*, e.updated_at AS stamp FROM memory_facts f
           JOIN memory_embeddings e ON e.fact_id=f.id WHERE f.archived=0 AND ${noInjectClauseF}
           AND ${visClause} AND (f.scope IN (${placeholders}) ${ownerClause}) AND e.dim=?
           AND f.id IN (SELECT value FROM json_each(?))`).all(...scopes, ...ownerArgs, queryVec.length, JSON.stringify([...scores.keys()]));
@@ -5159,7 +4685,7 @@ export function createSqliteMemoryEngine({
       try {
         const compat = expandQqCompatibleScopes(sc);
         const holders = compat.map(() => '?').join(', ');
-        const recentEvs = db.prepare(`
+        const recentEvs = db.prepareCached(`
           SELECT text FROM raw_events
           WHERE scope IN (${holders}) AND is_self = 0 AND created_at >= ?
           ORDER BY id DESC LIMIT 4
@@ -5202,11 +4728,11 @@ export function createSqliteMemoryEngine({
         ? (isWechatScope ? (isPrivate ? 'wechat:private' : `wechat:${gm[2]}`) : (isPrivate ? 'private' : gm[2]))
         : '';
       let row = profGid
-        ? db.prepare(`SELECT nickname, dm_nickname FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(profGid, u)
+        ? db.prepareCached(`SELECT nickname, dm_nickname FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(profGid, u)
         : null;
       if (!row || !row.nickname) {
         const cw = buildClusterWhereSql(getIdentityCluster(u, factIsWc).members, 'user_id', 'group_id');
-        row = db.prepare(`
+        row = db.prepareCached(`
           SELECT nickname, dm_nickname FROM member_profiles
           WHERE ${cw.sql} AND (nickname <> '' OR dm_nickname <> '')
           ORDER BY updated_at DESC, rowid ASC LIMIT 1
@@ -5297,10 +4823,10 @@ export function createSqliteMemoryEngine({
         : (isWechatScope ? (isPrivate ? 'wechat:private' : `wechat:${gm[2]}`) : (isPrivate ? 'private' : gm[2]));
       const uid = cleanSpeaker || (isPrivate && gm ? gm[2] : (isDesktopPet ? resolveOwnerQq() : ''));
       let prof = (uid && profGid)
-        ? db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(profGid, uid)
+        ? db.prepareCached(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(profGid, uid)
         : null;
       if (isPrivate && uid && (!prof || (!prof.dm_nickname && !prof.dm_relation && !prof.dm_summary))) {
-        const crossProf = db.prepare(`
+        const crossProf = db.prepareCached(`
           SELECT * FROM member_profiles WHERE user_id = ?
             AND ((? = 1 AND LOWER(group_id) LIKE 'wechat:%') OR (? = 0 AND LOWER(group_id) NOT LIKE 'wechat:%'))
           ORDER BY (CASE WHEN dm_summary <> '' OR dm_nickname <> '' OR dm_relation <> '' THEN 0 ELSE 1 END), updated_at DESC, rowid ASC
@@ -5325,7 +4851,7 @@ export function createSqliteMemoryEngine({
       const peerUid = profLink ? (isWechatScope ? profLink.qq : profLink.wechat) : '';
       if (peerUid) {
         const peerWcFlag = isWechatScope ? 0 : 1;
-        const peerProf = db.prepare(`
+        const peerProf = db.prepareCached(`
           SELECT * FROM member_profiles
           WHERE user_id = ?
             AND ((? = 1 AND LOWER(group_id) LIKE 'wechat:%') OR (? = 0 AND LOWER(group_id) NOT LIKE 'wechat:%'))
@@ -5423,7 +4949,7 @@ export function createSqliteMemoryEngine({
     if (!traces.length) return;
     try {
       db.exec('SAVEPOINT recall_trace');
-      const insert = db.prepare('INSERT INTO memory_recalls(scope,speaker_id,query,hit_count,preview,created_at) VALUES (?,?,?,?,?,?)');
+      const insert = db.prepareCached('INSERT INTO memory_recalls(scope,speaker_id,query,hit_count,preview,created_at) VALUES (?,?,?,?,?,?)');
       for (const row of traces) insert.run(...row);
       db.exec('DELETE FROM memory_recalls WHERE id < (SELECT id FROM memory_recalls ORDER BY id DESC LIMIT 1 OFFSET 299)');
       db.exec('RELEASE recall_trace');
@@ -5440,8 +4966,8 @@ export function createSqliteMemoryEngine({
     const sc = String(scope ?? '').trim();
     flushTraces();
     const rows = sc
-      ? db.prepare(`SELECT * FROM memory_recalls WHERE scope = ? ORDER BY id DESC LIMIT ?`).all(sc, lim)
-      : db.prepare(`SELECT * FROM memory_recalls ORDER BY id DESC LIMIT ?`).all(lim);
+      ? db.prepareCached(`SELECT * FROM memory_recalls WHERE scope = ? ORDER BY id DESC LIMIT ?`).all(sc, lim)
+      : db.prepareCached(`SELECT * FROM memory_recalls ORDER BY id DESC LIMIT ?`).all(lim);
     return rows.map((r) => ({
       id: r.id,
       scope: r.scope || '',
@@ -5455,7 +4981,7 @@ export function createSqliteMemoryEngine({
 
   function upsertWikiPageRow({ wikiKey, kind, scope, title, markdown, factCount = 0, nowMs = Date.now() }) {
     if (closed || !wikiKey || !markdown) return false;
-    db.prepare(`
+    db.prepareCached(`
       INSERT INTO memory_wiki(wiki_key, kind, scope, title, markdown, fact_count, version, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, 1, ?)
       ON CONFLICT(wiki_key) DO UPDATE SET
@@ -5471,18 +4997,18 @@ export function createSqliteMemoryEngine({
   function synthesizeWikiPagesInTx(nowMs = Date.now(), maxPages = 40) {
     let updated = 0;
     // 1) 群组结构化 Wiki 页
-    const groupScopes = db.prepare(`
+    const groupScopes = db.prepareCached(`
       SELECT DISTINCT scope FROM memory_facts
       WHERE archived = 0 AND (scope LIKE 'group:%' OR scope LIKE 'qq:group:%' OR scope LIKE 'wechat:group:%')
       LIMIT ?
     `).all(Math.max(5, Math.floor(maxPages / 2))).map((r) => r.scope);
     for (const sc of groupScopes) {
-      const facts = db.prepare(`
+      const facts = db.prepareCached(`
         SELECT category, content, importance, hits FROM memory_facts
         WHERE scope = ? AND archived = 0 AND COALESCE(visibility, 'public') <> 'dm'
         ORDER BY importance DESC, hits DESC, updated_at DESC LIMIT 18
       `).all(sc);
-      const gm = db.prepare(`SELECT summary FROM group_memories WHERE scope = ?`).get(sc);
+      const gm = db.prepareCached(`SELECT summary FROM group_memories WHERE scope = ?`).get(sc);
       if (!facts.length && !gm?.summary) continue;
       const mdLines = [`# 群组知识页 (${sc})`, ''];
       if (gm?.summary) {
@@ -5508,7 +5034,7 @@ export function createSqliteMemoryEngine({
       }
     }
     // 2) 活跃成员结构化 Wiki 页
-    const topProfiles = db.prepare(`
+    const topProfiles = db.prepareCached(`
       SELECT group_id, user_id, nickname, summary, dm_summary, tags_json, aliases_json, relation, affinity
       FROM member_profiles
       WHERE user_id <> '' AND (msg_count >= 2 OR summary <> '' OR dm_summary <> '')
@@ -5518,12 +5044,12 @@ export function createSqliteMemoryEngine({
       const scopeKey = formatProfileScope(p.group_id, p.user_id);
       const isPriv = isPrivateProfileGroupId(p.group_id);
       const facts = isPriv
-        ? db.prepare(`
+        ? db.prepareCached(`
             SELECT category, content, importance FROM memory_facts
             WHERE archived = 0 AND (owner_uid = ? OR scope = ?) AND COALESCE(visibility, 'public') = 'dm'
             ORDER BY importance DESC, updated_at DESC LIMIT 14
           `).all(p.user_id, scopeKey)
-        : db.prepare(`
+        : db.prepareCached(`
             SELECT category, content, importance FROM memory_facts
             WHERE archived = 0 AND owner_uid = ? AND COALESCE(visibility, 'public') <> 'dm'
             ORDER BY importance DESC, updated_at DESC LIMIT 14
@@ -5564,7 +5090,7 @@ export function createSqliteMemoryEngine({
     // 3) 猫的记忆 0-Token 每日轻量日记页（若该会话当日尚未生成 LLM 日记，自动汇总当日活跃发言热词与新事实）
     const dayWindowStart = nowMs - 24 * 3600_000;
     const todayStr = getAffectionBeijingDate(nowMs);
-    const activeDayScopes = db.prepare(`
+    const activeDayScopes = db.prepareCached(`
       SELECT scope, COUNT(*) AS cnt FROM raw_events
       WHERE created_at >= ? AND is_self = 0 AND (
         scope LIKE 'group:%' OR scope LIKE 'private:%'
@@ -5579,11 +5105,11 @@ export function createSqliteMemoryEngine({
       const sc = String(row.scope || '').trim();
       if (!sc) continue;
       const diaryKey = `diary:${sc}:${todayStr}`;
-      const existingDiary = db.prepare(`SELECT wiki_key, markdown FROM memory_wiki WHERE wiki_key = ?`).get(diaryKey);
+      const existingDiary = db.prepareCached(`SELECT wiki_key, markdown FROM memory_wiki WHERE wiki_key = ?`).get(diaryKey);
       if (existingDiary && String(existingDiary.markdown || '').includes('<!-- llm-diary -->')) {
         continue;
       }
-      const evs = db.prepare(`
+      const evs = db.prepareCached(`
         SELECT nickname, user_id, text FROM raw_events
         WHERE scope = ? AND created_at >= ? AND is_self = 0
         ORDER BY created_at DESC LIMIT 80
@@ -5591,7 +5117,7 @@ export function createSqliteMemoryEngine({
       const speakers = [...new Set(evs.map((e) => sanitizeDisplayName(e.nickname, 24) || e.user_id).filter(Boolean))].slice(0, 8);
       const hotTags = extractInterestTagsFromTexts(evs.map((e) => e.text), 6);
       const isPriv = /^(?:(?:qq|wechat):)?private:/i.test(sc);
-      const dayFacts = db.prepare(`
+      const dayFacts = db.prepareCached(`
         SELECT category, content FROM memory_facts
         WHERE scope = ? AND archived = 0 AND updated_at >= ?
           AND (${isPriv ? '1 = 1' : "COALESCE(visibility, 'public') <> 'dm'"})
@@ -5635,7 +5161,7 @@ export function createSqliteMemoryEngine({
   } = {}) {
     if (closed) return { ok: false };
     try {
-      const res = db.prepare(`
+      const res = db.prepareCached(`
         INSERT INTO memory_dlq(task_type, scope, group_id, user_id, payload_json, error_message, retry_count, status, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, 0, 'pending', ?, ?)
       `).run(
@@ -5660,8 +5186,8 @@ export function createSqliteMemoryEngine({
     const cap = Math.min(200, Math.max(1, Math.round(Number(limit) || 50)));
     const cleanSt = String(status || '').trim();
     const rows = (!cleanSt || cleanSt === 'all')
-      ? db.prepare(`SELECT * FROM memory_dlq ORDER BY id DESC LIMIT ?`).all(cap)
-      : db.prepare(`SELECT * FROM memory_dlq WHERE status = ? ORDER BY id DESC LIMIT ?`).all(cleanSt, cap);
+      ? db.prepareCached(`SELECT * FROM memory_dlq ORDER BY id DESC LIMIT ?`).all(cap)
+      : db.prepareCached(`SELECT * FROM memory_dlq WHERE status = ? ORDER BY id DESC LIMIT ?`).all(cleanSt, cap);
     return rows.map((r) => {
       let payload = {};
       try { payload = JSON.parse(r.payload_json || '{}'); } catch {}
@@ -5683,23 +5209,23 @@ export function createSqliteMemoryEngine({
 
   function getDlqStats() {
     if (closed) return { pending: 0, replayed: 0, discarded: 0, wikiPages: 0 };
-    const rows = db.prepare(`SELECT status, COUNT(*) AS cnt FROM memory_dlq GROUP BY status`).all();
+    const rows = db.prepareCached(`SELECT status, COUNT(*) AS cnt FROM memory_dlq GROUP BY status`).all();
     const out = { pending: 0, replayed: 0, discarded: 0, wikiPages: 0 };
     for (const r of rows) out[r.status] = Number(r.cnt) || 0;
-    const wk = db.prepare(`SELECT COUNT(*) AS cnt FROM memory_wiki`).get();
+    const wk = db.prepareCached(`SELECT COUNT(*) AS cnt FROM memory_wiki`).get();
     out.wikiPages = Number(wk?.cnt) || 0;
     return out;
   }
 
   function discardDlqItem(id, nowMs = Date.now()) {
     if (closed) return false;
-    const res = db.prepare(`UPDATE memory_dlq SET status = 'discarded', updated_at = ? WHERE id = ?`).run(nowMs, Number(id));
+    const res = db.prepareCached(`UPDATE memory_dlq SET status = 'discarded', updated_at = ? WHERE id = ?`).run(nowMs, Number(id));
     return (Number(res.changes) || 0) > 0;
   }
 
   async function replayDlqItem(id, { llmConsolidate = null, llmMemberConsolidate = null, nowMs = Date.now() } = {}) {
     if (closed) return { ok: false, error: 'closed' };
-    const row = db.prepare(`SELECT * FROM memory_dlq WHERE id = ?`).get(Number(id));
+    const row = db.prepareCached(`SELECT * FROM memory_dlq WHERE id = ?`).get(Number(id));
     if (!row) return { ok: false, error: 'dlq_item_not_found' };
     let payload = {};
     try { payload = JSON.parse(row.payload_json || '{}'); } catch {}
@@ -5756,14 +5282,14 @@ export function createSqliteMemoryEngine({
         throw new Error(`未知 DLQ 任务类型: ${row.task_type}`);
       }
 
-      db.prepare(`
+      db.prepareCached(`
         UPDATE memory_dlq SET status = 'replayed', retry_count = retry_count + 1, error_message = '', updated_at = ?
         WHERE id = ?
       `).run(nowMs, Number(id));
       return { ok: true, id: Number(id), factsAdded };
     } catch (err) {
       const msg = String(err?.message ?? err).slice(0, 500);
-      db.prepare(`
+      db.prepareCached(`
         UPDATE memory_dlq SET retry_count = retry_count + 1, error_message = ?, updated_at = ?
         WHERE id = ?
       `).run(msg, nowMs, Number(id));
@@ -5787,7 +5313,7 @@ export function createSqliteMemoryEngine({
 
   function getWikiPage(wikiKey) {
     if (closed) return null;
-    const row = db.prepare(`SELECT * FROM memory_wiki WHERE wiki_key = ?`).get(String(wikiKey || '').trim());
+    const row = db.prepareCached(`SELECT * FROM memory_wiki WHERE wiki_key = ?`).get(String(wikiKey || '').trim());
     if (!row) return null;
     return {
       wikiKey: row.wiki_key,
@@ -5835,7 +5361,7 @@ export function createSqliteMemoryEngine({
     }
     const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
     const fetchCap = cleanQuery ? Math.max(cap * 3, 120) : cap;
-    const rows = db.prepare(`SELECT * FROM memory_wiki ${whereSql} ORDER BY updated_at DESC LIMIT ?`).all(...params, fetchCap);
+    const rows = db.prepareCached(`SELECT * FROM memory_wiki ${whereSql} ORDER BY updated_at DESC LIMIT ?`).all(...params, fetchCap);
 
     const mapped = rows.map((row) => ({
       wikiKey: row.wiki_key,
@@ -5889,7 +5415,7 @@ export function createSqliteMemoryEngine({
     if (!sc) return null;
     const compat = expandQqCompatibleScopes(sc);
     const holders = compat.map(() => '?').join(', ');
-    const row = db.prepare(`
+    const row = db.prepareCached(`
       SELECT * FROM memory_watermarks WHERE scope IN (${holders})
       ORDER BY last_event_id DESC LIMIT 1
     `).get(...compat);
@@ -5910,7 +5436,7 @@ export function createSqliteMemoryEngine({
     if (!sc || evId <= 0) return false;
     const evTs = Math.max(0, Math.round(Number(lastEventTs) || 0));
     const inc = incrementBatch ? 1 : 0;
-    db.prepare(`
+    db.prepareCached(`
       INSERT INTO memory_watermarks(scope, last_event_id, last_event_ts, processed_batches, updated_at)
       VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(scope) DO UPDATE SET
@@ -5925,10 +5451,10 @@ export function createSqliteMemoryEngine({
   function listWatermarks({ limit = 50 } = {}) {
     if (closed) return [];
     const cap = Math.min(200, Math.max(1, Math.round(Number(limit) || 50)));
-    const rows = db.prepare(`SELECT * FROM memory_watermarks ORDER BY updated_at DESC LIMIT ?`).all(cap);
+    const rows = db.prepareCached(`SELECT * FROM memory_watermarks ORDER BY updated_at DESC LIMIT ?`).all(cap);
     return rows.map((r) => {
       const compat = expandQqCompatibleScopes(r.scope);
-      const pendingEvents = Number(db.prepare(`
+      const pendingEvents = Number(db.prepareCached(`
         SELECT COUNT(*) AS c FROM raw_events
         WHERE scope IN (${compat.map(() => '?').join(', ')}) AND id > ? AND is_self = 0
       `).get(...compat, r.last_event_id)?.c) || 0;
@@ -5970,9 +5496,9 @@ export function createSqliteMemoryEngine({
     db.exec('BEGIN IMMEDIATE');
     try {
       // 阶段 1：合并同一 scope + visibility 下高相似度重复事实
-      const scopes = db.prepare(`SELECT DISTINCT scope FROM memory_facts WHERE archived = 0`).all().map((r) => r.scope);
+      const scopes = db.prepareCached(`SELECT DISTINCT scope FROM memory_facts WHERE archived = 0`).all().map((r) => r.scope);
       for (const sc of scopes) {
-        const rows = db.prepare(`
+        const rows = db.prepareCached(`
           SELECT * FROM memory_facts WHERE scope = ? AND archived = 0
           ORDER BY importance DESC, hits DESC, updated_at DESC
         `).all(sc);
@@ -5988,7 +5514,7 @@ export function createSqliteMemoryEngine({
               && jaccardBigram(k.content, r.content) >= 0.78,
           );
           if (dup) {
-            db.prepare(`
+            db.prepareCached(`
               UPDATE memory_facts
               SET hits = hits + ?,
                   intrinsic_weight = MAX(COALESCE(intrinsic_weight, 0), importance, COALESCE(?, 0)),
@@ -5997,8 +5523,8 @@ export function createSqliteMemoryEngine({
                   updated_at = MAX(updated_at, ?)
               WHERE id = ?
             `).run(r.hits, Number(r.intrinsic_weight) || Number(r.importance) || 0, Number(r.first_era) || 0, r.created_at, r.created_at, r.created_at, r.updated_at, dup.id);
-            db.prepare(`DELETE FROM memory_facts WHERE id = ?`).run(r.id);
-            try { db.prepare(`DELETE FROM memory_embeddings WHERE fact_id = ?`).run(r.id); } catch {}
+            db.prepareCached(`DELETE FROM memory_facts WHERE id = ?`).run(r.id);
+            try { db.prepareCached(`DELETE FROM memory_embeddings WHERE fact_id = ?`).run(r.id); } catch {}
             mergedFacts += 1;
           } else {
             kept.push(r);
@@ -6008,7 +5534,7 @@ export function createSqliteMemoryEngine({
 
       // 阶段 1.5（v20 episodic -> habit 归纳）：超过 7 天且 >=3 条同主题零散近期经历自动压缩为 1 条长期习惯，源经历软归档并标记 rolled_into
       const episodicCutoff = nowMs - 7 * 24 * 60 * 60 * 1000;
-      const oldEpisodics = db.prepare(`
+      const oldEpisodics = db.prepareCached(`
         SELECT * FROM memory_facts
         WHERE archived = 0 AND kind = 'episodic' AND COALESCE(rolled_into, 0) = 0
           AND importance <= 3 AND COALESCE(no_inject, 0) = 0 AND created_at <= ?
@@ -6051,7 +5577,7 @@ export function createSqliteMemoryEngine({
             );
             const habitId = Number(insHabit.lastInsertRowid);
             upsertMemoryFactSegFts(habitId, habitContent, '', habitHooks);
-            const stmtRoll = db.prepare('UPDATE memory_facts SET archived = 1, rolled_into = ?, updated_at = ? WHERE id = ?');
+            const stmtRoll = db.prepareCached('UPDATE memory_facts SET archived = 1, rolled_into = ?, updated_at = ? WHERE id = ?');
             for (const srcRow of avail) {
               stmtRoll.run(habitId, nowMs, srcRow.id);
               consumedIds.add(srcRow.id);
@@ -6064,7 +5590,7 @@ export function createSqliteMemoryEngine({
       // 阶段 2：初遇 30 天主人记忆保护对齐 + 双权重解耦时间衰减（保留 intrinsic_weight 供回想解冻）+ 30 天低价值噪音清理
       syncOwnerFirstEraFactsInTx();
       const decayCutoff = nowMs - 21 * 24 * 60 * 60 * 1000;
-      const decRes = db.prepare(`
+      const decRes = db.prepareCached(`
         UPDATE memory_facts
         SET intrinsic_weight = CASE WHEN COALESCE(intrinsic_weight, 0) > 0 THEN intrinsic_weight ELSE importance END,
             importance = importance - 1
@@ -6074,7 +5600,7 @@ export function createSqliteMemoryEngine({
       decayedFacts += Number(decRes.changes) || 0;
 
       const staleCutoff = nowMs - 30 * 24 * 60 * 60 * 1000;
-      const delRes = db.prepare(`
+      const delRes = db.prepareCached(`
         DELETE FROM memory_facts
         WHERE importance <= 2 AND COALESCE(intrinsic_weight, 0) < 4 AND hits <= 1 AND updated_at < ?
           AND archived = 0 AND COALESCE(no_inject, 0) = 0 AND COALESCE(first_era, 0) = 0
@@ -6082,11 +5608,11 @@ export function createSqliteMemoryEngine({
       prunedFacts += Number(delRes.changes) || 0;
 
       try {
-        db.prepare(`DELETE FROM memory_conflicts WHERE left_fact_id NOT IN (SELECT id FROM memory_facts) OR right_fact_id NOT IN (SELECT id FROM memory_facts)`).run();
+        db.prepareCached(`DELETE FROM memory_conflicts WHERE left_fact_id NOT IN (SELECT id FROM memory_facts) OR right_fact_id NOT IN (SELECT id FROM memory_facts)`).run();
       } catch {}
 
       // 阶段 3：陈旧挂起冲突自动消解（新事实比旧事实晚 >=7 天且重要性不低于旧事实，自动采纳新事实并记录 superseded_by）
-      const pendingConflicts = db.prepare(`
+      const pendingConflicts = db.prepareCached(`
         SELECT c.id, c.scope, c.left_fact_id, c.right_fact_id,
                l.importance AS l_imp, l.hits AS l_hits, l.updated_at AS l_ts,
                r.importance AS r_imp, r.hits AS r_hits, r.updated_at AS r_ts
@@ -6104,31 +5630,31 @@ export function createSqliteMemoryEngine({
           const dropId = rNewer ? cf.left_fact_id : cf.right_fact_id;
           const keepId = rNewer ? cf.right_fact_id : cf.left_fact_id;
           const resLabel = rNewer ? 'auto_keep_right' : 'auto_keep_left';
-          db.prepare(`UPDATE memory_facts SET archived = 1, superseded_by = ?, updated_at = ? WHERE id = ?`).run(keepId, nowMs, dropId);
-          db.prepare(`UPDATE memory_conflicts SET status = ?, resolved_at = ? WHERE id = ?`).run(resLabel, nowMs, cf.id);
+          db.prepareCached(`UPDATE memory_facts SET archived = 1, superseded_by = ?, updated_at = ? WHERE id = ?`).run(keepId, nowMs, dropId);
+          db.prepareCached(`UPDATE memory_conflicts SET status = ?, resolved_at = ? WHERE id = ?`).run(resLabel, nowMs, cf.id);
           hasSupersededFactsCache = true;
           resolvedConflicts += 1;
         }
       }
 
       // 根据 L0 最近非自身对话提炼群友高频兴趣标签补充到 L2 画像
-      const activeMembers = db.prepare(`
+      const activeMembers = db.prepareCached(`
         SELECT DISTINCT group_id, user_id FROM raw_events
         WHERE is_self = 0 AND group_id <> '' AND user_id <> ''
         ORDER BY created_at DESC LIMIT 80
       `).all();
       for (const pair of activeMembers) {
-        const msgs = db.prepare(`
+        const msgs = db.prepareCached(`
           SELECT text FROM raw_events WHERE group_id = ? AND user_id = ? AND is_self = 0
           ORDER BY created_at DESC LIMIT 60
         `).all(pair.group_id, pair.user_id).map((m) => m.text);
         const tags = extractInterestTagsFromTexts(msgs, 5);
-        const cur = db.prepare(`SELECT nickname, tags_json, aliases_json FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(pair.group_id, pair.user_id);
+        const cur = db.prepareCached(`SELECT nickname, tags_json, aliases_json FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(pair.group_id, pair.user_id);
         if (cur) {
           const cleanOld = safeParseJsonArray(cur.tags_json, 8).filter((t) => isCleanTagToken(t));
           const mergedTags = [...new Set([...cleanOld, ...tags])].slice(0, 6);
           if (JSON.stringify(mergedTags) !== (cur.tags_json || '[]')) {
-            db.prepare(`UPDATE member_profiles SET tags_json = ?, updated_at = ? WHERE group_id = ? AND user_id = ?`)
+            db.prepareCached(`UPDATE member_profiles SET tags_json = ?, updated_at = ? WHERE group_id = ? AND user_id = ?`)
               .run(JSON.stringify(mergedTags), nowMs, pair.group_id, pair.user_id);
             updatedProfiles += 1;
           }
@@ -6139,26 +5665,26 @@ export function createSqliteMemoryEngine({
       wikiPagesUpdated = synthesizeWikiPagesInTx(nowMs, 40);
 
       // 裁剪过旧的 L0 原始流，保留最近 maxRawEvents 条
-      const cntRow = db.prepare(`SELECT COUNT(*) AS cnt FROM raw_events`).get();
+      const cntRow = db.prepareCached(`SELECT COUNT(*) AS cnt FROM raw_events`).get();
       const total = Number(cntRow?.cnt) || 0;
       const keepLimit = Math.max(200, Number(maxRawEvents) || 3000);
       if (total > keepLimit) {
-        const cutoffRow = db.prepare(`
+        const cutoffRow = db.prepareCached(`
           SELECT id FROM raw_events ORDER BY id DESC LIMIT 1 OFFSET ?
         `).get(keepLimit - 1);
         if (cutoffRow?.id) {
-          const trimRes = db.prepare(`DELETE FROM raw_events WHERE id < ?`).run(cutoffRow.id);
+          const trimRes = db.prepareCached(`DELETE FROM raw_events WHERE id < ?`).run(cutoffRow.id);
           trimmedEvents += Number(trimRes.changes) || 0;
         }
       }
 
-      db.prepare(`
+      db.prepareCached(`
         INSERT INTO sleep_runs(ran_at, merged_facts, pruned_facts, updated_profiles, trimmed_events)
         VALUES (?, ?, ?, ?, ?)
       `).run(nowMs, mergedFacts, prunedFacts, updatedProfiles, trimmedEvents);
 
       try {
-        db.prepare(`DELETE FROM memory_embeddings WHERE fact_id NOT IN (SELECT id FROM memory_facts)`).run();
+        db.prepareCached(`DELETE FROM memory_embeddings WHERE fact_id NOT IN (SELECT id FROM memory_facts)`).run();
       } catch {}
 
       db.exec('COMMIT');
@@ -6169,7 +5695,7 @@ export function createSqliteMemoryEngine({
 
     let wordGraphsUpdated = 0;
     try {
-      const wgScopes = db.prepare(`
+      const wgScopes = db.prepareCached(`
         SELECT scope, COUNT(*) AS cnt FROM raw_events
         WHERE is_self = 0 AND scope <> ''
         GROUP BY scope HAVING cnt >= 6
@@ -6236,7 +5762,7 @@ export function createSqliteMemoryEngine({
       const sliceLimit = Math.min(120, Math.max(15, Math.round(Number(batchSize) || 60)));
       const batchCap = Math.min(5, Math.max(1, Math.round(Number(maxBatchesPerScope) || 2)));
 
-      const candidateScopes = db.prepare(`
+      const candidateScopes = db.prepareCached(`
         SELECT r.scope,
                COALESCE(w.last_event_id, 0) AS wm_id,
                COUNT(*) AS pending_cnt
@@ -6261,7 +5787,7 @@ export function createSqliteMemoryEngine({
         if (!sc) continue;
         let cursorId = Math.max(Number(row.wm_id) || 0, getWatermark(sc)?.lastEventId || 0);
         if (cursorId <= 0) {
-          const anchor = db.prepare(`
+          const anchor = db.prepareCached(`
             SELECT id FROM raw_events
             WHERE scope = ? AND created_at >= ?
             ORDER BY id DESC LIMIT 1 OFFSET 239
@@ -6271,7 +5797,7 @@ export function createSqliteMemoryEngine({
 
         let scopeProcessed = false;
         for (let bIdx = 0; bIdx < batchCap; bIdx += 1) {
-          const rawEvents = db.prepare(`
+          const rawEvents = db.prepareCached(`
             SELECT id, user_id AS userId, nickname, text, is_self AS isSelf, created_at AS createdAt
             FROM raw_events
             WHERE scope = ? AND id > ? AND (? > 0 OR created_at >= ?)
@@ -6436,10 +5962,10 @@ export function createSqliteMemoryEngine({
     const sc = String(scope || '').trim().slice(0, 64);
     const cleanNote = String(note || '').trim().slice(0, 160);
     const existing = cleanTargetUid
-      ? db.prepare(`SELECT id FROM member_relations WHERE scope = ? AND owner_uid = ? AND target_uid = ? LIMIT 1`).get(sc, cleanOwner, cleanTargetUid)
-      : db.prepare(`SELECT id FROM member_relations WHERE scope = ? AND owner_uid = ? AND target_uid = '' AND target_name = ? LIMIT 1`).get(sc, cleanOwner, cleanTargetName);
+      ? db.prepareCached(`SELECT id FROM member_relations WHERE scope = ? AND owner_uid = ? AND target_uid = ? LIMIT 1`).get(sc, cleanOwner, cleanTargetUid)
+      : db.prepareCached(`SELECT id FROM member_relations WHERE scope = ? AND owner_uid = ? AND target_uid = '' AND target_name = ? LIMIT 1`).get(sc, cleanOwner, cleanTargetName);
     if (existing?.id) {
-      db.prepare(`
+      db.prepareCached(`
         UPDATE member_relations
         SET target_name = CASE WHEN ? <> '' THEN ? ELSE target_name END,
             relation = ?,
@@ -6450,7 +5976,7 @@ export function createSqliteMemoryEngine({
       writeAudit('update', 'relation', sc, cleanOwner, `${cleanRel} -> ${cleanTargetName || cleanTargetUid}`, nowMs);
       return { ok: true, id: Number(existing.id), updated: true };
     }
-    const res = db.prepare(`
+    const res = db.prepareCached(`
       INSERT INTO member_relations(scope, owner_uid, target_uid, target_name, relation, note, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `).run(sc, cleanOwner, cleanTargetUid, cleanTargetName, cleanRel, cleanNote, nowMs, nowMs);
@@ -6462,7 +5988,7 @@ export function createSqliteMemoryEngine({
     if (closed) return false;
     const numId = Number(id);
     if (!Number.isSafeInteger(numId) || numId <= 0) return false;
-    const res = db.prepare(`DELETE FROM member_relations WHERE id = ?`).run(numId);
+    const res = db.prepareCached(`DELETE FROM member_relations WHERE id = ?`).run(numId);
     if (res.changes > 0) writeAudit('delete', 'relation', '', String(numId), '移除人物关系边');
     return res.changes > 0;
   }
@@ -6472,7 +5998,7 @@ export function createSqliteMemoryEngine({
     const sc = String(scope || 'global').trim() || 'global';
     const compatScopes = expandQqCompatibleScopes(sc);
     const scopePlaceholders = compatScopes.map(() => '?').join(', ');
-    const row = db.prepare(`
+    const row = db.prepareCached(`
       SELECT scope, summary, updated_at FROM group_memories
       WHERE scope IN (${scopePlaceholders})
       ORDER BY (CASE WHEN summary <> '' THEN 0 ELSE 1 END), updated_at DESC
@@ -6485,7 +6011,7 @@ export function createSqliteMemoryEngine({
     if (closed) return false;
     const sc = String(scope || 'global').trim() || 'global';
     const clean = String(summary || '').trim().slice(0, 400);
-    db.prepare(`
+    db.prepareCached(`
       INSERT INTO group_memories(scope, summary, updated_at) VALUES (?, ?, ?)
       ON CONFLICT(scope) DO UPDATE SET summary = excluded.summary, updated_at = excluded.updated_at
     `).run(sc, clean, nowMs);
@@ -6499,11 +6025,11 @@ export function createSqliteMemoryEngine({
     const compatScopes = expandQqCompatibleScopes(sc);
     const scopePlaceholders = compatScopes.map(() => '?').join(', ');
     const meta = getGroupMemory(sc);
-    const facts = db.prepare(`
+    const facts = db.prepareCached(`
       SELECT * FROM memory_facts WHERE scope IN (${scopePlaceholders}) AND archived = 0 AND COALESCE(visibility, 'public') <> 'dm'
       ORDER BY importance DESC, updated_at DESC LIMIT 120
     `).all(...compatScopes);
-    const archivedFacts = db.prepare(`
+    const archivedFacts = db.prepareCached(`
       SELECT * FROM memory_facts WHERE scope IN (${scopePlaceholders}) AND archived = 1
       ORDER BY updated_at DESC LIMIT 80
     `).all(...compatScopes);
@@ -6547,9 +6073,9 @@ export function createSqliteMemoryEngine({
           peerPlatform: isWc ? 'qq' : 'wechat',
         }
       : null;
-    const profRow = db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(gid, uid);
+    const profRow = db.prepareCached(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(gid, uid);
     const privRow = !isPriv
-      ? db.prepare(`SELECT dm_nickname, dm_relation, dm_summary FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(privGid, uid)
+      ? db.prepareCached(`SELECT dm_nickname, dm_relation, dm_summary FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(privGid, uid)
       : null;
     const profile = profRow
       ? {
@@ -6564,6 +6090,7 @@ export function createSqliteMemoryEngine({
           dmRelation: privRow?.dm_relation || profRow.dm_relation || '',
           dmSummary: privRow?.dm_summary || profRow.dm_summary || '',
           jokes: safeParseJsonArray(profRow.jokes_json, 12),
+          archivedJokes: safeParseJsonArray(profRow.archived_jokes_json, 30),
           msgCount: profRow.msg_count,
           interactionCount: profRow.interaction_count,
           affinity: roundAffectionScore(profRow.affinity),
@@ -6600,7 +6127,7 @@ export function createSqliteMemoryEngine({
     const dmPlaceholders = dmScopes.map(() => '?').join(', ');
     const factOwnerWhere = buildClusterWhereSql(clusterMembers, 'owner_uid', 'scope');
 
-    const publicFacts = db.prepare(`
+    const publicFacts = db.prepareCached(`
       SELECT * FROM memory_facts
       WHERE archived = 0 AND COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%' AND LOWER(scope) <> 'desktop:pet'
         AND ${factOwnerWhere.sql}
@@ -6608,7 +6135,7 @@ export function createSqliteMemoryEngine({
       LIMIT 80
     `).all(...factOwnerWhere.args, scopeKey);
 
-    const dmFacts = db.prepare(`
+    const dmFacts = db.prepareCached(`
       SELECT * FROM memory_facts
       WHERE archived = 0
         AND (
@@ -6619,7 +6146,7 @@ export function createSqliteMemoryEngine({
       LIMIT 80
     `).all(...dmScopes, ...factOwnerWhere.args);
 
-    const archivedFacts = db.prepare(`
+    const archivedFacts = db.prepareCached(`
       SELECT * FROM memory_facts
       WHERE archived = 1
         AND (${factOwnerWhere.sql} OR (scope IN (${dmPlaceholders}) AND COALESCE(owner_uid, '') = ''))
@@ -6628,24 +6155,24 @@ export function createSqliteMemoryEngine({
 
     const relOwnerWhere = buildClusterWhereSql(clusterMembers, 'owner_uid', 'scope');
     const relations = isPriv
-      ? db.prepare(`
+      ? db.prepareCached(`
           SELECT * FROM member_relations
           WHERE ${relOwnerWhere.sql}
           ORDER BY updated_at DESC, id DESC LIMIT 40
         `).all(...relOwnerWhere.args)
-      : db.prepare(`
+      : db.prepareCached(`
           SELECT * FROM member_relations
           WHERE owner_uid = ? AND (scope = ? OR scope = 'global' OR scope = '')
           ORDER BY updated_at DESC, id DESC LIMIT 40
         `).all(uid, scopeKey);
 
     flushTraces();
-    const recalls = db.prepare(`
+    const recalls = db.prepareCached(`
       SELECT * FROM memory_recalls WHERE speaker_id = ? OR scope IN (${dmPlaceholders})
       ORDER BY created_at DESC, id DESC LIMIT 30
     `).all(uid, ...dmScopes);
 
-    const audits = db.prepare(`
+    const audits = db.prepareCached(`
       SELECT * FROM memory_audits
       WHERE target_id = ?
          OR target_id = ?
@@ -6716,7 +6243,7 @@ export function createSqliteMemoryEngine({
 
     if (isPrivateProfileGroupId(gid)) {
       const dmScope = isWechatGroupId(gid) ? `wechat:private:${uid}` : `private:${uid}`;
-      const dmRows = db.prepare(`
+      const dmRows = db.prepareCached(`
         SELECT id, scope, group_id, user_id, nickname, text, is_self, created_at
         FROM raw_events
         WHERE scope = ? OR (group_id = ? AND user_id = ?)
@@ -6737,7 +6264,7 @@ export function createSqliteMemoryEngine({
     }
 
     // 1. 拉取本人最近 24 条发言前后的紧邻群聊上下文，还原真实问答与吐槽链路
-    const stmtAround = db.prepare(`
+    const stmtAround = db.prepareCached(`
       SELECT id, scope, group_id, user_id, nickname, text, is_self, created_at
       FROM raw_events
       WHERE group_id = ? AND id BETWEEN ? AND ?
@@ -6780,7 +6307,7 @@ export function createSqliteMemoryEngine({
     const patArr = [...likePatterns].slice(0, 14);
     if (patArr.length > 0) {
       const orSql = patArr.map(() => "text LIKE ? ESCAPE '\\'").join(' OR ');
-      const mentionRows = db.prepare(`
+      const mentionRows = db.prepareCached(`
         SELECT id, scope, group_id, user_id, nickname, text, is_self, created_at
         FROM raw_events
         WHERE group_id = ? AND user_id <> ? AND (${orSql})
@@ -6832,9 +6359,9 @@ export function createSqliteMemoryEngine({
     const lim = Math.min(100, Math.max(1, Number(limit) || 40));
     const st = String(status || 'pending').trim();
     const rows = st === 'all'
-      ? db.prepare(`SELECT * FROM memory_conflicts ORDER BY created_at DESC, id DESC LIMIT ?`).all(lim)
-      : db.prepare(`SELECT * FROM memory_conflicts WHERE status = ? ORDER BY created_at DESC, id DESC LIMIT ?`).all(st, lim);
-    const getFact = db.prepare(`SELECT * FROM memory_facts WHERE id = ?`);
+      ? db.prepareCached(`SELECT * FROM memory_conflicts ORDER BY created_at DESC, id DESC LIMIT ?`).all(lim)
+      : db.prepareCached(`SELECT * FROM memory_conflicts WHERE status = ? ORDER BY created_at DESC, id DESC LIMIT ?`).all(st, lim);
+    const getFact = db.prepareCached(`SELECT * FROM memory_facts WHERE id = ?`);
     return rows.map((c) => ({
       id: c.id,
       scope: c.scope,
@@ -6854,21 +6381,21 @@ export function createSqliteMemoryEngine({
     if (closed) return { ok: false };
     const numId = Number(id);
     if (!Number.isSafeInteger(numId) || numId <= 0) return { ok: false };
-    const c = db.prepare(`SELECT * FROM memory_conflicts WHERE id = ?`).get(numId);
+    const c = db.prepareCached(`SELECT * FROM memory_conflicts WHERE id = ?`).get(numId);
     if (!c || c.status !== 'pending') return { ok: false };
     const resMode = String(resolution || '').trim();
     if (!['keep_left','keep_right','archive_both','keep_both'].includes(resMode)) return { ok: false };
     db.exec('SAVEPOINT resolve_memory_conflict');
     try {
       const left = c.left_fact_id, right = c.right_fact_id;
-      if (db.prepare('SELECT count(*) AS n FROM memory_facts WHERE id IN (?,?) AND archived=0').get(left,right).n !== 2)
+      if (db.prepareCached('SELECT count(*) AS n FROM memory_facts WHERE id IN (?,?) AND archived=0').get(left,right).n !== 2)
         throw new Error('冲突事实已变更');
       for (const [drop, keep, mode] of [[right,left,'keep_left'], [left,right,'keep_right']]) {
         if (resMode !== mode && resMode !== 'archive_both') continue;
         if (!archiveFact(drop, nowMs)) throw new Error('归档失败');
-        if (resMode === mode) db.prepare('UPDATE memory_facts SET superseded_by=? WHERE id=?').run(keep,drop);
+        if (resMode === mode) db.prepareCached('UPDATE memory_facts SET superseded_by=? WHERE id=?').run(keep,drop);
       }
-      db.prepare(`UPDATE memory_conflicts SET status='resolved', resolution=?, resolved_at=? WHERE id=?`).run(resMode, nowMs, numId);
+      db.prepareCached(`UPDATE memory_conflicts SET status='resolved', resolution=?, resolved_at=? WHERE id=?`).run(resMode, nowMs, numId);
       writeAudit('resolve','conflict',c.scope,String(numId),`冲突裁决 ${resMode} · 左 #${left} · 右 #${right}`,nowMs);
       db.exec('RELEASE resolve_memory_conflict');
       if (resMode.startsWith('keep_') && resMode !== 'keep_both') hasSupersededFactsCache = true;
@@ -6891,8 +6418,8 @@ export function createSqliteMemoryEngine({
     const rawUid = String(userId || '').trim();
     const uid = rawUid.startsWith('name:') ? rawUid : (rawUid.replace(/\D/g, '') || rawUid);
     if (!gid || !uid) return { ok: false, tagsAdded: 0 };
-    const cur = db.prepare(`
-      SELECT nickname, relation, aliases_json, tags_json, summary, jokes_json,
+    const cur = db.prepareCached(`
+      SELECT nickname, relation, aliases_json, tags_json, summary, jokes_json, archived_jokes_json,
              dm_relation, dm_summary, msg_count, interaction_count, affinity
       FROM member_profiles WHERE group_id = ? AND user_id = ?
     `).get(gid, uid);
@@ -6960,8 +6487,9 @@ export function createSqliteMemoryEngine({
     const aliasesAdded = mergedAliases.filter((a) => !oldAliasSet.has(a)).length;
 
     const oldJokes = safeParseJsonArray(cur.jokes_json, 12);
+    const archivedJokeSet = new Set(safeParseJsonArray(cur.archived_jokes_json, 30));
     const llmJokes = Array.isArray(llmResult?.jokes)
-      ? llmResult.jokes.map((j) => String(j || '').trim().slice(0, 80)).filter((j) => j.length >= 2)
+      ? llmResult.jokes.map((j) => String(j || '').trim().slice(0, 80)).filter((j) => j.length >= 2 && !archivedJokeSet.has(j))
       : [];
     const mergedJokes = [...new Set([...oldJokes, ...llmJokes])].slice(0, 12);
     const jokesAdded = Math.max(0, mergedJokes.length - oldJokes.length);
@@ -7062,7 +6590,7 @@ export function createSqliteMemoryEngine({
     let relationsAdded = 0;
     if (!isPrivate && Array.isArray(llmResult?.relations) && llmResult.relations.length > 0) {
       const validPeerMap = new Map(ctxBundle.peerDirectory.map((p) => [p.userId, p.nickname]));
-      const existingRels = db.prepare(`SELECT id, target_uid, target_name, relation FROM member_relations WHERE owner_uid = ? AND scope = ?`).all(uid, scope);
+      const existingRels = db.prepareCached(`SELECT id, target_uid, target_name, relation FROM member_relations WHERE owner_uid = ? AND scope = ?`).all(uid, scope);
       for (const rel of llmResult.relations.slice(0, 4)) {
         const tUid = String(rel?.targetUid || '').replace(/\D/g, '');
         const tName = sanitizeDisplayName(rel?.targetName || validPeerMap.get(tUid) || '', 40);
@@ -7075,7 +6603,7 @@ export function createSqliteMemoryEngine({
         if (/^(?:哈基米|猫猫|猫娘|bot)$/i.test(tName)) continue;
         const dup = existingRels.find((er) => (tUid && er.target_uid === tUid) || (tName && er.target_name === tName));
         if (dup) {
-          db.prepare(`UPDATE member_relations SET relation = ?, note = CASE WHEN ? <> '' THEN ? ELSE note END, updated_at = ? WHERE id = ?`)
+          db.prepareCached(`UPDATE member_relations SET relation = ?, note = CASE WHEN ? <> '' THEN ? ELSE note END, updated_at = ? WHERE id = ?`)
             .run(relLabel, relNote, relNote, nowMs, dup.id);
         } else {
           const rAdd = upsertRelation({
@@ -7096,7 +6624,7 @@ export function createSqliteMemoryEngine({
     }
 
     if (isPrivate) {
-      db.prepare(`
+      db.prepareCached(`
         UPDATE member_profiles
         SET tags_json = ?, aliases_json = ?, jokes_json = ?, dm_relation = ?, dm_summary = ?, updated_at = ?
         WHERE group_id = ? AND user_id = ?
@@ -7111,7 +6639,7 @@ export function createSqliteMemoryEngine({
         uid,
       );
     } else {
-      db.prepare(`
+      db.prepareCached(`
         UPDATE member_profiles
         SET tags_json = ?, aliases_json = ?, jokes_json = ?, relation = ?, summary = ?, updated_at = ?
         WHERE group_id = ? AND user_id = ?
@@ -7178,7 +6706,7 @@ export function createSqliteMemoryEngine({
     let llmFallbackReason = '';
     let dlqId = 0;
     if (typeof llmConsolidate === 'function') {
-      const cur = db.prepare(`
+      const cur = db.prepareCached(`
         SELECT nickname, relation, aliases_json, tags_json, summary, jokes_json, dm_relation, dm_summary, msg_count, interaction_count, affinity
         FROM member_profiles WHERE group_id = ? AND user_id = ?
       `).get(gid, uid);
@@ -7203,12 +6731,12 @@ export function createSqliteMemoryEngine({
           try {
             const isPrivate = isPrivateProfileGroupId(gid);
             const existingFacts = isPrivate
-              ? db.prepare(`
+              ? db.prepareCached(`
                   SELECT category, fact_key AS factKey, content FROM memory_facts
                   WHERE archived = 0 AND (owner_uid = ? OR scope = ?) AND COALESCE(visibility, 'public') = 'dm'
                   ORDER BY importance DESC, updated_at DESC LIMIT 20
                 `).all(uid, scopeKey)
-              : db.prepare(`
+              : db.prepareCached(`
                   SELECT category, fact_key AS factKey, content FROM memory_facts
                   WHERE archived = 0 AND owner_uid = ? AND scope IN (?, 'global')
                     AND COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%'
@@ -7268,13 +6796,13 @@ export function createSqliteMemoryEngine({
     if (closed) return { ok: false };
     const sleep = runSleepConsolidation({ nowMs });
     let newConflicts = 0;
-    const rawScopes = db.prepare(`SELECT DISTINCT scope FROM memory_facts WHERE archived = 0`).all()
+    const rawScopes = db.prepareCached(`SELECT DISTINCT scope FROM memory_facts WHERE archived = 0`).all()
       .map((r) => String(r.scope || '').trim())
       .filter(Boolean);
     const canonScopes = [...new Set(rawScopes.map((sc) => sc.replace(/^qq:(?=(?:group|private):)/i, '')))];
     for (const canonSc of canonScopes) {
       const compat = expandQqCompatibleScopes(canonSc);
-      const rows = db.prepare(`
+      const rows = db.prepareCached(`
         SELECT * FROM memory_facts
         WHERE scope IN (${compat.map(() => '?').join(', ')}) AND archived = 0
         ORDER BY updated_at DESC LIMIT 120
@@ -7289,21 +6817,21 @@ export function createSqliteMemoryEngine({
 
   function getOverview({ groupId = '', scope = '', factQuery = '' } = {}) {
     if (closed) return { ok: false };
-    const l0Count = Number(db.prepare(`SELECT COUNT(*) AS c FROM raw_events`).get()?.c) || 0;
-    const l1Count = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_facts WHERE archived = 0`).get()?.c) || 0;
-    const l2Count = Number(db.prepare(`SELECT COUNT(*) AS c FROM member_profiles`).get()?.c) || 0;
-    const conflictCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_conflicts WHERE status = 'pending'`).get()?.c) || 0;
-    const archivedCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_facts WHERE archived = 1`).get()?.c) || 0;
-    const supersededCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_facts WHERE archived = 1 AND COALESCE(superseded_by, 0) > 0`).get()?.c) || 0;
-    const dmProfCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM member_profiles WHERE dm_summary <> '' OR dm_nickname <> '' OR dm_relation <> ''`).get()?.c) || 0;
-    const wikiCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_wiki`).get()?.c) || 0;
-    const dlqPendingCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_dlq WHERE status = 'pending'`).get()?.c) || 0;
-    const watermarkCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_watermarks`).get()?.c) || 0;
-    const selfFactsCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM cat_self_facts`).get()?.c) || 0;
-    const openPromisesCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM cat_promises WHERE status = 'open'`).get()?.c) || 0;
-    const specialDaysCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM cat_special_days`).get()?.c) || 0;
-    const wordGraphsCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM cat_word_graphs`).get()?.c) || 0;
-    const lastSleep = db.prepare(`SELECT * FROM sleep_runs ORDER BY id DESC LIMIT 1`).get() || null;
+    const l0Count = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM raw_events`).get()?.c) || 0;
+    const l1Count = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM memory_facts WHERE archived = 0`).get()?.c) || 0;
+    const l2Count = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM member_profiles`).get()?.c) || 0;
+    const conflictCount = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM memory_conflicts WHERE status = 'pending'`).get()?.c) || 0;
+    const archivedCount = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM memory_facts WHERE archived = 1`).get()?.c) || 0;
+    const supersededCount = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM memory_facts WHERE archived = 1 AND COALESCE(superseded_by, 0) > 0`).get()?.c) || 0;
+    const dmProfCount = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM member_profiles WHERE dm_summary <> '' OR dm_nickname <> '' OR dm_relation <> ''`).get()?.c) || 0;
+    const wikiCount = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM memory_wiki`).get()?.c) || 0;
+    const dlqPendingCount = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM memory_dlq WHERE status = 'pending'`).get()?.c) || 0;
+    const watermarkCount = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM memory_watermarks`).get()?.c) || 0;
+    const selfFactsCount = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM cat_self_facts`).get()?.c) || 0;
+    const openPromisesCount = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM cat_promises WHERE status = 'open'`).get()?.c) || 0;
+    const specialDaysCount = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM cat_special_days`).get()?.c) || 0;
+    const wordGraphsCount = Number(db.prepareCached(`SELECT COUNT(*) AS c FROM cat_word_graphs`).get()?.c) || 0;
+    const lastSleep = db.prepareCached(`SELECT * FROM sleep_runs ORDER BY id DESC LIMIT 1`).get() || null;
     const rawScope = String(scope || '').trim();
     const cleanGroup = normalizeProfileGroupId(groupId);
     const targetScope = rawScope || (cleanGroup && !isPrivateProfileGroupId(cleanGroup) ? formatProfileScope(cleanGroup, '') : '');
@@ -7317,7 +6845,7 @@ export function createSqliteMemoryEngine({
           facts = facts.filter((f) => compatSet.has(f.scope));
         }
       } else {
-        const allPublicFacts = db.prepare(`
+        const allPublicFacts = db.prepareCached(`
           SELECT * FROM memory_facts
           WHERE archived = 0 AND COALESCE(visibility, 'public') <> 'dm'
             AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%'
@@ -7331,7 +6859,7 @@ export function createSqliteMemoryEngine({
         }).map((x) => x.item);
       }
     } else {
-      facts = db.prepare(`
+      facts = db.prepareCached(`
         SELECT * FROM memory_facts
         WHERE archived = 0 AND COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%'
         ORDER BY updated_at DESC LIMIT 50
@@ -7392,7 +6920,7 @@ export function createSqliteMemoryEngine({
     const visSql = allowDm
       ? '1 = 1'
       : "(COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%')";
-    const permanentCards = db.prepare(`
+    const permanentCards = db.prepareCached(`
       SELECT id, category, fact_key, content, updated_at
       FROM memory_facts
       WHERE archived = 0 AND COALESCE(no_inject, 0) = 1 AND ${visSql}
@@ -7401,18 +6929,18 @@ export function createSqliteMemoryEngine({
       LIMIT 15
     `).all(...compatScopes);
 
-    const activeFactCount = Number(db.prepare(`
+    const activeFactCount = Number(db.prepareCached(`
       SELECT COUNT(*) AS c FROM memory_facts
       WHERE archived = 0 AND COALESCE(no_inject, 0) = 0 AND ${visSql}
         AND (scope IN (${scopePlaceholders}) OR scope = 'global')
     `).get(...compatScopes)?.c) || 0;
 
     const l0Stat = sc !== 'global'
-      ? db.prepare(`
+      ? db.prepareCached(`
           SELECT COUNT(*) AS cnt, MIN(created_at) AS minTs, MAX(created_at) AS maxTs
           FROM raw_events WHERE scope IN (${scopePlaceholders})
         `).get(...compatScopes)
-      : db.prepare(`SELECT COUNT(*) AS cnt, MIN(created_at) AS minTs, MAX(created_at) AS maxTs FROM raw_events`).get();
+      : db.prepareCached(`SELECT COUNT(*) AS cnt, MIN(created_at) AS minTs, MAX(created_at) AS maxTs FROM raw_events`).get();
     const wm = sc !== 'global' ? getWatermark(sc) : null;
 
     const fmtDate = (ts) => (Number(ts) > 0 ? getAffectionBeijingDate(Number(ts)) : '');
@@ -7455,547 +6983,39 @@ export function createSqliteMemoryEngine({
   /**
    * 构建猫的记忆 2D 星空记忆与人际图谱数据（严格过滤私聊 DM 隐私，绝不在群星图中暴露私密节点）。
    */
-  function getStarMapGraph({ groupId = '', scope = '', limitNodes = 140, nowMs = Date.now() } = {}) {
-    if (closed) return { ok: false, nodes: [], edges: [], stats: {} };
-    const rawTarget = String(scope || groupId || '').trim();
-    const privM = /^(?:(qq|wechat):)?private:([^:\s]+)$/i.exec(rawTarget);
-    const privPlatform = privM?.[1] ? privM[1].toLowerCase() : '';
-    const privUid = privM?.[2] ? String(privM[2]).trim() : '';
-    const cleanGid = normalizeProfileGroupId(groupId || scope);
-    const isPriv = Boolean(privM) || isPrivateProfileGroupId(cleanGid) || /^(?:(?:qq|wechat):)?private:/i.test(String(scope || ''));
-    const privIsWc = privPlatform === 'wechat' || cleanGid === 'wechat:private';
-    const privLink = privUid ? findIdentityLink(privUid, privIsWc) : null;
-    const privPeerUid = privLink ? (privIsWc ? privLink.qq : privLink.wechat) : '';
-    const privCompatScopes = privM
-      ? [...new Set([
-          ...expandQqCompatibleScopes(`${privPlatform ? `${privPlatform}:` : ''}private:${privUid}`),
-          ...(privPeerUid
-            ? (privIsWc ? [`private:${privPeerUid}`, `qq:private:${privPeerUid}`] : [`wechat:private:${privPeerUid}`])
-            : []),
-          ...(privLink?.isOwner ? ['desktop:pet'] : []),
-        ])]
-      : [];
-    const maxTotalNodes = Math.min(240, Math.max(30, Math.round(Number(limitNodes) || 140)));
-
-    const nodes = [];
-    const nodeMap = new Map();
-    const edges = [];
-    const edgeSet = new Set();
-    const relationEdgeByPair = new Map();
-
-    const addNode = (node) => {
-      if (!node?.id || nodeMap.has(node.id) || nodes.length >= maxTotalNodes) return false;
-      nodeMap.set(node.id, node);
-      nodes.push(node);
-      return true;
-    };
-    const addEdge = (source, target, kind, label = '', weight = 1) => {
-      if (!source || !target || source === target) return;
-      if (!nodeMap.has(source) || !nodeMap.has(target)) return;
-      if (kind === 'relation') {
-        const relPairKey = [source, target].sort().join('<->');
-        const cleanLabel = String(label || '').trim().slice(0, 32);
-        const existing = relationEdgeByPair.get(relPairKey);
-        if (existing) {
-          const parts = existing.label ? existing.label.split(' / ').filter(Boolean) : [];
-          if (cleanLabel && !parts.includes(cleanLabel) && parts.length < 2) {
-            existing.label = [...parts, cleanLabel].join(' / ').slice(0, 32);
-          }
-          existing.bidirectional = true;
-          existing.weight = Math.min(1.5, Math.round(((Number(existing.weight) || 1) + 0.25) * 100) / 100);
-          return;
-        }
-        const edge = { source, target, kind, label: cleanLabel, weight };
-        relationEdgeByPair.set(relPairKey, edge);
-        edges.push(edge);
-        return;
-      }
-      const pairKey = `${kind}:${[source, target].sort().join('<->')}:${label}`;
-      if (edgeSet.has(pairKey)) return;
-      edgeSet.add(pairKey);
-      edges.push({ source, target, kind, label: String(label || '').slice(0, 32), weight });
-    };
-
-    // 1. 群组中心恒星节点
-    const rawProfPool = privPeerUid
-      ? [
-          ...listProfiles({ groupId: cleanGid, limit: 60 }),
-          ...listProfiles({ groupId: privIsWc ? 'private' : 'wechat:private', limit: 60 }),
-        ]
-      : listProfiles({ groupId: cleanGid, limit: cleanGid ? 60 : 45 });
-    const seenProfKeys = new Set();
-    const groupProfList = rawProfPool.filter((p) => {
-      const pk = `${p.groupId}:${p.userId}`;
-      if (seenProfKeys.has(pk)) return false;
-      seenProfKeys.add(pk);
-      if (!isPriv && isPrivateProfileGroupId(p.groupId)) return false;
-      if (!privUid) return true;
-      const pIsWc = isWechatGroupId(p.groupId);
-      if (pIsWc === privIsWc && String(p.userId) === privUid) return true;
-      if (privPeerUid && pIsWc !== privIsWc && String(p.userId) === privPeerUid) return true;
-      return false;
-    });
-    const groupIdsInView = [...new Set(groupProfList.map((p) => p.groupId).filter(Boolean))];
-    if (cleanGid && !groupIdsInView.includes(cleanGid)) groupIdsInView.unshift(cleanGid);
-
-    for (const gid of groupIdsInView.slice(0, 10)) {
-      const gScope = privCompatScopes[0] || formatProfileScope(gid, '');
-      const gm = getGroupMemory(gScope);
-      addNode({
-        id: `group:${gid}`,
-        type: 'group',
-        label: isPrivateProfileGroupId(gid) ? (privUid ? `私聊猫窝 (${privUid})` : '私聊猫窝') : `群 ${gid}`,
-        groupId: gid,
-        scope: gScope,
-        brightness: 1,
-        radius: 16,
-        summary: gm.summary || '',
-        updatedAt: gm.updatedAt || nowMs,
-      });
-    }
-
-    // 2. 成员星辰节点（近期活跃度 + 好感度映射星光亮度与星体半径）
-    const memberByUid = new Map();
-    const memberByName = new Map();
-    const tagToMembers = new Map();
-    const linkedNodeIdsByCluster = new Map();
-
-    for (const p of groupProfList) {
-      if (nodes.length >= Math.floor(maxTotalNodes * 0.55)) break;
-      if (groupIdsInView.length > 0 && !nodeMap.has(`group:${p.groupId}`)) continue;
-      const nid = `member:${p.groupId}:${p.userId}`;
-      const pIsWc = isWechatGroupId(p.groupId);
-      const ageHours = p.lastSeenAt > 0 ? Math.max(0, (nowMs - Number(p.lastSeenAt)) / 3_600_000) : 720;
-      const recencyGlow = Math.max(0.28, Math.pow(0.5, ageHours / (14 * 24)));
-      const affGlow = Math.min(1, Math.max(0, (Number(p.affinity) + 20) / 110));
-      const brightness = Math.round(Math.min(1, 0.35 + recencyGlow * 0.4 + affGlow * 0.25) * 100) / 100;
-      const radius = Math.round(Math.min(14.5, Math.max(7.8, 7.2 + Math.log2(1 + (Number(p.msgCount) || 0)) * 0.9 + Math.max(0, Number(p.affinity) || 0) * 0.035)) * 10) / 10;
-      const recentQuotes = listMemberEvents({ groupId: p.groupId, userId: p.userId, limit: 3 })
-        .filter((e) => !e.isSelf)
-        .map((e) => ({ id: e.id, text: String(e.text || '').slice(0, 100), createdAt: e.createdAt }));
-
-      if (addNode({
-        id: nid,
-        type: 'member',
-        label: p.nickname || p.userId,
-        userId: p.userId,
-        groupId: p.groupId,
-        linkedIdentity: p.linkedIdentity || null,
-        affinity: p.affinity,
-        trust: p.trust,
-        intimacy: p.intimacy,
-        stageKey: p.affinityStage?.key || '',
-        stageLabel: p.affinityStage?.label || '',
-        relation: p.relation || '',
-        tags: Array.isArray(p.tags) ? p.tags : [],
-        aliases: Array.isArray(p.aliases) ? p.aliases : [],
-        summary: p.summary || '',
-        msgCount: p.msgCount || 0,
-        brightness,
-        radius,
-        recentQuotes,
-        updatedAt: p.lastSeenAt || p.updatedAt || 0,
-      })) {
-        memberByUid.set(`${p.groupId}:${p.userId}`, nid);
-        memberByUid.set(`${pIsWc ? 'wc' : 'qq'}:${p.userId}`, nid);
-        if (!memberByUid.has(p.userId)) memberByUid.set(p.userId, nid);
-        if (p.linkedIdentity) {
-          const ck = `link:${p.linkedIdentity.qq}:${p.linkedIdentity.wechat}`;
-          if (!memberByUid.has(`qq:${p.linkedIdentity.qq}`)) memberByUid.set(`qq:${p.linkedIdentity.qq}`, nid);
-          if (!memberByUid.has(`wc:${p.linkedIdentity.wechat}`)) memberByUid.set(`wc:${p.linkedIdentity.wechat}`, nid);
-          if (!linkedNodeIdsByCluster.has(ck)) linkedNodeIdsByCluster.set(ck, []);
-          linkedNodeIdsByCluster.get(ck).push(nid);
-        }
-        if (p.nickname) memberByName.set(`${p.groupId}:${p.nickname}`, nid);
-        if (nodeMap.has(`group:${p.groupId}`)) {
-          addEdge(`group:${p.groupId}`, nid, 'hub', '', 0.4);
-        }
-        for (const rawTag of (Array.isArray(p.tags) ? p.tags : [])) {
-          const t = String(rawTag || '').trim().toLowerCase();
-          if (!t) continue;
-          const tagKey = `${p.groupId || ''}\u0000${t}`;
-          if (!tagToMembers.has(tagKey)) tagToMembers.set(tagKey, []);
-          tagToMembers.get(tagKey).push({ nid, rawTag });
-        }
-      }
-    }
-
-    for (const nids of linkedNodeIdsByCluster.values()) {
-      if (nids.length >= 2) {
-        for (let i = 1; i < nids.length; i += 1) {
-          addEdge(nids[0], nids[i], 'relation', '双端同人', 1.2);
-        }
-      }
-    }
-
-    // 3. 人物显式关系实线星座边（member_relations）
-    const relRows = isPriv
-      ? (privCompatScopes.length > 0
-          ? db.prepare(`
-              SELECT * FROM member_relations
-              WHERE scope IN (${privCompatScopes.map(() => '?').join(', ')})
-              ORDER BY updated_at DESC LIMIT 80
-            `).all(...privCompatScopes)
-          : db.prepare(`SELECT * FROM member_relations ORDER BY updated_at DESC LIMIT 80`).all())
-      : db.prepare(`
-          SELECT * FROM member_relations
-          WHERE scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%'
-          ORDER BY updated_at DESC LIMIT 100
-        `).all();
-    for (const r of relRows) {
-      const gm = /^(?:(?:qq|wechat):)?group:(\d+)/i.exec(String(r.scope || ''));
-      const rGid = gm ? (String(r.scope).toLowerCase().startsWith('wechat:') ? `wechat:${gm[1]}` : gm[1]) : cleanGid;
-      if (cleanGid && rGid && rGid !== cleanGid) continue;
-      const srcNid = memberByUid.get(`${rGid}:${r.owner_uid}`) || memberByUid.get(r.owner_uid);
-      const dstNid = (r.target_uid && (memberByUid.get(`${rGid}:${r.target_uid}`) || memberByUid.get(r.target_uid)))
-        || (r.target_name && memberByName.get(`${rGid}:${r.target_name}`));
-      if (srcNid && dstNid) {
-        addEdge(srcNid, dstNid, 'relation', r.relation || '关联', 1.0);
-      }
-    }
-
-    // 4. L1 事实星点 + 归属连线 + 共享属性键/罕见词橙色弱共振边
-    ensureOwnerFirstEraSynced();
-    const factScopeFilter = cleanGid && !isPrivateProfileGroupId(cleanGid)
-      ? expandQqCompatibleScopes(formatProfileScope(cleanGid, ''))
-      : [];
-    const privFactOwnerWhere = privUid
-      ? buildClusterWhereSql(getIdentityCluster(privUid, privIsWc).members, 'owner_uid', 'scope')
-      : { sql: '1 = 0', args: [] };
-    const factRows = factScopeFilter.length > 0
-      ? db.prepare(`
-          SELECT * FROM memory_facts
-          WHERE archived = 0 AND COALESCE(visibility, 'public') <> 'dm'
-            AND scope IN (${factScopeFilter.map(() => '?').join(', ')})
-          ORDER BY importance DESC, hits DESC, updated_at DESC
-          LIMIT 65
-        `).all(...factScopeFilter)
-      : (privCompatScopes.length > 0
-          ? db.prepare(`
-              SELECT * FROM memory_facts
-              WHERE archived = 0
-                AND (scope IN (${privCompatScopes.map(() => '?').join(', ')}) OR (COALESCE(visibility, 'public') <> 'dm' AND ${privFactOwnerWhere.sql}))
-              ORDER BY importance DESC, hits DESC, updated_at DESC
-              LIMIT 65
-            `).all(...privCompatScopes, ...privFactOwnerWhere.args)
-          : db.prepare(`
-              SELECT * FROM memory_facts
-              WHERE archived = 0
-                AND (${isPriv ? '1 = 1' : "COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%' AND LOWER(scope) <> 'desktop:pet'"})
-              ORDER BY importance DESC, hits DESC, updated_at DESC
-              LIMIT 65
-            `).all());
-
-    if (!cleanGid && factRows.some((f) => f.scope === 'global') && !nodeMap.has('group:global')) {
-      const gmGlobal = getGroupMemory('global');
-      addNode({
-        id: 'group:global',
-        type: 'group',
-        label: '🌐 全局共识',
-        groupId: 'global',
-        scope: 'global',
-        brightness: 0.95,
-        radius: 14,
-        summary: gmGlobal.summary || '',
-        updatedAt: gmGlobal.updatedAt || nowMs,
-      });
-    }
-
-    const keywordToFactNodes = new Map();
-    for (const f of factRows) {
-      if (nodes.length >= maxTotalNodes - 10) break;
-      const fnid = `fact:${f.id}`;
-      const clarity = computeMemoryClarity(f, nowMs);
-      const brightness = Math.round(
-        Math.min(1, Math.max(0.22, clarity.retentionScore * (0.58 + (Number(f.importance) || 3) * 0.085))) * 100,
-      ) / 100;
-      const radius = Math.round((3.4 + (Number(f.importance) || 3) * 0.65 + (Number(f.no_inject) ? 0.8 : 0)) * 10) / 10;
-      const fgm = /^(?:(?:qq|wechat):)?group:(\d+)/i.exec(String(f.scope || ''));
-      const fIsWc = String(f.scope || '').toLowerCase().startsWith('wechat:');
-      const fGid = f.scope === 'global'
-        ? 'global'
-        : (fgm ? (fIsWc ? `wechat:${fgm[1]}` : fgm[1]) : cleanGid);
-
-      if (addNode({
-        id: fnid,
-        type: 'fact',
-        factId: f.id,
-        label: String(f.content || '').slice(0, 26),
-        content: f.content,
-        category: f.category || '其他',
-        factKey: f.fact_key || '',
-        ownerUid: f.owner_uid || '',
-        scope: f.scope || '',
-        importance: Number(f.importance) || 3,
-        hits: Number(f.hits) || 1,
-        firstEraProtected: Boolean(f.first_era),
-        clarityTier: clarity.tier,
-        clarityLabel: clarity.label,
-        retentionScore: clarity.retentionScore,
-        noInject: Boolean(f.no_inject),
-        brightness,
-        radius,
-        updatedAt: Number(f.updated_at) || Number(f.created_at) || 0,
-      })) {
-        const ownerNid = f.owner_uid
-          ? (memberByUid.get(`${fGid}:${f.owner_uid}`) || memberByUid.get(`${fIsWc ? 'wc' : 'qq'}:${f.owner_uid}`) || memberByUid.get(f.owner_uid))
-          : null;
-        if (ownerNid) {
-          addEdge(ownerNid, fnid, 'ownership', f.fact_key || f.category || '', 0.7);
-        } else if (fGid && nodeMap.has(`group:${fGid}`)) {
-          addEdge(`group:${fGid}`, fnid, 'ownership', f.category || '', 0.5);
-        }
-
-        const keyPrefix = f.fact_key ? String(f.fact_key).split('.')[0].trim() : '';
-        const terms = new Set([
-          ...(keyPrefix.length >= 2 ? [keyPrefix] : []),
-          ...tokenizeMultilingual(f.content).filter((t) => t.length >= 2 && !STOP_TAGS.has(t)).slice(0, 6),
-        ]);
-        for (const t of terms) {
-          const kwKey = `${fGid || ''}\u0000${t}`;
-          if (!keywordToFactNodes.has(kwKey)) keywordToFactNodes.set(kwKey, { kw: t, fnids: [] });
-          keywordToFactNodes.get(kwKey).fnids.push(fnid);
-        }
-      }
-    }
-
-    // 5. 日记与知识页星云节点
-    const diaryPages = listWikiPages({
-      scope: privCompatScopes[0] || (cleanGid ? formatProfileScope(cleanGid, '') : ''),
-      kind: 'diary',
-      includeDm: isPriv,
-      limit: 10,
-    });
-    for (const d of diaryPages) {
-      if (nodes.length >= maxTotalNodes) break;
-      const wnid = `wiki:${d.wikiKey}`;
-      const dgm = /^(?:(?:qq|wechat):)?group:(\d+)/i.exec(String(d.scope || ''));
-      const dGid = dgm ? (String(d.scope).toLowerCase().startsWith('wechat:') ? `wechat:${dgm[1]}` : dgm[1]) : cleanGid;
-      if (addNode({
-        id: wnid,
-        type: 'wiki',
-        wikiKey: d.wikiKey,
-        label: d.title,
-        scope: d.scope,
-        summary: String(d.markdown || '').slice(0, 220),
-        brightness: 0.78,
-        radius: 5.2,
-        updatedAt: d.updatedAt,
-      }) && dGid && nodeMap.has(`group:${dGid}`)) {
-        addEdge(`group:${dGid}`, wnid, 'diary', '日记', 0.45);
-      }
-    }
-
-    // 6. 猫的记忆「共享兴趣标签 / 罕见词」橙色弱连线（控制稀疏度，仅连接 2~4 个节点共有的高辨识度特征）
-    let weakEdgeCount = 0;
-    for (const [, list] of tagToMembers.entries()) {
-      if (weakEdgeCount >= 28) break;
-      if (list.length < 2 || list.length > 5) continue;
-      for (let i = 0; i < list.length; i += 1) {
-        for (let j = i + 1; j < list.length; j += 1) {
-          if (weakEdgeCount >= 28) break;
-          addEdge(list[i].nid, list[j].nid, 'shared_topic', `#${list[i].rawTag}`, 0.55);
-          weakEdgeCount += 1;
-        }
-      }
-    }
-    for (const { kw, fnids } of keywordToFactNodes.values()) {
-      if (weakEdgeCount >= 48) break;
-      const uniq = [...new Set(fnids)];
-      if (uniq.length < 2 || uniq.length > 3) continue;
-      addEdge(uniq[0], uniq[1], 'shared_topic', kw, 0.38);
-      weakEdgeCount += 1;
-    }
-
-    return {
-      ok: true,
-      groupId: cleanGid,
-      nodes,
-      edges,
-      stats: {
-        totalNodes: nodes.length,
-        totalEdges: edges.length,
-        members: nodes.filter((n) => n.type === 'member').length,
-        facts: nodes.filter((n) => n.type === 'fact').length,
-        wikis: nodes.filter((n) => n.type === 'wiki').length,
-        relationEdges: edges.filter((e) => e.kind === 'relation').length,
-        sharedTopicEdges: edges.filter((e) => e.kind === 'shared_topic').length,
-      },
-    };
+  function getStarMapGraph(opts = {}) {
+    return buildMemoryStarMapGraph({
+      isClosed: () => closed,
+      db,
+      isPrivateProfileGroupId,
+      isWechatGroupId,
+      findIdentityLink,
+      expandQqCompatibleScopes,
+      listProfiles,
+      formatProfileScope,
+      getGroupMemory,
+      listMemberEvents,
+      ensureOwnerFirstEraSynced,
+      buildClusterWhereSql,
+      getIdentityCluster,
+      listWikiPages,
+    }, opts);
   }
 
   /**
-   * 冷启动回填：当 SQLite 记忆库尚为空时，将存量 social-v2.json 中的近期对话、群友印象与活跃话题导入 L0/L1/L2，
-   * 并立即执行一次轻量整理提炼兴趣标签，避免升级后“群友画像”为空白。
+   * 冷启动回填：当 SQLite 记忆库尚为空时，将存量 social-v2.json 中的近期对话、群友印象与活跃话题导入 L0/L1/L2。
    */
   function backfillFromSocialV2(conversations) {
-    if (closed || !conversations) {
-      return { skipped: true, eventsAdded: 0, factsAdded: 0, profilesAdded: 0, ranSleep: false };
-    }
-    // 兼容旧版私聊事件行：将早期 group_id='' 且 scope LIKE 'private:%' 的 L0 记录归位为 'private'
-    try {
-      db.prepare(`UPDATE raw_events SET group_id = 'private' WHERE group_id = '' AND scope LIKE 'private:%'`).run();
-    } catch {}
-
-    const entries = conversations instanceof Map
-      ? [...conversations.entries()]
-      : Object.entries(conversations || {});
-    const rawCnt = Number(db.prepare(`SELECT COUNT(*) AS c FROM raw_events`).get()?.c) || 0;
-    const profCnt = Number(db.prepare(`SELECT COUNT(*) AS c FROM member_profiles`).get()?.c) || 0;
-    if (rawCnt > 0 || profCnt > 0) {
-      // 已完成过冷启动导入：仍幂等检查并补录尚未建档的 private:* 私聊好友画像与缺失的 L0 消息
-      let privateAdded = 0;
-      for (const [rawKey, st] of entries) {
-        if (!st || typeof st !== 'object') continue;
-        const scope = String(rawKey || '').trim();
-        const privM = /^(?:(?:qq|wechat):)?private:(\d+)/i.exec(scope);
-        if (!privM) continue;
-        const uid = privM[1];
-        if (!uid) continue;
-        const privGid = /^wechat:/i.test(scope) ? 'wechat:private' : 'private';
-        const exists = db.prepare(`SELECT 1 FROM member_profiles WHERE group_id = ? AND user_id = ? LIMIT 1`).get(privGid, uid);
-        if (exists) continue;
-        const hasRaw = Boolean(db.prepare(`SELECT 1 FROM raw_events WHERE scope = ? LIMIT 1`).get(scope));
-        const msgs = Array.isArray(st.recentMessages) ? st.recentMessages : [];
-        let msgCount = 0;
-        let interCount = 0;
-        let lastSeenAt = 0;
-        let lastNick = '';
-        for (const m of msgs) {
-          if (!m || typeof m !== 'object') continue;
-          const txt = String(m.plain || m.text || '').trim();
-          const sender = String(m.sender || '').trim();
-          if (!hasRaw && txt) {
-            recordEvent({
-              scope,
-              groupId: privGid,
-              userId: m.userId != null ? String(m.userId) : uid,
-              nickname: sender,
-              text: txt,
-              isSelf: Boolean(m.isSelf),
-              isDirectToBot: Boolean(m.quoteTargetIsSelf),
-              ts: Number(m.time) || Date.now(),
-            });
-          }
-          if (!m.isSelf) {
-            msgCount += 1;
-            if (m.quoteTargetIsSelf) interCount += 1;
-            const t = Number(m.time) || 0;
-            if (t > lastSeenAt) lastSeenAt = t;
-            if (sender) lastNick = sender;
-          }
-        }
-        const affinity = msgCount + interCount * 2;
-        if (msgCount > 0 || lastNick) {
-          if (hasRaw) {
-            const nowTs = Date.now();
-            const warmCap = affCfg.enabled ? affCfg.passiveWarmupCap : 0;
-            stmtUpsertActivity.run(privGid, uid, lastNick, interCount, warmCap, affinity, lastSeenAt || nowTs, nowTs, warmCap, warmCap, warmCap);
-            if (msgCount > 1) {
-              db.prepare(`UPDATE member_profiles SET msg_count = MAX(msg_count, ?) WHERE group_id = ? AND user_id = ?`)
-                .run(msgCount, privGid, uid);
-            }
-          }
-          privateAdded += 1;
-        }
-      }
-      if (privateAdded > 0) {
-        runSleepConsolidation();
-        return { skipped: false, eventsAdded: 0, factsAdded: 0, profilesAdded: privateAdded, ranSleep: true };
-      }
-      return { skipped: true, eventsAdded: 0, factsAdded: 0, profilesAdded: 0, ranSleep: false };
-    }
-
-    let eventsAdded = 0;
-    let factsAdded = 0;
-
-    db.exec('BEGIN');
-    try {
-      for (const [rawKey, st] of entries) {
-        if (!st || typeof st !== 'object') continue;
-        const scope = String(rawKey || '').trim();
-        if (!scope) continue;
-        const isWcScope = /^wechat:/i.test(scope);
-        const gm = /^(?:(?:qq|wechat):)?group:(\d+)/i.exec(scope);
-        const pm = /^(?:(?:qq|wechat):)?private:(\d+)/i.exec(scope);
-        const groupId = gm ? (isWcScope ? `wechat:${gm[1]}` : gm[1]) : (pm ? (isWcScope ? 'wechat:private' : 'private') : '');
-        const nameToUid = new Map();
-
-        const msgs = Array.isArray(st.recentMessages) ? st.recentMessages : [];
-        for (const m of msgs) {
-          if (!m || typeof m !== 'object') continue;
-          const sender = String(m.sender || '').trim();
-          const rawUid = m.userId != null ? String(m.userId) : (m.senderId != null ? String(m.senderId) : '');
-          const digitsUid = rawUid.replace(/\D/g, '');
-          if (sender && digitsUid) nameToUid.set(sender, digitsUid);
-          const txt = String(m.plain || m.text || '').trim();
-          if (!txt) continue;
-          recordEvent({
-            scope,
-            groupId,
-            userId: rawUid,
-            nickname: sender,
-            text: txt,
-            isSelf: Boolean(m.isSelf),
-            isDirectToBot: Boolean(m.quoteTargetIsSelf),
-            ts: Number(m.time) || Date.now(),
-          });
-          eventsAdded += 1;
-        }
-
-        if (groupId && st.memberImpressions && typeof st.memberImpressions === 'object') {
-          for (const [targetKey, imp] of Object.entries(st.memberImpressions)) {
-            const targetName = String(targetKey || '').trim();
-            if (!targetName || !imp || typeof imp !== 'object') continue;
-            const resolvedUid = nameToUid.get(targetName) || targetName;
-            const summary = Array.isArray(imp.traits)
-              ? imp.traits.filter(Boolean).join('；')
-              : String(imp.summary || imp.note || '').trim();
-            const ok = upsertProfile({
-              groupId,
-              userId: resolvedUid,
-              nickname: targetName,
-              summary,
-              nowMs: Number(imp.lastSeenAt) || Date.now(),
-            });
-            if (ok && Number(imp.interactionCount) > 0) {
-              const uidResolved = String(resolvedUid).replace(/\D/g, '')
-                || db.prepare(`SELECT user_id FROM member_profiles WHERE group_id = ? AND nickname = ? LIMIT 1`).get(groupId, targetName)?.user_id;
-              if (uidResolved) {
-                db.prepare(`UPDATE member_profiles SET interaction_count = MAX(interaction_count, ?) WHERE group_id = ? AND user_id = ?`)
-                  .run(Number(imp.interactionCount) || 0, groupId, uidResolved);
-              }
-            }
-          }
-        }
-
-        const topics = Array.isArray(st.activeTopics) ? st.activeTopics : [];
-        for (const t of topics) {
-          const textVal = typeof t === 'string' ? t.trim() : String(t?.text || '').trim();
-          if (!textVal) continue;
-          const res = addFact({
-            scope,
-            kind: 'topic',
-            content: textVal,
-            importance: 3,
-            nowMs: Number(t?.lastMentionAt) || Date.now(),
-          });
-          if (res.ok && !res.merged) factsAdded += 1;
-        }
-      }
-      db.exec('COMMIT');
-    } catch (err) {
-      try { db.exec('ROLLBACK'); } catch {}
-      throw err;
-    }
-
-    const profilesAdded = Number(db.prepare(`SELECT COUNT(*) AS c FROM member_profiles`).get()?.c) || 0;
-    let ranSleep = false;
-    if (eventsAdded > 0 || factsAdded > 0 || profilesAdded > 0) {
-      runSleepConsolidation();
-      ranSleep = true;
-    }
-    return { skipped: false, eventsAdded, factsAdded, profilesAdded, ranSleep };
+    return runBackfillFromSocialV2({
+      isClosed: () => closed,
+      db,
+      getAffCfg: () => affCfg,
+      stmtUpsertActivity,
+      recordEvent,
+      upsertProfile,
+      addFact,
+      runSleepConsolidation,
+    }, conversations);
   }
 
   try {
@@ -8010,15 +7030,26 @@ export function createSqliteMemoryEngine({
     pendingScan?.(null);
     reader?.terminate();
     reader = null;
-    for (const cache of [pendingQueries, factVectors, recentEmbedQueryCache, profileHints, recentInjectionTracker, recallStmtCache, factBm25DocKeyCache, wordGraphCache]) cache.clear();
+    for (const cache of [pendingQueries, factVectors, recentEmbedQueryCache, profileHints, recentInjectionTracker, recallStmtCache, factBm25DocKeyCache, wordGraphCache, preparedStmtPool]) cache.clear();
     try { db.close(); } catch {}
   }
 
   const episodes = createGroupEpisodes(db, log);
+  function getSqlitePragmaSnapshot() {
+    if (closed) return { busyTimeoutMs: 0, journalMode: 'closed', cacheSize: 0, preparedPoolSize: 0 };
+    return {
+      busyTimeoutMs: Number(db.prepareCached('PRAGMA busy_timeout').get()?.timeout) || 0,
+      journalMode: String(db.prepareCached('PRAGMA journal_mode').get()?.journal_mode || ''),
+      cacheSize: Number(db.prepareCached('PRAGMA cache_size').get()?.cache_size) || 0,
+      preparedPoolSize: preparedStmtPool.size,
+    };
+  }
+
   return {
     dbPath,
+    getSqlitePragmaSnapshot,
     episodes,
-    lastSleepTime: () => db.prepare('SELECT ran_at FROM sleep_runs ORDER BY id DESC LIMIT 1').get()?.ran_at || 0,
+    lastSleepTime: () => db.prepareCached('SELECT ran_at FROM sleep_runs ORDER BY id DESC LIMIT 1').get()?.ran_at || 0,
     getSchemaVersion,
     createHotBackup,
     recordEvent,

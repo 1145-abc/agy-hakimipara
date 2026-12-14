@@ -2770,15 +2770,17 @@ async function runClientTurn({
       const mayBeRunning = awaitingStatus || lastKnownRunState === 'RUN_STATE_RUNNING' || !sawRunningOrNewStep;
       const wantLiveStreamPre = typeof onTextDelta === 'function' && mayBeRunning && pollElapsed < 8000;
       const inFirstBubbleSprint = wantLiveStreamPre && pollElapsed < 2500 && needsFirstBubble();
+      const ultraEarlySprint = inFirstBubbleSprint && pollElapsed < 750;
       const effectivePollMs = (basePollMs >= 100 && pollElapsed < 3500)
-        ? Math.min(basePollMs, inFirstBubbleSprint ? 45 : 55)
+        ? Math.min(basePollMs, ultraEarlySprint ? (pollTicks <= 2 ? 18 : 28) : (inFirstBubbleSprint ? 42 : 55))
         : basePollMs;
       const defaultSprint = inFirstBubbleSprint && configuredProbeMs >= 350;
-      const fastProbeMs = defaultSprint
-        ? 65
+      const resolveFastProbeMs = () => (defaultSprint
+        ? ((pollElapsed < 750 && totalStreamedRespChars < 32) ? 35 : 65)
         : ((((!usingDiskTranscript && pollElapsed < 4000) || wantLiveStreamPre) && configuredProbeMs >= 350)
           ? 180
-          : Math.max(150, configuredProbeMs));
+          : Math.max(150, configuredProbeMs)));
+      const fastProbeMs = resolveFastProbeMs();
       const preTrajInterval = mayBeRunning
         ? Math.min(fastProbeMs, approvalCheckIntervalMs)
         : approvalCheckIntervalMs;
@@ -2856,7 +2858,7 @@ async function runClientTurn({
             || (out?.ok && detectCascadeWaitingApproval(out.res)),
           );
           // 慢轨迹跨过下一采样点时，立即唤醒仍在等状态的循环，避免再睡一整拍。
-          const probeDue = defaultSprint && out?.ok && Date.now() >= lastApprovalProbeAt + fastProbeMs;
+          const probeDue = defaultSprint && out?.ok && Date.now() >= lastApprovalProbeAt + resolveFastProbeMs();
           if (statusReady || stopSampling || probeDue || !needsFirstBubble()) transcriptWatcher.wakeForRpc();
           return out;
         };
@@ -2873,7 +2875,8 @@ async function runClientTurn({
           const waitingBubble = Date.now() - pollLoopStartedAt < 8000 && needsFirstBubble();
           if (!sprint && firstTextAt && !waitingBubble) break;
           const memoryOnly = !sprint && waitingBubble && !usingDiskTranscript && lateMemoryProbes < 8;
-          const interval = sprint ? fastProbeMs : Math.max(350, configuredProbeMs);
+          const curFastProbeMs = resolveFastProbeMs();
+          const interval = sprint ? curFastProbeMs : Math.max(350, configuredProbeMs);
           const untilProbe = lastApprovalProbeAt + interval - Date.now();
           const canSample = (sprint || memoryOnly) && !statusReady && trajectoryReady;
           if (canSample && untilProbe <= 0) {
@@ -2885,7 +2888,7 @@ async function runClientTurn({
           }
           const diskWait = Math.min(150, Math.max(55, basePollMs));
           const waitMs = sprint
-            ? Math.min(sprintEnd - Date.now(), untilProbe > 0 ? untilProbe : fastProbeMs)
+            ? Math.min(sprintEnd - Date.now(), untilProbe > 0 ? untilProbe : curFastProbeMs)
             : canSample && untilProbe > 0 ? Math.min(diskWait, untilProbe) : diskWait;
           const kind = await transcriptWatcher.wait(Math.max(5, waitMs));
           if (!turnState?.aborted && kind !== 'rpc') {
@@ -3026,13 +3029,14 @@ async function runClientTurn({
 
       // 默认冲刺节奏下，将 45ms 的独立状态查询合并到下一次 65ms 轨迹读取。
       // 仅在两路都成功且仍运行时对齐。文件事件照常提前唤醒，慢 RPC 已跨过采样点则短等。
+      const postFastProbeMs = resolveFastProbeMs();
       const awaitingBubble = inFirstBubbleSprint && usingDiskTranscript && needsFirstBubble();
       const alignProbes = awaitingBubble && defaultSprint && basePollMs >= 100
         && preTrajInterval === fastProbeMs && convOut?.ok && trajOut?.ok
         && runState === 'RUN_STATE_RUNNING' && !waitingApproval;
-      const nextProbeAt = lastApprovalProbeAt + fastProbeMs;
+      const nextProbeAt = lastApprovalProbeAt + postFastProbeMs;
       const nextProbeMs = nextProbeAt - Date.now();
-      const sleepMs = alignProbes ? Math.max(5, Math.min(fastProbeMs, nextProbeMs))
+      const sleepMs = alignProbes ? Math.max(5, Math.min(postFastProbeMs, nextProbeMs))
         : awaitingBubble && nextProbeMs > 0 ? Math.min(effectivePollMs, nextProbeMs) : effectivePollMs;
       let wakeKind = await transcriptWatcher.wait(sleepMs);
       // 定时器可能略早返回，避免在目标时间前 1ms 多发一次状态 RPC。

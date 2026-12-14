@@ -420,6 +420,7 @@ export function createUsageAndSystemRoutes(ctx) {
           return true;
         }
         globalThis.__qqCatUpdateBusy = true;
+        let handoffToBackground = false;
         const setProgress = (patch) => {
           const prev = globalThis.__qqCatUpdateProgress || {};
           globalThis.__qqCatUpdateProgress = {
@@ -438,18 +439,6 @@ export function createUsageAndSystemRoutes(ctx) {
             updatedAt: Date.now(),
           };
         };
-        setProgress({
-          running: true,
-          stage: 'prepare',
-          percent: 5,
-          detail: '准备开始在线更新…',
-          speedBps: 0,
-          downloadedBytes: 0,
-          totalBytes: 0,
-          lastDataAt: 0,
-          ok: null,
-          error: '',
-        });
         try {
           const body = (await readBody()) || {};
           const reqCh = typeof body?.betaEnabled === 'boolean'
@@ -464,6 +453,18 @@ export function createUsageAndSystemRoutes(ctx) {
             sendJson({ ok: false, error: `非法的分支名称：${reqBr}` }, 400, { safeError: true });
             return true;
           }
+          setProgress({
+            running: true,
+            stage: 'prepare',
+            percent: 5,
+            detail: '准备开始在线更新…',
+            speedBps: 0,
+            downloadedBytes: 0,
+            totalBytes: 0,
+            lastDataAt: 0,
+            ok: null,
+            error: '',
+          });
           const updCfg = normalizeUpdaterConfig(cfg?.updater);
           const target = resolveUpdaterTarget(updCfg, {
             channel: reqCh,
@@ -607,8 +608,12 @@ export function createUsageAndSystemRoutes(ctx) {
               channel: target.channel,
               branch: target.branch,
             });
+            handoffToBackground = true;
             void executeUpdatePipeline()
               .then(() => {
+                if (!shouldRecycle) {
+                  globalThis.__qqCatUpdateBusy = false;
+                }
                 schedulePostApply();
               })
               .catch((err) => {
@@ -620,14 +625,15 @@ export function createUsageAndSystemRoutes(ctx) {
                   ok: false,
                   error: err?.message ?? String(err),
                 });
-              })
-              .finally(() => {
                 globalThis.__qqCatUpdateBusy = false;
               });
             return true;
           }
 
           const res = await executeUpdatePipeline();
+          if (shouldRecycle) {
+            handoffToBackground = true;
+          }
           // 先回包彻底结束当前控制台 MCP 代理请求；切勿同步强杀 agy-hakimipara_console 自身导致客户端 MCP error 无法重开
           sendJson({
             ...res,
@@ -648,9 +654,9 @@ export function createUsageAndSystemRoutes(ctx) {
             error: err?.message ?? String(err),
           });
           sendJson({ ok: false, error: err?.message ?? String(err) }, 500, { safeError: true });
-          globalThis.__qqCatUpdateBusy = false;
+          handoffToBackground = false;
         } finally {
-          if (globalThis.__qqCatUpdateProgress?.running !== true) {
+          if (!handoffToBackground) {
             globalThis.__qqCatUpdateBusy = false;
           }
         }

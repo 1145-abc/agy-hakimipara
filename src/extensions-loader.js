@@ -17,6 +17,7 @@ import { pathToFileURL } from 'node:url';
 import { runObservation } from './plugin-host.js';
 import { createPluginHosts, hostForEntry } from './plugin-hosts.js';
 import { normalizeCapabilities, normalizeExtensionModule } from './extension-modules.js';
+import { EXAMPLE_EXTENSION_SOURCE, buildExtensionScaffoldFiles } from './extension-scaffold-templates.js';
 
 const HOOK_TIMEOUT_MS = 3000;
 const ACTION_TIMEOUT_MS = 10_000;
@@ -25,38 +26,6 @@ const EXT_ID_RE = /^[a-z][a-z0-9-]{1,39}$/;
 const SKIP_DIR_NAMES = new Set(['node_modules', '.git', '.hakimi-cache', '.trash']);
 const SNAPSHOT_DIR_NAME = '.hakimi-cache';
 export const MARKET_SOURCE_FILE = '.hakimi-source.json';
-
-const EXAMPLE_EXTENSION_SOURCE = `// 示例热插拔扩展模板：将本文件重命名为 ping.mjs 即可自动在无密钥沙箱子进程中热加载生效！
-export default {
-  id: 'example-ping',
-  name: '示例 Ping 扩展',
-  version: '1.0.0',
-  description: '收到 /ping 时直接 0-Token 秒回 pong，支持控制台动态修改回复文案与试跑调试。',
-  settings: [
-    { key: 'prefix', label: '回复前缀', type: 'text', default: 'pong!', description: '收到 /ping 时返回的开头文本' },
-    { key: 'showSession', label: '附带会话标识', type: 'boolean', default: true },
-  ],
-  commands: {
-    '/ping': async ({ sessionKey, config }) => ({
-      handled: true,
-      reply: \`\${config?.prefix || 'pong!'} (来自沙箱扩展\${config?.showSession !== false ? \` · \${sessionKey}\` : ''})\`,
-    }),
-  },
-  actions: {
-    preview: {
-      label: '预览回复效果',
-      run: async ({ config }) => ({ preview: \`\${config?.prefix || 'pong!'} (来自沙箱扩展)\` }),
-    },
-  },
-  hooks: {
-    // 仅统计的插件可在顶层设 observeMessages: true，忽略 onMessage 返回值。
-    // onMessage: async ({ sessionKey, text, config }) => ({ block: false }),
-    // onBeforeWake: async ({ sessionKey, reason, config }) => ({ skip: false }),
-    // onAfterReply: async ({ sessionKey, text, config }) => {},
-    // onConfigChange: async ({ config }) => {},
-  },
-};
-`;
 
 function isPlainObject(v) {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -433,6 +402,8 @@ export function createExtensionManager({
   sandboxHomeDir = '',
   sandbox = true,
   baseEnv = process.env,
+  watchImpl = fs.watch,
+  watchRetryBaseMs = 200,
   log = () => {},
 } = {}) {
   const extDir = path.resolve(extensionsDir || path.join(stateDir || process.cwd(), 'extensions'));
@@ -457,6 +428,9 @@ export function createExtensionManager({
   const configsById = new Map(); // id -> plain config object
   const registry = new Map(); // id -> record
   let watcher = null;
+  let watchDesired = false;
+  let watchRetryCount = 0;
+  let watchRetryTimer = null;
   let reloadTimer = null;
   const pausedEntries = [];
   const watchedChanges = new Map();
@@ -569,7 +543,17 @@ export function createExtensionManager({
     return { ...observation, stages };
   }
 
+  const watchCooldownUntil = new Map();
+  const matchesWatchEntry = (entry, rawFn) => {
+    if (!entry) return true;
+    if (!rawFn) return false;
+    if (entry === rawFn) return true;
+    const top = rawFn.split(/[\\/]/)[0];
+    return top === entry || top.replace(/\.(?:mjs|js)$/i, '') === entry;
+  };
+
   function pauseWatch(entry = '') {
+    if (entry) watchCooldownUntil.delete(entry);
     pausedEntries.push(entry);
     if (reloadTimer) {
       clearTimeout(reloadTimer);
@@ -578,7 +562,10 @@ export function createExtensionManager({
   }
 
   function resumeWatch() {
-    pausedEntries.pop();
+    const popped = pausedEntries.pop();
+    if (popped) {
+      watchCooldownUntil.set(popped, Date.now() + 320);
+    }
     if (!pausedEntries.length && watchedChanges.size) scheduleWatchReload();
   }
 
@@ -1217,28 +1204,79 @@ export function createExtensionManager({
     return reload();
   }
 
-  function startWatch() {
-    if (watcher) return;
+  function scheduleWatcherRecovery(err) {
+    if (watcher) {
+      try { watcher.close(); } catch {}
+      watcher = null;
+    }
+    if (closed || !watchDesired || watchRetryTimer) return;
+    if (watchRetryCount >= 6) {
+      watchDesired = false;
+      log('[extensions] 热监听连续重试达上限，已降级关闭: ' + (err?.message ?? err));
+      return;
+    }
+    watchRetryCount += 1;
+    const baseMs = Math.max(20, Number(watchRetryBaseMs) || 200);
+    const delayMs = Math.min(3200, baseMs * (2 ** (watchRetryCount - 1)));
+    log('[extensions] 热监听遇瞬时句柄异常 (' + (err?.code || err?.message || err) + ')，将在 ' + delayMs + 'ms 后自愈重挂 (#' + watchRetryCount + ')');
+    watchRetryTimer = setTimeout(() => {
+      watchRetryTimer = null;
+      if (closed || !watchDesired) return;
+      if (attachWatcher({ isRecovery: true })) {
+        watchedChanges.set('*', '');
+        if (!pausedEntries.length) scheduleWatchReload();
+      }
+    }, delayMs);
+    watchRetryTimer.unref?.();
+  }
+
+  function attachWatcher({ isRecovery = false } = {}) {
+    if (watcher || closed || !watchDesired) return Boolean(watcher);
     ensureDirAndTemplate();
     try {
-      watcher = fs.watch(extDir, (_eventType, fileName) => {
+      const handle = watchImpl(extDir, (_eventType, fileName) => {
         const fn = String(fileName || '');
-        if (pausedEntries.some(entry => !entry || entry === fn)) return;
+        if (pausedEntries.some(entry => matchesWatchEntry(entry, fn))) return;
+        if (fn && watchCooldownUntil.size > 0) {
+          const nowMs = Date.now();
+          for (const [entry, untilMs] of watchCooldownUntil) {
+            if (untilMs <= nowMs) watchCooldownUntil.delete(entry);
+            else if (matchesWatchEntry(entry, fn)) return;
+          }
+        }
         if (fn && (fn.startsWith('_') || fn.startsWith('.') || /\.example\./i.test(fn))) return;
         watchedChanges.set(fn ? hostForEntry(fn) : '*', fn);
         if (!pausedEntries.length) scheduleWatchReload();
       });
-      watcher.on('error', (err) => {
-        log(`[extensions] 热监听降级关闭: ${err?.message ?? err}`);
-        stopWatch();
+      watcher = handle;
+      watchRetryCount = 0;
+      handle.on?.('error', (err) => {
+        if (watcher === handle) scheduleWatcherRecovery(err);
       });
-      watcher.unref?.();
+      handle.unref?.();
+      if (isRecovery) log('[extensions] ✨ 扩展目录热监听已自愈恢复');
+      return true;
     } catch (err) {
-      log(`[extensions] 启动热监听失败: ${err?.message ?? err}`);
+      scheduleWatcherRecovery(err);
+      return false;
     }
   }
 
+  function startWatch() {
+    if (closed) return;
+    watchDesired = true;
+    if (watcher || watchRetryTimer) return;
+    watchRetryCount = 0;
+    attachWatcher({ isRecovery: false });
+  }
+
   function stopWatch() {
+    watchDesired = false;
+    watchRetryCount = 0;
+    if (watchRetryTimer) {
+      clearTimeout(watchRetryTimer);
+      watchRetryTimer = null;
+    }
     watchedChanges.clear();
     if (reloadTimer) {
       clearTimeout(reloadTimer);
@@ -1332,87 +1370,9 @@ export function createExtensionManager({
     const cleanDesc = String(description || `${cleanName} 本地扩展模板`).trim().slice(0, 200);
     const cleanAuthor = String(author || 'Local Developer').trim().slice(0, 60) || 'Local Developer';
     const modNorm = normalizeExtensionModule(module);
-    const cmdName = `/${cleanId}`;
-
-    const manifest = {
-      id: cleanId,
-      name: cleanName,
-      version: '1.0.0',
-      description: cleanDesc,
-      module: modNorm.module,
-      capsuleId: cleanId,
-      capsuleLabel: cleanName,
-      tags: [modNorm.moduleLabel],
-      author: cleanAuthor,
-      license: 'MIT',
-      api: 1,
-      minPluginVersion: '3.2.0',
-      capabilities: [],
-    };
-
-    const indexSource = `/**
- * ${cleanName} (${cleanId})
- * 所属模块：${modNorm.moduleLabel} (${modNorm.module})
- */
-export default {
-  id: ${JSON.stringify(cleanId)},
-  name: ${JSON.stringify(cleanName)},
-  version: '1.0.0',
-  description: ${JSON.stringify(cleanDesc)},
-  module: ${JSON.stringify(modNorm.module)},
-  capsuleId: ${JSON.stringify(cleanId)},
-  capsuleLabel: ${JSON.stringify(cleanName)},
-  settings: [
-    { key: 'prefix', label: '回复前缀', type: 'text', default: '[${cleanName}]', description: '命令回复前缀文本' },
-  ],
-  commands: {
-    ${JSON.stringify(cmdName)}: async ({ args, config }) => ({
-      handled: true,
-      reply: \`\${config?.prefix || '[${cleanName}]'} 已收到指令\${args ? \`：\${args}\` : ''}\`,
-    }),
-  },
-  actions: {
-    preview: {
-      label: '预览命令输出',
-      run: async ({ config }) => ({ preview: \`\${config?.prefix || '[${cleanName}]'} 运行正常\` }),
-    },
-  },
-};
-`;
-
-    const readmeSource = `# ${cleanName}
-
-- 插件 ID：\`${cleanId}\`
-- 所属模块：\`${modNorm.module}\`（${modNorm.moduleLabel}）
-- 声明能力：无特殊外部能力
-
-## 功能说明
-
-${cleanDesc}
-
-## 使用方式
-
-在聊天中发送 \`${cmdName}\` 测试 0-Token 秒回，或在「调试与运维 → 扩展插件」中调试配置。
-`;
-
-    const mitLicense = `MIT License
-
-Copyright (c) ${new Date().getFullYear()} ${cleanAuthor}
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-`;
+    const { manifest, indexSource, readmeSource, mitLicense } = buildExtensionScaffoldFiles({
+      cleanId, cleanName, cleanDesc, cleanAuthor, modNorm,
+    });
 
     pauseWatch(cleanId);
     try {
@@ -1964,6 +1924,8 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
       enabledCount: items.filter((x) => x.enabled).length,
       errorTotal: items.reduce((acc, x) => acc + (Number(x.errorCount) || 0), 0),
       sandboxed: useSandbox,
+      watchActive: Boolean(watcher),
+      watchRecovering: Boolean(watchRetryTimer),
       sandboxPid: sandboxHost?.getChildPid?.() || 0,
       diagnostics: sandboxHost?.diagnostics() ?? null,
       chatDiagnostics: chatDiagnostics(),

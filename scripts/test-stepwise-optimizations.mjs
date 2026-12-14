@@ -173,7 +173,8 @@ test('Step 1A: MCP 协议层按 QQ_MCP_PROFILE 与群聊作用域动态裁剪 to
     await fs.promises.mkdir(path.join(tmpRoot, 'state'), { recursive: true });
     await fs.promises.writeFile(path.join(tmpRoot, 'package.json'), JSON.stringify({ type: 'module' }));
     await fs.promises.symlink(path.join(process.cwd(), 'node_modules'), path.join(tmpRoot, 'node_modules'), 'junction');
-    for (const fn of ['mcp-onebot-safe.js', 'qq-model-view.js', 'sensitive.js', 'runtime-paths.js']) {
+    await fs.promises.mkdir(path.join(tmpRoot, 'src', 'onebot-mcp'), { recursive: true });
+    for (const fn of ['mcp-onebot-safe.js', 'qq-model-view.js', 'sensitive.js', 'runtime-paths.js', path.join('onebot-mcp', 'extended-agent-tools.js')]) {
       await fs.promises.copyFile(path.join(process.cwd(), 'src', fn), path.join(tmpRoot, 'src', fn));
     }
     await fs.promises.writeFile(path.join(tmpRoot, 'config.json'), JSON.stringify({ consolePort: 39120, ownerQQ: '999999' }));

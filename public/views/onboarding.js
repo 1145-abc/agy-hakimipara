@@ -1549,9 +1549,10 @@ async function submitV2PresetEditor() {
 async function applyV2WakeEcoPreset(presetId) {
   if (v2PresetApplying) return;
   if (presetId === 'custom') {
+    const customCardEl = document.getElementById('v2CustomPresetCard');
     const hasAny = (typeof v2CustomPresetsCache !== 'undefined' && Array.isArray(v2CustomPresetsCache) && v2CustomPresetsCache.length > 0)
       || (typeof v2CustomPresetCache !== 'undefined' && Boolean(v2CustomPresetCache));
-    if (!hasAny) {
+    if (!hasAny || customCardEl?.dataset?.manualTuning === '1') {
       openV2PresetEditor({ mode: 'create' });
       return;
     }
@@ -1563,7 +1564,6 @@ async function applyV2WakeEcoPreset(presetId) {
     eco: {
       label: '🛡️ 极致省流档（推荐）',
       disableSlang: true,
-      kaomoji: { enabled: false },
       sticker: {
         enabled: true,
         includeInPrompt: false,
@@ -1596,7 +1596,6 @@ async function applyV2WakeEcoPreset(presetId) {
     balanced: {
       label: '⚖️ 均衡群友档',
       disableSlang: true,
-      kaomoji: { enabled: false },
       sticker: {
         enabled: true,
         includeInPrompt: true,
@@ -1630,7 +1629,6 @@ async function applyV2WakeEcoPreset(presetId) {
       label: '🔥 活跃群聊档（互动 + 控耗）',
       disableSlang: false,
       enableSlang: true,
-      kaomoji: { enabled: true },
       sticker: {
         enabled: true,
         includeInPrompt: true,
@@ -1667,7 +1665,6 @@ async function applyV2WakeEcoPreset(presetId) {
       enableSlang: true,
       enableAllTools: true,
       provideRecommendations: true,
-      kaomoji: { enabled: true },
       sticker: {
         enabled: true,
         includeInPrompt: true,
@@ -1751,9 +1748,7 @@ async function applyV2WakeEcoPreset(presetId) {
     if (chosen.smartChime) {
       payload.smartChime = chosen.smartChime;
     }
-    if (chosen.kaomoji) {
-      payload.kaomoji = chosen.kaomoji;
-    }
+    // 颜文字开关在「人设与性格」页独立维护，切换内置场景预设时不覆盖用户偏好
     if (chosen.send) {
       payload.send = chosen.send;
     }

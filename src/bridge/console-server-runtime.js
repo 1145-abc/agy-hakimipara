@@ -2,6 +2,35 @@ import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
+
+const STATIC_ASSET_GZIP_CACHE = new Map();
+const MAX_STATIC_GZIP_ENTRIES = 64;
+
+export function negotiateGzipPayload(req, rawPayload, minBytes = 1024) {
+  const buf = Buffer.isBuffer(rawPayload) ? rawPayload : Buffer.from(String(rawPayload ?? ''), 'utf8');
+  const acceptEnc = String(req?.headers?.['accept-encoding'] || '');
+  if (buf.length < minBytes || !/\bgzip\b/i.test(acceptEnc)) {
+    return { body: buf, gzipped: false };
+  }
+  return { body: zlib.gzipSync(buf, { level: 6 }), gzipped: true };
+}
+
+function readStaticAssetWithGzipCache(absPath) {
+  const st = fs.statSync(absPath);
+  const sig = st.mtimeMs + ':' + st.size;
+  const hit = STATIC_ASSET_GZIP_CACHE.get(absPath);
+  if (hit && hit.sig === sig) return hit;
+  const raw = fs.readFileSync(absPath);
+  const gz = raw.length >= 1024 ? zlib.gzipSync(raw, { level: 6 }) : null;
+  const entry = { sig, raw, gz };
+  if (STATIC_ASSET_GZIP_CACHE.size >= MAX_STATIC_GZIP_ENTRIES) {
+    const oldest = STATIC_ASSET_GZIP_CACHE.keys().next().value;
+    if (oldest) STATIC_ASSET_GZIP_CACHE.delete(oldest);
+  }
+  STATIC_ASSET_GZIP_CACHE.set(absPath, entry);
+  return entry;
+}
 
 export function startConsoleServerRuntime(deps) {
   const {
@@ -997,7 +1026,6 @@ export function startConsoleServerRuntime(deps) {
           ...(obj.status ? { status: obj.status } : {}),
         };
       }
-      res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', ...SECURITY_HEADERS });
       const redactTtsSecrets = (k, v) => (
         k === 'tts'
         && v
@@ -1008,7 +1036,15 @@ export function startConsoleServerRuntime(deps) {
           ? maskTtsConfig(v)
           : v
       );
-      res.end(JSON.stringify(obj, redactTtsSecrets, 2));
+      const jsonText = JSON.stringify(obj, redactTtsSecrets, 2);
+      const { body: outBuf, gzipped } = negotiateGzipPayload(req, jsonText, 1536);
+      res.writeHead(status, {
+        'content-type': 'application/json; charset=utf-8',
+        'vary': 'Accept-Encoding',
+        ...(gzipped ? { 'content-encoding': 'gzip' } : {}),
+        ...SECURITY_HEADERS,
+      });
+      res.end(outBuf);
     };
     const readBody = (opts = undefined) => new Promise((resolve, reject) => {
       const customLimit = typeof opts === 'number' ? opts : opts?.maxBytes;
@@ -1171,10 +1207,11 @@ export function startConsoleServerRuntime(deps) {
         return;
       }
       try {
-        const cssBuf = fs.readFileSync(path.join(CODE_ROOT, 'public', 'styles', fileName));
+        const asset = readStaticAssetWithGzipCache(path.join(CODE_ROOT, 'public', 'styles', fileName));
+        const useGz = Boolean(asset.gz && /\bgzip\b/i.test(String(req.headers['accept-encoding'] || '')));
         const cacheControl = url.searchParams.has('v') ? 'public, max-age=31536000, immutable' : 'no-cache';
-        res.writeHead(200, { 'content-type': 'text/css; charset=utf-8', 'cache-control': cacheControl, ...SECURITY_HEADERS });
-        res.end(cssBuf);
+        res.writeHead(200, { 'content-type': 'text/css; charset=utf-8', 'cache-control': cacheControl, 'vary': 'Accept-Encoding', ...(useGz ? { 'content-encoding': 'gzip' } : {}), ...SECURITY_HEADERS });
+        res.end(useGz ? asset.gz : asset.raw);
       } catch {
         res.writeHead(404, SECURITY_HEADERS);
         res.end();
@@ -1189,10 +1226,11 @@ export function startConsoleServerRuntime(deps) {
         return;
       }
       try {
-        const jsBuf = fs.readFileSync(path.join(CODE_ROOT, 'public', 'views', fileName));
+        const asset = readStaticAssetWithGzipCache(path.join(CODE_ROOT, 'public', 'views', fileName));
+        const useGz = Boolean(asset.gz && /\bgzip\b/i.test(String(req.headers['accept-encoding'] || '')));
         const cacheControl = url.searchParams.has('v') ? 'public, max-age=31536000, immutable' : 'no-cache';
-        res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': cacheControl, ...SECURITY_HEADERS });
-        res.end(jsBuf);
+        res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': cacheControl, 'vary': 'Accept-Encoding', ...(useGz ? { 'content-encoding': 'gzip' } : {}), ...SECURITY_HEADERS });
+        res.end(useGz ? asset.gz : asset.raw);
       } catch {
         res.writeHead(404, SECURITY_HEADERS);
         res.end();
@@ -1452,8 +1490,9 @@ export function startConsoleServerRuntime(deps) {
               pageHeaders['set-cookie'] = `__cat_sidecar_tok=${encodeURIComponent(runtimeSidecarToken)}; HttpOnly; SameSite=Strict; Path=/`;
             }
           }
-          res.writeHead(200, pageHeaders);
-          res.end(html);
+          const { body: htmlOut, gzipped: htmlGz } = negotiateGzipPayload(req, html, 1024);
+          res.writeHead(200, { ...pageHeaders, vary: 'Accept-Encoding', ...(htmlGz ? { 'content-encoding': 'gzip' } : {}) });
+          res.end(htmlOut);
         } catch {
           res.writeHead(500, pageHeaders);
           res.end('控制台页面缺失：public/console.html');
@@ -1471,8 +1510,9 @@ export function startConsoleServerRuntime(deps) {
           let petHtml = fs.readFileSync(path.join(CODE_ROOT, 'public', 'pet.html'), 'utf8');
           const verSuffix = encodeURIComponent(getConsoleAssetVer());
           petHtml = petHtml.replace(/src="(\/views\/[a-z0-9-]+\.js)(?:\?[^"]*)?"/gi, `src="$1?v=${verSuffix}"`);
-          res.writeHead(200, petHeaders);
-          res.end(petHtml);
+          const { body: petOut, gzipped: petGz } = negotiateGzipPayload(req, petHtml, 1024);
+          res.writeHead(200, { ...petHeaders, vary: 'Accept-Encoding', ...(petGz ? { 'content-encoding': 'gzip' } : {}) });
+          res.end(petOut);
         } catch {
           res.writeHead(500, petHeaders);
           res.end('桌宠页面缺失：public/pet.html');

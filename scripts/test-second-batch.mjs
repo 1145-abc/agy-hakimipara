@@ -6143,10 +6143,8 @@ test('kaomoji-lib & persona stickers tab migration: kaomoji gate/strip/config pe
   const stickerSec = consoleHtml.slice(stickerSecStart, stickerSecEnd);
   assert.ok(stickerSec.includes('id="kaomojiEnabled"') && stickerSec.includes('id="kaomojiProbSlider"') && stickerSec.includes('id="kaomojiSendProb"') && stickerSec.includes('id="kaomojiSaveBtn"'), '颜文字设置块应位于人设与声线表情包管理页');
   assert.equal(socialV2Js.includes("id: 'kaomoji', cat: 'media'"), false, '发言模式表情与多媒体中不应重复放置颜文字入口');
-  assert.match(onboardingJs, /eco:\s*\{[\s\S]*?kaomoji:\s*\{\s*enabled:\s*false\s*\}/);
-  assert.match(onboardingJs, /balanced:\s*\{[\s\S]*?kaomoji:\s*\{\s*enabled:\s*false\s*\}/);
-  assert.match(onboardingJs, /lively:\s*\{[\s\S]*?kaomoji:\s*\{\s*enabled:\s*true\s*\}/);
-  assert.match(onboardingJs, /full:\s*\{[\s\S]*?kaomoji:\s*\{\s*enabled:\s*true\s*\}/);
+  assert.equal(/kaomoji:\s*\{\s*enabled:/.test(onboardingJs), false, '切换内置场景预设不应静默覆盖用户在人设与性格页设置的颜文字开关');
+  assert.equal(onboardingJs.includes('payload.kaomoji = chosen.kaomoji'), false);
   assert.equal(/valid\s*=\s*\[[^\]]*'all'/.test(personaJs), false, 'persona 页签切换列表不应再包含 all');
   assert.equal(personaJs.includes("currentPersonaTab === 'all'"), false);
   assert.ok(personaJs.includes("'stickers'"));
@@ -9285,7 +9283,7 @@ test('v3.0.9 hotfix regressions: agy-client createHash, state-acl path import & 
   const stateAclSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'state-acl.mjs'), 'utf8');
   assert.match(stateAclSrc, /import\s+path\s+from\s+['"]node:path['"]/);
 
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const semanticIdx = bridgeSrc.indexOf('const semanticAux = createSemanticAuxClient(');
   const startSchedIdx = bridgeSrc.indexOf('agyDailySchedule.startAutoScheduler();');
   assert.ok(semanticIdx > 0 && startSchedIdx > 0);
@@ -9911,7 +9909,7 @@ test('agy-image-studio outfit extraction: 扒衣提示词、上传/库内提取�
       readConfigObject: () => ({}),
       atomicWriteJson: () => {},
       extractImageImpl: async ({ prompt, referenceImages, outputDir, style }) => {
-        extractCalls.push({ prompt, refLen: referenceImages?.length || 0, style });
+        extractCalls.push({ prompt, refLen: referenceImages?.length || 0, referenceImages, style });
         fs.mkdirSync(outputDir, { recursive: true });
         generatedOutPath = path.join(outputDir, `out-${extractCalls.length}.png`);
         fs.writeFileSync(generatedOutPath, validPng);
@@ -9950,6 +9948,7 @@ test('agy-image-studio outfit extraction: 扒衣提示词、上传/库内提取�
     assert.equal(fs.existsSync(generatedOutPath), false, '临时出图文件应已被自动清理');
     assert.equal(extractCalls.length, 1);
     assert.equal(extractCalls[0].refLen, 1);
+    assert.deepEqual(extractCalls[0].referenceImages, [{ buffer: validPng, mimeType: 'image/png' }]);
     assert.match(extractCalls[0].prompt, /fashion design reference sheet/);
 
     // 入库后生图匹配直接命中该服饰
@@ -9971,6 +9970,8 @@ test('agy-image-studio outfit extraction: 扒衣提示词、上传/库内提取�
     assert.equal(res2?.ok, true);
     assert.equal(res2?.saved, false);
     assert.equal(res2?.suggestedName, '小猫日常立绘·套装');
+    assert.equal(extractCalls.length, 2);
+    assert.deepEqual(extractCalls[1].referenceImages, [{ buffer: validPng, mimeType: 'image/png' }]);
     assert.equal(store.list().filter((x) => x.category === 'outfit').length, 1);
 
     // 3) 前端 HTML / JS 接线校验

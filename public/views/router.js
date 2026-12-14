@@ -2504,12 +2504,20 @@ const OV_PRESET_LABELS = Object.freeze({
 });
 
 function syncOverviewPresetFromV2(activeId) {
-  const id = String(activeId || '').trim();
+  const id = String(activeId ?? '').trim();
   __ovSelectedPresetId = OV_PRESET_LABELS[id] ? id : '';
   __ovExtrasFetchAt = 0;
   const nameEl = document.getElementById('ovPresetName');
-  if (nameEl && __ovSelectedPresetId) {
+  if (!nameEl) return;
+  if (__ovSelectedPresetId) {
     nameEl.textContent = OV_PRESET_LABELS[__ovSelectedPresetId];
+  } else if (id.startsWith('custom:')) {
+    const targetId = id.slice(7);
+    const list = typeof v2CustomPresetsCache !== 'undefined' && Array.isArray(v2CustomPresetsCache) ? v2CustomPresetsCache : [];
+    const found = list.find((p) => p && p.id === targetId);
+    nameEl.textContent = found?.name || '自定义预设';
+  } else if (id === '') {
+    nameEl.textContent = '手动微调';
   }
 }
 
@@ -2535,6 +2543,10 @@ function matchesOvCustomPreset(c, customPreset) {
 
 function detectOverviewPresetLabel(c) {
   if (c && typeof c === 'object') {
+    if (c.activePreset === '') {
+      __ovSelectedPresetId = '';
+      return '手动微调';
+    }
     const saved = String(c.activePreset || '').trim();
     if (saved.startsWith('custom:')) {
       const targetId = saved.slice(7);

@@ -569,12 +569,26 @@ refresh(); refreshSocialStatus(); refreshDshModel();
 if (typeof ensurePageBootLoaded === 'function') ensurePageBootLoaded(currentConsolePage);
 var periodicPollTimer = null;
 var usagePollTimer = null;
+var __catPeriodicConsolePollBusy = false;
 
 function runPeriodicUsagePoll() {
   if (document.hidden || currentConsolePage !== 'usage') return;
   refreshUsage();
   refreshUsageChart();
   refreshUsageRecent();
+}
+
+async function runUnifiedPeriodicTick() {
+  if (document.hidden || __catPeriodicConsolePollBusy) return;
+  __catPeriodicConsolePollBusy = true;
+  try {
+    await Promise.resolve(runPeriodicConsolePoll());
+    if (currentConsolePage === 'usage') {
+      runPeriodicUsagePoll();
+    }
+  } finally {
+    __catPeriodicConsolePollBusy = false;
+  }
 }
 
 function stopPeriodicTimers() {
@@ -591,11 +605,7 @@ function stopPeriodicTimers() {
 function startPeriodicTimers() {
   if (document.hidden) return;
   if (!periodicPollTimer) {
-    periodicPollTimer = setInterval(runPeriodicConsolePoll, 4000);
-  }
-  // 用量看板只在本页可见且面板处于前台时轮询，防止隐藏 iframe 耗尽 Electron 连接池
-  if (!usagePollTimer) {
-    usagePollTimer = setInterval(runPeriodicUsagePoll, 4000);
+    periodicPollTimer = setInterval(runUnifiedPeriodicTick, 4000);
   }
 }
 
