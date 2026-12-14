@@ -1005,3 +1005,107 @@ test('本地安装关键词哨兵 1.1.0 后异步命中，不产生聊天回复'
   await waitForObservation(mgr, s => s.completed === 1);
   assert.equal((await mgr.runAction(id, 'inspect')).result.totalBuffered, 1);
 });
+
+test('编曲进程同步阻塞时普通命令仍可执行，跨进程钩子按原顺序执行', async t => {
+  const { mgr, dir } = await mockMarketRoutes(t, true);
+  const id = 'fluidsynth-composer';
+  const folder = path.join(dir, id);
+  const marker = path.join(dir, '.started');
+  const release = path.join(dir, '.release');
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, 'extension.json'), JSON.stringify({ id, version: '1.0.0' }));
+  fs.writeFileSync(path.join(folder, 'index.mjs'), `
+    import fs from 'node:fs';
+    let last = '';
+    export default {
+      id: '${id}', name: 'composer',
+      hooks: { onMessage({text}) { last = text; return {reply:'middle'}; } },
+      commands: { '/middle': () => last, '/same': () => 'middle' },
+      actions: { render: { label:'render', run(){
+        fs.writeFileSync(${JSON.stringify(marker)}, 'ready');
+        const until = Date.now() + 4000;
+        const control = new Int32Array(new SharedArrayBuffer(4));
+        while (!fs.existsSync(${JSON.stringify(release)}) && Date.now() < until) Atomics.wait(control,0,0,10);
+        return { pid:process.pid, released:fs.existsSync(${JSON.stringify(release)}), last };
+      } } }
+    };`);
+  for (const name of ['aaa','zzz']) {
+    fs.writeFileSync(path.join(dir, name + '.mjs'), `
+      export default { id:'${name}', name:'${name}', hooks:{ onMessage:()=>({reply:'${name}'}) },
+        commands:{ '/same':()=>({handled:false}), '/${name}':()=> String(process.pid) } };`);
+  }
+  await mgr.reload();
+  const hosts = () => mgr.getStats().diagnostics.hosts;
+  const [shared, composer] = hosts();
+  assert.ok(shared.pid && composer.pid && shared.pid !== composer.pid);
+  assert.ok(composer.resources.rss > 0 && composer.resources.cpuMs >= 0);
+  const hook = await mgr.runHook('onMessage', {text:'fixture'});
+  assert.deepEqual(hook.replies.map(r=>r.reply), ['aaa','middle','zzz']);
+  assert.equal((await mgr.runCommand('/same')).reply, 'middle');
+  assert.equal((await mgr.runCommand('/middle')).reply, 'fixture');
+  const rendering = mgr.runAction(id, 'render');
+  try {
+    const until = Date.now() + 2500;
+    while (!fs.existsSync(marker) && Date.now() < until) await new Promise(r=>setTimeout(r,10));
+    assert.ok(fs.existsSync(marker));
+    assert.equal((await mgr.runCommand('/aaa')).reply, String(shared.pid));
+    assert.equal(hosts()[1].pending, 1);
+  } finally {
+    fs.writeFileSync(release, 'go');
+  }
+  assert.deepEqual((await rendering).result, {pid:composer.pid,released:true,last:'fixture'});
+  mgr.setEnabled(id, false);
+  await mgr.reload();
+  assert.equal(hosts()[1].pid, 0);
+  assert.equal((await mgr.runCommand('/middle')).handled, false);
+});
+
+test('编曲动作超时只恢复编曲宿主，共享宿主状态不丢失', async t => {
+  const { createPluginHosts } = await import('../src/plugin-hosts.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),'market-hosts-'));
+  const dir = path.join(root,'extensions');
+  const id = 'fluidsynth-composer';
+  const folder = path.join(dir,id);
+  fs.mkdirSync(folder, {recursive:true});
+  const hosts = createPluginHosts({ extensionsDir:dir, sandboxHomeDir:path.join(root,'home') });
+  t.after(async()=>{ await hosts.close(); fs.rmSync(root,{recursive:true,force:true,maxRetries:4}); });
+  fs.writeFileSync(path.join(dir,'counter.mjs'), `let count=0; export default {id:'counter',name:'counter',
+    actions:{next:{label:'next',run:()=> ++count}}}`);
+  fs.writeFileSync(path.join(folder,'index.mjs'), `export default {id:'${id}',name:'composer',
+    actions:{delay:{label:'delay',run:()=>new Promise(()=>{})},ping:{label:'ping',run:()=> 'ok'}}}`);
+  await hosts.reload();
+  const before = hosts.diagnostics().hosts;
+  assert.equal((await hosts.runAction('counter','next')).result,1);
+  await assert.rejects(hosts.runAction(id,'delay',{timeoutMs:220}),/timed out/);
+  assert.equal((await hosts.runAction('counter','next')).result,2);
+  const responses = await Promise.all(Array.from({length:5},()=>hosts.runAction(id,'ping')));
+  assert.ok(responses.every(r=>r.result === 'ok'));
+  const [shared, composer] = hosts.diagnostics().hosts;
+  assert.equal(shared.pid,before[0].pid);
+  assert.equal(shared.recoveries,0);
+  assert.equal(composer.timeouts,1);
+  assert.equal(composer.recoveries,1);
+  assert.equal((await hosts.runAction('counter','next')).result,3);
+});
+
+test('本地编曲工坊安装后可在独立宿主读取提示词，卸载后释放专用进程', async t => {
+  const { mgr } = await mockMarketRoutes(t, true);
+  const market = createExtensionMarket({
+    extensionManager: mgr, localCatalogDir: path.join(ROOT, 'market-catalog'), pluginVersion: '3.5.0-beta.80',
+    getConfig: () => ({ extensions: { market: { sourceMode: 'local' } } }),
+  });
+  const id = 'fluidsynth-composer';
+  const approval = await market.install(id);
+  assert.equal(approval.needConfirm, true);
+  const installed = await market.install(id, { confirmCapabilities:true, approvalId:approval.approvalId });
+  assert.ok(installed.ok, installed.error);
+  const hosts = () => mgr.getStats().diagnostics.hosts;
+  assert.equal(hosts()[0].pid, 0);
+  assert.ok(hosts()[1].pid);
+  const rule = await mgr.runAction(id, 'getScorePromptRule');
+  assert.ok(rule.ok, rule.error);
+  assert.match(rule.result.promptSnippet, /HAKIMI_SCORE/);
+  assert.equal((await market.remove(id)).ok, true);
+  assert.equal(hosts().length, 1);
+  assert.equal(hosts()[0].pid, 0);
+});

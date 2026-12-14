@@ -73,7 +73,7 @@ function readHostJsonSafe(filePath) {
   }
 }
 
-function listCandidateExtensionFiles(dirPath) {
+export function listCandidateExtensionFiles(dirPath) {
   if (!dirPath || !fs.existsSync(dirPath)) return [];
   try {
     return fs.readdirSync(dirPath, { withFileTypes: true })
@@ -411,7 +411,8 @@ function normalizeLoadedModule(rawMod, fileName, manifest = null) {
   };
 }
 
-async function loadFromDir(dirPath, disabledList = []) {
+async function loadFromDir(dirPath, disabledList = [], allowedNames) {
+  const allowed = Array.isArray(allowedNames) ? new Set(allowedNames) : null;
   plugins.clear();
   if (!dirPath || !fs.existsSync(dirPath)) return [];
   const disabledSet = new Set(Array.isArray(disabledList) ? disabledList.map((x) => String(x || '').trim()) : []);
@@ -421,6 +422,7 @@ async function loadFromDir(dirPath, disabledList = []) {
   const loaded = [];
   for (const entry of entries) {
     const fn = entry.name;
+    if (allowed && !allowed.has(fn)) continue;
     if (fn.startsWith('_') || fn.startsWith('.')) continue;
 
     if (entry.isDirectory()) {
@@ -698,7 +700,9 @@ rl.on('line', async (line) => {
     }
   };
   const reply = (payload) => {
-    process.stdout.write(JSON.stringify({ id, ...payload, timings }) + '\\n');
+    const cpu = process.cpuUsage();
+    const resources = { rss: process.memoryUsage.rss(), cpuMs: Math.round((cpu.user + cpu.system) / 1000) };
+    process.stdout.write(JSON.stringify({ id, ...payload, timings, resources }) + '\\n');
   };
 
   try {
@@ -707,7 +711,7 @@ rl.on('line', async (line) => {
       return;
     }
     if (method === 'load') {
-      const list = await loadFromDir(params?.extensionsDir, params?.disabledIds);
+      const list = await loadFromDir(params?.extensionsDir, params?.disabledIds, params?.allowedNames);
       reply({ ok: true, result: list });
       return;
     }
@@ -722,7 +726,7 @@ rl.on('line', async (line) => {
       const errors = [];
       const hits = [];
       for (const [pid, item] of plugins.entries()) {
-        if (disabled.has(pid)) continue;
+        if (disabled.has(pid) || (params.only && !Object.hasOwn(configs, pid))) continue;
         for (const cmd of item.norm.commands) {
           if (!cmd.trigger || typeof cmd.handler !== 'function') continue;
           if (text === cmd.trigger || text.startsWith(cmd.trigger + ' ')) {
@@ -914,7 +918,7 @@ rl.on('line', async (line) => {
       const errors = [];
       const hits = [];
       for (const [pid, item] of plugins.entries()) {
-        if (disabled.has(pid)) continue;
+        if (disabled.has(pid) || (params.only && !Object.hasOwn(configs, pid))) continue;
         const fn = item.norm.hooks?.[hookName];
         if (typeof fn !== 'function') continue;
         const cfg = configs[pid] || {};
@@ -958,6 +962,7 @@ export function createSandboxedPluginHost({
   let reloadTimer = null;
   let cachedManifests = [];
   let loadPlan = null;
+  let resources = null;
   let restoring = null;
   let retryAt = 0;
   let recoveries = 0;
@@ -986,7 +991,7 @@ export function createSandboxedPluginHost({
       plugins.push({ id, count: rows.length, errors: rows.filter(r => r.failed).length,
         p50: percentile(0.5), p95: percentile(0.95) });
     }
-    return { state, recoveries, timeouts, failures, pending: pending.size, plugins };
+    return { state, recoveries, timeouts, failures, pending: pending.size, plugins, resources: resources && { ...resources } };
   }
   let lastExitPromise = Promise.resolve();
   const pending = new Map();
@@ -1007,6 +1012,7 @@ export function createSandboxedPluginHost({
   function killChild(reason = 'sandbox terminated') {
     const proc = child;
     child = null;
+    resources = null;
     stdoutBuf = '';
     const err = new Error(reason);
     for (const [, entry] of pending.entries()) {
@@ -1073,6 +1079,9 @@ export function createSandboxedPluginHost({
         pending.delete(msg.id);
         clearTimeout(waiter.timer);
         syncChildRefState(proc);
+        if (Number.isFinite(msg.resources?.rss) && Number.isFinite(msg.resources?.cpuMs)) {
+          resources = { rss: msg.resources.rss, cpuMs: msg.resources.cpuMs, sampledAt: Date.now() };
+        }
         recordTimings(msg.timings);
         if (msg.ok) waiter.resolve(msg.result);
         else waiter.reject(new Error(msg.error || 'plugin rpc error'));
@@ -1164,14 +1173,14 @@ export function createSandboxedPluginHost({
     });
   }
 
-  async function reload({ disabledIds = [] } = {}) {
+  async function reload({ disabledIds = [], candidates } = {}) {
     if (closed) return [];
     loadPlan = null;
     restoring = null;
     retryAt = 0;
     await killChild('hot reload');
     if (closed) return [];
-    const entries = listCandidateExtensionFiles(targetDir);
+    const entries = candidates ?? listCandidateExtensionFiles(targetDir);
     if (entries.length === 0) {
       samples.clear();
       cachedManifests = [];
@@ -1261,7 +1270,7 @@ export function createSandboxedPluginHost({
       });
       return cachedManifests;
     }
-    const plan = { extensionsDir: targetDir, disabledIds: [...disabledSet] };
+    const plan = { extensionsDir: targetDir, disabledIds: [...disabledSet], allowedNames: entries.map(e => e.name) };
     cachedManifests = await dispatch('load', plan);
     loadPlan = plan;
     const ids = new Set(cachedManifests.map(m => m.id));
@@ -1315,8 +1324,8 @@ export function createSandboxedPluginHost({
     list: () => [...cachedManifests],
     isChildAlive: () => Boolean(child && child.exitCode === null && !child.killed),
     getChildPid: () => (child && child.exitCode === null && !child.killed ? child.pid : 0),
-    runCommand: (text, { ctx = {}, configs = {}, disabledIds = [], timeoutMs = callTimeoutMs } = {}) =>
-      callRpc('runCommand', { text, ctx, configs, disabledIds }, timeoutMs),
+    runCommand: (text, { ctx = {}, configs = {}, disabledIds = [], only = false, timeoutMs = callTimeoutMs } = {}) =>
+      callRpc('runCommand', { text, ctx, configs, disabledIds, only }, timeoutMs),
     testCommand: (id, text, { ctx = {}, config = {}, timeoutMs = callTimeoutMs } = {}) =>
       callRpc('testCommand', { id, text, ctx, config }, timeoutMs),
     runAction: (id, actionId, { config = {}, payload = {}, timeoutMs = 10_000 } = {}) =>
@@ -1326,8 +1335,8 @@ export function createSandboxedPluginHost({
     runConfigChange: (id, { config = {}, timeoutMs = callTimeoutMs } = {}) =>
       callRpc('runConfigChange', { id, config }, timeoutMs),
     observeMessage: (id, ctx, config) => callRpc('observeMessage', { id, ctx, config }),
-    runHook: (hookName, { ctx = {}, configs = {}, disabledIds = [], timeoutMs = callTimeoutMs } = {}) =>
-      callRpc('runHook', { hookName, ctx, configs, disabledIds }, timeoutMs),
+    runHook: (hookName, { ctx = {}, configs = {}, disabledIds = [], only = false, timeoutMs = callTimeoutMs } = {}) =>
+      callRpc('runHook', { hookName, ctx, configs, disabledIds, only }, timeoutMs),
     startWatch,
     stopWatch,
     close,

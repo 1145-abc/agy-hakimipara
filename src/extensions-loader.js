@@ -14,7 +14,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createSandboxedPluginHost, runObservation } from './plugin-host.js';
+import { runObservation } from './plugin-host.js';
+import { createPluginHosts } from './plugin-hosts.js';
 import { normalizeCapabilities, normalizeExtensionModule } from './extension-modules.js';
 
 const HOOK_TIMEOUT_MS = 3000;
@@ -443,7 +444,7 @@ export function createExtensionManager({
   const useSandbox = sandbox !== false;
 
   const sandboxHost = useSandbox
-    ? createSandboxedPluginHost({
+    ? createPluginHosts({
         extensionsDir: extDir,
         sandboxHomeDir: resolvedSandboxHome,
         callTimeoutMs: HOOK_TIMEOUT_MS,
