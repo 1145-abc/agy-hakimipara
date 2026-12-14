@@ -1861,7 +1861,6 @@ var biliActiveQrId = '';
 var biliQrPollTimer = null;
 var pollBusy = false;
 var smListReqSeq = 0;
-var extExpandedIds = new Set();
 var stickerMgrPage = 1;
 var stickerMgrReqSeq = 0;
 var stickerMgrLastData = null;
@@ -2245,117 +2244,7 @@ document.getElementById('cgCompactAllBtn')?.addEventListener('click', async func
   }
 });
 
-// ── 热插拔扩展插件 & 表情包批量运维面板（operations 页签）────────────────────
-
-function renderExtensionDetailRow(ext) {
-  const id = esc(ext.id);
-  const settings = Array.isArray(ext.settings) ? ext.settings : [];
-  const cfg = ext.config && typeof ext.config === 'object' ? ext.config : {};
-  const secretMap = ext.secretConfigured && typeof ext.secretConfigured === 'object' ? ext.secretConfigured : {};
-  const actions = Array.isArray(ext.actions) ? ext.actions : [];
-  const cmds = Array.isArray(ext.commands) ? ext.commands : [];
-
-  let settingsHtml = '';
-  if (settings.length > 0) {
-    const fieldsHtml = settings.map((s) => {
-      const k = esc(s.key);
-      const val = cfg[s.key];
-      const fieldId = `ext_cfg_${id}_${k}`;
-      const descHtml = s.description ? `<div class="meta" style="margin-top:2px">${esc(s.description)}</div>` : '';
-      if (s.type === 'boolean') {
-        return `<div class="ext-field-item is-bool" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 0">
-          <div><label for="${fieldId}" style="margin:0;cursor:pointer;font-weight:500">${esc(s.label)}</label>${descHtml}</div>
-          <input type="checkbox" id="${fieldId}" data-ext-field="${k}" data-ext-type="boolean" style="width:auto"${val === true ? ' checked' : ''}>
-        </div>`;
-      }
-      if (s.type === 'select') {
-        const optsHtml = (Array.isArray(s.options) ? s.options : []).map((o) => {
-          const ov = String(o.value ?? '');
-          return `<option value="${esc(ov)}"${String(val ?? '') === ov ? ' selected' : ''}>${esc(o.label ?? ov)}</option>`;
-        }).join('');
-        return `<div class="ext-field-item">
-          <label for="${fieldId}" style="font-size:12px;font-weight:500">${esc(s.label)}</label>
-          <select id="${fieldId}" data-ext-field="${k}" data-ext-type="select" style="margin-top:4px;width:100%">${optsHtml}</select>
-          ${descHtml}
-        </div>`;
-      }
-      if (s.type === 'textarea') {
-        return `<div class="ext-field-item" style="grid-column:1 / -1">
-          <label for="${fieldId}" style="font-size:12px;font-weight:500">${esc(s.label)}</label>
-          <textarea id="${fieldId}" data-ext-field="${k}" data-ext-type="textarea" rows="3" placeholder="${esc(s.placeholder || '')}" style="margin-top:4px;width:100%">${esc(val ?? '')}</textarea>
-          ${descHtml}
-        </div>`;
-      }
-      if (s.type === 'number') {
-        const minAttr = s.min !== undefined ? ` min="${esc(s.min)}"` : '';
-        const maxAttr = s.max !== undefined ? ` max="${esc(s.max)}"` : '';
-        const stepAttr = s.step !== undefined ? ` step="${esc(s.step)}"` : '';
-        return `<div class="ext-field-item">
-          <label for="${fieldId}" style="font-size:12px;font-weight:500">${esc(s.label)}</label>
-          <input type="number" id="${fieldId}" data-ext-field="${k}" data-ext-type="number" value="${esc(val ?? 0)}"${minAttr}${maxAttr}${stepAttr} style="margin-top:4px;width:100%">
-          ${descHtml}
-        </div>`;
-      }
-      const isSecret = s.type === 'password' || s.secret === true;
-      const ph = isSecret && secretMap[s.key]
-        ? '已配置密钥（留空则保持不变）'
-        : (s.placeholder || (isSecret ? '输入密钥/Token…' : ''));
-      return `<div class="ext-field-item">
-        <label for="${fieldId}" style="font-size:12px;font-weight:500">${esc(s.label)}${isSecret && secretMap[s.key] ? ' <span class="pill g" style="font-size:11px">已配</span>' : ''}</label>
-        <input type="${isSecret ? 'password' : 'text'}" id="${fieldId}" data-ext-field="${k}" data-ext-type="${isSecret ? 'password' : 'text'}" value="${isSecret ? '' : esc(val ?? '')}" placeholder="${esc(ph)}" autocomplete="off" style="margin-top:4px;width:100%">
-        ${descHtml}
-      </div>`;
-    }).join('');
-    settingsHtml = `
-      <div style="margin-bottom:10px">
-        <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
-          <strong style="font-size:12.5px">插件设置（实时生效）</strong>
-          <div class="row" style="gap:6px">
-            <button type="button" class="small primary" data-ext-save-cfg="${id}">保存设置</button>
-          </div>
-        </div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(210px,100%),1fr));gap:10px" data-ext-form="${id}">${fieldsHtml}</div>
-      </div>`;
-  } else {
-    const rawJsonText = JSON.stringify(cfg || {}, null, 2);
-    settingsHtml = `
-      <div style="margin-bottom:10px">
-        <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
-          <strong style="font-size:12.5px">自定义 JSON 配置（该扩展未声明可视化字段，可直接编辑持久化配置）</strong>
-          <button type="button" class="small primary" data-ext-save-json="${id}">保存 JSON 配置</button>
-        </div>
-        <textarea rows="4" data-ext-json-input="${id}" spellcheck="false" style="width:100%;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px">${esc(rawJsonText)}</textarea>
-      </div>`;
-  }
-
-  const actionsHtml = actions.length > 0
-    ? `<div style="margin-bottom:10px">
-        <div style="font-size:12.5px;font-weight:600;margin-bottom:6px">快捷调试动作</div>
-        <div class="row" style="gap:6px;flex-wrap:wrap">
-          ${actions.map((a) => `<button type="button" class="small" data-ext-action="${id}" data-ext-action-id="${esc(a.id)}" title="${esc(a.description || a.id)}">${esc(a.label || a.id)}</button>`).join('')}
-        </div>
-      </div>`
-    : '';
-
-  const cmdHtml = cmds.length > 0
-    ? `<div>
-        <div style="font-size:12.5px;font-weight:600;margin-bottom:6px">试跑斜杠命令</div>
-        <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
-          <input type="text" data-ext-test-input="${id}" value="${esc(cmds[0])}" placeholder="输入测试指令，例如 ${esc(cmds[0])} 参数" style="flex:1;min-width:200px">
-          <button type="button" class="small" data-ext-test-run="${id}">试跑</button>
-        </div>
-      </div>`
-    : '';
-
-  return `<tr class="ext-detail-row" data-ext-detail="${id}">
-    <td colspan="6" style="padding:12px 14px">
-      ${settingsHtml}
-      ${actionsHtml}
-      ${cmdHtml}
-      <div class="meta" data-ext-debug-out="${id}" style="margin-top:8px;white-space:pre-wrap;word-break:break-word"></div>
-    </td>
-  </tr>`;
-}
+// ── 热插拔扩展插件 & 表情包批量运维面板（operations 页签 · 设置/调试统一收口至 ext:<id> 专属胶囊页）──
 
 function renderExtensionsTable(data) {
   window.syncInstalledExtensionsData?.(data);
@@ -2395,28 +2284,23 @@ function renderExtensionsTable(data) {
     const modBadge = `<span class="pill">${esc(ext.moduleLabel || '管理与运维')}</span>`;
     const statLine = `命中 ${Number(ext.hitCount) || 0} · 异常 ${Number(ext.errorCount) || 0}`
       + (ext.lastError ? `<div class="meta err">${esc(ext.lastError)}</div>` : '');
-    const expanded = extExpandedIds.has(ext.id);
     const uninstallBtn = ext.source === 'market'
       ? `<button type="button" class="small is-subtle-danger" data-ext-remove="${esc(ext.id)}">卸载</button>`
       : '';
     html += '<tr>'
-      + `<td><b>${esc(ext.name)}</b> <code style="font-size:11px">${esc(ext.id)}</code> ${sourceBadge}<div class="meta">${esc(ext.description || ext.fileName || '')}</div></td>`
+      + `<td><b>${esc(ext.name)}</b> <code class="u-fs-11">${esc(ext.id)}</code> ${sourceBadge}<div class="meta">${esc(ext.description || ext.fileName || '')}</div></td>`
       + `<td>${modBadge}</td>`
       + `<td>${esc(ext.version || '1.0.0')}</td>`
       + `<td>${caps}</td>`
       + `<td>${stateBadge}</td>`
       + `<td class="meta">${statLine}</td>`
-      + `<td style="white-space:nowrap"><div class="row" style="gap:6px;flex-wrap:nowrap">`
-      + `<button type="button" class="small" data-ext-open-cap="${esc(ext.id)}" title="打开专属插件胶囊页">打开胶囊</button>`
-      + `<button type="button" class="small${expanded ? ' primary' : ''}" data-ext-expand="${esc(ext.id)}" ${ext.loadFailed ? 'disabled' : ''}>${expanded ? '收起' : '设置/调试'}</button>`
+      + `<td class="u-nowrap"><div class="row" style="gap:6px;flex-wrap:nowrap">`
+      + `<button type="button" class="small" data-ext-open-cap="${esc(ext.id)}" title="打开专属插件胶囊页进行设置、环境引导与动作调试">设置 / 调试</button>`
       + `<button type="button" class="small" data-ext-hide="${esc(ext.id)}" data-next-hidden="${isManualHidden ? '0' : '1'}" title="${isManualHidden ? '恢复到所属模块显示' : '移入左侧已隐藏插件折叠栏'}">${isManualHidden ? '显示' : '隐藏'}</button>`
       + `<button type="button" class="small" data-ext-toggle="${esc(ext.id)}" data-ext-next="${ext.enabled ? '0' : '1'}" ${ext.loadFailed ? 'disabled' : ''}>${ext.enabled ? '停用' : '启用'}</button>`
       + uninstallBtn
       + `</div></td>`
       + '</tr>';
-    if (expanded && !ext.loadFailed) {
-      html += renderExtensionDetailRow(ext);
-    }
   }
   listEl.innerHTML = html + '</table>';
 
@@ -2429,13 +2313,6 @@ function renderExtensionsTable(data) {
 
   listEl.querySelectorAll('[data-ext-hide]').forEach((btn) => btn.addEventListener('click', () => {
     window.setPluginCapsuleHidden?.(btn.dataset.extHide, btn.dataset.nextHidden === '1');
-  }));
-
-  listEl.querySelectorAll('[data-ext-expand]').forEach((btn) => btn.addEventListener('click', () => {
-    const id = btn.dataset.extExpand;
-    if (extExpandedIds.has(id)) extExpandedIds.delete(id);
-    else extExpandedIds.add(id);
-    renderExtensionsTable(data);
   }));
 
   listEl.querySelectorAll('[data-ext-toggle]').forEach((btn) => btn.addEventListener('click', async () => {
@@ -2462,10 +2339,6 @@ function renderExtensionsTable(data) {
       await window.uninstallMarketExtension(id);
     }
   }));
-
-  if (typeof window.bindExtensionDetailControls === 'function') {
-    window.bindExtensionDetailControls(listEl);
-  }
 }
 
 async function refreshExtensionsPanel() {
@@ -2479,7 +2352,11 @@ async function refreshExtensionsPanel() {
 }
 
 window.openExtensionSettingsInOps = function openExtensionSettingsInOps(id) {
-  if (id) extExpandedIds.add(id);
+  const clean = String(id || '').trim();
+  if (clean && typeof setConsolePage === 'function' && window.__installedExtensionsMap instanceof Map && window.__installedExtensionsMap.has(clean)) {
+    setConsolePage(`ext:${clean}`, { focus: true });
+    return;
+  }
   if (typeof setConsolePage === 'function') {
     setConsolePage('operations', { focus: true, target: 'section-extensions' });
   }
@@ -2722,7 +2599,7 @@ function renderRefImages(items, stats = {}) {
     : allItems.filter((x) => (x.category || 'character') === refImageCurrentFilterCat);
   if (!list.length) {
     grid.__refGridSig = '';
-    patchHtmlIfChanged(grid, `<div style="grid-column:1/-1">${renderAppleEmptyState({ icon: 'photo', title: allItems.length ? '当前分类下暂无参考图' : '暂无本地画图参考图', hint: allItems.length ? '' : '在上方选图并填写触发标签即可启用自动参考', compact: false })}</div>`);
+    patchHtmlIfChanged(grid, `<div class="ref-img-empty-span">${renderAppleEmptyState({ icon: 'photo', title: allItems.length ? '当前分类下暂无参考图' : '暂无本地画图参考图', hint: allItems.length ? '' : '在上方选图并填写触发标签即可启用自动参考', compact: false })}</div>`);
     return;
   }
   const nextSig = `${refImageCurrentFilterCat}::` + list.map((x) => [
@@ -2736,60 +2613,54 @@ function renderRefImages(items, stats = {}) {
     const card = document.createElement('div');
     const isOff = item.enabled === false || item.missing === true;
     const isSelf = item.isSelf === true;
-    card.style.cssText = `display:flex;flex-direction:column;gap:6px;padding:10px;border-radius:10px;border:1px solid ${isSelf ? 'var(--accent)' : 'var(--border-subtle)'};background:var(--surface);opacity:${isOff ? '0.62' : '1'}`;
+    card.className = `ref-img-card${isSelf ? ' is-self' : ''}${isOff ? ' is-off' : ''}`;
 
     const head = document.createElement('div');
-    head.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:6px';
+    head.className = 'ref-img-head';
     const nameEl = document.createElement('strong');
-    nameEl.style.cssText = 'font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
+    nameEl.className = 'ref-img-title';
     nameEl.title = item.name || item.id;
     nameEl.textContent = item.name || item.id;
     const badgeWrap = document.createElement('div');
-    badgeWrap.style.cssText = 'display:inline-flex;gap:4px;align-items:center;flex-shrink:0';
+    badgeWrap.className = 'ref-img-badges';
     if (isSelf) {
       const selfBadge = document.createElement('span');
-      selfBadge.className = 'pill b';
-      selfBadge.style.fontSize = '11px';
+      selfBadge.className = 'pill b ref-img-pill';
       selfBadge.textContent = '⭐ 本人';
       badgeWrap.appendChild(selfBadge);
     }
     const badge = document.createElement('span');
-    badge.className = `pill ${item.missing ? 'r' : (item.enabled !== false ? 'g' : '')}`;
-    badge.style.fontSize = '11px';
+    badge.className = `pill ref-img-pill ${item.missing ? 'r' : (item.enabled !== false ? 'g' : '')}`.trim();
     badge.textContent = item.missing ? '缺失' : (item.enabled !== false ? '启用' : '停用');
     badgeWrap.appendChild(badge);
     head.append(nameEl, badgeWrap);
 
     const catLine = document.createElement('div');
-    catLine.className = 'meta';
-    catLine.style.fontSize = '11px';
+    catLine.className = 'meta ref-img-cat';
     catLine.textContent = REF_CAT_LABEL_MAP[item.category || 'character'] || '🧑 人物';
 
     const imgBox = document.createElement('div');
-    imgBox.style.cssText = 'height:96px;display:flex;align-items:center;justify-content:center;background:var(--surface-sunken);border-radius:8px;overflow:hidden';
+    imgBox.className = 'ref-img-thumb-well';
     const img = document.createElement('img');
+    img.className = 'ref-img-thumb';
     img.loading = 'lazy';
     img.alt = item.name || item.id;
-    img.style.cssText = 'max-width:100%;max-height:92px;object-fit:contain';
     attachRefImageThumb(img, item.id);
     imgBox.appendChild(img);
 
     const tagsEl = document.createElement('div');
-    tagsEl.className = 'meta';
-    tagsEl.style.cssText = 'font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
+    tagsEl.className = 'meta ref-img-tags';
     const tagsStr = Array.isArray(item.tags) && item.tags.length ? item.tags.join(', ') : '未设触发标签';
     tagsEl.title = `标签：${tagsStr}`;
     tagsEl.textContent = `🏷️ ${tagsStr}`;
 
     const noteEl = document.createElement('div');
-    noteEl.className = 'meta';
-    noteEl.style.cssText = 'font-size:11px;min-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
+    noteEl.className = 'meta ref-img-note';
     noteEl.title = item.note || '';
     noteEl.textContent = item.note ? `📝 ${item.note}` : `ID: ${item.id} · ${Math.max(1, Math.round((Number(item.bytes) || 0) / 1024))}KB`;
 
     const ops = document.createElement('div');
-    ops.className = 'row';
-    ops.style.cssText = 'gap:4px;margin-top:auto;flex-wrap:wrap';
+    ops.className = 'row ref-img-ops';
 
     if ((item.category || 'character') === 'character' && !isSelf && !item.missing) {
       const selfBtn = document.createElement('button');

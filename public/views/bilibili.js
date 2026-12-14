@@ -789,7 +789,23 @@ window.addEventListener('beforeunload', () => {
     }
   }
 
+  function hasLegacyLocalSidebarCache() {
+    try {
+      return Boolean(
+        localStorage.getItem('agy-hakimipara-sidebar-mode') !== null
+        || localStorage.getItem('agy-hakimipara-sidebar-order') !== null
+        || localStorage.getItem('agy-hakimipara-sidebar-expanded') !== null
+        || localStorage.getItem('agy-hakimipara-sidebar-drawer-module') !== null
+        || localStorage.getItem('agy-hakimipara-hidden-plugins') !== null
+        || localStorage.getItem('agy-hakimipara-hidden-plugins-collapsed') !== null
+      );
+    } catch (e) {
+      return false;
+    }
+  }
+
   var hadInitialLocalAppearanceCache = hasLegacyLocalAppearanceCache();
+  var hadInitialLocalSidebarCache = hasLegacyLocalSidebarCache();
 
   try {
     var rawPrefs = JSON.parse(localStorage.getItem(BG_PREFS_KEY) || 'null');
@@ -825,6 +841,29 @@ window.addEventListener('beforeunload', () => {
     try {
       var saved = JSON.parse(localStorage.getItem('agy-hakimi-optics') || 'null');
       if (saved && typeof saved === 'object') return saved;
+    } catch (e) {}
+    return undefined;
+  }
+
+  function collectUiSidebarPayload() {
+    if (window.__catSidebarPrefs && typeof window.__catSidebarPrefs.get === 'function') {
+      return window.__catSidebarPrefs.get();
+    }
+    try {
+      var mode = localStorage.getItem('agy-hakimipara-sidebar-mode');
+      var drawerMod = localStorage.getItem('agy-hakimipara-sidebar-drawer-module');
+      var collapsedRaw = localStorage.getItem('agy-hakimipara-hidden-plugins-collapsed');
+      var orderObj = JSON.parse(localStorage.getItem('agy-hakimipara-sidebar-order') || 'null');
+      var expandedObj = JSON.parse(localStorage.getItem('agy-hakimipara-sidebar-expanded') || 'null');
+      var hiddenArr = JSON.parse(localStorage.getItem('agy-hakimipara-hidden-plugins') || 'null');
+      return {
+        mode: mode === 'drawer' ? 'drawer' : 'list',
+        activeDrawerModule: drawerMod || 'daily',
+        hiddenPluginsCollapsed: collapsedRaw !== '0',
+        orderByModule: (orderObj && typeof orderObj === 'object' && !Array.isArray(orderObj)) ? orderObj : {},
+        expandedByModule: (expandedObj && typeof expandedObj === 'object' && !Array.isArray(expandedObj)) ? expandedObj : {},
+        hiddenPlugins: Array.isArray(hiddenArr) ? hiddenArr : [],
+      };
     } catch (e) {}
     return undefined;
   }
@@ -1670,6 +1709,14 @@ window.addEventListener('beforeunload', () => {
     });
   }
 
+  function applyHydratedSidebarFromBackend(remoteSidebar) {
+    if (!remoteSidebar || typeof remoteSidebar !== 'object' || Array.isArray(remoteSidebar)) return;
+    window.__hydratedUiSidebar = remoteSidebar;
+    if (window.__catSidebarPrefs && typeof window.__catSidebarPrefs.applyFromRemote === 'function') {
+      window.__catSidebarPrefs.applyFromRemote(remoteSidebar);
+    }
+  }
+
   function applyHydratedPrefsFromBackend(remotePrefs, remoteOptics) {
     if (remoteOptics && typeof remoteOptics === 'object') {
       window.__hydratedUiOptics = remoteOptics;
@@ -1709,12 +1756,21 @@ window.addEventListener('beforeunload', () => {
   if (typeof api === 'function') {
     var bootPrefsGen = uiPrefsEditGen;
     var bootBgGen = uiBgEditGen;
+    var bootSidebarGen = (window.__catSidebarPrefs && typeof window.__catSidebarPrefs.getEditGen === 'function')
+      ? window.__catSidebarPrefs.getEditGen()
+      : 0;
     api('/api/ui-prefs').then(function (r) {
       if (!r || !r.ok) return;
       var dynamicWpActive = Boolean(r.wallpaper && (r.wallpaper.mode === 'item' || r.wallpaper.mode === 'prism_sync'));
       if (r.persisted || r.hasCustomBg || dynamicWpActive) {
         if (uiPrefsEditGen === bootPrefsGen && (r.prefs || r.optics)) {
           applyHydratedPrefsFromBackend(r.prefs, r.optics);
+        }
+        var curSidebarGen = (window.__catSidebarPrefs && typeof window.__catSidebarPrefs.getEditGen === 'function')
+          ? window.__catSidebarPrefs.getEditGen()
+          : 0;
+        if (curSidebarGen === bootSidebarGen && r.sidebar) {
+          applyHydratedSidebarFromBackend(r.sidebar);
         }
         if (dynamicWpActive) {
           if (window.__catWallpaperStage && typeof window.__catWallpaperStage.hydrateFromBoot === 'function') {
@@ -1747,13 +1803,19 @@ window.addEventListener('beforeunload', () => {
         return;
       }
 
-      // 后端尚无记录：若本地缓存已有旧版主题/滑块/光学参数或自定义壁纸，自动迁移上传到后端
+      // 后端尚无记录：若本地缓存已有旧版主题/滑块/光学参数/侧边栏布局或自定义壁纸，自动迁移上传到后端
       return localBgBootPromise.then(storedBgToDataUrl).then(function (localDataUrl) {
         var validBg = typeof localDataUrl === 'string'
           && /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(localDataUrl)
           && estimateDataUrlBytes(localDataUrl) > 0
           && estimateDataUrlBytes(localDataUrl) <= MAX_CUSTOM_BG_BYTES;
         var initOptics = collectUiOpticsPayload();
+        var curSidebarGenNow = (window.__catSidebarPrefs && typeof window.__catSidebarPrefs.getEditGen === 'function')
+          ? window.__catSidebarPrefs.getEditGen()
+          : 0;
+        var initSidebar = (hadInitialLocalSidebarCache && curSidebarGenNow === bootSidebarGen)
+          ? collectUiSidebarPayload()
+          : undefined;
         if (validBg && uiBgEditGen === bootBgGen) {
           var bgPayload = {
             dataUrl: localDataUrl,
@@ -1761,11 +1823,16 @@ window.addEventListener('beforeunload', () => {
             prefs: collectUiPrefsPayload(),
           };
           if (initOptics) bgPayload.optics = initOptics;
+          if (initSidebar) bgPayload.sidebar = initSidebar;
           return api('/api/ui-prefs/bg', 'POST', bgPayload);
         }
-        if (hadInitialLocalAppearanceCache && uiPrefsEditGen === bootPrefsGen) {
-          var prefsPayload = { prefs: collectUiPrefsPayload() };
-          if (initOptics) prefsPayload.optics = initOptics;
+        if ((hadInitialLocalAppearanceCache && uiPrefsEditGen === bootPrefsGen) || initSidebar) {
+          var prefsPayload = {};
+          if (hadInitialLocalAppearanceCache && uiPrefsEditGen === bootPrefsGen) {
+            prefsPayload.prefs = collectUiPrefsPayload();
+            if (initOptics) prefsPayload.optics = initOptics;
+          }
+          if (initSidebar) prefsPayload.sidebar = initSidebar;
           return api('/api/ui-prefs', 'POST', prefsPayload);
         }
       });

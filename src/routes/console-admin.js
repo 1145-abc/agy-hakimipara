@@ -117,6 +117,106 @@ function normalizeUiOptics(input = {}, base = DEFAULT_UI_OPTICS) {
   };
 }
 
+const VALID_UI_SIDEBAR_MODULES = Object.freeze(['daily', 'behavior', 'channels', 'ops']);
+export const DEFAULT_UI_SIDEBAR = Object.freeze({
+  mode: 'list',
+  activeDrawerModule: 'daily',
+  hiddenPluginsCollapsed: true,
+  orderByModule: Object.freeze({}),
+  expandedByModule: Object.freeze({}),
+  hiddenPlugins: Object.freeze([]),
+});
+
+function sanitizeUiSidebarOrderMap(rawMap, fallbackMap) {
+  const out = {};
+  const seed = (fallbackMap && typeof fallbackMap === 'object' && !Array.isArray(fallbackMap)) ? fallbackMap : {};
+  for (const mod of VALID_UI_SIDEBAR_MODULES) {
+    if (!Array.isArray(seed[mod])) continue;
+    const cleanSeed = [];
+    const seenSeed = new Set();
+    for (const item of seed[mod]) {
+      const s = typeof item === 'string' ? item.trim() : '';
+      if (!s || !/^[a-zA-Z0-9:_-]{1,64}$/.test(s) || seenSeed.has(s)) continue;
+      seenSeed.add(s);
+      cleanSeed.push(s);
+      if (cleanSeed.length >= 48) break;
+    }
+    if (cleanSeed.length) out[mod] = cleanSeed;
+  }
+  if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return out;
+  for (const mod of VALID_UI_SIDEBAR_MODULES) {
+    if (!Object.hasOwn(rawMap, mod)) continue;
+    const arr = rawMap[mod];
+    if (!Array.isArray(arr)) {
+      delete out[mod];
+      continue;
+    }
+    const clean = [];
+    const seen = new Set();
+    for (const item of arr) {
+      const s = typeof item === 'string' ? item.trim() : '';
+      if (!s || !/^[a-zA-Z0-9:_-]{1,64}$/.test(s) || seen.has(s)) continue;
+      seen.add(s);
+      clean.push(s);
+      if (clean.length >= 48) break;
+    }
+    if (clean.length) out[mod] = clean;
+    else delete out[mod];
+  }
+  return out;
+}
+
+function sanitizeUiSidebarExpandedMap(rawMap, fallbackMap) {
+  const out = {};
+  const seed = (fallbackMap && typeof fallbackMap === 'object' && !Array.isArray(fallbackMap)) ? fallbackMap : {};
+  for (const mod of VALID_UI_SIDEBAR_MODULES) {
+    if (typeof seed[mod] === 'boolean') out[mod] = seed[mod];
+  }
+  if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return out;
+  for (const mod of VALID_UI_SIDEBAR_MODULES) {
+    if (!Object.hasOwn(rawMap, mod)) continue;
+    if (typeof rawMap[mod] === 'boolean') out[mod] = rawMap[mod];
+    else if (rawMap[mod] === null) delete out[mod];
+  }
+  return out;
+}
+
+function sanitizeUiHiddenPlugins(rawArr, fallbackArr) {
+  const source = Array.isArray(rawArr) ? rawArr : (Array.isArray(fallbackArr) ? fallbackArr : []);
+  const out = [];
+  const seen = new Set();
+  for (const item of source) {
+    const s = typeof item === 'string' ? item.trim() : '';
+    if (!s || !/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(s) || seen.has(s)) continue;
+    seen.add(s);
+    out.push(s);
+    if (out.length >= 64) break;
+  }
+  return out;
+}
+
+export function normalizeUiSidebar(input = {}, base = DEFAULT_UI_SIDEBAR) {
+  const src = (input && typeof input === 'object' && !Array.isArray(input)) ? input : {};
+  const fb = (base && typeof base === 'object' && !Array.isArray(base)) ? base : DEFAULT_UI_SIDEBAR;
+  const rawMode = typeof src.mode === 'string' ? src.mode.trim().toLowerCase() : '';
+  const fbMode = fb.mode === 'drawer' ? 'drawer' : 'list';
+  const mode = rawMode === 'drawer' ? 'drawer' : (rawMode === 'list' ? 'list' : fbMode);
+  const rawMod = typeof src.activeDrawerModule === 'string' ? src.activeDrawerModule.trim().toLowerCase() : '';
+  const fbMod = VALID_UI_SIDEBAR_MODULES.includes(fb.activeDrawerModule) ? fb.activeDrawerModule : 'daily';
+  const activeDrawerModule = VALID_UI_SIDEBAR_MODULES.includes(rawMod) ? rawMod : fbMod;
+  const hiddenPluginsCollapsed = typeof src.hiddenPluginsCollapsed === 'boolean'
+    ? src.hiddenPluginsCollapsed
+    : (typeof fb.hiddenPluginsCollapsed === 'boolean' ? fb.hiddenPluginsCollapsed : true);
+  return {
+    mode,
+    activeDrawerModule,
+    hiddenPluginsCollapsed,
+    orderByModule: sanitizeUiSidebarOrderMap(src.orderByModule, fb.orderByModule),
+    expandedByModule: sanitizeUiSidebarExpandedMap(src.expandedByModule, fb.expandedByModule),
+    hiddenPlugins: sanitizeUiHiddenPlugins(src.hiddenPlugins, fb.hiddenPlugins),
+  };
+}
+
 function normalizeUiPrefs(input = {}, base = DEFAULT_UI_PREFS) {
   const src = (input && typeof input === 'object' && !Array.isArray(input)) ? input : {};
   const fallback = (base && typeof base === 'object' && !Array.isArray(base)) ? base : DEFAULT_UI_PREFS;
@@ -2647,6 +2747,7 @@ export function createConsoleAdminRoutes(ctx) {
         const prefs = normalizeUiPrefs(persisted ? raw : {}, DEFAULT_UI_PREFS);
         const optics = normalizeUiOptics(persisted ? raw?.optics : {}, DEFAULT_UI_OPTICS);
         const wallpaper = normalizeWallpaperPrefs(persisted ? raw?.wallpaper : {}, DEFAULT_WALLPAPER_PREFS);
+        const sidebar = normalizeUiSidebar(persisted ? raw?.sidebar : {}, DEFAULT_UI_SIDEBAR);
         const bgInfo = findPersistedUiBgFile(STATE_DIR);
         sendJson({
           ok: true,
@@ -2660,6 +2761,7 @@ export function createConsoleAdminRoutes(ctx) {
           prefs,
           optics,
           wallpaper,
+          sidebar,
         });
         return true;
       }
@@ -2667,8 +2769,13 @@ export function createConsoleAdminRoutes(ctx) {
       if (req.method === 'POST' && url.pathname === '/api/ui-prefs') {
         const body = await readBody();
         const hasPrefsObj = Boolean(body && typeof body.prefs === 'object' && !Array.isArray(body.prefs));
-        const hasOpticsOnly = Boolean(!hasPrefsObj && body && typeof body === 'object' && !Array.isArray(body) && body.optics && Object.keys(body).every((k) => k === 'optics'));
-        const incomingPrefs = hasPrefsObj ? body.prefs : (hasOpticsOnly ? {} : (body || {}));
+        const bodyKeys = (body && typeof body === 'object' && !Array.isArray(body)) ? Object.keys(body) : [];
+        const hasSubPrefsOnly = Boolean(
+          !hasPrefsObj
+          && bodyKeys.length > 0
+          && bodyKeys.every((k) => k === 'optics' || k === 'wallpaper' || k === 'sidebar')
+        );
+        const incomingPrefs = hasPrefsObj ? body.prefs : (hasSubPrefsOnly ? {} : (body || {}));
         const incomingOptics = (body && typeof body.optics === 'object' && !Array.isArray(body.optics))
           ? body.optics
           : (hasPrefsObj && typeof body.prefs.optics === 'object' && !Array.isArray(body.prefs.optics) ? body.prefs.optics : {});
@@ -2676,13 +2783,23 @@ export function createConsoleAdminRoutes(ctx) {
         const prevPrefs = normalizeUiPrefs(prevRaw || {}, DEFAULT_UI_PREFS);
         const prevOptics = normalizeUiOptics(prevRaw?.optics || {}, DEFAULT_UI_OPTICS);
         const prevWallpaper = normalizeWallpaperPrefs(prevRaw?.wallpaper || {}, DEFAULT_WALLPAPER_PREFS);
+        const prevSidebar = normalizeUiSidebar(prevRaw?.sidebar || {}, DEFAULT_UI_SIDEBAR);
         const nextPrefs = normalizeUiPrefs(incomingPrefs, prevPrefs);
         const nextOptics = normalizeUiOptics(incomingOptics, prevOptics);
         const nextWallpaper = (body && typeof body.wallpaper === 'object' && !Array.isArray(body.wallpaper))
           ? normalizeWallpaperPrefs(body.wallpaper, prevWallpaper)
           : prevWallpaper;
+        const nextSidebar = (body && typeof body.sidebar === 'object' && !Array.isArray(body.sidebar))
+          ? normalizeUiSidebar(body.sidebar, prevSidebar)
+          : prevSidebar;
         const updatedAt = Date.now();
-        atomicWriteJson(uiPrefsPath, { ...nextPrefs, optics: nextOptics, wallpaper: nextWallpaper, updatedAt });
+        atomicWriteJson(uiPrefsPath, {
+          ...nextPrefs,
+          optics: nextOptics,
+          wallpaper: nextWallpaper,
+          sidebar: nextSidebar,
+          updatedAt,
+        });
         const bgInfo = findPersistedUiBgFile(STATE_DIR);
         sendJson({
           ok: true,
@@ -2692,6 +2809,7 @@ export function createConsoleAdminRoutes(ctx) {
           prefs: nextPrefs,
           optics: nextOptics,
           wallpaper: nextWallpaper,
+          sidebar: nextSidebar,
         });
         return true;
       }
@@ -2782,10 +2900,14 @@ export function createConsoleAdminRoutes(ctx) {
         const prevPrefs = normalizeUiPrefs(prevRaw || {}, DEFAULT_UI_PREFS);
         const prevOptics = normalizeUiOptics(prevRaw?.optics || {}, DEFAULT_UI_OPTICS);
         const prevWallpaper = normalizeWallpaperPrefs(prevRaw?.wallpaper || {}, DEFAULT_WALLPAPER_PREFS);
+        const prevSidebar = normalizeUiSidebar(prevRaw?.sidebar || {}, DEFAULT_UI_SIDEBAR);
         const incomingPrefs = (body && typeof body.prefs === 'object' && !Array.isArray(body.prefs)) ? body.prefs : {};
         const incomingOptics = (body && typeof body.optics === 'object' && !Array.isArray(body.optics))
           ? body.optics
           : (typeof incomingPrefs.optics === 'object' && !Array.isArray(incomingPrefs.optics) ? incomingPrefs.optics : {});
+        const nextSidebar = (body && typeof body.sidebar === 'object' && !Array.isArray(body.sidebar))
+          ? normalizeUiSidebar(body.sidebar, prevSidebar)
+          : prevSidebar;
         const nextFileName = typeof body?.fileName === 'string'
           ? body.fileName
           : (typeof incomingPrefs.fileName === 'string' ? incomingPrefs.fileName : (prevPrefs.fileName || `ui-custom-bg.${sniff.ext}`));
@@ -2793,7 +2915,13 @@ export function createConsoleAdminRoutes(ctx) {
         const nextOptics = normalizeUiOptics(incomingOptics, prevOptics);
         const nextWallpaper = normalizeWallpaperPrefs({ ...prevWallpaper, mode: 'upload', itemId: '' }, prevWallpaper);
         const updatedAt = Date.now();
-        atomicWriteJson(uiPrefsPath, { ...nextPrefs, optics: nextOptics, wallpaper: nextWallpaper, updatedAt });
+        atomicWriteJson(uiPrefsPath, {
+          ...nextPrefs,
+          optics: nextOptics,
+          wallpaper: nextWallpaper,
+          sidebar: nextSidebar,
+          updatedAt,
+        });
         log?.(`控制台：已保存自定义背景图片 (${sniff.ext}, ${Math.round(buf.length / 1024)} KB)`);
         sendJson({
           ok: true,
@@ -2807,6 +2935,7 @@ export function createConsoleAdminRoutes(ctx) {
           prefs: nextPrefs,
           optics: nextOptics,
           wallpaper: nextWallpaper,
+          sidebar: nextSidebar,
         });
         return true;
       }
@@ -2831,8 +2960,15 @@ export function createConsoleAdminRoutes(ctx) {
           const nextPrefs = normalizeUiPrefs({ ...(prevRaw || {}), fileName: '' }, DEFAULT_UI_PREFS);
           const prevOptics = normalizeUiOptics(prevRaw?.optics || {}, DEFAULT_UI_OPTICS);
           const prevWallpaper = normalizeWallpaperPrefs(prevRaw?.wallpaper || {}, DEFAULT_WALLPAPER_PREFS);
+          const prevSidebar = normalizeUiSidebar(prevRaw?.sidebar || {}, DEFAULT_UI_SIDEBAR);
           nextWallpaper = normalizeWallpaperPrefs({ ...prevWallpaper, mode: 'none', itemId: '' }, prevWallpaper);
-          atomicWriteJson(uiPrefsPath, { ...nextPrefs, optics: prevOptics, wallpaper: nextWallpaper, updatedAt: Date.now() });
+          atomicWriteJson(uiPrefsPath, {
+            ...nextPrefs,
+            optics: prevOptics,
+            wallpaper: nextWallpaper,
+            sidebar: prevSidebar,
+            updatedAt: Date.now(),
+          });
         }
         if (removedCount > 0) {
           log?.('控制台：已清除自定义背景图片并恢复默认背景');

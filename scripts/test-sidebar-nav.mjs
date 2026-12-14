@@ -187,4 +187,29 @@ test('computeHiddenSectionState hides bar completely when empty and supports col
   });
 });
 
+test('resolveDrawerSwitchDirection computes horizontal spatial direction across 4 modules', () => {
+  assert.equal(logic.resolveDrawerSwitchDirection('daily', 'behavior'), 1);
+  assert.equal(logic.resolveDrawerSwitchDirection('daily', 'ops'), 1);
+  assert.equal(logic.resolveDrawerSwitchDirection('ops', 'channels'), -1);
+  assert.equal(logic.resolveDrawerSwitchDirection('channels', 'daily'), -1);
+  assert.equal(logic.resolveDrawerSwitchDirection('behavior', 'behavior'), 0);
+});
+
+test('resolvePluginIconKey and renderPluginIconSvg map semantic monochrome SF icons with zero colored emoji', () => {
+  assert.equal(logic.resolvePluginIconKey({ id: 'fluidsynth-composer', name: '智能编曲' }), 'music');
+  assert.equal(logic.resolvePluginIconKey({ id: 'persona-fortune', tags: ['运势', 'tarot'] }), 'sparkles');
+  assert.equal(logic.resolvePluginIconKey({ id: 'live-keyword-watch', name: '关键词盯盘' }), 'eye');
+  assert.equal(logic.resolvePluginIconKey({ id: 'pomodoro-timer', commands: ['/timer'] }), 'clock');
+  assert.equal(logic.resolvePluginIconKey({ id: 'coc-dice-helper' }), 'dice');
+  assert.equal(logic.resolvePluginIconKey({ id: 'custom-icon-ext', icon: 'wand.and.stars' }), 'sparkles');
+  assert.equal(logic.resolvePluginIconKey({ id: 'my-local-helper', source: 'local' }), 'terminal');
+  assert.equal(logic.resolvePluginIconKey({ id: 'overview-quick-notes', name: '随手便签' }), 'puzzle');
+
+  for (const key of Object.keys(logic.PLUGIN_ICON_PATHS)) {
+    const svg = logic.renderPluginIconSvg(key, 'lg-sf-ico');
+    assert.match(svg, /^<svg class="lg-sf-ico" viewBox="0 0 24 24"/);
+    assert.equal(/[\u{1F300}-\u{1FAFF}]/u.test(svg), false, `Icon ${key} must not contain colored emoji`);
+  }
+});
+
 

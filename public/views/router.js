@@ -74,8 +74,13 @@ var __lgPageStageGhosts = __lgPageStageGhosts || new WeakMap();
 
 function resolvePrimaryNavDirection(prevPage, nextPage) {
   let order = [];
-  const navBtns = document.querySelectorAll('#mainNav [data-view]');
-  if (navBtns && navBtns.length) {
+  const mainNavRoot = document.getElementById('mainNav');
+  const hiddenNavRoot = document.getElementById('navHiddenPluginsList');
+  const navBtns = [
+    ...(mainNavRoot && typeof mainNavRoot.querySelectorAll === 'function' ? mainNavRoot.querySelectorAll('[data-view]') : []),
+    ...(hiddenNavRoot && typeof hiddenNavRoot.querySelectorAll === 'function' ? hiddenNavRoot.querySelectorAll('[data-view]') : []),
+  ];
+  if (navBtns.length) {
     order = Array.from(navBtns)
       .filter((b) => b && b.style?.display !== 'none' && !b.hidden)
       .map((b) => b.dataset?.view)
@@ -1447,7 +1452,8 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   }
   syncLiquidBottomDock(page);
   let activePrimaryNavBtn = null;
-  document.querySelectorAll('#mainNav [data-view]').forEach(button => {
+  const primaryNavRoot = document.getElementById('mainNav');
+  (primaryNavRoot && typeof primaryNavRoot.querySelectorAll === 'function' ? primaryNavRoot.querySelectorAll('[data-view]') : []).forEach(button => {
     const selected = button.dataset.view === page;
     button.classList.toggle('active', selected);
     if (selected) {
@@ -1738,11 +1744,35 @@ window.setConsolePage = setConsolePage;
     if (typeof requestAnimationFrame === 'function') st.raf = requestAnimationFrame(stepSpring);
   }
 
+  function getNavOffset(el) {
+    let x = 0;
+    let y = 0;
+    let cur = el;
+    let guard = 0;
+    while (cur && cur !== nav && guard < 8) {
+      x += Number(cur.offsetLeft) || 0;
+      y += Number(cur.offsetTop) || 0;
+      const nextParent = cur.offsetParent;
+      if (!nextParent || (typeof nav.contains === 'function' && nextParent !== nav && !nav.contains(nextParent))) {
+        break;
+      }
+      cur = nextParent;
+      guard += 1;
+    }
+    return { x, y };
+  }
+
   function sync({ immediate = false } = {}) {
     const btn = getActiveBtn();
-    if (!btn || btn.offsetWidth <= 0 || btn.offsetHeight <= 0) return;
-    st.tx = btn.offsetLeft || 0;
-    st.ty = btn.offsetTop || 0;
+    if (!btn) {
+      if (st.ready && thumb.style.opacity !== '0') thumb.style.opacity = '0';
+      return;
+    }
+    if (btn.offsetWidth <= 0 || btn.offsetHeight <= 0) return;
+    if (thumb.style.opacity === '0') thumb.style.opacity = '';
+    const pos = getNavOffset(btn);
+    st.tx = pos.x;
+    st.ty = pos.y;
     st.tw = btn.offsetWidth;
     st.th = btn.offsetHeight;
     const reduced = Boolean((__reducedMotionQuery && __reducedMotionQuery.matches) || document.documentElement?.classList?.contains('spring-reduced-motion'));
@@ -1766,7 +1796,7 @@ window.setConsolePage = setConsolePage;
     }
   }
   window.syncPrimaryNavThumb = sync;
-  nav.__lgNav = { sync, _state: st };
+  nav.__lgNav = { sync, _state: st, getNavOffset };
 
   // 支持按住当前激活导航项上下拖拽轻拂快速掠过选页（按压瞬间化为 Apple 零底影清透水晶透镜，曲边掠过标题实时折射色散）
   let dragPtrId = null;
@@ -1776,8 +1806,18 @@ window.setConsolePage = setConsolePage;
   let lastMoveT = 0;
   let dragVy = 0;
   let dragNavSnapshot = null;
+  const abortThumbDragForReorder = () => {
+    dragNavSnapshot = null;
+    dragPtrId = null;
+    window.__lgNavDragging = false;
+    st.pressing = false;
+    st.dragging = false;
+    nav.classList?.remove?.('is-nav-pressing', 'is-nav-dragging');
+    sync({ immediate: true });
+  };
   nav.addEventListener?.('pointerdown', (ev) => {
     if (ev.button !== 0) return;
+    if (ev.target?.closest?.('.nav-drag-handle') || document.documentElement?.dataset?.sidebarDragging === '1') return;
     const btn = ev.target?.closest?.('.nav-item.active');
     if (!btn || window.innerWidth <= 860) return;
     dragPtrId = ev.pointerId;
@@ -1786,11 +1826,15 @@ window.setConsolePage = setConsolePage;
     lastMoveY = ev.clientY;
     lastMoveT = Date.now();
     dragVy = 0;
-    const visItems = Array.from(nav.querySelectorAll('.nav-item')).filter((b) => b.offsetHeight > 0 && b.style.display !== 'none');
-    dragNavSnapshot = visItems.length ? {
-      minY: visItems[0].offsetTop,
-      maxY: visItems[visItems.length - 1].offsetTop,
-      boxes: visItems.map((b) => ({ el: b, cy: b.offsetTop + b.offsetHeight * 0.5 })),
+    const visItems = Array.from(nav.querySelectorAll('.nav-item')).filter((b) => !b.hidden && b.offsetHeight > 0 && b.style.display !== 'none');
+    const measuredBoxes = visItems.map((b) => {
+      const p = getNavOffset(b);
+      return { el: b, top: p.y, cy: p.y + b.offsetHeight * 0.5 };
+    });
+    dragNavSnapshot = measuredBoxes.length ? {
+      minY: measuredBoxes[0].top,
+      maxY: measuredBoxes[measuredBoxes.length - 1].top,
+      boxes: measuredBoxes,
     } : null;
     window.__lgNavDragging = true;
     st.pressing = true;
@@ -1803,6 +1847,10 @@ window.setConsolePage = setConsolePage;
   });
   window.addEventListener?.('pointermove', (ev) => {
     if (dragPtrId == null || (ev.pointerId != null && ev.pointerId !== dragPtrId)) return;
+    if (document.documentElement?.dataset?.sidebarDragging === '1') {
+      abortThumbDragForReorder();
+      return;
+    }
     const dy = ev.clientY - startY;
     if (!st.dragging && Math.abs(dy) < 5) return;
     st.dragging = true;
@@ -1822,6 +1870,10 @@ window.setConsolePage = setConsolePage;
   });
   const finishDrag = (ev) => {
     if (dragPtrId == null || (ev?.pointerId != null && ev.pointerId !== dragPtrId)) return;
+    if (document.documentElement?.dataset?.sidebarDragging === '1') {
+      abortThumbDragForReorder();
+      return;
+    }
     const wasDragging = st.dragging;
     const snap = dragNavSnapshot;
     dragNavSnapshot = null;
@@ -1837,13 +1889,14 @@ window.setConsolePage = setConsolePage;
       }
       return;
     }
-    const items = snap ? snap.boxes.map((x) => x.el) : Array.from(nav.querySelectorAll('.nav-item')).filter((b) => b.offsetHeight > 0 && b.style.display !== 'none');
+    const items = snap ? snap.boxes.map((x) => x.el) : Array.from(nav.querySelectorAll('.nav-item')).filter((b) => !b.hidden && b.offsetHeight > 0 && b.style.display !== 'none');
     if (!items.length) { sync(); return; }
     const projectedCenterY = st.y + st.h * 0.5 + Math.max(-180, Math.min(180, dragVy * 0.085));
     let best = items[0];
     let bestDist = Infinity;
     for (const b of items) {
-      const cY = b.offsetTop + b.offsetHeight * 0.5;
+      const p = getNavOffset(b);
+      const cY = p.y + b.offsetHeight * 0.5;
       const d = Math.abs(cY - projectedCenterY);
       if (d < bestDist) { bestDist = d; best = b; }
     }
@@ -1877,9 +1930,34 @@ document.querySelectorAll('[data-view]').forEach(button => {
     setConsolePage(button.dataset.view, { focus: true, target: button.dataset.target });
   });
 });
+function decodeConsoleHashRoute(rawHash) {
+  const trimmed = String(rawHash || '').replace(/^#/, '').trim();
+  if (!trimmed) return '';
+  try {
+    return decodeURIComponent(trimmed).trim();
+  } catch {
+    return trimmed;
+  }
+}
+
 window.addEventListener('hashchange', () => {
-  const raw = location.hash.slice(1);
-  if (!raw || Object.hasOwn(consolePages, raw) || Object.hasOwn(consolePageAliases, raw)) {
+  const raw = decodeConsoleHashRoute(location.hash);
+  if (!raw) {
+    setConsolePage('overview', { updateHash: false });
+    return;
+  }
+  if (raw.startsWith('ext:')) {
+    const extId = raw.slice(4).trim();
+    const isInstalled = Boolean(extId && window.__installedExtensionsMap instanceof Map && window.__installedExtensionsMap.has(extId));
+    setConsolePage(isInstalled ? `ext:${extId}` : 'market', { updateHash: false });
+    return;
+  }
+  const extAliases = window.__extCapsuleAliases;
+  if (extAliases && Object.hasOwn(extAliases, raw)) {
+    setConsolePage(raw, { updateHash: false });
+    return;
+  }
+  if (Object.hasOwn(consolePages, raw) || Object.hasOwn(consolePageAliases, raw)) {
     setConsolePage(raw, { updateHash: false });
   }
 });
@@ -3538,16 +3616,134 @@ function closeConsoleSearch(opts) {
     searchResults.hidden = true;
   }
 }
+const EXT_SEARCH_MODULE_LABELS = {
+  daily: '日常与人格',
+  behavior: '群聊与行为',
+  channels: '渠道与连接',
+  ops: '管理与运维',
+};
+
+function resolveSearchModuleLabel(modId) {
+  const clean = String(modId || 'ops').trim().toLowerCase();
+  const fromLogic = globalThis.SidebarNavLogic?.getModuleMeta?.(clean)?.label;
+  return fromLogic || EXT_SEARCH_MODULE_LABELS[clean] || '管理与运维';
+}
+
+function collectDynamicExtensionSearchMatches(query) {
+  const primaryEntries = [];
+  const settingEntries = [];
+  const installedMap = window.__installedExtensionsMap instanceof Map ? window.__installedExtensionsMap : new Map();
+
+  for (const ext of installedMap.values()) {
+    if (!ext || !ext.id) continue;
+    const extId = String(ext.id).trim();
+    const titleLabel = String(ext.capsuleLabel || ext.name || extId).trim();
+    const modLabel = resolveSearchModuleLabel(ext.module);
+    const cmds = Array.isArray(ext.commands)
+      ? ext.commands.map((c) => (typeof c === 'string' ? c : (c?.command || c?.name || ''))).map((s) => String(s || '').trim()).filter(Boolean)
+      : [];
+    const tags = Array.isArray(ext.tags) ? ext.tags.map((t) => String(t || '').trim()).filter(Boolean) : [];
+    const hay = [
+      '已装插件', '插件胶囊', modLabel,
+      extId, ext.name, ext.capsuleLabel, ext.capsuleId, ext.description,
+      ...cmds, ...tags,
+    ].filter(Boolean).join(' ').toLowerCase();
+
+    if (hay.includes(query)) {
+      const matchedCmd = cmds.find((c) => c.toLowerCase().includes(query));
+      primaryEntries.push({
+        page: `ext:${extId}`,
+        label: matchedCmd ? `${titleLabel} (${matchedCmd})` : titleLabel,
+        caption: `已装插件 · ${modLabel}`,
+        onSelect: () => {
+          setConsolePage(`ext:${extId}`, { focus: true });
+        },
+      });
+    }
+
+    const settings = Array.isArray(ext.settings) ? ext.settings : [];
+    for (const s of settings) {
+      if (!s || !s.key) continue;
+      const sKey = String(s.key).trim();
+      const sLabel = String(s.label || sKey).trim();
+      const sHay = [
+        '插件设置', titleLabel, ext.name, extId,
+        sKey, sLabel, s.description, s.placeholder,
+      ].filter(Boolean).join(' ').toLowerCase();
+      if (!sHay.includes(query)) continue;
+      settingEntries.push({
+        page: `ext:${extId}`,
+        label: `${titleLabel} · ${sLabel}`,
+        caption: '插件设置',
+        onSelect: () => {
+          setConsolePage(`ext:${extId}`, { focus: true });
+          const fieldId = `ext_cap_cfg_${extId}_${sKey}`;
+          const rawEl = document.getElementById(fieldId);
+          if (!rawEl) return;
+          const aqBtn = rawEl.parentElement?.querySelector?.('.aq-select-btn');
+          const focusEl = (rawEl.classList?.contains('aq-native-hidden') && aqBtn) ? aqBtn : rawEl;
+          const rowEl = rawEl.closest?.('.ext-field-row') || focusEl;
+          rowEl.scrollIntoView?.({ block: 'center', behavior: 'instant' });
+          focusEl.focus?.({ preventScroll: true });
+          rowEl.classList?.add?.('search-highlight');
+          setTimeout(() => rowEl.classList?.remove?.('search-highlight'), 2000);
+        },
+      });
+    }
+  }
+
+  const marketList = typeof window.__getExtensionMarketList === 'function'
+    ? window.__getExtensionMarketList()
+    : [];
+  if (Array.isArray(marketList)) {
+    for (const item of marketList) {
+      if (!item || !item.id) continue;
+      const itemId = String(item.id).trim();
+      if (!itemId || installedMap.has(itemId)) continue;
+      const modLabel = resolveSearchModuleLabel(item.module);
+      const cmds = Array.isArray(item.commands)
+        ? item.commands.map((c) => (typeof c === 'string' ? c : (c?.command || c?.name || ''))).map((s) => String(s || '').trim()).filter(Boolean)
+        : [];
+      const tags = Array.isArray(item.tags) ? item.tags.map((t) => String(t || '').trim()).filter(Boolean) : [];
+      const mktHay = [
+        '插件商店', '扩展市场', modLabel,
+        itemId, item.name, item.capsuleLabel, item.summary, item.description, item.author,
+        ...cmds, ...tags,
+      ].filter(Boolean).join(' ').toLowerCase();
+      if (!mktHay.includes(query)) continue;
+      const baseName = String(item.name || itemId).trim();
+      primaryEntries.push({
+        page: 'market',
+        label: item.version ? `${baseName} (v${item.version})` : baseName,
+        caption: `插件商店 · ${item.installed ? '已安装' : '可获取'}`,
+        onSelect: () => {
+          if (typeof window.openExtensionMarket === 'function') {
+            window.openExtensionMarket({ tab: 'browse', module: '', highlightId: itemId });
+          } else {
+            setConsolePage('market', { focus: true });
+          }
+        },
+      });
+    }
+  }
+
+  return { primaryEntries, settingEntries };
+}
+
 searchInput.addEventListener('input', () => {
   const query = searchInput.value.trim().toLowerCase();
   if (!query) return closeConsoleSearch();
   const popCtrl = typeof window !== 'undefined' ? window.__lgPopover : null;
   if (popCtrl && typeof popCtrl.cancelClose === 'function') popCtrl.cancelClose(searchResults);
   searchResults.replaceChildren();
-  const matches = featureIndex.filter(entry => ((consolePages[entry.page]?.[0] || entry.page) + entry.label + entry.target.id).toLowerCase().includes(query)).slice(0,12);
+  const staticHits = featureIndex.filter(entry => ((consolePages[entry.page]?.[0] || entry.page) + entry.label + (entry.target?.id || '')).toLowerCase().includes(query));
+  const staticSections = staticHits.filter(entry => entry.target?.tagName === 'SECTION');
+  const staticControls = staticHits.filter(entry => entry.target?.tagName !== 'SECTION');
+  const dynHits = collectDynamicExtensionSearchMatches(query);
+  const matches = [...staticSections, ...dynHits.primaryEntries, ...dynHits.settingEntries, ...staticControls].slice(0, 12);
   if (!matches.length) {
     const empty = document.createElement('p');
-    empty.textContent = '未找到匹配功能，试试「唤醒」「白名单」或「表情」。';
+    empty.textContent = '未找到匹配功能，试试「唤醒」「白名单」或「插件商店」。';
     searchResults.append(empty);
   } else {
     const hl = document.createElement('div');
@@ -3560,9 +3756,15 @@ searchInput.addEventListener('input', () => {
     button.type = 'button';
     if (idx === 0) button.classList.add('is-search-active');
     const title = document.createElement('span'); title.textContent = entry.label;
-    const caption = document.createElement('small'); caption.textContent = entry.openUpdaterModal ? '升级控制面板' : (consolePages[entry.page]?.[0] || entry.page);
+    const caption = document.createElement('small');
+    caption.textContent = entry.caption || (entry.openUpdaterModal ? '升级控制面板' : (consolePages[entry.page]?.[0] || entry.page));
     button.append(title,caption);
     button.addEventListener('click', () => {
+      if (typeof entry.onSelect === 'function') {
+        closeConsoleSearch();
+        entry.onSelect();
+        return;
+      }
       if (entry.openUpdaterModal) {
         closeConsoleSearch();
         openUpdaterSearchBtn.click();

@@ -784,7 +784,7 @@
         return svgClone;
       } catch (e) { return null; }
     }
-    if (node.classList && node.classList.contains && node.classList.contains('ms-check-dot')) return null;
+    if (node.classList && node.classList.contains && (node.classList.contains('ms-check-dot') || node.classList.contains('sidebar-drawer-dot'))) return null;
     var outTag = (rawTag === 'strong' || rawTag === 'small' || rawTag === 'em' || rawTag === 'b' || rawTag === 'div') ? rawTag : 'span';
     var el = document.createElement(outTag);
     if (node.classList && node.classList.contains) {
@@ -810,7 +810,25 @@
     return el;
   }
 
-  function measureAndRebuildDropletScene(scene, items) {
+  function resolveOffsetWithinTrack(el, track) {
+    var x = 0;
+    var y = 0;
+    var cur = el;
+    var guard = 0;
+    while (cur && cur !== track && guard < 8) {
+      x += Number(cur.offsetLeft) || 0;
+      y += Number(cur.offsetTop) || 0;
+      var nextParent = cur.offsetParent;
+      if (!nextParent || !track || (typeof track.contains === 'function' && nextParent !== track && !track.contains(nextParent))) {
+        break;
+      }
+      cur = nextParent;
+      guard += 1;
+    }
+    return { x: x, y: y };
+  }
+
+  function measureAndRebuildDropletScene(scene, items, track) {
     if (!scene) return { count: 0, boxes: [] };
     if (typeof scene.replaceChildren === 'function') scene.replaceChildren();
     else scene.innerHTML = '';
@@ -818,8 +836,9 @@
     for (var i = 0; i < items.length; i++) {
       var it = items[i];
       if (!it || it.hidden || (it.style && it.style.display === 'none')) continue;
-      var ix = Number(it.offsetLeft) || 0;
-      var iy = Number(it.offsetTop) || 0;
+      var relPos = resolveOffsetWithinTrack(it, track);
+      var ix = relPos.x;
+      var iy = relPos.y;
       var iw = Number(it.offsetWidth) || 0;
       var ih = Number(it.offsetHeight) || 0;
       if (iw <= 0 || ih <= 0) continue;
@@ -830,6 +849,7 @@
         if (it.classList.contains('nav-item')) clone.classList.add('lg-di-nav');
         else if (it.classList.contains('nav-label')) clone.classList.add('lg-di-nav-label');
         else if (it.classList.contains('ms-effort-pill')) clone.classList.add('lg-di-effort');
+        else if (it.classList.contains('sidebar-drawer-tab')) clone.classList.add('lg-di-drawer');
         else if (it.classList.contains('sess-filter-tab') || it.classList.contains('v2-op-tab')) { clone.classList.add('lg-di-seg'); clone.classList.add('lg-di-sess'); }
         else if ((it.dataset && it.dataset.obMode) || (typeof it.hasAttribute === 'function' && it.hasAttribute('data-ob-mode'))) { clone.classList.add('lg-di-seg'); clone.classList.add('lg-di-ob'); }
         else clone.classList.add('lg-di-seg');
@@ -955,7 +975,7 @@
       if (rec.layoutSig !== sig || !rec.itemBoxes.length) {
         rec.scene.style.width = tw + 'px';
         rec.scene.style.height = th + 'px';
-        var built = measureAndRebuildDropletScene(rec.scene, items);
+        var built = measureAndRebuildDropletScene(rec.scene, items, track);
         rec.itemCount = built.count;
         rec.itemBoxes = built.boxes;
         rec.trackW = tw;
@@ -1144,8 +1164,15 @@
   var CARD_EASE_OUT_SEL = '.card, .ms-effort-pill, .v2-tool-item';
   function isSliderTrackManagedButton(el) {
     var p = el && el.parentElement;
-    if (!p || !p.classList || typeof p.classList.contains !== 'function') return false;
-    return Boolean(p.classList.contains('has-lg-nav-thumb') || p.classList.contains('has-lg-thumb'));
+    var depth = 0;
+    while (p && depth < 4) {
+      if (p.classList && typeof p.classList.contains === 'function') {
+        if (p.classList.contains('has-lg-nav-thumb') || p.classList.contains('has-lg-thumb')) return true;
+      }
+      p = p.parentElement;
+      depth += 1;
+    }
+    return false;
   }
   function isCardEaseElement(el) {
     return Boolean((el && el.matches && el.matches(CARD_EASE_OUT_SEL)) || isSliderTrackManagedButton(el));

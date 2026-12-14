@@ -13,8 +13,11 @@
   var STORAGE_EXPANDED_KEY = 'agy-hakimipara-sidebar-expanded';
   var STORAGE_DRAWER_MOD_KEY = 'agy-hakimipara-sidebar-drawer-module';
   var STORAGE_HIDDEN_COLLAPSED_KEY = 'agy-hakimipara-hidden-plugins-collapsed';
+  var STORAGE_HIDDEN_PLUGINS_KEY = 'agy-hakimipara-hidden-plugins';
   var LONG_PRESS_MS = 320;
   var MOVE_CANCEL_PX = 8;
+  var sidebarEditGen = 0;
+  var sidebarSyncTimer = 0;
 
   function readStorage(key) {
     if (typeof safeStorageGet === 'function') return safeStorageGet(key);
@@ -94,12 +97,76 @@
     });
   }
 
-  function persistState() {
+  function clonePlainMap(obj) {
+    var out = {};
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return out;
+    Object.keys(obj).forEach(function (k) {
+      var v = obj[k];
+      out[k] = Array.isArray(v) ? v.slice() : v;
+    });
+    return out;
+  }
+
+  function readHiddenPluginsArray() {
+    if (typeof window.readHiddenPluginIds === 'function') {
+      try {
+        return Array.from(window.readHiddenPluginIds()).map(function (x) { return String(x || '').trim(); }).filter(Boolean);
+      } catch (_) {}
+    }
+    var parsed = readJsonStorage(STORAGE_HIDDEN_PLUGINS_KEY, []);
+    return Array.isArray(parsed)
+      ? parsed.map(function (x) { return String(x || '').trim(); }).filter(Boolean)
+      : [];
+  }
+
+  function getSidebarPrefsSnapshot() {
+    return {
+      mode: state.mode === 'drawer' ? 'drawer' : 'list',
+      activeDrawerModule: logic.normalizeModuleId(state.activeDrawerModule || 'daily'),
+      hiddenPluginsCollapsed: Boolean(state.hiddenPluginsCollapsed),
+      orderByModule: clonePlainMap(state.orderByModule),
+      expandedByModule: clonePlainMap(state.expandedByModule),
+      hiddenPlugins: readHiddenPluginsArray(),
+    };
+  }
+
+  function syncSidebarPrefsToBackendNow() {
+    if (sidebarSyncTimer) {
+      clearTimeout(sidebarSyncTimer);
+      sidebarSyncTimer = 0;
+    }
+    if (typeof api !== 'function') return Promise.resolve(null);
+    return api('/api/ui-prefs', 'POST', { sidebar: getSidebarPrefsSnapshot() }).catch(function () {
+      return null;
+    });
+  }
+
+  function scheduleSidebarPrefsSync(delayMs) {
+    sidebarEditGen += 1;
+    if (sidebarSyncTimer) {
+      clearTimeout(sidebarSyncTimer);
+      sidebarSyncTimer = 0;
+    }
+    var waitMs = (typeof delayMs === 'number' && Number.isFinite(delayMs)) ? delayMs : 180;
+    if (waitMs <= 0) {
+      void syncSidebarPrefsToBackendNow();
+      return;
+    }
+    sidebarSyncTimer = setTimeout(function () {
+      sidebarSyncTimer = 0;
+      void syncSidebarPrefsToBackendNow();
+    }, waitMs);
+  }
+
+  function persistState(opts) {
     writeStorage(STORAGE_MODE_KEY, state.mode);
     writeStorage(STORAGE_DRAWER_MOD_KEY, state.activeDrawerModule);
     writeStorage(STORAGE_HIDDEN_COLLAPSED_KEY, state.hiddenPluginsCollapsed ? '1' : '0');
     try { writeStorage(STORAGE_ORDER_KEY, JSON.stringify(state.orderByModule)); } catch (_) {}
     try { writeStorage(STORAGE_EXPANDED_KEY, JSON.stringify(state.expandedByModule)); } catch (_) {}
+    if (!opts || !opts.skipRemoteSync) {
+      scheduleSidebarPrefsSync(opts && typeof opts.syncDelayMs === 'number' ? opts.syncDelayMs : 180);
+    }
   }
 
   function syncModeButtons() {
@@ -119,8 +186,23 @@
     }
   }
 
-  function syncDrawerBar() {
+  function ensureDrawerBarSegmented() {
+    if (!drawerBarEl || drawerBarEl.__lgSeg || typeof window.mountLiquidSegmented !== 'function') return drawerBarEl;
+    window.mountLiquidSegmented(drawerBarEl, {
+      itemSelector: '.sidebar-drawer-tab',
+      activeClass: 'is-active',
+      onPick: function (tab) {
+        var modId = tab && (tab.dataset ? tab.dataset.drawerModule : tab.getAttribute('data-drawer-module'));
+        if (modId) setDrawerModule(modId);
+      },
+    });
+    return drawerBarEl;
+  }
+
+  function syncDrawerBar(opts) {
     if (!drawerBarEl) return;
+    var wasMounted = Boolean(drawerBarEl.__lgSeg);
+    ensureDrawerBarSegmented();
     var activePageModule = state.activeView
       ? logic.resolveDrawerModuleForView(state.activeView, state.dynamicViewToModule)
       : '';
@@ -132,6 +214,9 @@
       tab.setAttribute('aria-selected', String(selected));
       tab.setAttribute('tabindex', selected ? '0' : '-1');
     });
+    if (state.mode === 'drawer' && drawerBarEl.__lgSeg && typeof drawerBarEl.__lgSeg.sync === 'function') {
+      drawerBarEl.__lgSeg.sync({ immediate: Boolean(!wasMounted || (opts && opts.immediate)) });
+    }
 
     if (drawerTitleEl || drawerCountEl) {
       var modMeta = logic.SIDEBAR_MODULES.find(function (m) { return m.id === state.activeDrawerModule; }) || logic.SIDEBAR_MODULES[0];
@@ -341,20 +426,34 @@
     }
     persistState();
     renderSidebar();
+    if (normalized === 'drawer' && drawerBarEl && typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(function () {
+        ensureDrawerBarSegmented();
+        if (drawerBarEl.__lgSeg && typeof drawerBarEl.__lgSeg.sync === 'function') {
+          drawerBarEl.__lgSeg.sync({ immediate: true });
+        }
+      });
+    }
     if (changed && !(opts && opts.silent) && typeof showConsoleToast === 'function') {
-      showConsoleToast(normalized === 'drawer' ? '已切换至抽屉模式：点击顶部图标切换模块' : '已切换至列表模式：每模块最多显示 5 个胶囊');
+      showConsoleToast(normalized === 'drawer' ? '已切换至抽屉模式：点击或轻拂顶部滑块切换模块' : '已切换至列表模式：每模块最多显示 5 个胶囊');
     }
   }
 
   function setDrawerModule(moduleId, opts) {
+    var prevMod = state.activeDrawerModule;
     var normalized = logic.normalizeModuleId(moduleId);
+    var dirX = typeof logic.resolveDrawerSwitchDirection === 'function'
+      ? logic.resolveDrawerSwitchDirection(prevMod, normalized)
+      : 0;
     state.activeDrawerModule = normalized;
     persistState();
     renderSidebar();
     if (state.mode === 'drawer') {
       navEl.scrollTop = 0;
       var groupEl = getGroupById(normalized);
-      if (groupEl && !(opts && opts.noAnim)) {
+      if (groupEl && dirX !== 0 && !prefersReducedMotion() && !(opts && opts.noAnim)) {
+        groupEl.style.setProperty('--drawer-slide-x', dirX > 0 ? '14px' : '-14px');
+        groupEl.dataset.drawerDir = dirX > 0 ? '1' : '-1';
         groupEl.classList.remove('is-drawer-entering');
         void groupEl.offsetWidth;
         groupEl.classList.add('is-drawer-entering');
@@ -1049,20 +1148,23 @@
     btn.className = 'nav-item';
     var viewId = 'ext:' + ext.id;
     var labelText = String(ext.capsuleLabel || ext.name || ext.id).trim();
+    var iconKey = typeof logic.resolvePluginIconKey === 'function'
+      ? logic.resolvePluginIconKey(ext)
+      : 'puzzle';
     btn.dataset.view = viewId;
     btn.dataset.capsuleId = ext.id;
     btn.dataset.pluginCapsule = '1';
     btn.dataset.extId = ext.id;
     btn.dataset.extModule = ext.module;
+    btn.dataset.extIcon = iconKey;
     btn.title = ext.description ? (labelText + ' — ' + ext.description) : labelText;
 
     var ico = document.createElement('span');
     ico.className = 'nav-icon';
     ico.setAttribute('aria-hidden', 'true');
-    ico.innerHTML =
-      '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' +
-      '<path d="M19.4 13a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H16a1 1 0 0 1-1-1V7a2 2 0 0 0-2-2h-2a1 1 0 0 1-1-1V3.78a1.65 1.65 0 0 0-3 0V4a1 1 0 0 1-1 1H4a2 2 0 0 0-2 2v2a1 1 0 0 1 1 1h.22a1.65 1.65 0 0 0 0 3H3a1 1 0 0 1-1 1v2a2 2 0 0 0 2 2h2a1 1 0 0 1 1 1v.22a1.65 1.65 0 0 0 3 0V20a1 1 0 0 1 1-1h2a2 2 0 0 0 2-2v-2a1 1 0 0 1 1-1h1.22a1.65 1.65 0 0 0 1.18-.5z"/>' +
-      '</svg>';
+    ico.innerHTML = typeof logic.renderPluginIconSvg === 'function'
+      ? logic.renderPluginIconSvg(iconKey, 'lg-sf-ico')
+      : '<svg class="lg-sf-ico" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><path d="M17 14v6M14 17h6"/></svg>';
     btn.appendChild(ico);
 
     var textSpan = document.createElement('span');
@@ -1150,6 +1252,73 @@
     return true;
   };
 
+  function applySidebarPrefsFromRemote(remote) {
+    if (!remote || typeof remote !== 'object' || Array.isArray(remote)) return;
+    if (remote.mode === 'drawer' || remote.mode === 'list') {
+      state.mode = remote.mode;
+    }
+    if (typeof remote.activeDrawerModule === 'string' && remote.activeDrawerModule.trim()) {
+      state.activeDrawerModule = logic.normalizeModuleId(remote.activeDrawerModule.trim());
+    }
+    if (typeof remote.hiddenPluginsCollapsed === 'boolean') {
+      state.hiddenPluginsCollapsed = remote.hiddenPluginsCollapsed;
+    }
+    if (remote.orderByModule && typeof remote.orderByModule === 'object' && !Array.isArray(remote.orderByModule)) {
+      var nextOrder = {};
+      logic.SIDEBAR_MODULES.forEach(function (mod) {
+        var arr = remote.orderByModule[mod.id];
+        if (Array.isArray(arr)) {
+          var clean = arr.map(function (x) { return String(x || '').trim(); }).filter(Boolean);
+          if (clean.length) nextOrder[mod.id] = clean;
+        }
+      });
+      state.orderByModule = nextOrder;
+    }
+    if (remote.expandedByModule && typeof remote.expandedByModule === 'object' && !Array.isArray(remote.expandedByModule)) {
+      var nextExpanded = {};
+      logic.SIDEBAR_MODULES.forEach(function (mod) {
+        if (typeof remote.expandedByModule[mod.id] === 'boolean') {
+          nextExpanded[mod.id] = remote.expandedByModule[mod.id];
+        }
+      });
+      state.expandedByModule = nextExpanded;
+    }
+    var prevHiddenStr = JSON.stringify(readHiddenPluginsArray());
+    var hiddenChanged = false;
+    if (Array.isArray(remote.hiddenPlugins)) {
+      var cleanHidden = [];
+      var seenHidden = Object.create(null);
+      remote.hiddenPlugins.forEach(function (id) {
+        var s = String(id || '').trim();
+        if (!s || seenHidden[s]) return;
+        seenHidden[s] = true;
+        cleanHidden.push(s);
+      });
+      var nextHiddenStr = JSON.stringify(cleanHidden);
+      if (nextHiddenStr !== prevHiddenStr) {
+        hiddenChanged = true;
+        try { writeStorage(STORAGE_HIDDEN_PLUGINS_KEY, nextHiddenStr); } catch (_) {}
+      }
+    }
+    persistState({ skipRemoteSync: true });
+    if (hiddenChanged && typeof window.syncInstalledExtensionsData === 'function') {
+      window.syncInstalledExtensionsData();
+      if (typeof currentConsolePage === 'string' && currentConsolePage.indexOf('ext:') === 0 && typeof window.renderExtensionCapsulePage === 'function') {
+        window.renderExtensionCapsulePage(currentConsolePage.slice(4));
+      }
+    } else {
+      renderSidebar();
+    }
+  }
+
+  window.__catSidebarPrefs = {
+    get: getSidebarPrefsSnapshot,
+    applyFromRemote: applySidebarPrefsFromRemote,
+    scheduleSync: scheduleSidebarPrefsSync,
+    syncNow: syncSidebarPrefsToBackendNow,
+    getEditGen: function () { return sidebarEditGen; },
+  };
+
   window.setSidebarLayoutMode = setSidebarMode;
   window.setSidebarDrawerModule = setDrawerModule;
   window.syncSidebarNav = renderSidebar;
@@ -1163,4 +1332,7 @@
     }
   }
   renderSidebar();
+  if (window.__hydratedUiSidebar && typeof window.__hydratedUiSidebar === 'object' && sidebarEditGen === 0) {
+    applySidebarPrefsFromRemote(window.__hydratedUiSidebar);
+  }
 })();

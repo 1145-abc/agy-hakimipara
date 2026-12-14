@@ -1755,9 +1755,12 @@
     background: var(--accent-soft-bg);
     border: 1px solid var(--m3-tonal-border);
   }
-  html[data-theme][data-theme-variant^="google-frosted-"] :is(.card, section.card) :is(.market-card, .market-dev-card, .ext-subpanel, .ext-guide-card, .ext-field-row, .ext-guide-check, .ext-guide-step) {
+  html[data-theme][data-theme-variant^="google-frosted-"] :is(.card, section.card) :is(.market-card, .market-dev-card, .ext-subpanel, .ext-guide-card, .ext-field-row, .ext-guide-check, .ext-guide-step, .ref-img-card) {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .sidebar-drawer-bar > :is(.lg-seg-thumb, .lg-droplet-lens) {
+    display: none !important;
   }
 
   /* 主题整页幕布切换中点：一次性冻结全站所有子模块独立过渡，保证原子帧切换零闪烁 */

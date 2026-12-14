@@ -565,7 +565,8 @@ test('PR #34: 自定义背景改用 <img id="customBgImg"> 直出绕过 Chromium
   assert.ok(bundledMcpHtml.includes('function ensureBgLayerImg()'));
 });
 
-function createLiquidGlassBatchHarness(setupDom) {
+function createLiquidGlassBatchHarness(setupDom, harnessOpts = {}) {
+  const enableAttrSelectors = Boolean(harnessOpts && harnessOpts.enableAttrSelectors);
   function makeClassList(initial = []) {
     const set = new Set(initial);
     return {
@@ -654,7 +655,14 @@ function createLiquidGlassBatchHarness(setupDom) {
         while (cur) { if (cur === this) return true; cur = cur.parentElement; }
         return false;
       },
-      appendChild(child) { child.parentElement = this; child.parentNode = this; children.push(child); return child; },
+      appendChild(child) {
+        if (child && child.tagName === 'FRAGMENT') {
+          for (const fc of [...(child.children || [])]) this.appendChild(fc);
+          child.children.length = 0;
+          return child;
+        }
+        child.parentElement = this; child.parentNode = this; children.push(child); return child;
+      },
       removeChild(child) { const i = children.indexOf(child); if (i >= 0) children.splice(i, 1); return child; },
       remove() { if (this.parentElement) this.parentElement.removeChild(this); },
       append(...nodes) { nodes.forEach((n) => typeof n === 'object' && n && this.appendChild(n)); },
@@ -710,7 +718,7 @@ function createLiquidGlassBatchHarness(setupDom) {
         }
         return event;
       },
-      focus() {}, blur() {}, click() { this.dispatch('click'); },
+      focus() {}, blur() {}, scrollIntoView() {}, click() { this.dispatch('click'); },
       setPointerCapture() {}, releasePointerCapture() {},
       matches(sel) {
         if (!sel) return false;
@@ -729,18 +737,37 @@ function createLiquidGlassBatchHarness(setupDom) {
             if (this.tagName !== 'BUTTON' || this.disabled) return false;
             return !this.classList.contains('ms-effort-pill') && !this.classList.contains('live-tools-summary');
           }
-          if (s.includes('[') || s.includes(' ') || s.includes('>')) return false;
+          if ((!enableAttrSelectors && s.includes('[')) || s.includes(' ') || s.includes('>')) return false;
           let cur = s;
           let notDisabled = false;
-          if (cur.includes(':not(:disabled)')) { notDisabled = true; cur = cur.replace(':not(:disabled)', ''); }
+          if (cur.includes(':not(:disabled)')) { notDisabled = true; cur = cur.replaceAll(':not(:disabled)', ''); }
           if (notDisabled && this.disabled) return false;
+          let notHidden = false;
+          if (cur.includes(':not([hidden])')) { notHidden = true; cur = cur.replaceAll(':not([hidden])', ''); }
+          if (notHidden && (this.hidden || this.hasAttribute('hidden'))) return false;
+          const attrChecks = [];
+          cur = cur.replace(/\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]/g, (_m, aName, aVal) => {
+            attrChecks.push([aName, aVal]);
+            return '';
+          });
+          if (cur.includes('[')) return false;
+          for (const [aName, aVal] of attrChecks) {
+            const dsKey = aName.startsWith('data-') ? aName.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase()) : '';
+            const hasA = this.hasAttribute(aName) || (dsKey && Object.hasOwn(this.dataset, dsKey));
+            if (!hasA) return false;
+            if (aVal !== undefined) {
+              const actual = this.hasAttribute(aName) ? this.getAttribute(aName) : String(this.dataset[dsKey] ?? '');
+              if (actual !== aVal) return false;
+            }
+          }
+          if (!cur) return attrChecks.length > 0;
           if (cur.startsWith('#')) return this.id === cur.slice(1);
           const dotParts = cur.split('.');
           const tagPart = dotParts[0];
           const classes = dotParts.slice(1);
           if (tagPart && this.tagName.toLowerCase() !== tagPart.toLowerCase()) return false;
           if (classes.length > 0 && !classes.every((c) => this.classList.contains(c))) return false;
-          return Boolean(tagPart || classes.length > 0);
+          return Boolean(tagPart || classes.length > 0 || attrChecks.length > 0);
         });
       },
       closest(sel) {
@@ -5096,7 +5123,8 @@ test('56. v3.5.0-beta.80: Apple Liquid Glass (the-best-liquid-glass), WWDC Fluid
   const searchInputRef = h.document.getElementById('mktSearchInput');
   const chipsRef = h.document.getElementById('mktModuleChips');
   assert.equal(searchInputRef === sc.searchInput, true, '#mktSearchInput must resolve to persistent scaffold input');
-  assert.equal(chipsRef.classList.contains('lg-tag-seg'), true, '#mktModuleChips must carry .lg-tag-seg segmented capsule styling');
+  assert.equal(chipsRef.classList.contains('sess-filter-tabs'), true, '#mktModuleChips must upgrade to .sess-filter-tabs liquid segmented track');
+  assert.ok(chipsRef.__lgSeg, '#mktModuleChips must mount __lgSeg Liquid Droplet controller');
   assert.ok(sc.browseGridWrap.innerHTML.includes('persona-fortune') && sc.browseGridWrap.innerHTML.includes('fluidsynth-composer'));
 
   // Start Chinese IME composition: intermediate input events must NOT re-render or drop non-matching items prematurely
@@ -5184,4 +5212,479 @@ test('56. v3.5.0-beta.80: Apple Liquid Glass (the-best-liquid-glass), WWDC Fluid
   h.window.bindExtensionDetailControls(dynFormWrap);
   assert.equal(dynRow.children[0]?.classList?.contains('aq-select'), true, 'bindExtensionDetailControls must upgrade dynamic <select> into .aq-select');
   assert.equal(dynRow.children[0]?.classList?.contains('u-flex-1'), true, 'Upgraded .aq-select must inherit u-flex-1 layout class inside .ext-field-ctrl');
+});
+
+test('Test 57: 前端优化批次 A + B + C 全闭环（ext 路由 hashchange、⌘K 动态插件与商店索引、/api/ui-prefs 侧栏跨端同步、抽屉水滴滑块与横向空间切换、单色 SF 图标库、运维表去重与视口裁剪）', async () => {
+  const compCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/components.css'), 'utf8');
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const updaterJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/updater-shared.js'), 'utf8');
+
+  // 1) CSS & Static Deduplication Contracts (Batches B & C)
+  assert.match(compCss, /@keyframes\s+navDrawerSlideIn[\s\S]*?translate3d\(var\(--drawer-slide-x,\s*14px\),\s*0,\s*0\)/, 'Batch B.1: 抽屉模块切换必须按左右空间方向 --drawer-slide-x 横向同频滑入');
+  assert.match(compCss, /\.market-card\s*\{[\s\S]*?content-visibility:\s*auto;[\s\S]*?contain-intrinsic-size:\s*auto\s+196px;/, 'Batch C.2: .market-card 必须开启 content-visibility: auto 视口渲染裁剪');
+  assert.match(compCss, /\.ref-img-card\s*\{[\s\S]*?content-visibility:\s*auto;[\s\S]*?contain-intrinsic-size:\s*auto\s+228px;/, 'Batch C.2: .ref-img-card 必须开启 content-visibility: auto 视口渲染裁剪');
+  assert.match(lgCss, /\.sidebar-drawer-bar\.has-lg-thumb\s+\.lg-seg-thumb/, 'Batch B.1: liquid-glass.css 必须适配 #sidebarDrawerBar 水滴滑块');
+  assert.match(lgCss, /:is\(\.market-card,\s*\.market-dev-card,\s*\.ext-subpanel,\s*\.ext-guide-card,\s*\.ref-img-card\)/, 'Batch C.2: .ref-img-card 必须纳入液态玻璃四档负空间凹槽体系');
+  assert.equal(updaterJs.includes('function renderExtensionDetailRow'), false, 'Batch C.1: updater-shared.js 必须彻底移除旧版重复的 renderExtensionDetailRow 表单拼接函数');
+
+  // 2) Backend /api/ui-prefs Sidebar Cross-Origin Persistence & Sanitization (Batch A.3)
+  const tmpStateDir = fs.mkdtempSync(path.join(REPO_ROOT, '.tmp-sidebar-prefs-'));
+  try {
+    const router = createConsoleAdminRoutes({
+      cfg: {},
+      STATE_DIR: tmpStateDir,
+      readJsonSafe: (p, fb) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return fb; } },
+      atomicWriteJson: (p, obj) => fs.writeFileSync(p, JSON.stringify(obj, null, 2)),
+    });
+    async function callPrefs(method, pathname, body = null) {
+      let status = 200; let payload = null;
+      const handled = await router(
+        { method, headers: {} },
+        {},
+        new URL(pathname, 'http://localhost'),
+        {
+          readBody: async () => (body || {}),
+          sendJson: (data, code = 200) => { status = code; payload = data; },
+        },
+      );
+      assert.equal(handled, true);
+      return { status, payload };
+    }
+
+    const init = await callPrefs('GET', '/api/ui-prefs');
+    assert.equal(init.status, 200);
+    assert.deepEqual(Object.keys(init.payload.prefs).sort(), [
+      'blur', 'cardOpacity', 'fileName', 'fit', 'frostedBlur', 'scrim', 'simpleCardOpacity', 'styleMode', 'theme',
+    ], 'prefs 顶层键集合必须保持原有 9 项不变');
+    assert.deepEqual(init.payload.sidebar, {
+      mode: 'list',
+      activeDrawerModule: 'daily',
+      hiddenPluginsCollapsed: true,
+      orderByModule: {},
+      expandedByModule: {},
+      hiddenPlugins: [],
+    });
+
+    await callPrefs('POST', '/api/ui-prefs', {
+      prefs: { styleMode: 'frosted', theme: 'light', blur: 8, scrim: 22, cardOpacity: 68, frostedBlur: 18, simpleCardOpacity: 90, fit: 'cover', fileName: 'bg.png' },
+      optics: { refract: 1.45, disp: 0.4, rim: 0.9, svgScale: 24, curvature: 1.1, vibrancy: 1.5 },
+    });
+
+    // Partial POST with { sidebar } must sanitize invalid IDs and NEVER overwrite prefs or optics
+    const sbSave = await callPrefs('POST', '/api/ui-prefs', {
+      sidebar: {
+        mode: 'drawer',
+        activeDrawerModule: 'channels',
+        hiddenPluginsCollapsed: false,
+        orderByModule: {
+          daily: ['memory', 'overview', 'ext:fluidsynth-composer', 'memory', 'bad$id!'],
+          unknownMod: ['overview'],
+        },
+        expandedByModule: { ops: true, daily: 'not-bool' },
+        hiddenPlugins: ['persona-fortune', 'persona-fortune', '../bad-path'],
+      },
+    });
+    assert.equal(sbSave.payload.prefs.styleMode, 'frosted', '仅提交 sidebar 时不得覆盖已有 styleMode');
+    assert.equal(sbSave.payload.prefs.theme, 'light', '仅提交 sidebar 时不得覆盖已有 theme');
+    assert.equal(sbSave.payload.optics.refract, 1.45, '仅提交 sidebar 时不得覆盖已有 optics');
+    assert.deepEqual(sbSave.payload.sidebar, {
+      mode: 'drawer',
+      activeDrawerModule: 'channels',
+      hiddenPluginsCollapsed: false,
+      orderByModule: { daily: ['memory', 'overview', 'ext:fluidsynth-composer'] },
+      expandedByModule: { ops: true },
+      hiddenPlugins: ['persona-fortune'],
+    });
+
+    await callPrefs('POST', '/api/ui-prefs/bg/clear');
+    const afterClear = await callPrefs('GET', '/api/ui-prefs');
+    assert.equal(afterClear.payload.sidebar.mode, 'drawer', '清除背景图不得丢失已持久化的侧边栏偏好');
+    assert.deepEqual(afterClear.payload.sidebar.hiddenPlugins, ['persona-fortune']);
+  } finally {
+    fs.rmSync(tmpStateDir, { recursive: true, force: true });
+  }
+
+  // 3) Full Runtime Integration (Batches A.1, A.2, A.3, B.1, B.2, B.3, C.1, C.2)
+  let sidebarEl; let drawerBarEl; let drawerTabs = []; let mainNavEl; let navGroups = {};
+  let hiddenGroupEl; let hiddenToggleEl; let hiddenListEl; let hiddenCountEl;
+  let searchInputEl; let searchResultsEl;
+  let overviewSecEl; let opsSecEl; let extListEl; let marketSecEl; let mktTrackEl; let mktBodyEl; let capsulePageEl; let refGridEl;
+  let pageTitleEl; let breadcrumbEl;
+
+  const mockCatalogPayload = {
+    ok: true,
+    updatesCount: 0,
+    sourceInfo: { sourceMode: 'auto', origin: 'local', fallbackUsed: false },
+    modulesMeta: [
+      { id: 'daily', label: '日常工作台', description: '日常效率' },
+      { id: 'behavior', label: '聊天行为', description: '群聊互动' },
+      { id: 'channels', label: '接入与频道', description: '外部连接' },
+      { id: 'ops', label: '管理与运维', description: '运维工具' },
+    ],
+    byModuleCounts: { daily: { total: 2 }, behavior: { total: 0 }, channels: { total: 0 }, ops: { total: 0 } },
+    list: [
+      {
+        id: 'fluidsynth-composer',
+        name: 'FluidSynth 智能编曲',
+        capsuleLabel: '智能编曲',
+        capsuleId: 'composer',
+        version: '1.2.0',
+        installed: '1.2.0',
+        installedEnabled: true,
+        installedLoadFailed: false,
+        update: false,
+        module: 'daily',
+        moduleLabel: '日常工作台',
+        description: '离线音源合成与多轨编曲工作台',
+        tags: ['编曲', 'MIDI'],
+        commands: ['/compose'],
+        capabilityDetails: [],
+      },
+      {
+        id: 'persona-fortune',
+        name: '每日猫猫运势',
+        capsuleLabel: '猫猫运势',
+        version: '1.0.0',
+        installed: '',
+        installedEnabled: false,
+        installedLoadFailed: false,
+        update: false,
+        module: 'daily',
+        moduleLabel: '日常工作台',
+        description: '塔罗求签与今日运势卡片',
+        tags: ['运势', '塔罗'],
+        commands: ['/fortune'],
+        capabilityDetails: [],
+      },
+    ],
+    localExtensions: [
+      {
+        id: 'local-shell-diag',
+        name: '本地诊断脚本',
+        version: '0.1.0',
+        enabled: true,
+        loadFailed: false,
+        source: 'local',
+        module: 'ops',
+        moduleLabel: '管理与运维',
+        description: '手写本地运维扩展',
+      },
+    ],
+    extensions: [
+      {
+        id: 'fluidsynth-composer',
+        name: 'FluidSynth 智能编曲',
+        capsuleLabel: '智能编曲',
+        capsuleId: 'composer',
+        version: '1.2.0',
+        enabled: true,
+        source: 'market',
+        module: 'daily',
+        moduleLabel: '日常工作台',
+        description: '离线音源合成与多轨编曲工作台',
+        commands: ['/compose'],
+        tags: ['编曲', 'MIDI'],
+        settings: [
+          { key: 'sampleRate', label: '音频采样率', type: 'select', options: [{ value: '44100', label: '44.1 kHz' }, { value: '48000', label: '48 kHz' }] },
+        ],
+        config: { sampleRate: '48000' },
+      },
+      {
+        id: 'local-shell-diag',
+        name: '本地诊断脚本',
+        version: '0.1.0',
+        enabled: true,
+        source: 'local',
+        module: 'ops',
+        moduleLabel: '管理与运维',
+        description: '手写本地运维扩展',
+        commands: ['/diag'],
+        settings: [],
+        config: {},
+      },
+    ],
+  };
+
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    document.createComment = () => attach(makeElement('comment'));
+
+    sidebarEl = attach(makeElement('aside', { classes: ['sidebar'], width: 236, height: 760 }));
+    drawerBarEl = attach(makeElement('div', {
+      id: 'sidebarDrawerBar',
+      classes: ['sidebar-drawer-bar'],
+      hidden: true,
+      width: 216,
+      height: 34,
+      rect: { left: 10, top: 64, width: 216, height: 34 },
+    }));
+    drawerTabs = ['daily', 'behavior', 'channels', 'ops'].map((modId, idx) => {
+      const tab = attach(makeElement('button', {
+        classes: idx === 0 ? ['sidebar-drawer-tab', 'is-active'] : ['sidebar-drawer-tab'],
+        dataset: { drawerModule: modId },
+        attrs: { 'data-drawer-module': modId, role: 'tab' },
+        offsetLeft: 3 + idx * 53,
+        offsetTop: 3,
+        width: 50,
+        height: 28,
+        rect: { left: 13 + idx * 53, top: 67, width: 50, height: 28 },
+      }));
+      tab.appendChild(attach(makeElement('svg', { classes: ['lg-sf-ico'] })));
+      drawerBarEl.appendChild(tab);
+      return tab;
+    });
+
+    mainNavEl = attach(makeElement('nav', { id: 'mainNav', width: 224, height: 560 }));
+    for (const [modId, views] of [
+      ['daily', ['overview', 'persona']],
+      ['behavior', ['social-v2']],
+      ['channels', ['sessions']],
+      ['ops', ['operations', 'market']],
+    ]) {
+      const grp = attach(makeElement('div', {
+        classes: ['nav-module-group'],
+        dataset: { navModule: modId },
+        attrs: { 'data-nav-module': modId },
+        width: 220,
+        height: 120,
+      }));
+      const list = attach(makeElement('div', { classes: ['nav-module-items'], width: 220, height: 100 }));
+      for (const v of views) {
+        const b = attach(makeElement('button', {
+          classes: v === 'overview' ? ['nav-item', 'active'] : ['nav-item'],
+          dataset: { view: v },
+          attrs: { 'data-view': v },
+          width: 212,
+          height: 34,
+        }));
+        b.textContent = v;
+        list.appendChild(b);
+      }
+      grp.appendChild(list);
+      mainNavEl.appendChild(grp);
+      navGroups[modId] = grp;
+    }
+
+    hiddenGroupEl = attach(makeElement('div', { id: 'navHiddenPluginsGroup', classes: ['nav-hidden-plugins'], hidden: true }));
+    hiddenToggleEl = attach(makeElement('button', { id: 'navHiddenPluginsToggle', classes: ['nav-hidden-toggle'] }));
+    hiddenCountEl = attach(makeElement('span', { id: 'navHiddenPluginsCount' }));
+    hiddenToggleEl.appendChild(hiddenCountEl);
+    hiddenListEl = attach(makeElement('div', { id: 'navHiddenPluginsList', classes: ['nav-hidden-items'], hidden: true }));
+    hiddenGroupEl.append(hiddenToggleEl, hiddenListEl);
+    sidebarEl.append(drawerBarEl, mainNavEl, hiddenGroupEl);
+
+    searchInputEl = attach(makeElement('input', { id: 'consoleSearch', type: 'search', width: 320, height: 34 }));
+    searchResultsEl = attach(makeElement('div', { id: 'searchResults', classes: ['search-results'], hidden: true, width: 360, height: 240 }));
+    breadcrumbEl = attach(makeElement('span', { id: 'breadcrumbPage' }));
+    pageTitleEl = attach(makeElement('h1', { id: 'pageTitle' }));
+    const pageDescEl = attach(makeElement('p', { id: 'pageDescription' }));
+
+    const mainContentEl = attach(makeElement('main', { id: 'mainContent', width: 980, height: 720 }));
+    overviewSecEl = attach(makeElement('section', { id: 'section-overview', classes: ['card'], dataset: { page: 'overview' }, attrs: { 'data-page': 'overview' }, width: 920, height: 240 }));
+    const ovH2 = attach(makeElement('h2')); ovH2.textContent = '运行总览'; overviewSecEl.appendChild(ovH2);
+
+    opsSecEl = attach(makeElement('section', { id: 'section-extensions', classes: ['card'], dataset: { page: 'operations' }, attrs: { 'data-page': 'operations' }, hidden: true, width: 920, height: 320 }));
+    extListEl = attach(makeElement('div', { id: 'extList' }));
+    opsSecEl.appendChild(extListEl);
+
+    marketSecEl = attach(makeElement('section', { id: 'section-market', classes: ['card', 'market-page'], dataset: { page: 'market' }, attrs: { 'data-page': 'market' }, hidden: true, width: 920, height: 560 }));
+    mktTrackEl = attach(makeElement('div', { id: 'marketMainTabs', classes: ['v2-main-tabs', 'market-main-tabs'], width: 336, height: 40 }));
+    for (const [idx, key] of ['browse', 'installed', 'source'].entries()) {
+      const tb = attach(makeElement('button', {
+        classes: idx === 0 ? ['v2-main-tab', 'is-active'] : ['v2-main-tab'],
+        dataset: { marketTab: key },
+        attrs: { 'data-market-tab': key },
+        offsetLeft: 4 + idx * 110,
+        width: 106,
+        height: 32,
+      }));
+      mktTrackEl.appendChild(tb);
+    }
+    mktBodyEl = attach(makeElement('div', { id: 'marketBody', classes: ['market-page-body'], width: 900, height: 480 }));
+    marketSecEl.append(mktTrackEl, mktBodyEl);
+
+    capsulePageEl = attach(makeElement('div', { id: 'extCapsulePage', classes: ['card', 'ext-capsule-page'], dataset: { page: 'ext' }, attrs: { 'data-page': 'ext' }, hidden: true, width: 920, height: 560 }));
+    refGridEl = attach(makeElement('div', { id: 'refImageGrid', width: 900, height: 400 }));
+
+    mainContentEl.append(overviewSecEl, opsSecEl, marketSecEl, capsulePageEl, refGridEl);
+    body.append(sidebarEl, searchInputEl, searchResultsEl, breadcrumbEl, pageTitleEl, pageDescEl, mainContentEl);
+  }, { enableAttrSelectors: true });
+
+  const origFetch = h.window.fetch;
+  h.window.fetch = async (targetUrl, init = {}) => {
+    const u = String(targetUrl);
+    if (u.includes('api/extensions/market/list')) {
+      return { ok: true, status: 200, json: async () => mockCatalogPayload, text: async () => JSON.stringify(mockCatalogPayload) };
+    }
+    if (u.endsWith('/api/extensions')) {
+      return { ok: true, status: 200, json: async () => ({ ok: true, extensions: mockCatalogPayload.extensions }), text: async () => JSON.stringify({ ok: true, extensions: mockCatalogPayload.extensions }) };
+    }
+    return origFetch(targetUrl, init);
+  };
+
+  // Hydrate installed extensions & market catalog
+  h.window.renderExtensionsTable({ ok: true, extensions: mockCatalogPayload.extensions });
+  await h.window.refreshExtensionMarket({ force: true });
+
+  // A.1) ext:<id> & capsule alias hashchange loop closure + uninstalled ext fallback to market
+  h.window.location.hash = '#ext:fluidsynth-composer';
+  h.window.dispatch('hashchange', {});
+  assert.equal(capsulePageEl.hidden, false, 'hashchange to #ext:fluidsynth-composer must reveal #extCapsulePage');
+  assert.equal(pageTitleEl.textContent, '智能编曲', 'hashchange to #ext:<id> must update #pageTitle to capsuleLabel');
+
+  h.window.location.hash = '#overview';
+  h.window.dispatch('hashchange', {});
+  assert.equal(overviewSecEl.hidden, false);
+  assert.equal(capsulePageEl.hidden, true);
+
+  h.window.location.hash = '#composer';
+  h.window.dispatch('hashchange', {});
+  assert.equal(capsulePageEl.hidden, false, 'hashchange to #<capsuleId> alias must resolve to ext:<id> capsule page');
+
+  h.window.location.hash = '#ext:removed-ghost-plugin';
+  h.window.dispatch('hashchange', {});
+  assert.equal(marketSecEl.hidden, false, 'hashchange to uninstalled #ext:<removed> must gracefully route to market page');
+
+  // A.2) ⌘K (#consoleSearch) dynamic search for installed plugin command, plugin setting & uninstalled market item
+  searchInputEl.value = '/compose';
+  searchInputEl.dispatch('input', {});
+  const cmdResultBtns = searchResultsEl.querySelectorAll('button');
+  const hitInstalled = cmdResultBtns.find((b) => b.children?.[0]?.textContent?.includes('智能编曲'));
+  assert.ok(hitInstalled, '⌘K search for /compose must match installed plugin capsule');
+  assert.match(hitInstalled.children[1].textContent, /已装插件/);
+  hitInstalled.click();
+  assert.equal(capsulePageEl.hidden, false, 'Selecting installed plugin in ⌘K must open its ext:<id> capsule page');
+
+  // Add a real setting DOM row inside capsulePageEl to verify setting focus/highlight jump
+  h.window.setConsolePage('overview');
+  const fakeFieldRow = h.document.createElement('div');
+  fakeFieldRow.className = 'ext-field-row';
+  const fakeSelect = h.document.createElement('select');
+  fakeSelect.id = 'ext_cap_cfg_fluidsynth-composer_sampleRate';
+  fakeFieldRow.appendChild(fakeSelect);
+  capsulePageEl.appendChild(fakeFieldRow);
+
+  searchInputEl.value = '音频采样率';
+  searchInputEl.dispatch('input', {});
+  const settingHit = searchResultsEl.querySelectorAll('button').find((b) => b.children?.[1]?.textContent === '插件设置');
+  assert.ok(settingHit, '⌘K search for plugin setting label must surface 插件设置 entry');
+  settingHit.click();
+  assert.equal(capsulePageEl.hidden, false, 'Selecting plugin setting in ⌘K must jump to ext:<id> capsule page');
+
+  searchInputEl.value = '塔罗';
+  searchInputEl.dispatch('input', {});
+  const mktHit = searchResultsEl.querySelectorAll('button').find((b) => b.children?.[0]?.textContent?.includes('每日猫猫运势'));
+  assert.ok(mktHit, '⌘K search for uninstalled market plugin tag must surface 插件商店 · 可获取 entry');
+  assert.equal(mktHit.children[1].textContent, '插件商店 · 可获取');
+  mktHit.click();
+  assert.equal(marketSecEl.hidden, false, 'Selecting market item in ⌘K must open #section-market');
+  assert.match(mktBodyEl.__mktScaffold.browseGridWrap.innerHTML, /is-highlighted" data-mkt-card-id="persona-fortune"/, 'Selected market item must be highlighted in browse grid');
+
+  // A.3 & B.1) Frontend sidebar prefs cross-origin sync + #sidebarDrawerBar liquid droplet thumb + horizontal --drawer-slide-x
+  assert.ok(h.window.__catSidebarPrefs, 'sidebar-nav.js must expose window.__catSidebarPrefs');
+  h.window.setSidebarLayoutMode('drawer', { silent: true });
+  h.stepFrames(2, 16);
+  assert.equal(drawerBarEl.hidden, false);
+  assert.ok(drawerBarEl.__lgSeg, '#sidebarDrawerBar must mount __lgSeg Liquid Droplet controller');
+  assert.equal(drawerBarEl.children[0].classList.contains('lg-seg-thumb'), true, '#sidebarDrawerBar must prepend .lg-seg-thumb');
+
+  // Switch drawer daily -> channels (dirX = +1 => 14px), then channels -> behavior (dirX = -1 => -14px)
+  h.window.setSidebarDrawerModule('daily', { noAnim: true });
+  h.window.setSidebarDrawerModule('channels');
+  assert.equal(navGroups.channels.style.getPropertyValue('--drawer-slide-x'), '14px', 'Switching drawer rightward (daily -> channels) must set --drawer-slide-x: 14px');
+  assert.equal(navGroups.channels.dataset.drawerDir, '1');
+  h.window.setSidebarDrawerModule('behavior');
+  assert.equal(navGroups.behavior.style.getPropertyValue('--drawer-slide-x'), '-14px', 'Switching drawer leftward (channels -> behavior) must set --drawer-slide-x: -14px');
+  assert.equal(navGroups.behavior.dataset.drawerDir, '-1');
+
+  // Debounced POST /api/ui-prefs with { sidebar } fires after hiding a plugin capsule
+  const beforeSyncCount = h.apiRecords.filter((r) => r.path.includes('api/ui-prefs') && r.method === 'POST' && r.body?.sidebar).length;
+  h.window.setPluginCapsuleHidden('fluidsynth-composer', true, { silent: true });
+  h.advanceTime(220);
+  const sidebarPosts = h.apiRecords.filter((r) => r.path.includes('api/ui-prefs') && r.method === 'POST' && r.body?.sidebar);
+  assert.ok(sidebarPosts.length > beforeSyncCount, 'Toggling hidden plugin capsule must schedule POST /api/ui-prefs with sidebar snapshot');
+  assert.deepEqual(sidebarPosts.at(-1).body.sidebar.hiddenPlugins, ['fluidsynth-composer']);
+  assert.equal(sidebarPosts.at(-1).body.sidebar.mode, 'drawer');
+
+  // Remote hydration applies cleanly without re-triggering redundant POST
+  const countBeforeHydrate = h.apiRecords.filter((r) => r.path.includes('api/ui-prefs') && r.method === 'POST' && r.body?.sidebar).length;
+  h.window.__catSidebarPrefs.applyFromRemote({
+    mode: 'list',
+    activeDrawerModule: 'ops',
+    hiddenPluginsCollapsed: false,
+    orderByModule: { daily: ['persona', 'overview'] },
+    expandedByModule: { ops: true },
+    hiddenPlugins: [],
+  });
+  h.advanceTime(300);
+  const countAfterHydrate = h.apiRecords.filter((r) => r.path.includes('api/ui-prefs') && r.method === 'POST' && r.body?.sidebar).length;
+  assert.equal(countAfterHydrate, countBeforeHydrate, 'Remote hydration must not echo back a redundant POST /api/ui-prefs');
+  assert.equal(h.docEl.dataset.sidebarMode, 'list');
+  assert.equal(h.window.readHiddenPluginIds().has('fluidsynth-composer'), false);
+
+  // B.2 & B.3) Semantic monochrome SF icons across sidebar, market cards & capsule page + #mktModuleChips liquid slider
+  const musicCapsuleBtn = mainNavEl.querySelectorAll('.nav-item').find((b) => b.dataset?.extId === 'fluidsynth-composer');
+  const localCapsuleBtn = mainNavEl.querySelectorAll('.nav-item').find((b) => b.dataset?.extId === 'local-shell-diag');
+  assert.equal(musicCapsuleBtn?.dataset?.extIcon, 'music', 'Sidebar capsule for fluidsynth-composer must resolve semantic music icon');
+  assert.equal(localCapsuleBtn?.dataset?.extIcon, 'terminal', 'Sidebar capsule for local extension must resolve semantic terminal icon');
+
+  const browseHtml = mktBodyEl.__mktScaffold.browseGridWrap.innerHTML;
+  assert.match(browseHtml, /data-mkt-icon="music"/, 'Market card for fluidsynth-composer must render music icon');
+  assert.match(browseHtml, /data-mkt-icon="sparkles"/, 'Market card for persona-fortune must render sparkles icon');
+
+  h.window.renderExtensionCapsulePage('fluidsynth-composer');
+  assert.match(capsulePageEl.innerHTML, /class="ext-capsule-head-icon" data-ext-icon="music"/, 'Capsule page header must render matching semantic monochrome icon');
+
+  const mktChips = mktBodyEl.__mktScaffold.chipsEl;
+  assert.ok(mktChips.__lgSeg, '#mktModuleChips must mount __lgSeg liquid segmented slider');
+  const modBtns = mktChips.querySelectorAll('.mkt-mod-tab');
+  assert.equal(modBtns.length, 5, '#mktModuleChips must render All + 4 module tabs without destroying .lg-seg-thumb');
+  assert.equal(mktChips.children[0].classList.contains('lg-seg-thumb'), true, '.lg-seg-thumb must remain intact across renderMarketBrowseChips updates');
+
+  // C.1 & C.2) Operations table unified jump to ext:<id> & renderRefImages semantic classes (zero inline style)
+  assert.equal(extListEl.innerHTML.includes('data-ext-expand'), false, 'Operations table must drop duplicate inline expand button');
+  assert.equal(extListEl.innerHTML.includes('data-ext-open-cap="fluidsynth-composer"'), true, 'Operations table must render unified 设置 / 调试 capsule jump button');
+  h.window.setConsolePage('operations');
+  h.window.openExtensionSettingsInOps('fluidsynth-composer');
+  assert.equal(capsulePageEl.hidden, false, 'openExtensionSettingsInOps must route directly to ext:<id> capsule page');
+
+  h.window.renderRefImages([
+    { id: 'ref-1', name: '哈基米主设', category: 'character', isSelf: true, enabled: true, tags: ['猫猫', '主角'], bytes: 49152 },
+    { id: 'ref-2', name: '停用服饰', category: 'outfit', isSelf: false, enabled: false, tags: [], bytes: 16384 },
+  ], { total: 2, enabledCount: 1 });
+  assert.equal(refGridEl.children.length, 2);
+  assert.equal(refGridEl.children[0].className, 'ref-img-card is-self');
+  assert.equal(refGridEl.children[1].className, 'ref-img-card is-off');
+  assert.equal(refGridEl.children[0].style.cssText || '', '', 'renderRefImages cards must use semantic CSS classes with zero inline style.cssText');
+
+  // D) Regression guard: #mainNav .lg-nav-thumb & .lg-droplet-lens must NOT collapse to y=0 inside nested .nav-module-group > .nav-module-items
+  const navModuleItemsBlock = compCss.match(/\.nav-module-items\s*\{[^}]*\}/)?.[0] || '';
+  assert.equal(/position\s*:\s*relative/i.test(navModuleItemsBlock), false, '.nav-module-items must not set position: relative (which hijacks .nav-item.offsetParent away from #mainNav)');
+
+  const opsGroup = navGroups.ops;
+  const opsListEl = opsGroup.children.find((c) => c.classList?.contains('nav-module-items'));
+  const marketNavBtn = opsListEl.querySelectorAll('.nav-item').find((b) => b.dataset?.view === 'market');
+  opsGroup.offsetTop = 340;
+  opsGroup.offsetParent = mainNavEl;
+  opsListEl.offsetTop = 28;
+  opsListEl.offsetParent = opsGroup;
+  marketNavBtn.offsetTop = 38;
+  marketNavBtn.offsetLeft = 6;
+  marketNavBtn.offsetParent = opsListEl;
+
+  h.window.setConsolePage('market');
+  h.window.syncPrimaryNavThumb({ immediate: true });
+  const navThumbEl = mainNavEl.children.find((c) => c.classList?.contains('lg-nav-thumb'));
+  assert.ok(navThumbEl, '#mainNav must mount .lg-nav-thumb');
+  assert.equal(mainNavEl.__lgNav._state.ty, 406, '#mainNav .lg-nav-thumb must sum offsetTop up offsetParent chain to #mainNav (340 + 28 + 38 = 406px, never 38px or 0px)');
+  assert.match(navThumbEl.style.transform, /translate3d\(6\.00px,\s*406\.00px,\s*0\)/);
+
+  // When active capsule moves into #navHiddenPluginsList (outside #mainNav), .lg-nav-thumb hides cleanly instead of lingering on stale item
+  h.window.setPluginCapsuleHidden('fluidsynth-composer', true, { silent: true, skipRemoteSync: true });
+  h.window.setConsolePage('ext:fluidsynth-composer');
+  h.window.syncPrimaryNavThumb({ immediate: true });
+  assert.equal(navThumbEl.style.opacity, '0', '.lg-nav-thumb must fade to opacity 0 when active capsule is inside #navHiddenPluginsList');
+  h.window.setConsolePage('market');
+  h.window.syncPrimaryNavThumb({ immediate: true });
+  assert.equal(navThumbEl.style.opacity, '', '.lg-nav-thumb must restore visibility when returning to a visible #mainNav capsule');
 });

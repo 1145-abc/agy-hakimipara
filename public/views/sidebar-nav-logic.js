@@ -257,12 +257,146 @@
     return Math.tanh(vy / 720) * limit;
   }
 
+  /**
+   * Look up module metadata by ID (falling back to first module).
+   */
+  function getModuleMeta(moduleId) {
+    var norm = normalizeModuleId(moduleId);
+    for (var i = 0; i < SIDEBAR_MODULES.length; i++) {
+      if (SIDEBAR_MODULES[i].id === norm) return SIDEBAR_MODULES[i];
+    }
+    return SIDEBAR_MODULES[0];
+  }
+
+  /**
+   * Compute horizontal spatial direction (-1 left, 0 same, +1 right) when switching
+   * between the 4 drawer tabs (daily -> behavior -> channels -> ops).
+   */
+  function resolveDrawerSwitchDirection(prevModuleId, nextModuleId) {
+    var prevNorm = normalizeModuleId(prevModuleId);
+    var nextNorm = normalizeModuleId(nextModuleId);
+    if (prevNorm === nextNorm) return 0;
+    var prevIdx = -1;
+    var nextIdx = -1;
+    for (var i = 0; i < SIDEBAR_MODULES.length; i++) {
+      if (SIDEBAR_MODULES[i].id === prevNorm) prevIdx = i;
+      if (SIDEBAR_MODULES[i].id === nextNorm) nextIdx = i;
+    }
+    if (prevIdx < 0 || nextIdx < 0 || prevIdx === nextIdx) return 0;
+    return nextIdx > prevIdx ? 1 : -1;
+  }
+
+  // Strictly monochrome Apple SF-style vector inner paths (zero colored bitmap emojis)
+  var PLUGIN_ICON_PATHS = {
+    music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+    waveform: '<path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 10v4"/>',
+    sparkles: '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M18.5 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/>',
+    eye: '<path d="M2.2 12S5.8 5.5 12 5.5 21.8 12 21.8 12 18.2 18.5 12 18.5 2.2 12 2.2 12Z"/><circle cx="12" cy="12" r="3"/>',
+    clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v4.8l3.2 1.9"/>',
+    dice: '<rect x="3.5" y="3.5" width="17" height="17" rx="3.5"/><circle cx="8.5" cy="8.5" r="1"/><circle cx="15.5" cy="8.5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="8.5" cy="15.5" r="1"/><circle cx="15.5" cy="15.5" r="1"/>',
+    globe: '<circle cx="12" cy="12" r="8.8"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3.2a13.5 13.5 0 0 1 0 17.6M12 3.2a13.5 13.5 0 0 0 0 17.6"/>',
+    shield: '<path d="M12 3l7.8 3v5.8c0 4.7-3.3 7.9-7.8 9-4.5-1.1-7.8-4.3-7.8-9V6z"/><path d="m9 12 2 2 4-4"/>',
+    terminal: '<path d="M4 17l5.5-5L4 7"/><path d="M12.5 19H20"/>',
+    puzzle: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><path d="M17 14v6M14 17h6"/>',
+  };
+
+  var EXPLICIT_ICON_ALIASES = {
+    music: 'music',
+    'music.note': 'music',
+    audio: 'music',
+    midi: 'music',
+    waveform: 'waveform',
+    'waveform.path': 'waveform',
+    voice: 'waveform',
+    sparkles: 'sparkles',
+    sparkle: 'sparkles',
+    'wand.and.stars': 'sparkles',
+    star: 'sparkles',
+    eye: 'eye',
+    'eye.fill': 'eye',
+    rss: 'eye',
+    monitor: 'eye',
+    clock: 'clock',
+    'clock.fill': 'clock',
+    timer: 'clock',
+    alarm: 'clock',
+    dice: 'dice',
+    'die.face.5': 'dice',
+    trpg: 'dice',
+    globe: 'globe',
+    network: 'globe',
+    web: 'globe',
+    shield: 'shield',
+    'shield.checkered': 'shield',
+    lock: 'shield',
+    terminal: 'terminal',
+    'terminal.fill': 'terminal',
+    code: 'terminal',
+    cli: 'terminal',
+    puzzle: 'puzzle',
+    extension: 'puzzle',
+  };
+
+  /**
+   * Resolve a monochrome semantic icon key for an installed or catalog extension.
+   * Uses explicit ext.icon when declared, otherwise infers from ID, tags, commands, and title,
+   * falling back to 'terminal' for uncategorized local scripts and 'puzzle' generally.
+   */
+  function resolvePluginIconKey(ext) {
+    if (!ext || typeof ext !== 'object') return 'puzzle';
+    var rawIcon = typeof ext.icon === 'string' ? ext.icon.trim().toLowerCase() : '';
+    if (rawIcon && Object.prototype.hasOwnProperty.call(EXPLICIT_ICON_ALIASES, rawIcon)) {
+      return EXPLICIT_ICON_ALIASES[rawIcon];
+    }
+    var parts = [
+      ext.id,
+      ext.capsuleId,
+      ext.name,
+      ext.capsuleLabel,
+    ];
+    if (Array.isArray(ext.tags)) {
+      for (var i = 0; i < ext.tags.length; i++) parts.push(ext.tags[i]);
+    }
+    if (Array.isArray(ext.commands)) {
+      for (var j = 0; j < ext.commands.length; j++) {
+        var c = ext.commands[j];
+        parts.push(typeof c === 'string' ? c : (c && (c.command || c.name)));
+      }
+    }
+    var hay = parts.filter(Boolean).join(' ').toLowerCase();
+    if (/(fluidsynth|composer|midi|synth|music|piano|chord|song|ncm|编曲|音乐|曲谱|和弦|合成器)/.test(hay)) return 'music';
+    if (/(waveform|tts|voice|sound|audio|语音|声纹|音色)/.test(hay)) return 'waveform';
+    if (/(dice|trpg|coc|dnd|roll|骰|跑团)/.test(hay)) return 'dice';
+    if (/(fortune|tarot|horoscope|lucky|divin|运势|占卜|塔罗|求签|抽签|星座)/.test(hay)) return 'sparkles';
+    if (/(rss|monitor|watch|feed|radar|stock|tracker|订阅|监控|盯盘|热榜|巡检)/.test(hay)) return 'eye';
+    if (/(remind|timer|cron|schedul|pomodoro|alarm|checkin|提醒|定时|番茄|闹钟|打卡)/.test(hay)) return 'clock';
+    if (/(guard|secur|audit|moderat|filter|拦截|风控|安全|审计)/.test(hay)) return 'shield';
+    if (/(translat|webhook|weather|wiki|bridge|search|翻译|天气|百科|联网)/.test(hay)) return 'globe';
+    if (/(terminal|shell|cli|devtools|exec|debug|终端|命令行|调试)/.test(hay)) return 'terminal';
+    if (ext.source === 'local') return 'terminal';
+    return 'puzzle';
+  }
+
+  function renderPluginIconSvg(extOrKey, className) {
+    var key = typeof extOrKey === 'string'
+      ? (Object.prototype.hasOwnProperty.call(PLUGIN_ICON_PATHS, extOrKey) ? extOrKey : resolvePluginIconKey({ icon: extOrKey }))
+      : resolvePluginIconKey(extOrKey);
+    var inner = PLUGIN_ICON_PATHS[key] || PLUGIN_ICON_PATHS.puzzle;
+    var cls = className ? String(className) : 'lg-sf-ico';
+    return '<svg class="' + cls + '" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' + inner + '</svg>';
+  }
+
   var api = {
     MAX_VISIBLE_CAPSULES: MAX_VISIBLE_CAPSULES,
     SIDEBAR_MODULES: SIDEBAR_MODULES,
     DEFAULT_VIEW_TO_MODULE: DEFAULT_VIEW_TO_MODULE,
+    PLUGIN_ICON_PATHS: PLUGIN_ICON_PATHS,
     normalizeSidebarMode: normalizeSidebarMode,
     normalizeModuleId: normalizeModuleId,
+    getModuleMeta: getModuleMeta,
+    resolveDrawerSwitchDirection: resolveDrawerSwitchDirection,
+    resolvePluginIconKey: resolvePluginIconKey,
+    renderPluginIconSvg: renderPluginIconSvg,
     applyModuleOrder: applyModuleOrder,
     reorderItemInList: reorderItemInList,
     computeModuleVisibility: computeModuleVisibility,

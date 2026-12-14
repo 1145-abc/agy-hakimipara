@@ -66,6 +66,20 @@ function cssAttrEsc(val) {
   return str.replace(/["\\]/g, '\\$&');
 }
 
+function resolveMarketPluginVisualIcon(ext, fallbackKey = 'puzzle') {
+  ensureMarketVarsInit();
+  const logic = globalThis.SidebarNavLogic;
+  if (logic && typeof logic.resolvePluginIconKey === 'function' && typeof logic.renderPluginIconSvg === 'function') {
+    const key = logic.resolvePluginIconKey(ext);
+    return {
+      key,
+      svg: logic.renderPluginIconSvg(key, 'lg-sf-ico'),
+    };
+  }
+  const fb = MKT_ICO[fallbackKey] ? fallbackKey : 'puzzle';
+  return { key: fb, svg: MKT_ICO[fb] };
+}
+
 function patchMarketHtml(el, nextHtml) {
   if (!el) return false;
   if (typeof window.patchHtmlIfChanged === 'function' && el.childNodes) {
@@ -162,14 +176,21 @@ function writeHiddenPluginIds(setObj) {
 }
 
 window.readHiddenPluginIds = readHiddenPluginIds;
+window.__getExtensionMarketList = function __getExtensionMarketList() {
+  ensureMarketVarsInit();
+  return Array.isArray(marketState.list) ? marketState.list : [];
+};
 
-window.setPluginCapsuleHidden = function setPluginCapsuleHidden(extId, hidden) {
+window.setPluginCapsuleHidden = function setPluginCapsuleHidden(extId, hidden, opts) {
   const clean = String(extId || '').trim();
   if (!clean) return false;
   const set = readHiddenPluginIds();
   if (hidden) set.add(clean);
   else set.delete(clean);
   writeHiddenPluginIds(set);
+  if (!opts || !opts.skipRemoteSync) {
+    window.__catSidebarPrefs?.scheduleSync?.(120);
+  }
   if (__lastExtensionsPayload && typeof renderExtensionsTable === 'function') {
     renderExtensionsTable(__lastExtensionsPayload);
   } else {
@@ -178,7 +199,7 @@ window.setPluginCapsuleHidden = function setPluginCapsuleHidden(extId, hidden) {
   if (typeof currentConsolePage === 'string' && currentConsolePage === `ext:${clean}`) {
     window.renderExtensionCapsulePage?.(clean);
   }
-  if (typeof showConsoleToast === 'function') {
+  if ((!opts || !opts.silent) && typeof showConsoleToast === 'function') {
     showConsoleToast(hidden ? `已将「${clean}」移入侧边栏「已隐藏插件」` : `已恢复显示「${clean}」侧边栏胶囊`);
   }
   return Boolean(hidden);
@@ -632,10 +653,12 @@ window.renderExtensionCapsulePage = function renderExtensionCapsulePage(extId, {
           </div>`
         : `<div class="u-mt-10">${renderMarketEmptyState({ icon: 'sparkle', title: '当前扩展处于停用状态', hint: '点击右上角「启用」按钮即可热加载并恢复功能', compact: true })}</div>`);
 
+  const headIcon = resolveMarketPluginVisualIcon(ext, ext.source === 'local' ? 'terminal' : 'puzzle');
   pageEl.innerHTML = `
     <div class="ext-capsule-head">
       <div style="min-width:0;flex:1">
-        <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap">
+        <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+          <span class="ext-capsule-head-icon" data-ext-icon="${esc(headIcon.key)}" aria-hidden="true">${headIcon.svg}</span>
           <h2 class="u-m-0">${displayName}</h2>
           <code style="font-size:11.5px">${id}</code>
           <span class="meta">v${esc(ext.version || '1.0.0')}</span>
@@ -783,9 +806,10 @@ function renderMarketCard(item) {
   }
 
   const isHighlighted = Boolean(marketHighlightPluginId && marketHighlightPluginId === item.id);
+  const cardIcon = resolveMarketPluginVisualIcon(item, 'puzzle');
   return `<article class="market-card${item.installed ? ' is-installed' : ''}${isHighlighted ? ' is-highlighted' : ''}" data-mkt-card-id="${id}">
     <div class="market-card-head">
-      <div class="market-card-icon" aria-hidden="true">${MKT_ICO.puzzle}</div>
+      <div class="market-card-icon" data-mkt-icon="${esc(cardIcon.key)}" aria-hidden="true">${cardIcon.svg}</div>
       <div class="market-card-info">
         <div class="market-card-title-row">
           <strong class="market-card-title">${esc(item.name)}</strong>
@@ -811,15 +835,16 @@ function renderMarketCard(item) {
 
 function renderLocalExtCard(ext) {
   const id = esc(ext.id);
+  const localIcon = resolveMarketPluginVisualIcon({ ...ext, source: 'local' }, 'terminal');
   const stateBadge = ext.loadFailed
     ? '<span class="pill r">加载失败</span>'
     : (ext.enabled ? '<span class="pill g">已启用</span>' : '<span class="pill y">已停用</span>');
   const enableBtn = !ext.enabled
     ? `<button type="button" class="small" data-mkt-toggle="${id}" data-next="1"${marketBusy ? ' disabled' : ''}>启用</button>`
     : '';
-  return `<article class="market-card is-installed">
+  return `<article class="market-card is-installed" data-mkt-card-id="${id}">
     <div class="market-card-head">
-      <div class="market-card-icon" aria-hidden="true">${MKT_ICO.terminal}</div>
+      <div class="market-card-icon" data-mkt-icon="${esc(localIcon.key)}" aria-hidden="true">${localIcon.svg}</div>
       <div class="market-card-info">
         <div class="market-card-title-row">
           <strong class="market-card-title">${esc(ext.name)}</strong>
@@ -834,7 +859,6 @@ function renderLocalExtCard(ext) {
     </div>
     <div class="market-card-desc">${esc(ext.description || ext.fileName || '')}</div>
     <div class="market-card-foot">
-      <button type="button" class="small" data-mkt-cfg="${id}">运维表配置</button>
       ${enableBtn}
       <button type="button" class="small primary" data-mkt-open-capsule="ext:${id}">打开</button>
     </div>
@@ -856,8 +880,8 @@ function ensureMarketBodyScaffold(body) {
 
   const chipsEl = document.createElement('div');
   chipsEl.id = 'mktModuleChips';
-  chipsEl.className = 'market-module-chips lg-tag-seg';
-  chipsEl.setAttribute('role', 'group');
+  chipsEl.className = 'market-module-chips sess-filter-tabs';
+  chipsEl.setAttribute('role', 'tablist');
   chipsEl.setAttribute('aria-label', '按模块筛选插件');
 
   const searchInput = document.createElement('input');
@@ -914,11 +938,7 @@ function ensureMarketBodyScaffold(body) {
 
       const modBtn = closestDatasetEl(target, body, 'mktMod');
       if (modBtn) {
-        marketFilterMod = modBtn.dataset.mktMod || '';
-        if (body.__mktScaffold) {
-          renderMarketBrowseChips(body.__mktScaffold);
-          renderMarketBrowseGrid(body.__mktScaffold);
-        }
+        setMarketModuleFilter(modBtn.dataset.mktMod || '', body.__mktScaffold);
         return;
       }
 
@@ -1030,18 +1050,77 @@ function getMarketModulesMeta() {
     : MARKET_FALLBACK_MODULES;
 }
 
-function renderMarketBrowseChips(sc) {
-  if (!sc?.chipsEl) return;
+function setMarketModuleFilter(nextMod, sc) {
+  const normalized = String(nextMod || '').trim();
+  const changed = marketFilterMod !== normalized;
+  marketFilterMod = normalized;
+  const targetSc = sc || document.getElementById('marketBody')?.__mktScaffold;
+  if (targetSc) {
+    renderMarketBrowseChips(targetSc, { animate: changed });
+    if (changed) renderMarketBrowseGrid(targetSc);
+  }
+}
+
+function ensureMarketModuleChipsMounted(chipsEl) {
+  if (!chipsEl || chipsEl.__lgSeg || typeof window.mountLiquidSegmented !== 'function') return chipsEl;
+  window.mountLiquidSegmented(chipsEl, {
+    itemSelector: '.mkt-mod-tab',
+    activeClass: 'is-active',
+    onPick: (btn) => {
+      const modId = btn?.dataset?.mktMod ?? btn?.getAttribute?.('data-mkt-mod') ?? '';
+      setMarketModuleFilter(modId);
+    },
+  });
+  return chipsEl;
+}
+
+function renderMarketBrowseChips(sc, { animate = false } = {}) {
+  const chipsEl = sc?.chipsEl;
+  if (!chipsEl) return;
   const allItems = Array.isArray(marketState?.list) ? marketState.list : [];
   const mods = getMarketModulesMeta();
-  const chipsHtml = [
-    `<button type="button" class="tag${!marketFilterMod ? ' active' : ''}" data-mkt-mod="">全部 (${allItems.length})</button>`,
-    ...mods.map((m) => {
-      const cnt = marketState?.byModuleCounts?.[m.id]?.total || 0;
-      return `<button type="button" class="tag${marketFilterMod === m.id ? ' active' : ''}" data-mkt-mod="${esc(m.id)}">${esc(m.label)} (${cnt})</button>`;
-    }),
-  ].join('');
-  patchMarketHtml(sc.chipsEl, chipsHtml);
+  const specs = [
+    { id: '', label: `全部 (${allItems.length})` },
+    ...mods.map((m) => ({
+      id: String(m.id || ''),
+      label: `${m.label} (${marketState?.byModuleCounts?.[m.id]?.total || 0})`,
+    })),
+  ];
+
+  const existingBtns = Array.from(chipsEl.querySelectorAll('.mkt-mod-tab'));
+  const sameShape = existingBtns.length === specs.length
+    && existingBtns.every((b, idx) => (b.dataset?.mktMod ?? '') === specs[idx].id);
+
+  if (!sameShape) {
+    for (const oldBtn of existingBtns) {
+      try { oldBtn.remove(); } catch {}
+    }
+    for (const sp of specs) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'sess-filter-tab mkt-mod-tab';
+      btn.dataset.mktMod = sp.id;
+      btn.setAttribute('data-mkt-mod', sp.id);
+      btn.setAttribute('role', 'tab');
+      chipsEl.appendChild(btn);
+    }
+  }
+
+  const currentBtns = Array.from(chipsEl.querySelectorAll('.mkt-mod-tab'));
+  currentBtns.forEach((btn, idx) => {
+    const sp = specs[idx];
+    if (!sp) return;
+    if (btn.textContent !== sp.label) btn.textContent = sp.label;
+    const active = marketFilterMod === sp.id;
+    btn.classList.toggle('is-active', active);
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', String(active));
+    btn.setAttribute('tabindex', active ? '0' : '-1');
+  });
+
+  const wasMounted = Boolean(chipsEl.__lgSeg);
+  ensureMarketModuleChipsMounted(chipsEl);
+  chipsEl.__lgSeg?.sync?.({ immediate: Boolean(!wasMounted || !animate) });
 }
 
 function renderMarketBrowseGrid(sc) {
@@ -1449,7 +1528,10 @@ document.getElementById('marketMainTabs')?.addEventListener('click', (ev) => {
 setTimeout(() => {
   if (typeof refreshExtensionsPanel === 'function') {
     void refreshExtensionsPanel().then(() => {
-      const rawHash = typeof location === 'object' && location.hash ? location.hash.slice(1).trim() : '';
+      let rawHash = typeof location === 'object' && location.hash ? location.hash.slice(1).trim() : '';
+      if (rawHash) {
+        try { rawHash = decodeURIComponent(rawHash).trim(); } catch {}
+      }
       if (!rawHash || typeof setConsolePage !== 'function') return;
       const isExtHash = rawHash.startsWith('ext:') || (window.__extCapsuleAliases && Object.hasOwn(window.__extCapsuleAliases, rawHash));
       if (isExtHash && (!currentConsolePage || currentConsolePage === 'overview')) {
