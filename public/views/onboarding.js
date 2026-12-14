@@ -698,7 +698,7 @@ document.getElementById('obTestConnBtn').addEventListener('click', async functio
     if (r.ok) {
       const nick = r.self?.nickname ? `${esc(r.self.nickname)} (${esc(r.self.user_id)})` : esc(r.self?.user_id || '已响应');
       const ver = r.version?.app_name ? `${esc(r.version.app_name)} ${esc(r.version.app_version || '')}` : 'OneBot v11';
-      const warnHtml = r.partialWarning ? `<div style="margin-top:6px;color:var(--warn,#d08700)">⚠️ ${esc(r.partialWarning)}</div>` : '';
+      const warnHtml = r.partialWarning ? `<div class="apple-fg-amber" style="margin-top:6px">⚠️ ${esc(r.partialWarning)}</div>` : '';
       showObProbeBox(true, `<b>✅ 连接测试成功！</b> 延迟 ${Number(r.latencyMs) || 0}ms · 登录账号：<b>${nick}</b> · 协议端：<code>${ver}</code>${warnHtml}`);
       msg.textContent = '✅ 测试通过';
       msg.className = 'meta ok';
@@ -1661,7 +1661,7 @@ async function renderV2WakeMonitor() {
     const isGroupWakeKey = (k) => /^(?:(?:qq|wechat):)?group:/.test(String(k || ''));
     const sessionOverrides = r.sessionWakeOverrides && typeof r.sessionWakeOverrides === 'object' ? r.sessionWakeOverrides : {};
     const presetBadgeMap = {
-      at_only: '<span class="pill" style="background:rgba(245,158,11,.18);color:#fbbf24;border-color:rgba(245,158,11,.4)">🔕 仅 @ 唤醒</span>',
+      at_only: '<span class="pill apple-badge-amber">🔕 仅 @ 唤醒</span>',
       eco: '<span class="pill">🌱 省流预设</span>',
       balanced: '<span class="pill">⚖️ 均衡预设</span>',
       lively: '<span class="pill b">🔥 活跃预设</span>',
@@ -2296,7 +2296,7 @@ document.getElementById('obLauncherWechatBtn')?.addEventListener('click', async 
         ? (env.wechatIs4x ? `⚠️ 检测到 ${esc(env.wechatProcess || '微信 4.x')}（不兼容）` : `✅ 已运行 ${esc(env.wechatProcess || '微信 3.9')}`)
         : '⚠️ 未检测到运行中的桌面微信（需 3.9.x）';
       let html = `<div><b>微信桥环境检测：</b>${nodeBadge} · ${engineBadge} · ${wxBadge}</div>`;
-      html += '<div style="margin-top:4px;color:var(--warn-fg-strong,#d97706)">版本与合规说明：仅支持 Windows 微信 3.9.x（及 macOS 微信）；微信 4.X 所有接入功能需注入/修改进程内存，违反腾讯用户协议，本插件不予支持。</div>';
+      html += '<div class="apple-fg-amber" style="margin-top:4px">版本与合规说明：仅支持 Windows 微信 3.9.x（及 macOS 微信）；微信 4.X 所有接入功能需注入/修改进程内存，违反腾讯用户协议，本插件不予支持。</div>';
       if (env.wechatIs4x) {
         html += '<div style="margin-top:4px;color:var(--err)">⚠️ 当前运行的是微信 4.X（Weixin.exe），4.X 所有接入功能需注入内存且违反腾讯用户协议，纯无障碍无法读取消息；请改用微信 3.9.x 或企业微信官方接口。</div>';
       } else if (r.platform === 'darwin') {

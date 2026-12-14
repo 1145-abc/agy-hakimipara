@@ -1,0 +1,14 @@
+{
+  "id": "ops-ping-doctor",
+  "name": "调试运维 · 回声诊断",
+  "version": "1.0.0",
+  "description": "提供 0-Token /ping 连通回声测试与运行耗时查看，适用于调试与运维验证扩展链路。",
+  "module": "operations",
+  "tags": ["调试", "运维", "Ping"],
+  "author": "HAKIMI☆PARA Community",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "3.1.5",
+  "requires": [],
+  "capabilities": []
+}

@@ -179,63 +179,6 @@ document.getElementById('permSaveBtn')?.addEventListener('click', async () => {
   }
 });
 
-async function loadSilenceJudge() {
-  try {
-    const r = await api('/api/silence-judge');
-    if (!r || !r.ok) return;
-    const cfg = r.config || {};
-    const st = r.stats || {};
-    const sel = document.getElementById('sjModeSelect');
-    const sl = document.getElementById('sjThresholdSlider');
-    const lbl = document.getElementById('sjThresholdVal');
-    const sum = document.getElementById('sjStatsSummary');
-    if (sel) sel.value = cfg.mode || 'shadow';
-    if (sl) {
-      sl.value = String(Math.round((Number(cfg.threshold) || 0.45) * 100));
-      if (typeof setLgSliderPct === 'function') setLgSliderPct(sl);
-    }
-    if (lbl) lbl.textContent = (Number(cfg.threshold) || 0.45).toFixed(2);
-    if (sum) {
-      sum.textContent = `已预审 ${st.totalEvaluated || 0} 次 · 建议跳过 ${st.wouldSkip || 0} 次 (${st.skipRatePct || 0}%) · 实际拦截 ${st.actuallyBlocked || 0} 次（约省 ${(Math.round((st.estimatedSavedTokens || 0) / 1000))}k tokens）`;
-    }
-  } catch {}
-}
-
-document.getElementById('sjThresholdSlider')?.addEventListener('input', function () {
-  const lbl = document.getElementById('sjThresholdVal');
-  if (lbl) lbl.textContent = (Number(this.value) / 100).toFixed(2);
-  if (typeof setLgSliderPct === 'function') setLgSliderPct(this);
-});
-document.getElementById('sjModeSelect')?.addEventListener('change', async function () {
-  const th = Number(document.getElementById('sjThresholdSlider')?.value || 45) / 100;
-  const r = await api('/api/silence-judge', 'POST', { mode: this.value, threshold: th });
-  if (r && r.ok) {
-    showConsoleToast(`⚖️ 沉默轮判官已切换为「${this.value}」`);
-    void loadSilenceJudge();
-  }
-});
-document.getElementById('sjThresholdSlider')?.addEventListener('change', async function () {
-  const mode = document.getElementById('sjModeSelect')?.value || 'shadow';
-  const r = await api('/api/silence-judge', 'POST', { mode, threshold: Number(this.value) / 100 });
-  if (r && r.ok) void loadSilenceJudge();
-});
-document.getElementById('sjResetStatsBtn')?.addEventListener('click', async () => {
-  await api('/api/silence-judge', 'POST', { resetStats: true });
-  showConsoleToast('已清空沉默轮判官统计');
-  void loadSilenceJudge();
-});
-
-const MEM_CATS = ['喜好', '生活', '事件', '性格', '技术', '身份', '称呼', '关系', '共识', '群规', '梗', '其他'];
-
-const AFF_UI_STAGES = [
-  { key: 'dislike', label: '不喜', icon: '💢', color: '#ef4444', range: '-20~-1', hint: '冷淡克制、保持明显距离感，不迎合讨好' },
-  { key: 'normal', label: '正常', icon: '🙂', color: '#64748b', range: '0~19', hint: '普通群友社交距离，自然随性接话' },
-  { key: 'familiar', label: '熟悉', icon: '😊', color: '#0ea5e9', range: '20~39', hint: '混熟的朋友，放松接梗与日常吐槽' },
-  { key: 'close', label: '亲近', icon: '💚', color: '#10b981', range: '40~59', hint: '亲近好友，热络主动、偏心帮腔与开玩笑' },
-  { key: 'intimate', label: '亲密', icon: '💜', color: '#8b5cf6', range: '60~79', hint: '亲密信赖挚友，主动关心、损友互怼或撒娇' },
-  { key: 'yearning', label: '思慕', icon: '💗', color: '#ec4899', range: '80~100', hint: '满心偏爱与思慕，温柔护短、偶有拌嘴也很快心软' },
-];
-
 function resolveAffectionStageUi(rawScore) {
   const s = Math.min(100, Math.max(-20, Math.round((Number(rawScore) || 0) * 10) / 10));
   if (s < 0) return AFF_UI_STAGES[0];
@@ -621,193 +564,6 @@ function setMemTopTab(tab, { animate = true, forceRefresh = false } = {}) {
   }
 }
 
-function renderChipEditor(editorId, arr, placeholder, onChange) {
-  const editor = document.getElementById(editorId);
-  if (!editor) return;
-  const chips = arr.map((val, idx) =>
-    `<span class="mem-tag-chip">${esc(val)}<button type="button" data-chip-rm="${idx}" aria-label="移除 ${esc(val)}">×</button></span>`,
-  ).join('');
-  editor.innerHTML = `${chips}<input type="text" class="mem-tag-input" placeholder="${esc(placeholder)}" maxlength="24">`;
-  editor.querySelectorAll('[data-chip-rm]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      arr.splice(Number(btn.dataset.chipRm), 1);
-      renderChipEditor(editorId, arr, placeholder, onChange);
-      onChange?.();
-    });
-  });
-  const inp = editor.querySelector('.mem-tag-input');
-  inp?.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Enter') {
-      ev.preventDefault();
-      const v = inp.value.trim().slice(0, 24);
-      if (v && !arr.includes(v) && arr.length < 8) {
-        arr.push(v);
-        renderChipEditor(editorId, arr, placeholder, onChange);
-        editor.querySelector('.mem-tag-input')?.focus();
-        onChange?.();
-      } else {
-        inp.value = '';
-      }
-    }
-  });
-}
-
-function renderFactRowHtml(f, { allowArchive = true } = {}) {
-  const catOpts = MEM_CATS.map((c) => `<option value="${esc(c)}"${(f.category || '其他') === c ? ' selected' : ''}>${esc(c)}</option>`).join('');
-  const impOpts = [5, 4, 3, 2, 1].map((n) => `<option value="${n}"${Number(f.importance) === n ? ' selected' : ''}>★${n}</option>`).join('');
-  const isEpisodic = String(f.kind || '').toLowerCase() === 'episodic';
-  const isNoInject = Boolean(f.noInject || f.no_inject);
-  const kindPill = `<span class="mem-kind-pill${isEpisodic ? ' is-episodic' : ''}">${isEpisodic ? '短期事件' : '长期特征'}</span>`;
-  const noInjectPill = isNoInject
-    ? '<span class="mem-kind-pill" style="background:rgba(99,102,241,0.16);color:#818cf8" title="永久保留、永不自动清理，且绝不自动注入对话上下文（0 Token）">📌 永久不注入</span>'
-    : '';
-  return `<div class="mem-fact-item" data-fact-id="${f.id}">
-    <div class="mem-fact-main">
-      <div style="flex:1;min-width:0">
-        <div><span class="mem-cat-pill">${esc(f.category || '其他')}</span>${kindPill}${noInjectPill}${f.visibility === 'dm' ? '<span class="mem-remark-badge">私聊</span> ' : ''}${esc(f.content)}</div>
-        <div class="meta">★${f.importance || 3} · 印证 ×${f.hits || 1}${f.fact_key ? ` · 键:${esc(f.fact_key)}` : ''}${f.event_date ? ` · 日期:${esc(f.event_date)}` : ''} · 更新 ${formatMemTime(f.updated_at)}</div>
-      </div>
-      <div class="row" style="gap:4px;flex-shrink:0">
-        <button type="button" class="small" data-fact-noinject="${f.id}" data-noinject="${isNoInject ? '1' : '0'}" title="${isNoInject ? '恢复允许按相关度自动注入上下文' : '设为永久记忆卡：永不清理且绝不自动注入（0 Token）'}">${isNoInject ? '📤 恢复注入' : '📌 不注入'}</button>
-        <button type="button" class="small" data-fact-meta-toggle="${f.id}">元信息</button>
-        ${allowArchive ? `<button type="button" class="small is-subtle-danger" data-fact-archive="${f.id}">归档</button>` : ''}
-      </div>
-    </div>
-    <div class="mem-fact-meta-box" data-fact-meta-box="${f.id}" hidden>
-      <select data-fedit-cat="${f.id}" aria-label="分类">${catOpts}</select>
-      <select data-fedit-kind="${f.id}" aria-label="时效类型">
-        <option value="fact"${!isEpisodic ? ' selected' : ''}>长期特征</option>
-        <option value="episodic"${isEpisodic ? ' selected' : ''}>短期事件</option>
-      </select>
-      <select data-fedit-imp="${f.id}" aria-label="重要度">${impOpts}</select>
-      <input type="text" data-fedit-key="${f.id}" value="${esc(f.fact_key || '')}" placeholder="属性键 (如 情感.状态)">
-      <input type="text" data-fedit-date="${f.id}" value="${esc(f.event_date || '')}" placeholder="发生日期 (YYYY-MM-DD)">
-      <input type="text" data-fedit-content="${f.id}" value="${esc(f.content)}" style="grid-column:span 2">
-      <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;grid-column:span 2"><input type="checkbox" data-fedit-noinject="${f.id}"${isNoInject ? ' checked' : ''} style="width:auto"> 📌 永久不注入（仅按需检索可见，0 自动注入且永不清理）</label>
-      <button type="button" class="small primary" data-fact-save="${f.id}">保存条目</button>
-    </div>
-  </div>`;
-}
-
-function bindFactRowActions(root, onReload) {
-  if (!root) return;
-  root.querySelectorAll('[data-fact-noinject]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const fid = Number(btn.dataset.factNoinject);
-      const nextNoInject = btn.dataset.noinject !== '1';
-      btn.disabled = true;
-      try {
-        const r = await api('/api/memory-v2/fact-update', 'POST', { id: fid, noInject: nextNoInject });
-        if (r?.ok) {
-          showConsoleToast(nextNoInject ? '📌 已设为永久记忆卡（0 自动注入且永不清理）' : '📤 已恢复自动按需注入');
-          onReload?.();
-        } else {
-          showConsoleToast('⚠️ 操作失败');
-        }
-      } finally {
-        btn.disabled = false;
-      }
-    });
-  });
-  root.querySelectorAll('[data-fact-meta-toggle]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const box = root.querySelector(`[data-fact-meta-box="${btn.dataset.factMetaToggle}"]`);
-      if (box) box.hidden = !box.hidden;
-    });
-  });
-  root.querySelectorAll('[data-fact-save]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const fid = Number(btn.dataset.factSave);
-      const r = await api('/api/memory-v2/fact-update', 'POST', {
-        id: fid,
-        category: root.querySelector(`[data-fedit-cat="${fid}"]`)?.value,
-        kind: root.querySelector(`[data-fedit-kind="${fid}"]`)?.value || 'fact',
-        importance: Number(root.querySelector(`[data-fedit-imp="${fid}"]`)?.value) || 3,
-        factKey: root.querySelector(`[data-fedit-key="${fid}"]`)?.value?.trim() || '',
-        eventDate: root.querySelector(`[data-fedit-date="${fid}"]`)?.value?.trim() || '',
-        content: root.querySelector(`[data-fedit-content="${fid}"]`)?.value?.trim() || '',
-        noInject: Boolean(root.querySelector(`[data-fedit-noinject="${fid}"]`)?.checked),
-      });
-      if (r?.ok) {
-        showConsoleToast('✅ 已更新记忆条目');
-        onReload?.();
-      } else {
-        showConsoleToast('⚠️ 更新失败：请检查内容长度 (4~500 字)');
-      }
-    });
-  });
-  root.querySelectorAll('[data-fact-archive]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      await api('/api/memory-v2/fact-archive', 'POST', { id: Number(btn.dataset.factArchive) });
-      showConsoleToast('📦 已归档，可在「关系与归档 / 历史归档」中恢复');
-      onReload?.();
-    });
-  });
-  root.querySelectorAll('[data-fact-undo-supersede]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      btn.disabled = true;
-      try {
-        const r = await api('/api/memory-v2/fact-undo-supersede', 'POST', { id: Number(btn.dataset.factUndoSupersede) });
-        if (r?.ok) {
-          const succTip = r.archivedSuccessorId ? `，并归档新条目 #${r.archivedSuccessorId}` : '';
-          showConsoleToast(`⏪ 已撤销取代：恢复旧记忆 #${r.restoredId || btn.dataset.factUndoSupersede}${succTip}`);
-          onReload?.();
-        } else {
-          showConsoleToast('⚠️ 撤销取代失败：' + (r?.reason || '未知原因'));
-        }
-      } finally {
-        btn.disabled = false;
-      }
-    });
-  });
-  root.querySelectorAll('[data-fact-restore]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      await api('/api/memory-v2/fact-restore', 'POST', { id: Number(btn.dataset.factRestore) });
-      showConsoleToast('↺ 已恢复记忆条目');
-      onReload?.();
-    });
-  });
-  root.querySelectorAll('[data-mem-del-fact]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      await api('/api/memory-v2/fact-delete', 'POST', { id: Number(btn.dataset.memDelFact) });
-      showConsoleToast('🗑 已永久删除');
-      onReload?.();
-    });
-  });
-}
-
-async function fetchSelectedMemberDetail(p) {
-  if (!p) return;
-  const seq = ++memUiState.detailReqSeq;
-  try {
-    const qs = new URLSearchParams({ groupId: p.groupId, userId: p.userId });
-    const r = await api('/api/memory-v2/member-detail?' + qs.toString());
-    if (seq !== memUiState.detailReqSeq) return;
-    if (r?.ok) memUiState.memberDetail = r;
-  } catch {}
-  if (seq === memUiState.detailReqSeq) {
-    renderMemDetailPane(p, false);
-  }
-}
-
-let memPreviewReqSeq = 0;
-let memRawEventsReqSeq = 0;
-let memAffReqSeq = 0;
-let memAffConfigLoaded = false;
-let memRecallsReqSeq = 0;
-
-function renderArchivedFactRowHtml(f) {
-  const supId = Number(f?.superseded_by) || 0;
-  const supBadge = supId > 0
-    ? `<span class="mem-supersede-badge" title="同属性键新替旧自动归档">♻️ 已被 #${supId} 取代</span>`
-    : '';
-  const keyMeta = f?.fact_key ? ` · 键:${esc(f.fact_key)}` : '';
-  const undoBtn = supId > 0
-    ? `<button type="button" class="small primary" data-fact-undo-supersede="${f.id}" title="恢复此旧记忆，并自动归档取代它的新记忆 #${supId}">⏪ 撤销取代</button>`
-    : '';
-  return `<div class="mem-fact-item"><div class="mem-fact-main"><div style="flex:1;min-width:0"><div><span class="mem-cat-pill">${esc(f.category || '其他')}</span>${supBadge}${esc(f.content)}</div><div class="meta">#${f.id} 已归档${keyMeta} · 更新于 ${formatMemTime(f.updated_at)}</div></div><div class="row" style="gap:4px;flex-shrink:0">${undoBtn}<button type="button" class="small" data-fact-restore="${f.id}">↺ 恢复</button><button type="button" class="small is-subtle-danger" data-mem-del-fact="${f.id}">彻底删除</button></div></div></div>`;
-}
-
 function renderRecallExplainBoxHtml(title, exp, openByDefault = true) {
   if (!exp || !exp.ok) return '';
   const selected = Array.isArray(exp.selected) ? exp.selected : [];
@@ -895,52 +651,6 @@ async function runSelectedMemberPreview(p) {
     const liveWrap = document.getElementById('memPreviewResultBox');
     if (liveWrap) liveWrap.innerHTML = '<div class="mem-empty-hint">预览失败，请检查桥接连接。</div>';
   }
-}
-
-function renderJokeRowsHtml(jokes = []) {
-  return Array.isArray(jokes) && jokes.length
-    ? jokes.map((j, idx) => `<div class="mem-joke-row"><span>${esc(j)}</span><button type="button" class="small is-subtle-danger" data-joke-rm="${idx}" style="white-space:nowrap;flex-shrink:0">移除</button></div>`).join('')
-    : '<div class="meta">暂无共同梗记录</div>';
-}
-
-async function persistDraftJokesAndRefresh(prof, nextJokes, toastText) {
-  const cleanJokes = Array.isArray(nextJokes) ? nextJokes.map((x) => String(x || '').trim()).filter(Boolean) : [];
-  const nickVal = document.getElementById('memEditNickname')?.value?.trim() || prof.nickname || '';
-  const sumInput = document.getElementById('memEditSummary');
-  const sumVal = sumInput ? sumInput.value.trim() : (prof.summary || '');
-  const r = await api('/api/memory-v2/profile', 'POST', {
-    groupId: prof.groupId,
-    userId: prof.userId,
-    nickname: nickVal,
-    summary: sumVal,
-    jokes: cleanJokes,
-  });
-  if (!r?.ok) {
-    showConsoleToast('⚠️ 共同梗保存失败');
-    return false;
-  }
-  memUiState.draftJokes = [...cleanJokes];
-  prof.jokes = [...cleanJokes];
-  if (memUiState.memberDetail?.profile
-    && String(memUiState.memberDetail.profile.groupId) === String(prof.groupId)
-    && String(memUiState.memberDetail.profile.userId) === String(prof.userId)) {
-    memUiState.memberDetail.profile.jokes = [...cleanJokes];
-  }
-  if (Array.isArray(memUiState.overview?.profiles)) {
-    const targetProf = memUiState.overview.profiles.find(
-      (item) => String(item.groupId) === String(prof.groupId) && String(item.userId) === String(prof.userId),
-    );
-    if (targetProf) targetProf.jokes = [...cleanJokes];
-  }
-  const listEl = document.getElementById('memJokesList');
-  if (listEl) listEl.innerHTML = renderJokeRowsHtml(cleanJokes);
-  const badgeEl = document.getElementById('memPubSecBadge');
-  if (badgeEl) {
-    const factCnt = Number(badgeEl.dataset.factCount) || 0;
-    badgeEl.textContent = `${factCnt} 条事实 · ${cleanJokes.length} 个梗`;
-  }
-  if (toastText) showConsoleToast(toastText);
-  return true;
 }
 
 function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserveDrafts = false) {
@@ -1037,7 +747,7 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
     const affLogRowsHtml = affectionLogs.length
       ? affectionLogs.slice(0, 6).map((lg) => {
         const sign = lg.appliedDelta > 0 ? '+' : '';
-        const dampBadge = lg.damped && lg.damperNote ? `<span class="mem-cat-pill" style="background:rgba(16,185,129,0.16);color:#10b981">🛡️ ${esc(lg.damperNote)}</span> ` : '';
+        const dampBadge = lg.damped && lg.damperNote ? `<span class="mem-cat-pill apple-badge-emerald">🛡️ ${esc(lg.damperNote)}</span> ` : '';
         return `<div style="font-size:12px;padding:4px 0;border-bottom:0.5px solid rgba(148,163,184,0.18)">`
           + `<b>${lg.beforeScore} → ${lg.afterScore}</b> (${sign}${lg.appliedDelta}${lg.damped ? `，原始 ${lg.rawDelta > 0 ? '+' : ''}${lg.rawDelta}` : ''}) · `
           + `${dampBadge}${esc(lg.reason || lg.source)} <span class="meta">· ${formatMemTime(lg.createdAt)}</span></div>`;
@@ -1053,9 +763,9 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <strong>💗 三维好感度与关系态度</strong>
             <span id="memDetailAffBadge">${renderAffectionBadgeHtml(affScoreVal, Boolean(prof.affinityLocked), true)}</span>
-            ${affComp ? `<span class="mem-cat-pill" style="background:rgba(139,92,246,0.16);color:#a78bfa" title="${esc(affComp.hint || '')}">${affComp.icon || '✨'} ${esc(affComp.label)}</span>` : ''}
-            ${prof.isOwnerMerged ? '<span class="mem-cat-pill" style="background:rgba(245,158,11,0.16);color:#f59e0b" title="管理员私聊与所有群聊好感度已自动合并同步">👑 私聊/群聊合并</span>' : (prof.isAffectionMerged ? '<span class="mem-cat-pill" style="background:rgba(59,130,246,0.16);color:#60a5fa" title="该成员私聊与各群好感度已按账号合并互通">🔗 跨群/私聊互通</span>' : '')}
-            ${Number(prof.streakDays) >= 2 ? `<span class="mem-cat-pill" style="background:rgba(249,115,22,0.16);color:#fb923c">🔥 连续 ${Number(prof.streakDays)} 天</span>` : ''}
+            ${affComp ? `<span class="mem-cat-pill apple-badge-violet" title="${esc(affComp.hint || '')}">${affComp.icon || '✨'} ${esc(affComp.label)}</span>` : ''}
+            ${prof.isOwnerMerged ? '<span class="mem-cat-pill apple-badge-amber" title="管理员私聊与所有群聊好感度已自动合并同步">👑 私聊/群聊合并</span>' : (prof.isAffectionMerged ? '<span class="mem-cat-pill apple-badge-blue" title="该成员私聊与各群好感度已按账号合并互通">🔗 跨群/私聊互通</span>' : '')}
+            ${Number(prof.streakDays) >= 2 ? `<span class="mem-cat-pill apple-badge-orange">🔥 连续 ${Number(prof.streakDays)} 天</span>` : ''}
             <span class="meta" id="memDetailAffHint">${esc(affComp?.hint || affStageObj.hint)}</span>
           </div>
           <div class="row" style="gap:6px;flex-wrap:wrap">
@@ -1078,7 +788,7 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
         <div style="height:6px;border-radius:999px;background:rgba(148,163,184,0.2);overflow:hidden;margin-top:6px">
           <div id="memDetailAffBarFill" style="height:100%;width:${affBarPct}%;background:${affStageObj.color};transition:width .25s ease,background .25s ease"></div>
         </div>
-        ${affImprint ? `<div class="row" style="gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap"><span class="mem-cat-pill" style="background:rgba(236,72,153,0.14);color:#f472b6">🫧 情绪烙印：${esc(affImprint.label)}（强度 ${Math.round((Number(affImprint.strength) || 0) * 100)}%）</span><button type="button" class="small" id="memClearImprintBtn">🧹 清除烙印</button></div>` : ''}
+        ${affImprint ? `<div class="row" style="gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap"><span class="mem-cat-pill apple-badge-pink">🫧 情绪烙印：${esc(affImprint.label)}（强度 ${Math.round((Number(affImprint.strength) || 0) * 100)}%）</span><button type="button" class="small" id="memClearImprintBtn">🧹 清除烙印</button></div>` : ''}
         ${affMilestoneHtml}
         <details style="margin-top:8px">
           <summary class="meta" style="cursor:pointer">查看最近好感度变动与阻尼记录 (${affectionLogs.length})</summary>
@@ -1681,7 +1391,7 @@ function renderMemMemberList() {
         </div>
         <div class="mem-member-badges" style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:4px">
           ${renderAffectionBadgeHtml(p.affinity, Boolean(p.affinityLocked), true)}
-          ${p.isOwnerMerged ? '<span class="mem-cat-pill" style="background:rgba(245,158,11,0.16);color:#f59e0b">👑 互通</span>' : (p.isAffectionMerged ? '<span class="mem-cat-pill" style="background:rgba(59,130,246,0.16);color:#60a5fa">🔗 互通</span>' : '')}
+          ${p.isOwnerMerged ? '<span class="mem-cat-pill apple-badge-amber">👑 互通</span>' : (p.isAffectionMerged ? '<span class="mem-cat-pill apple-badge-blue">🔗 互通</span>' : '')}
           ${p.remark ? '<span class="mem-remark-badge">备注</span>' : ''}
           ${p.isFriend && !p.remark ? '<span class="mem-friend-badge">好友</span>' : ''}
           ${p.hasDm ? '<span class="mem-remark-badge">私聊</span>' : ''}
@@ -1693,276 +1403,6 @@ function renderMemMemberList() {
   }).join('');
   bindAvatarFallbacks(profList);
   renderMemDetailPane(null, true);
-}
-
-async function loadMemGroupTab() {
-  const scopeListEl = document.getElementById('memGroupScopeList');
-  if (!scopeListEl) return;
-  const r = memUiState.overview;
-  const groupNames = r?.groupNames || {};
-  const scopeSet = new Set(['global']);
-  for (const g of (Array.isArray(r?.groups) ? r.groups : [])) {
-    const clean = String(g || '').replace(/\D/g, '');
-    if (clean) scopeSet.add(`group:${clean}`);
-  }
-  for (const p of (Array.isArray(r?.profiles) ? r.profiles : [])) {
-    if (p?.groupId && p.groupId !== 'private') scopeSet.add(`group:${p.groupId}`);
-  }
-  for (const f of (Array.isArray(r?.facts) ? r.facts : [])) {
-    const rawSc = String(f?.scope || '').replace(/^qq:(?=(?:group|private):)/i, '');
-    if (rawSc && !rawSc.startsWith('private:') && !rawSc.includes(':private:')) scopeSet.add(rawSc);
-  }
-  const scopes = [...scopeSet];
-  if (!scopes.includes(memUiState.selectedGroupScope)) memUiState.selectedGroupScope = 'global';
-  scopeListEl.innerHTML = scopes.map((sc) => {
-    const gid = sc.startsWith('group:') ? sc.slice(6) : '';
-    const title = sc === 'global' ? '全局共享记忆' : (groupNames[gid] || `群 ${gid}`);
-    const active = sc === memUiState.selectedGroupScope;
-    return `<button type="button" class="mem-member-item${active ? ' is-selected' : ''}" data-gscope-select="${esc(sc)}">
-      <div class="mem-avatar-wrap"><span>${sc === 'global' ? '🌐' : '群'}</span></div>
-      <div class="mem-member-body">
-        <div class="mem-member-name">${esc(title)}</div>
-        <div class="mem-member-sub">${esc(sc)}</div>
-      </div>
-    </button>`;
-  }).join('');
-  scopeListEl.querySelectorAll('[data-gscope-select]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const nextScope = btn.dataset.gscopeSelect;
-      memUiState.selectedGroupScope = nextScope;
-      memUiState.animateNextGroup = true;
-      scopeListEl.querySelectorAll('[data-gscope-select]').forEach((b) => {
-        b.classList.toggle('is-selected', b.dataset.gscopeSelect === nextScope);
-      });
-      const scopeInp = document.getElementById('memV2FactScope');
-      if (scopeInp) scopeInp.value = nextScope;
-      void fetchMemGroupDetail(nextScope);
-      if (memUiState.factsQuery) void refreshSqliteMemoryOverview();
-    });
-  });
-  await fetchMemGroupDetail(memUiState.selectedGroupScope);
-}
-
-let episodeReq = 0;
-async function loadEpisodes(scope, offset = 0, query = '') {
-  const seq = ++episodeReq;
-  const pane = document.getElementById('groupEpisodes');
-  if (!pane) return;
-  pane.hidden = !/^(?:qq:)?group:\d+$/.test(scope);
-  if (pane.hidden) return;
-  const el = id => document.getElementById('episode' + id);
-  const rows = el('Rows'), stats = el('Stats');
-  rows.replaceChildren();
-  stats.textContent = '正在整理本群记录…';
-  el('Query').value = query;
-  el('Search').onclick = () => loadEpisodes(scope, 0, el('Query').value);
-  el('Query').onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) el('Search').click(); };
-  el('Prev').disabled = el('Next').disabled = true;
-  const url = '/api/memory-v2/episodes';
-  try {
-    const r = await api(url + '?' + new URLSearchParams({scope, offset, q:query}));
-    if (seq !== episodeReq) return;
-    if (!r.ok) throw Error(r.error);
-    const total = r.input + r.cached, st = r.stats || {};
-    stats.textContent = (r.enabled ? '本群回忆' : '自动回忆已关闭') + ' · 累计注入 ' + (st.calls || 0)
-      + ' 次 · 有摘录 ' + (st.hits || 0) + ' 次 · ' + (st.chars || 0) + ' 字符'
-      + ' ｜ 今日输入 ' + total.toLocaleString() + ' Token · 缓存 ' + (total ? (r.cached*100/total).toFixed(1)+'%' : '—')
-      + (st.last_ids ? ' ｜ 上次引用 ' + (JSON.parse(st.last_ids).map(x=>'#'+x).join(' ') || '无') : '');
-    el('Prev').disabled = offset === 0;
-    el('Next').disabled = !r.more;
-    el('Prev').onclick = () => loadEpisodes(scope, Math.max(0,offset-20), query);
-    el('Next').onclick = () => loadEpisodes(scope, offset+20, query);
-    if (!r.items.length) rows.textContent = '没有符合条件的回忆';
-    for (const ep of r.items) {
-      const card = document.createElement('article');
-      card.className = 'mem-fact-item';
-      const text = ep.note || ep.excerpts.map(x=>x.who+' · '+x.text).join(' / ').slice(0,160);
-      card.innerHTML = '<div class="mem-card-head"><strong>'+esc(ep.start)+' – '+esc(ep.end.slice(-5))+'</strong>'
-        + '<span class="meta">'+Number(ep.count)+' 条'+(ep.pinned?' · 已固定':'')+(ep.hidden?' · 已停用':'')+(ep.note?' · 已更正':'')+'</span></div>'
-        + '<div style="overflow-wrap:anywhere;margin:6px 0">'+esc(text || '无可展示摘录')+'</div>'
-        + '<div class="row" style="gap:6px;flex-wrap:wrap"></div><div class="meta" style="white-space:pre-wrap;overflow-wrap:anywhere"></div>';
-      const actions = card.querySelector('.row'), detail = card.lastElementChild;
-      for (const [action,label] of [['source','原文'],['edit','更正'],['pin',ep.pinned?'取消固定':'固定'],['hide',ep.hidden?'恢复':'停用']]) {
-        const button = document.createElement('button');
-        button.type='button'; button.className='small'; button.textContent=label;
-        button.onclick = async () => {
-          if (action === 'source' && detail.textContent) { detail.replaceChildren(); return; }
-          const submit = async note => {
-            button.disabled=true;
-            try {
-              const ret = await api(url,'POST',{scope,id:ep.id,action,note});
-              if (seq !== episodeReq) return;
-              if (!ret.ok) throw Error(ret.error);
-              if (action === 'source') {
-                detail.textContent = ret.items.map(x=>'#'+x.id+' '+new Date(x.at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})+' '+x.who+' · '+x.text).join('\n') || '原文已裁剪或含敏感内容';
-              } else await loadEpisodes(scope,offset,query);
-            } catch(e) { detail.textContent = e.message; }
-            finally { button.disabled=false; }
-          };
-          if (action !== 'edit') return submit();
-          const input=document.createElement('textarea'), save=document.createElement('button');
-          input.value=ep.note; input.maxLength=220; input.placeholder='更正后仅召回这段说明，留空恢复原摘录';
-          save.type='button'; save.className='small primary'; save.textContent='保存更正';
-          save.onclick=()=>submit(input.value);
-          detail.replaceChildren(input,save); input.focus();
-        };
-        actions.append(button);
-      }
-      rows.append(card);
-    }
-    if (typeof animateMemPane === 'function') animateMemPane(rows,false);
-  } catch(e) { if (seq === episodeReq) stats.textContent = e.message; }
-}
-
-async function fetchMemGroupDetail(targetScope) {
-  void loadEpisodes(targetScope);
-  const seq = ++memUiState.groupReqSeq;
-  const r = memUiState.overview;
-  const groupNames = r?.groupNames || {};
-  const scopeInp = document.getElementById('memV2FactScope');
-  if (scopeInp) scopeInp.value = targetScope;
-  const gid = targetScope.startsWith('group:') ? targetScope.slice(6) : '';
-  const titleLabel = document.getElementById('memGroupTitleLabel');
-  if (titleLabel) {
-    titleLabel.textContent = targetScope === 'global'
-      ? '🌐 全局共享记忆 (global)'
-      : `👥 ${groupNames[gid] ? `${groupNames[gid]} (${gid})` : `群 ${gid}`}`;
-  }
-  try {
-    const det = await api('/api/memory-v2/group-detail?scope=' + encodeURIComponent(targetScope));
-    if (seq !== memUiState.groupReqSeq) return;
-    if (det?.ok) {
-      memUiState.groupDetail = det;
-      const sumEl = document.getElementById('memGroupSummaryInput');
-      if (sumEl) sumEl.value = det.summary || '';
-      renderMemFactsList();
-    }
-  } catch {}
-  if (seq === memUiState.groupReqSeq && memUiState.animateNextGroup) {
-    memUiState.animateNextGroup = false;
-    animateMemPane(document.getElementById('memGroupDetailPane'), false);
-  }
-}
-
-function renderMemFactsList() {
-  const factList = document.getElementById('memV2FactList');
-  const archList = document.getElementById('memGroupArchivedList');
-  const archCnt = document.getElementById('memGroupArchCnt');
-  if (!factList) return;
-  const det = memUiState.groupDetail;
-  const canonScope = (s) => String(s || '').replace(/^qq:(?=(?:group|private):)/i, '');
-  let facts = Array.isArray(det?.facts) && !memUiState.factsQuery
-    ? det.facts
-    : (Array.isArray(memUiState.overview?.facts) ? memUiState.overview.facts : []).filter(
-        (f) => f
-          && f.visibility !== 'dm'
-          && !canonScope(f.scope).startsWith('private:')
-          && !canonScope(f.scope).includes(':private:')
-          && (!memUiState.selectedGroupScope || canonScope(f.scope) === canonScope(memUiState.selectedGroupScope)),
-      );
-  if (memUiState.factsCat) {
-    facts = facts.filter((f) => (f.category || '其他') === memUiState.factsCat);
-  }
-  factList.innerHTML = facts.length
-    ? facts.map((f) => renderFactRowHtml(f)).join('')
-    : '<div class="mem-empty-hint">该作用域暂无匹配事实条目，可在上方写入或取消筛选查看。</div>';
-  bindFactRowActions(factList, () => {
-    void loadMemGroupTab();
-    void refreshSqliteMemoryOverview();
-  });
-
-  if (archList) {
-    const arch = Array.isArray(det?.archivedFacts) ? det.archivedFacts : [];
-    if (archCnt) archCnt.textContent = `${arch.length} 条`;
-    archList.innerHTML = arch.length
-      ? arch.map((f) => renderArchivedFactRowHtml(f)).join('')
-      : '<div class="meta">该作用域暂无历史归档记录。</div>';
-    bindFactRowActions(archList, () => {
-      void loadMemGroupTab();
-      void refreshSqliteMemoryOverview();
-    });
-  }
-}
-
-async function loadMemConflictsTab() {
-  const listEl = document.getElementById('memConflictsList');
-  if (!listEl) return;
-  if (!listEl.children.length || listEl.querySelector?.('.mem-empty-hint')) {
-    listEl.innerHTML = '<div class="mem-empty-hint">加载冲突队列中…</div>';
-  }
-  try {
-    const r = await api('/api/memory-v2/conflicts?status=pending');
-    const items = Array.isArray(r?.conflicts) ? r.conflicts : [];
-    memUiState.conflicts = items;
-    if (!items.length) {
-      listEl.innerHTML = '<div class="mem-empty-hint">✅ 当前暂无待裁决的记忆冲突。</div>';
-      return;
-    }
-    listEl.innerHTML = items.map((c) => {
-      const L = c.leftFact;
-      const R = c.rightFact;
-      return `<div class="mem-conflict-card">
-        <div class="mem-card-head">
-          <div><b>[${esc(c.scope)}]</b> ${esc(c.reason)} ${c.factKey ? `<span class="mem-cat-pill">键:${esc(c.factKey)}</span>` : ''}</div>
-          <span class="meta">发现于 ${formatMemTime(c.createdAt)}</span>
-        </div>
-        <div class="mem-conflict-grid">
-          <div class="mem-conflict-side">
-            <div class="meta">左侧条目 #${L?.id || '?'} · ★${L?.importance || 3} · 印证×${L?.hits || 1}</div>
-            <div style="margin-top:4px">${esc(L?.content || '（已删除）')}</div>
-          </div>
-          <div class="mem-conflict-side">
-            <div class="meta">右侧条目 #${R?.id || '?'} · ★${R?.importance || 3} · 印证×${R?.hits || 1}</div>
-            <div style="margin-top:4px">${esc(R?.content || '（已删除）')}</div>
-          </div>
-        </div>
-        <div class="row" style="justify-content:flex-end;gap:8px;flex-wrap:wrap">
-          <button type="button" class="small" data-conf-id="${c.id}" data-conf-res="keep_left">保留左侧</button>
-          <button type="button" class="small" data-conf-id="${c.id}" data-conf-res="keep_right">保留右侧</button>
-          <button type="button" class="small primary" data-conf-id="${c.id}" data-conf-res="keep_both">两者并存</button>
-          <button type="button" class="small is-subtle-danger" data-conf-id="${c.id}" data-conf-res="archive_both">全部归档</button>
-        </div>
-      </div>`;
-    }).join('');
-    listEl.querySelectorAll('[data-conf-id]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const res = await api('/api/memory-v2/conflict-resolve', 'POST', {
-          id: Number(btn.dataset.confId),
-          resolution: btn.dataset.confRes,
-        });
-        if (res?.ok) {
-          showConsoleToast('✅ 已完成冲突裁决');
-          void loadMemConflictsTab();
-          void refreshSqliteMemoryOverview();
-        }
-      });
-    });
-  } catch {
-    listEl.innerHTML = '<div class="mem-empty-hint">加载冲突队列失败。</div>';
-  }
-}
-
-async function loadRawEventsTimeline() {
-  const listEl = document.getElementById('memRawEventsList');
-  if (!listEl) return;
-  const seq = ++memRawEventsReqSeq;
-  const reqGroup = memUiState.eventsGroup;
-  if (!listEl.children.length || listEl.querySelector?.('.mem-empty-hint')) {
-    listEl.innerHTML = '<div class="mem-empty-hint">加载 L0 原始消息流中…</div>';
-  }
-  try {
-    const qs = new URLSearchParams({ limit: '50' });
-    if (reqGroup) qs.set('groupId', reqGroup);
-    const r = await api('/api/memory-v2/events?' + qs.toString());
-    if (seq !== memRawEventsReqSeq || reqGroup !== memUiState.eventsGroup) return;
-    const rows = Array.isArray(r?.events) ? r.events : [];
-    listEl.innerHTML = rows.length
-      ? rows.map((ev) => `<div class="mem-event-row${ev.isSelf ? ' is-self' : ''}"><div style="flex:1;min-width:0"><div><b>${esc(ev.nickname || ev.userId || '未知')}</b> <span class="meta">(${esc(ev.scope)})</span>：${esc(ev.text)}</div><div class="meta">${formatMemTime(ev.createdAt)}</div></div></div>`).join('')
-      : '<div class="mem-empty-hint">当前筛选条件下暂无 L0 原始消息记录。</div>';
-  } catch {
-    if (seq !== memRawEventsReqSeq) return;
-    listEl.innerHTML = '<div class="mem-empty-hint">加载 L0 消息流失败。</div>';
-  }
 }
 
 function syncMemGroupDropdowns(r) {
@@ -2136,25 +1576,26 @@ async function loadMemAffectionTab({ fillConfig = false } = {}) {
         }),
         `<button type="button" class="mem-filter-pill${memUiState.affLockedOnly ? ' is-active' : ''}" data-aff-locked="1">🔒 已锁定 (${sc.locked || 0})</button>`,
       ];
-      stageBar.innerHTML = pills.join('');
-      stageBar.querySelectorAll('[data-aff-stage]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          memUiState.affLockedOnly = false;
-          memUiState.affStageFilter = btn.dataset.affStage || '';
+      if (patchHtmlIfChanged(stageBar, pills.join(''))) {
+        stageBar.querySelectorAll('[data-aff-stage]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            memUiState.affLockedOnly = false;
+            memUiState.affStageFilter = btn.dataset.affStage || '';
+            void loadMemAffectionTab();
+          });
+        });
+        stageBar.querySelector('[data-aff-locked]')?.addEventListener('click', () => {
+          memUiState.affLockedOnly = !memUiState.affLockedOnly;
+          if (memUiState.affLockedOnly) memUiState.affStageFilter = '';
           void loadMemAffectionTab();
         });
-      });
-      stageBar.querySelector('[data-aff-locked]')?.addEventListener('click', () => {
-        memUiState.affLockedOnly = !memUiState.affLockedOnly;
-        if (memUiState.affLockedOnly) memUiState.affStageFilter = '';
-        void loadMemAffectionTab();
-      });
+      }
     }
 
     // 渲染 MaiBot 风格好感度管理表格
     const profs = Array.isArray(r.profiles) ? r.profiles : [];
     if (!profs.length) {
-      wrap.innerHTML = '<div class="mem-empty-hint">当前筛选条件下暂无成员好感度条目。</div>';
+      patchHtmlIfChanged(wrap, '<div class="mem-empty-hint">当前筛选条件下暂无成员好感度条目。</div>');
     } else {
       const rowsHtml = profs.map((p, idx) => {
         const title = memDisplayTitle(p);
@@ -2178,14 +1619,14 @@ async function loadMemAffectionTab({ fillConfig = false } = {}) {
         const barPct = computeAffBarPctUi(score);
         const rowId = `affRow_${idx}`;
         const impTag = p.activeImprint && p.activeImprint.label
-          ? `<span class="mem-cat-pill" style="background:rgba(236,72,153,0.14);color:#f472b6">🫧 ${esc(p.activeImprint.label)}</span>`
+          ? `<span class="mem-cat-pill apple-badge-pink">🫧 ${esc(p.activeImprint.label)}</span>`
           : '';
         return `<tr data-aff-gid="${esc(p.groupId)}" data-aff-uid="${esc(p.userId)}" data-aff-nick="${esc(title)}" id="${rowId}">
           <td style="min-width:170px">
             <div style="display:flex;align-items:center;gap:8px">
               ${renderMemAvatarHtml(p.userId, title, false)}
               <div style="min-width:0">
-                <div style="font-weight:600;display:flex;align-items:center;gap:4px;flex-wrap:wrap">${esc(title)}${p.isOwnerMerged ? '<span class="mem-cat-pill" style="background:rgba(245,158,11,0.16);color:#f59e0b">👑 合并互通</span>' : (p.isAffectionMerged ? '<span class="mem-cat-pill" style="background:rgba(59,130,246,0.16);color:#60a5fa">🔗 跨群互通</span>' : '')}</div>
+                <div style="font-weight:600;display:flex;align-items:center;gap:4px;flex-wrap:wrap">${esc(title)}${p.isOwnerMerged ? '<span class="mem-cat-pill apple-badge-amber">👑 合并互通</span>' : (p.isAffectionMerged ? '<span class="mem-cat-pill apple-badge-blue">🔗 跨群互通</span>' : '')}</div>
                 <div class="meta"${scopeTitle ? ` title="已合并作用域：${esc(scopeTitle)}"` : ''}>${esc(p.userId)} · ${esc(scopeText)}${Number(p.streakDays) >= 2 ? ` · 🔥${Number(p.streakDays)}天` : ''}</div>
                 ${impTag ? `<div style="margin-top:2px">${impTag}</div>` : ''}
               </div>
@@ -2221,11 +1662,12 @@ async function loadMemAffectionTab({ fillConfig = false } = {}) {
           </td>
         </tr>`;
       }).join('');
-      wrap.innerHTML = `<table class="table"><thead><tr><th>成员 / 作用域</th><th>三维关系画像</th><th>好感 / 信任 / 亲密调整</th><th>备注</th><th>锁定与操作</th></tr></thead><tbody>${rowsHtml}</tbody></table>`;
-      bindAvatarFallbacks(wrap);
-      if (typeof upgradeLgGlassSliders === 'function') upgradeLgGlassSliders(wrap);
+      const nextTableHtml = `<table class="table"><thead><tr><th>成员 / 作用域</th><th>三维关系画像</th><th>好感 / 信任 / 亲密调整</th><th>备注</th><th>锁定与操作</th></tr></thead><tbody>${rowsHtml}</tbody></table>`;
+      if (patchHtmlIfChanged(wrap, nextTableHtml)) {
+        bindAvatarFallbacks(wrap);
+        if (typeof upgradeLgGlassSliders === 'function') upgradeLgGlassSliders(wrap);
 
-      wrap.querySelectorAll('tr[data-aff-uid]').forEach((tr) => {
+        wrap.querySelectorAll('tr[data-aff-uid]').forEach((tr) => {
         const gid = tr.dataset.affGid;
         const uid = tr.dataset.affUid;
         const nick = tr.dataset.affNick;
@@ -2337,19 +1779,20 @@ async function loadMemAffectionTab({ fillConfig = false } = {}) {
           setMemTopTab('users');
           renderMemMemberList();
         });
-      });
+        });
+      }
     }
 
     // 渲染最近好感度变动与阻尼防崩日志
     const logsBox = document.getElementById('affRecentLogsList');
     const logs = Array.isArray(r.recentLogs) ? r.recentLogs : [];
     if (logsBox) {
-      logsBox.innerHTML = logs.length
+      patchHtmlIfChanged(logsBox, logs.length
         ? logs.map((lg) => {
           const sign = lg.appliedDelta > 0 ? '+' : '';
           const rawDiff = lg.damped ? ` <span class="meta">（原始 ${lg.rawDelta > 0 ? '+' : ''}${lg.rawDelta}）</span>` : '';
           const dampPill = lg.damped && lg.damperNote
-            ? `<span class="mem-cat-pill" style="background:rgba(16,185,129,0.16);color:#10b981">🛡️ ${esc(lg.damperNote)}</span> `
+            ? `<span class="mem-cat-pill apple-badge-emerald">🛡️ ${esc(lg.damperNote)}</span> `
             : (lg.damperNote ? `<span class="mem-cat-pill">${esc(lg.damperNote)}</span> ` : '');
           return `<div class="mem-event-row">
             <div style="flex:1;min-width:0">
@@ -2358,609 +1801,10 @@ async function loadMemAffectionTab({ fillConfig = false } = {}) {
             </div>
           </div>`;
         }).join('')
-        : '<div class="mem-empty-hint">暂无好感度变动记录，对话触发动态评分或手动改分后将在此显示。</div>';
+        : '<div class="mem-empty-hint">暂无好感度变动记录，对话触发动态评分或手动改分后将在此显示。</div>');
     }
   } catch {}
 }
-
-document.querySelectorAll('[data-mem-top]').forEach((btn) => {
-  btn.addEventListener('click', () => setMemTopTab(btn.dataset.memTop));
-});
-document.getElementById('memSearchInput')?.addEventListener('input', (ev) => {
-  memUiState.search = ev.target.value || '';
-  if (__memSearchDebounceTimer) clearTimeout(__memSearchDebounceTimer);
-  __memSearchDebounceTimer = setTimeout(() => {
-    __memSearchDebounceTimer = 0;
-    renderMemMemberList();
-  }, 100);
-});
-document.querySelectorAll('[data-mem-filter]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    memUiState.filter = btn.dataset.memFilter;
-    document.querySelectorAll('[data-mem-filter]').forEach((b) => b.classList.toggle('is-active', b === btn));
-    renderMemMemberList();
-  });
-});
-document.getElementById('memGroupFilter')?.addEventListener('change', (ev) => {
-  memUiState.groupId = ev.target.value || '';
-  renderMemMemberList();
-});
-document.getElementById('memSortOrder')?.addEventListener('change', (ev) => {
-  memUiState.sort = ev.target.value || 'affinity';
-  renderMemMemberList();
-});
-document.getElementById('affGroupFilter')?.addEventListener('change', (ev) => {
-  memUiState.affGroupId = ev.target.value || '';
-  void loadMemAffectionTab();
-});
-document.getElementById('affSearchInput')?.addEventListener('input', (ev) => {
-  memUiState.affSearch = ev.target.value || '';
-  if (__affSearchDebounceTimer) clearTimeout(__affSearchDebounceTimer);
-  __affSearchDebounceTimer = setTimeout(() => {
-    __affSearchDebounceTimer = 0;
-    void loadMemAffectionTab();
-  }, 160);
-});
-document.getElementById('affRefreshBtn')?.addEventListener('click', () => {
-  void loadMemAffectionTab({ fillConfig: true });
-});
-document.getElementById('affCfgSaveBtn')?.addEventListener('click', async function () {
-  this.disabled = true;
-  try {
-    const body = {
-      enabled: Boolean(document.getElementById('affCfgEnabled')?.checked),
-      llmEvalEnabled: Boolean(document.getElementById('affCfgLlmEval')?.checked),
-      injectPromptStyle: Boolean(document.getElementById('affCfgInjectStyle')?.checked),
-      autoBackgroundEval: Boolean(document.getElementById('affCfgAutoBg')?.checked),
-      mergeOwnerAffection: Boolean(document.getElementById('affCfgMergeOwner')?.checked),
-      mergeAllUserAffection: Boolean(document.getElementById('affCfgMergeAllUsers')?.checked),
-      moodLinkEnabled: Boolean(document.getElementById('affCfgMoodLink')?.checked),
-      antiSpamDiminish: Boolean(document.getElementById('affCfgAntiSpam')?.checked),
-      decayEnabled: Boolean(document.getElementById('affCfgDecayEnabled')?.checked),
-      highDamperThreshold: Number(document.getElementById('affCfgHighThreshold')?.value ?? 40),
-      highDamperMultiplier: Number(document.getElementById('affCfgHighMultiplier')?.value ?? 0.5),
-      negativeSpiralLimit: Number(document.getElementById('affCfgSpiralLimit')?.value ?? 2),
-      dailyMaxDrop: Number(document.getElementById('affCfgDailyMaxDrop')?.value ?? 12),
-      passiveWarmupCap: Number(document.getElementById('affCfgWarmupCap')?.value ?? 24),
-      decayGraceDays: Number(document.getElementById('affCfgDecayGraceDays')?.value ?? 7),
-      decayDailyRate: Number(document.getElementById('affCfgDecayDailyRate')?.value ?? 0.35),
-      decayFloor: Number(document.getElementById('affCfgDecayFloor')?.value ?? 20),
-    };
-    const r = await api('/api/memory-v2/affection/config', 'POST', body);
-    if (r?.ok) {
-      showConsoleToast('✅ 六级好感度与阻尼防崩参数已保存并热生效');
-      void loadMemAffectionTab();
-    } else {
-      showConsoleToast('❌ ' + (r?.error || '保存失败'));
-    }
-  } finally {
-    this.disabled = false;
-  }
-});
-document.getElementById('memFactCatFilter')?.addEventListener('change', (ev) => {
-  memUiState.factsCat = ev.target.value || '';
-  renderMemFactsList();
-});
-document.getElementById('memFactSearchBtn')?.addEventListener('click', () => {
-  memUiState.factsQuery = document.getElementById('memFactQueryInput')?.value?.trim() || '';
-  void refreshSqliteMemoryOverview();
-});
-document.getElementById('memFactQueryInput')?.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Enter') {
-    ev.preventDefault();
-    memUiState.factsQuery = ev.target.value?.trim() || '';
-    void refreshSqliteMemoryOverview();
-  }
-});
-document.getElementById('memGroupsRefreshBtn')?.addEventListener('click', () => void loadMemGroupTab());
-document.getElementById('memSaveGroupSumBtn')?.addEventListener('click', async () => {
-  const summary = document.getElementById('memGroupSummaryInput')?.value?.trim() || '';
-  const r = await api('/api/memory-v2/group-summary', 'POST', { scope: memUiState.selectedGroupScope, summary });
-  if (r?.ok) {
-    showConsoleToast('✅ 已保存群画像摘要');
-    void loadMemGroupTab();
-  }
-});
-document.getElementById('memConflictsReloadBtn')?.addEventListener('click', () => void loadMemConflictsTab());
-document.getElementById('memEventsGroupFilter')?.addEventListener('change', (ev) => {
-  memUiState.eventsGroup = ev.target.value || '';
-  void loadRawEventsTimeline();
-});
-document.getElementById('memEventsRefreshBtn')?.addEventListener('click', () => void loadRawEventsTimeline());
-document.getElementById('memV2RefreshBtn')?.addEventListener('click', () => void refreshSqliteMemoryOverview());
-document.getElementById('memV2AddFactBtn')?.addEventListener('click', async () => {
-  const scope = document.getElementById('memV2FactScope')?.value?.trim() || 'global';
-  const category = document.getElementById('memV2FactCat')?.value || '其他';
-  const importance = Number(document.getElementById('memV2FactImportance')?.value) || 4;
-  const factKey = document.getElementById('memV2FactKey')?.value?.trim() || '';
-  const content = document.getElementById('memV2FactContent')?.value?.trim() || '';
-  const noInject = Boolean(document.getElementById('memV2FactNoInject')?.checked);
-  const autoSupEl = document.getElementById('memV2FactAutoSupersede');
-  const autoSupersede = autoSupEl ? Boolean(autoSupEl.checked) : false;
-  if (!content) return;
-  const r = await api('/api/memory-v2/fact', 'POST', { scope, category, factKey, content, importance, noInject, autoSupersede });
-  if (r && r.ok) {
-    document.getElementById('memV2FactContent').value = '';
-    const keyEl = document.getElementById('memV2FactKey');
-    if (keyEl) keyEl.value = '';
-    const noInjEl = document.getElementById('memV2FactNoInject');
-    if (noInjEl) noInjEl.checked = false;
-    const supCnt = Array.isArray(r.supersededIds) ? r.supersededIds.length : 0;
-    showConsoleToast(
-      supCnt > 0
-        ? `♻️ 已写入新事实，并当场取代归档 ${supCnt} 条同键旧记忆（可在历史归档一键撤销）`
-        : (r.conflictCreated
-            ? '⚠ 已写入事实（检测到疑似冲突，已加入冲突裁决队列）'
-            : (r.merged ? '✅ 已与相似事实自动合并去重' : (noInject ? '📌 已写入永久不注入记忆卡' : '✅ 已写入客观事实库'))),
-    );
-    void refreshSqliteMemoryOverview();
-    if (memUiState.topTab === 'groups') void loadMemGroupTab();
-  } else {
-    showConsoleToast('⚠️ 未写入：' + (r?.reason || '未通过质量门控（请写 4~500 字有效内容）'));
-  }
-});
-document.getElementById('memV2FlushBtn')?.addEventListener('click', async () => {
-  const btn = document.getElementById('memV2FlushBtn');
-  if (btn) btn.disabled = true;
-  try {
-    const r = await api('/api/memory-v2/flush', 'POST', {});
-    if (r?.ok) {
-      showConsoleToast(`⚡ 消化积压完成：更新画像 ${r.sleep?.updatedProfiles || 0} 位，新发现冲突 ${r.newConflicts || 0} 条`);
-      void refreshSqliteMemoryOverview();
-    }
-  } finally {
-    if (btn) btn.disabled = false;
-  }
-});
-document.getElementById('memV2SleepNowBtn')?.addEventListener('click', async () => {
-  const btn = document.getElementById('memV2SleepNowBtn');
-  if (btn) btn.disabled = true;
-  try {
-    const r = await api('/api/memory-v2/sleep', 'POST', {});
-    if (r && r.ok) {
-      const res = r.result || {};
-      showConsoleToast(`🌙 Sleep 整理完成：合并 ${res.mergedFacts || 0} 条，更新画像 ${res.updatedProfiles || 0} 位`);
-      void refreshSqliteMemoryOverview();
-    }
-  } finally {
-    if (btn) btn.disabled = false;
-  }
-});
-
-document.getElementById('v2WakeMonitorRefresh')?.addEventListener('click', () => void renderV2WakeMonitor());
-document.getElementById('v2LockAgentWakeOverride')?.addEventListener('change', async function () {
-  const locked = this.checked;
-  const r = await api('/api/socialV2/config', 'POST', { wake: { lockAgentWakeOverride: locked } });
-  if (r && r.ok) {
-    showConsoleToast(locked ? '🔒 已锁定控制台档位：禁止猫自行切活跃或调高概率' : '🔓 已解除档位锁定：允许猫自主调整唤醒模式');
-    void renderV2WakeMonitor();
-  }
-});
-
-
-// ── 可选语义增强配置面板（双后端：Antigravity 轻量模型 / OpenAI 兼容 & Ollama）──
-function syncSemanticAuxVisibility() {
-  const backend = document.getElementById('semAuxBackend')?.value || 'antigravity';
-  const embedBackend = document.getElementById('semAuxEmbedBackend')?.value || 'local-hash';
-  const openaiBox = document.getElementById('semAuxOpenaiFields');
-  const embedBox = document.getElementById('semAuxEmbedRemoteFields');
-  if (openaiBox) openaiBox.hidden = backend !== 'openai-compatible';
-  if (embedBox) embedBox.hidden = embedBackend !== 'openai-compatible';
-}
-
-function renderSemanticAuxStatus(r) {
-  const msg = document.getElementById('semAuxStatusMsg');
-  if (!msg) return;
-  const es = r?.embeddingStats || {};
-  const ss = r?.silenceStats || {};
-  const total = Number(es.totalFacts) || 0;
-  const emb = Number(es.embeddedFacts) || 0;
-  const mismatch = Number(es.mismatchedFacts) || 0;
-  const modelTags = Array.isArray(es.models) && es.models.length
-    ? ` [${es.models.map((m) => `${m.model || '未知'}:${m.dim}维${m.count ? `×${m.count}` : ''}`).join(', ')}]`
-    : '';
-  const mismatchTip = mismatch > 0
-    ? `（⚠️ 含 ${mismatch} 条旧模型异构向量，点「补全缺失向量索引」可自动升级为 ${es.targetModel || '当前模型'}）`
-    : '';
-  const cov = total > 0 ? `${emb}/${total} 条事实已建向量${modelTags}${mismatchTip}` : '暂无事实向量';
-  const llmTxt = Number(ss.llmEvaluated) > 0
-    ? ` · 判官二审 ${ss.llmEvaluated} 次（改判 ${ss.llmOverrides || 0} / 回退 ${ss.llmFallbacks || 0}）`
-    : '';
-  msg.textContent = `向量覆盖：${cov}${llmTxt}`;
-  msg.className = 'meta';
-}
-
-async function loadSemanticAuxPanel() {
-  if (!document.getElementById('section-semantic-aux')) return;
-  try {
-    const r = await api('/api/semantic-aux');
-    if (!r?.ok || !r.config) return;
-    const c = r.config;
-    const setChk = (id, v) => {
-      const el = document.getElementById(id);
-      if (el && document.activeElement !== el) el.checked = Boolean(v);
-    };
-    const setVal = (id, v) => {
-      const el = document.getElementById(id);
-      if (el && document.activeElement !== el) el.value = String(v ?? '');
-    };
-    setChk('semAuxEnabled', c.enabled);
-    setChk('semAuxSilenceLlm', c.llmSilenceJudgeEnabled);
-    setChk('semAuxSleepLlm', c.sleepLlmEnabled);
-    setChk('semAuxEmbedEnabled', c.embeddingEnabled);
-    setVal('semAuxBackend', c.backend || 'antigravity');
-    setVal('semAuxAgyModel', c.antigravityModel || 'gemini-4-hydrogen-low');
-    setVal('semAuxOpenaiUrl', c.openaiBaseUrl || '');
-    setVal('semAuxOpenaiModel', c.openaiChatModel || '');
-    setVal('semAuxEmbedBackend', c.embeddingBackend || 'local-hash');
-    setVal('semAuxEmbedUrl', c.embeddingBaseUrl || '');
-    setVal('semAuxEmbedModel', c.embeddingModel || '');
-    const okEl = document.getElementById('semAuxOpenaiKey');
-    if (okEl) okEl.placeholder = c.hasOpenaiApiKey ? '已保存密钥（留空保持不变）' : 'sk-... 或留空';
-    const ekEl = document.getElementById('semAuxEmbedKey');
-    if (ekEl) ekEl.placeholder = c.hasEmbeddingApiKey ? '已保存密钥（留空保持不变）' : '留空则复用或保持已存';
-    syncSemanticAuxVisibility();
-    renderSemanticAuxStatus(r);
-  } catch {}
-}
-
-document.getElementById('semAuxBackend')?.addEventListener('change', syncSemanticAuxVisibility);
-document.getElementById('semAuxEmbedBackend')?.addEventListener('change', syncSemanticAuxVisibility);
-
-function collectSemanticAuxFormPayload() {
-  const kOpenai = document.getElementById('semAuxOpenaiKey')?.value?.trim() || '';
-  const kEmbed = document.getElementById('semAuxEmbedKey')?.value?.trim() || '';
-  return {
-    enabled: Boolean(document.getElementById('semAuxEnabled')?.checked),
-    llmSilenceJudgeEnabled: Boolean(document.getElementById('semAuxSilenceLlm')?.checked),
-    sleepLlmEnabled: Boolean(document.getElementById('semAuxSleepLlm')?.checked),
-    embeddingEnabled: Boolean(document.getElementById('semAuxEmbedEnabled')?.checked),
-    backend: document.getElementById('semAuxBackend')?.value || 'antigravity',
-    antigravityModel: document.getElementById('semAuxAgyModel')?.value?.trim() || 'gemini-4-hydrogen-low',
-    openaiBaseUrl: document.getElementById('semAuxOpenaiUrl')?.value?.trim() || '',
-    openaiApiKey: kOpenai,
-    openaiChatModel: document.getElementById('semAuxOpenaiModel')?.value?.trim() || '',
-    embeddingBackend: document.getElementById('semAuxEmbedBackend')?.value || 'local-hash',
-    embeddingBaseUrl: document.getElementById('semAuxEmbedUrl')?.value?.trim() || '',
-    embeddingApiKey: kEmbed,
-    embeddingModel: document.getElementById('semAuxEmbedModel')?.value?.trim() || '',
-  };
-}
-
-document.getElementById('semAuxSaveBtn')?.addEventListener('click', async function () {
-  this.disabled = true;
-  const msg = document.getElementById('semAuxStatusMsg');
-  try {
-    const payload = collectSemanticAuxFormPayload();
-    const r = await api('/api/semantic-aux', 'POST', payload);
-    if (r?.ok) {
-      if (document.getElementById('semAuxOpenaiKey')) document.getElementById('semAuxOpenaiKey').value = '';
-      if (document.getElementById('semAuxEmbedKey')) document.getElementById('semAuxEmbedKey').value = '';
-      renderSemanticAuxStatus(r);
-      const syncedTip = r.autoSynced?.embedded ? `（已自动补全 ${r.autoSynced.embedded} 条本地向量）` : '';
-      showConsoleToast(`✅ 已保存语义增强配置${syncedTip}`);
-      await loadSemanticAuxPanel();
-    } else if (msg) {
-      msg.textContent = '❌ ' + (r?.error || '保存失败');
-      msg.className = 'meta err';
-    }
-  } finally {
-    this.disabled = false;
-  }
-});
-
-document.getElementById('semAuxTestBtn')?.addEventListener('click', async function () {
-  this.disabled = true;
-  const msg = document.getElementById('semAuxStatusMsg');
-  if (msg) { msg.textContent = '正在按当前表单配置测试模型与 Embedding 连通性…'; msg.className = 'meta'; }
-  try {
-    const r = await api('/api/semantic-aux/test', 'POST', collectSemanticAuxFormPayload());
-    const chatPart = r?.chat?.ok ? `对话连通(${r.chat.model}, ${r.chat.latencyMs}ms)` : `对话失败(${r?.chat?.error || 'err'})`;
-    const embPart = r?.embedding
-      ? (r.embedding.ok ? ` · 向量连通(${r.embedding.dim}维, ${r.embedding.latencyMs}ms)` : ` · 向量失败(${r.embedding.error})`)
-      : '';
-    if (msg) {
-      msg.textContent = (r?.ok ? '✅ ' : '❌ ') + chatPart + embPart;
-      msg.className = r?.ok ? 'meta ok' : 'meta err';
-    }
-  } catch (err) {
-    if (msg) { msg.textContent = '❌ ' + (err?.message ?? err); msg.className = 'meta err'; }
-  } finally {
-    this.disabled = false;
-  }
-});
-
-async function runSemanticEmbeddingSync(btn, { rebuild = false } = {}) {
-  if (!btn) return;
-  btn.disabled = true;
-  const msg = document.getElementById('semAuxStatusMsg');
-  if (msg) {
-    msg.textContent = rebuild ? '正在全量重新生成全部事实向量…' : '正在批量补全缺失与异构旧模型向量…';
-    msg.className = 'meta';
-  }
-  try {
-    const r = await api('/api/semantic-aux/sync-embeddings', 'POST', {
-      limit: rebuild ? 500 : 200,
-      rebuild,
-    });
-    if (r?.ok) {
-      renderSemanticAuxStatus(r);
-      const upgTip = r.upgraded ? `（含升级旧向量 ${r.upgraded} 条）` : '';
-      if (r.failed > 0 && r.lastError && msg) {
-        msg.textContent = `⚠️ 已处理 ${r.processed || 0} 条，成功 ${r.embedded || 0} 条，失败 ${r.failed} 条：${r.lastError}`;
-        msg.className = 'meta err';
-      }
-      showConsoleToast(
-        r.failed > 0
-          ? `⚠️ 成功 ${r.embedded || 0} 条，失败 ${r.failed} 条${r.lastError ? `：${r.lastError.slice(0, 60)}` : ''}`
-          : `⚡ ${rebuild ? '全量重建' : '补全对齐'}完成：成功 ${r.embedded || 0} 条${upgTip}`,
-      );
-    } else if (msg) {
-      msg.textContent = '❌ ' + (r?.error || '向量同步失败');
-      msg.className = 'meta err';
-    }
-  } finally {
-    btn.disabled = false;
-  }
-}
-
-document.getElementById('semAuxSyncEmbedBtn')?.addEventListener('click', function () {
-  void runSemanticEmbeddingSync(this, { rebuild: false });
-});
-document.getElementById('semAuxRebuildEmbedBtn')?.addEventListener('click', function () {
-  void runSemanticEmbeddingSync(this, { rebuild: true });
-});
-
-// ── 唤醒注入透视（RRF / MMR / TTL 实际送模记忆排查） ─────────────────────────
-async function loadMemRecallsTab() {
-  const listEl = document.getElementById('memRecallsList');
-  const cntBadge = document.getElementById('memTabRecallsCnt');
-  const scope = document.getElementById('memRecallsScopeInput')?.value?.trim() || '';
-  const seq = ++memRecallsReqSeq;
-  if (listEl && (!listEl.children.length || listEl.querySelector?.('.mem-empty-hint'))) {
-    listEl.innerHTML = '<div class="mem-empty-hint">正在加载最近唤醒记忆注入日志…</div>';
-  }
-  try {
-    const q = new URLSearchParams({ limit: '40' });
-    if (scope) q.set('scope', scope);
-    const r = await api(`/api/memory-v2/recalls?${q.toString()}`);
-    if (seq !== memRecallsReqSeq) return;
-    const recalls = Array.isArray(r?.recalls) ? r.recalls : [];
-    if (cntBadge) cntBadge.textContent = String(recalls.length);
-    if (!listEl) return;
-    if (!recalls.length) {
-      listEl.innerHTML = '<div class="mem-empty-hint">暂无唤醒记忆注入记录（在发言模式下触发 QQ 回复并命长期记忆后自动写入）。</div>';
-      return;
-    }
-    listEl.innerHTML = recalls.map((rec) => {
-      const timeStr = rec.createdAt ? new Date(rec.createdAt).toLocaleString('zh-CN', { hour12: false }) : '--';
-      return (
-        `<div style="padding:10px 12px;border-radius:10px;border:1px solid rgba(148,163,184,0.18);background:rgba(148,163,184,0.06);margin-bottom:8px">` +
-        `<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px">` +
-        `<div><code>${esc(rec.scope || 'global')}</code>${rec.speakerId ? ` · 发言者 <code>${esc(rec.speakerId)}</code>` : ''} · <b>命中 ${rec.hitCount || 0} 项</b></div>` +
-        `<span class="meta">${esc(timeStr)}</span>` +
-        `</div>` +
-        (rec.query ? `<div class="meta" style="margin-top:4px">触发查询词：${esc(rec.query)}</div>` : '') +
-        `<pre style="margin:6px 0 0;padding:8px 10px;border-radius:8px;background:rgba(15,23,42,0.35);white-space:pre-wrap;font-size:12px;line-height:1.5">${esc(rec.preview || '')}</pre>` +
-        `</div>`
-      );
-    }).join('');
-  } catch (err) {
-    if (listEl) listEl.innerHTML = `<div class="mem-empty-hint">加载失败：${esc(err?.message ?? err)}</div>`;
-  }
-}
-
-document.getElementById('memRecallsRefreshBtn')?.addEventListener('click', () => void loadMemRecallsTab());
-document.getElementById('memRecallsScopeInput')?.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Enter') {
-    ev.preventDefault();
-    void loadMemRecallsTab();
-  }
-});
-
-// ── 4 阶段 Sleep 结构化 Wiki 知识页查看器 ───────────────────────────────────
-let memWikiSelectedKey = '';
-let memWikiPagesCache = [];
-
-function renderMemWikiDetail(page) {
-  const detailEl = document.getElementById('memWikiDetail');
-  if (!detailEl) return;
-  if (!page) {
-    detailEl.innerHTML = '<div class="mem-empty-hint">点击左侧任意人物或群组 Wiki 查看完整结构化 Markdown 知识页</div>';
-    return;
-  }
-  const updatedStr = page.updatedAt ? new Date(page.updatedAt).toLocaleString('zh-CN', { hour12: false }) : '--';
-  const kindPill = page.kind === 'group'
-    ? '<span class="pill g">群组知识页</span>'
-    : (page.kind === 'diary' ? '<span class="pill y">📔 每日纪要</span>' : '<span class="pill b">人物档案页</span>');
-  detailEl.innerHTML = `<div style="padding:10px 12px">`
-    + `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">`
-    + `<div><strong>${esc(page.title || page.wikiKey)}</strong> ${kindPill} <code style="font-size:11px">${esc(page.scope || '')}</code></div>`
-    + `<span class="meta">事实 ${Number(page.factCount) || 0} 条 · 更新于 ${esc(updatedStr)}</span>`
-    + `</div>`
-    + `<pre style="margin:0;padding:12px 14px;border-radius:10px;background:var(--surface-sunken,rgba(15,23,42,0.28));white-space:pre-wrap;word-break:break-word;font-size:12.5px;line-height:1.62">${esc(page.markdown || '（暂无正文）')}</pre>`
-    + `</div>`;
-}
-
-async function loadMemWikiTab({ rebuild = false } = {}) {
-  const listEl = document.getElementById('memWikiList');
-  const cntBadge = document.getElementById('memTabWikiCnt');
-  const wmBar = document.getElementById('memWikiWatermarksBar');
-  const kind = document.getElementById('memWikiKindSelect')?.value?.trim() || '';
-  const scopeFilter = document.getElementById('memWikiScopeInput')?.value?.trim() || '';
-  if (listEl && (rebuild || !listEl.children.length || listEl.querySelector?.('.mem-empty-hint'))) {
-    listEl.innerHTML = `<div class="mem-empty-hint">${rebuild ? '🔨 正在重跑 Wiki 汇编并加载…' : '正在加载结构化 Wiki 知识页…'}</div>`;
-  }
-  try {
-    const q = new URLSearchParams({ limit: '80' });
-    if (kind) q.set('kind', kind);
-    if (rebuild) q.set('rebuild', '1');
-    const r = await api(`/api/memory-v2/wiki?${q.toString()}`);
-    let pages = Array.isArray(r?.pages) ? r.pages : [];
-    const wms = Array.isArray(r?.watermarks) ? r.watermarks : [];
-    if (wmBar) {
-      wmBar.innerHTML = wms.length
-        ? '🌊 Sleep 增量水位游标：' + wms.slice(0, 6).map((w) => `<span class="pill" style="margin:1px 3px;font-size:11px">${esc(w.scope)} → #${w.lastEventId}${w.pendingEvents > 0 ? ` (待消化 ${w.pendingEvents})` : ''}</span>`).join('')
-        : '🌊 Sleep 增量水位游标：尚未生成（执行一次带语义模型的夜间 Sleep 后自动记录各群/私聊已归纳水位）';
-    }
-    if (cntBadge && !kind && !scopeFilter) cntBadge.textContent = String(pages.length);
-    if (scopeFilter) {
-      const kw = scopeFilter.toLowerCase();
-      pages = pages.filter((p) =>
-        String(p.title || '').toLowerCase().includes(kw)
-        || String(p.scope || '').toLowerCase().includes(kw)
-        || String(p.markdown || '').toLowerCase().includes(kw)
-        || String(p.wikiKey || '').toLowerCase().includes(kw),
-      );
-    }
-    memWikiPagesCache = pages;
-    if (!listEl) return;
-    if (!pages.length) {
-      listEl.innerHTML = '<div class="mem-empty-hint">暂无 Wiki 知识页，点击右上角「🔨 立即重建 Wiki」或「🌙 Sleep 整理」即可从现有记忆自动汇编生成。</div>';
-      renderMemWikiDetail(null);
-      return;
-    }
-    if (!pages.some((p) => p.wikiKey === memWikiSelectedKey)) {
-      memWikiSelectedKey = pages[0].wikiKey;
-    }
-    listEl.innerHTML = pages.map((p) => {
-      const active = p.wikiKey === memWikiSelectedKey;
-      const badge = p.kind === 'group' ? '群组' : (p.kind === 'diary' ? '📔 日记' : '人物');
-      const tStr = p.updatedAt ? new Date(p.updatedAt).toLocaleDateString('zh-CN') : '';
-      return `<button type="button" class="mem-member-item${active ? ' is-active' : ''}" data-wiki-key="${esc(p.wikiKey)}" style="text-align:left;width:100%">`
-        + `<div style="flex:1;min-width:0">`
-        + `<div style="display:flex;justify-content:space-between;gap:6px;align-items:center"><strong>${esc(p.title || p.wikiKey)}</strong><span class="pill" style="font-size:11px">${badge}</span></div>`
-        + `<div class="meta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.scope || '')} · ${Number(p.factCount) || 0} 条事实 · ${esc(tStr)}</div>`
-        + `</div></button>`;
-    }).join('');
-    listEl.querySelectorAll('[data-wiki-key]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        memWikiSelectedKey = btn.dataset.wikiKey;
-        listEl.querySelectorAll('[data-wiki-key]').forEach((b) => b.classList.toggle('is-active', b.dataset.wikiKey === memWikiSelectedKey));
-        const chosen = memWikiPagesCache.find((x) => x.wikiKey === memWikiSelectedKey) || null;
-        renderMemWikiDetail(chosen);
-      });
-    });
-    renderMemWikiDetail(pages.find((x) => x.wikiKey === memWikiSelectedKey) || pages[0]);
-    if (rebuild) showConsoleToast(`📚 已完成结构化 Wiki 重建（共 ${pages.length} 页）`);
-  } catch (err) {
-    if (listEl) listEl.innerHTML = `<div class="mem-empty-hint">Wiki 加载失败：${esc(err?.message ?? err)}</div>`;
-  }
-}
-
-document.getElementById('memWikiRefreshBtn')?.addEventListener('click', () => void loadMemWikiTab({ rebuild: false }));
-document.getElementById('memWikiRebuildBtn')?.addEventListener('click', () => void loadMemWikiTab({ rebuild: true }));
-document.getElementById('memWikiKindSelect')?.addEventListener('change', () => void loadMemWikiTab({ rebuild: false }));
-document.getElementById('memWikiScopeInput')?.addEventListener('input', () => void loadMemWikiTab({ rebuild: false }));
-
-// ── 记忆提炼死信队列（DLQ 可视化重放与丢弃） ─────────────────────────────────
-async function loadMemDlqTab() {
-  const listEl = document.getElementById('memDlqList');
-  const sumEl = document.getElementById('memDlqStatsSummary');
-  const cntBadge = document.getElementById('memTabDlqCnt');
-  const status = document.getElementById('memDlqStatusSelect')?.value || 'pending';
-  if (listEl && (!listEl.children.length || listEl.querySelector?.('.mem-empty-hint'))) {
-    listEl.innerHTML = '<div class="mem-empty-hint">正在加载记忆死信队列…</div>';
-  }
-  try {
-    const r = await api(`/api/memory-v2/dlq?status=${encodeURIComponent(status)}&limit=60`);
-    const stats = r?.stats || {};
-    const items = Array.isArray(r?.items) ? r.items : [];
-    const pendingNum = Number(stats.pending) || 0;
-    if (cntBadge) {
-      cntBadge.textContent = String(pendingNum);
-      cntBadge.classList.toggle('is-warn', pendingNum > 0);
-    }
-    if (sumEl) {
-      sumEl.textContent = `待重放 ${pendingNum} · 已恢复 ${Number(stats.replayed) || 0} · 超限 ${Number(stats.failed) || 0} · 已丢弃 ${Number(stats.discarded) || 0}`;
-    }
-    const replayAllBtn = document.getElementById('memDlqReplayAllBtn');
-    if (replayAllBtn) replayAllBtn.disabled = pendingNum === 0;
-    if (!listEl) return;
-    if (!items.length) {
-      listEl.innerHTML = `<div class="mem-empty-hint">当前筛选状态（${esc(status)}）下没有死信记录，记忆提炼链路健康无积压。</div>`;
-      return;
-    }
-    listEl.innerHTML = items.map((it) => {
-      const cTime = it.createdAt ? new Date(it.createdAt).toLocaleString('zh-CN', { hour12: false }) : '--';
-      const evCount = Array.isArray(it.payload?.events) ? it.payload.events.length : 0;
-      const pillCls = it.status === 'replayed' ? 'g' : (it.status === 'pending' ? 'b' : 'r');
-      const canReplay = it.status === 'pending' || it.status === 'failed';
-      const canDiscard = it.status === 'pending' || it.status === 'failed';
-      return `<div style="padding:10px 12px;border-radius:10px;border:1px solid rgba(148,163,184,0.2);background:rgba(148,163,184,0.06);margin-bottom:8px">`
-        + `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">`
-        + `<div><strong>#${Number(it.id) || 0}</strong> <code>${esc(it.taskType || '')}</code> · 作用域 <code>${esc(it.scope || 'global')}</code>${evCount ? ` · 含 ${evCount} 条事件上下文` : ''} <span class="pill ${pillCls}">${esc(it.status)}</span></div>`
-        + `<div class="row" style="gap:6px;align-items:center">`
-        + `<span class="meta">重试 ${Number(it.retryCount) || 0}/${Number(it.maxRetries) || 3} · ${esc(cTime)}</span>`
-        + (canReplay ? `<button type="button" class="small primary" data-dlq-replay="${Number(it.id)}">▶ 重放</button>` : '')
-        + (canDiscard ? `<button type="button" class="small" data-dlq-discard="${Number(it.id)}">丢弃</button>` : '')
-        + `</div></div>`
-        + (it.errorMessage ? `<div class="meta err" style="margin-top:5px">失败原因：${esc(it.errorMessage)}</div>` : '')
-        + `</div>`;
-    }).join('');
-
-    listEl.querySelectorAll('[data-dlq-replay]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const id = Number(btn.dataset.dlqReplay);
-        btn.disabled = true;
-        btn.textContent = '重放中…';
-        try {
-          const res = await api('/api/memory-v2/dlq-replay', 'POST', { id });
-          if (res?.ok) {
-            showConsoleToast(`✅ 死信任务 #${id} 已成功重放并写回记忆库`);
-            void loadMemDlqTab();
-            void refreshSqliteMemoryOverview();
-          } else {
-            showConsoleToast('❌ 重放失败：' + (res?.error || '上游仍不可用'));
-            void loadMemDlqTab();
-          }
-        } finally {
-          btn.disabled = false;
-        }
-      });
-    });
-
-    listEl.querySelectorAll('[data-dlq-discard]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const id = Number(btn.dataset.dlqDiscard);
-        btn.disabled = true;
-        try {
-          const res = await api('/api/memory-v2/dlq-discard', 'POST', { id });
-          if (res?.ok) {
-            showConsoleToast(`🗑️ 已丢弃死信记录 #${id}`);
-            void loadMemDlqTab();
-            void refreshSqliteMemoryOverview();
-          }
-        } finally {
-          btn.disabled = false;
-        }
-      });
-    });
-  } catch (err) {
-    if (listEl) listEl.innerHTML = `<div class="mem-empty-hint">死信队列加载失败：${esc(err?.message ?? err)}</div>`;
-  }
-}
-
-document.getElementById('memDlqRefreshBtn')?.addEventListener('click', () => void loadMemDlqTab());
-document.getElementById('memDlqStatusSelect')?.addEventListener('change', () => void loadMemDlqTab());
-document.getElementById('memDlqReplayAllBtn')?.addEventListener('click', async function () {
-  this.disabled = true;
-  const orig = this.textContent;
-  this.textContent = '⚡ 正在批量重放…';
-  try {
-    const r = await api('/api/memory-v2/dlq-replay', 'POST', { all: true });
-    if (r?.ok) {
-      showConsoleToast(`✅ 批量重放完成：恢复 ${r.replayed || 0} 条${r.failed ? `，仍有 ${r.failed} 条失败` : ''}`);
-      await loadMemDlqTab();
-      void refreshSqliteMemoryOverview();
-    } else {
-      showConsoleToast('❌ 批量重放失败：' + (r?.error || '未知错误'));
-    }
-  } finally {
-    this.textContent = orig;
-    this.disabled = false;
-  }
-});
 
 // ── 猫的记忆 · 喵星羁绊与记忆图谱（零依赖 Canvas · 分群扇区防缠绕 · 闲时 0% CPU） ──
 const memStarmapState = {
@@ -2999,7 +1843,13 @@ const memStarmapState = {
   hoveredId: '',
   selectedId: '',
   pressedId: '',
+  activeFocusId: '',
+  focusMix: 0,
+  inspectorModeSig: '',
   ripples: [],
+  meteors: [],
+  nextMeteorAt: 0,
+  lastAmbientDrawMs: 0,
   edgePulseOriginId: '',
   edgePulseAt: 0,
   lastTickMs: 0,
@@ -3117,35 +1967,62 @@ function buildMemStarmapBgStars(w, h) {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
     return seed / 0xffffffff;
   };
-  const palette = [
+  const paletteDark = [
     '248, 250, 252',
     '186, 230, 253',
     '233, 213, 255',
     '253, 230, 138',
     '199, 210, 254',
   ];
+  const paletteLight = [
+    '37, 99, 235',
+    '124, 58, 237',
+    '2, 132, 199',
+    '217, 119, 6',
+    '219, 39, 119',
+  ];
   for (let i = 0; i < count; i += 1) {
     const tierRoll = nextRand();
     const depth = tierRoll < 0.52 ? 0.055 : (tierRoll < 0.84 ? 0.145 : 0.27);
-    const bright = tierRoll >= 0.925;
-    const rgb = palette[Math.floor(nextRand() * palette.length)] || palette[0];
+    const bright = tierRoll >= 0.915;
+    const pIdx = Math.floor(nextRand() * paletteDark.length);
+    const rgbDark = paletteDark[pIdx] || paletteDark[0];
+    const rgbLight = paletteLight[pIdx] || paletteLight[0];
+    const driftSpeed = (4.2 + nextRand() * 6.5) * (0.35 + depth * 2.4);
+    const driftAng = -0.34 + (nextRand() - 0.5) * 0.26;
     stars.push({
       x: nextRand() * w,
       y: nextRand() * h,
-      r: bright ? (1.45 + nextRand() * 0.95) : (0.45 + nextRand() * (depth > 0.14 ? 1.15 : 0.75)),
-      a: bright ? (0.72 + nextRand() * 0.26) : (0.18 + nextRand() * 0.54),
+      r: bright ? (1.45 + nextRand() * 0.95) : (0.48 + nextRand() * (depth > 0.14 ? 1.15 : 0.78)),
+      a: bright ? (0.76 + nextRand() * 0.22) : (0.22 + nextRand() * 0.52),
       depth,
       bright,
-      rgb,
+      rgb: rgbDark,
+      rgbLight,
+      vx: Math.cos(driftAng) * driftSpeed,
+      vy: Math.sin(driftAng) * driftSpeed,
+      swayAmp: 1.6 + nextRand() * 3.4,
       phase: nextRand() * Math.PI * 2,
-      speed: 1.4 + nextRand() * 2.4,
+      speed: 1.2 + nextRand() * 2.2,
     });
   }
   memStarmapState.bgStars = stars;
   memStarmapState.nebulae = [
-    { rx: 0.22, ry: 0.26, rad: 0.48, c0: 'rgba(56, 189, 248, 0.15)', c1: 'rgba(30, 64, 175, 0.05)' },
-    { rx: 0.78, ry: 0.34, rad: 0.52, c0: 'rgba(139, 92, 246, 0.18)', c1: 'rgba(88, 28, 135, 0.05)' },
-    { rx: 0.48, ry: 0.80, rad: 0.44, c0: 'rgba(236, 72, 153, 0.10)', c1: 'rgba(245, 158, 11, 0.03)' },
+    {
+      rx: 0.22, ry: 0.26, rad: 0.48, freq: 0.21, phase: 0.4,
+      c0: 'rgba(56, 189, 248, 0.15)', c1: 'rgba(30, 64, 175, 0.05)',
+      l0: 'rgba(56, 189, 248, 0.20)', l1: 'rgba(99, 102, 241, 0.06)',
+    },
+    {
+      rx: 0.78, ry: 0.34, rad: 0.52, freq: 0.17, phase: 2.3,
+      c0: 'rgba(139, 92, 246, 0.18)', c1: 'rgba(88, 28, 135, 0.05)',
+      l0: 'rgba(168, 85, 247, 0.17)', l1: 'rgba(139, 92, 246, 0.05)',
+    },
+    {
+      rx: 0.48, ry: 0.80, rad: 0.44, freq: 0.25, phase: 4.2,
+      c0: 'rgba(236, 72, 153, 0.10)', c1: 'rgba(245, 158, 11, 0.03)',
+      l0: 'rgba(244, 114, 182, 0.14)', l1: 'rgba(251, 191, 36, 0.04)',
+    },
   ];
 }
 
@@ -3474,22 +2351,74 @@ function drawStarmapDiamond(ctx, x, y, r) {
   ctx.closePath();
 }
 
+function isMemStarmapAmbientEligible() {
+  if (typeof window === 'undefined' || typeof window.AnimationEvent !== 'function') return false;
+  if (typeof document !== 'undefined') {
+    if (document.hidden) return false;
+    if (document.documentElement?.classList?.contains('spring-reduced-motion')) return false;
+  }
+  if (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    return false;
+  }
+  if (typeof currentConsolePage === 'string' && currentConsolePage !== 'memory') return false;
+  if (memUiState.topTab !== 'starmap') return false;
+  const cv = document.getElementById('memStarmapCanvas');
+  if (!cv || cv.offsetParent === null) return false;
+  return true;
+}
+
+function stepMemStarmapMeteors(nowMs, w, h) {
+  if (!Array.isArray(memStarmapState.meteors)) memStarmapState.meteors = [];
+  memStarmapState.meteors = memStarmapState.meteors.filter((m) => (nowMs - m.bornAt) <= m.lifeMs);
+  if (!memStarmapState.nextMeteorAt) {
+    memStarmapState.nextMeteorAt = nowMs + 1600 + Math.random() * 2200;
+  }
+  if (nowMs >= memStarmapState.nextMeteorAt && memStarmapState.meteors.length < 2) {
+    const ang = (0.36 + Math.random() * 0.36);
+    const speed = 260 + Math.random() * 150;
+    const lifeMs = 680 + Math.random() * 340;
+    const tonesDark = ['186, 230, 253', '233, 213, 255', '253, 230, 138'];
+    const tonesLight = ['37, 99, 235', '124, 58, 237', '217, 119, 6'];
+    const tIdx = Math.floor(Math.random() * tonesDark.length);
+    memStarmapState.meteors.push({
+      x0: w * (0.08 + Math.random() * 0.72),
+      y0: h * (0.04 + Math.random() * 0.42),
+      vx: Math.cos(ang) * speed,
+      vy: Math.sin(ang) * speed,
+      tailLen: 58 + Math.random() * 44,
+      bornAt: nowMs,
+      lifeMs,
+      rgbDark: tonesDark[tIdx],
+      rgbLight: tonesLight[tIdx],
+    });
+    memStarmapState.nextMeteorAt = nowMs + 2800 + Math.random() * 3600;
+  }
+}
+
 function drawMemStarmapFrame() {
   const canvas = document.getElementById('memStarmapCanvas');
   if (!canvas) return;
-  // 喵星图谱统一采用深空群星宇宙视窗，深浅主题下皆保持高对比璀璨星空可读性
-  const isDark = true;
+  const docEl = typeof document !== 'undefined' ? document.documentElement : null;
+  const isDark = (typeof docEl?.getAttribute === 'function' && docEl.getAttribute('data-theme') === 'dark')
+    || docEl?.dataset?.theme === 'dark';
   const nowMs = starmapNowMs();
+  const tSec = nowMs * 0.001;
   const rect = canvas.getBoundingClientRect();
   const w = Math.max(300, Math.round(rect.width || 720));
   const h = Math.max(320, Math.round(rect.height || 500));
   const dpr = Math.min(2, window.devicePixelRatio || 1);
-  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-    canvas.width = Math.round(w * dpr);
-    canvas.height = Math.round(h * dpr);
+  const targetCw = Math.round(w * dpr);
+  const targetCh = Math.round(h * dpr);
+  if (canvas.width !== targetCw || canvas.height !== targetCh) {
+    const prevW = memStarmapState.width || 0;
+    const prevH = memStarmapState.height || 0;
+    canvas.width = targetCw;
+    canvas.height = targetCh;
     memStarmapState.width = w;
     memStarmapState.height = h;
-    buildMemStarmapBgStars(w, h);
+    if (!memStarmapState.bgStars.length || Math.abs(w - prevW) > 4 || Math.abs(h - prevH) > 4) {
+      buildMemStarmapBgStars(w, h);
+    }
   }
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
@@ -3497,43 +2426,62 @@ function drawMemStarmapFrame() {
   ctx.scale(dpr, dpr);
   ctx.clearRect(0, 0, w, h);
 
-  // 1. 《群星》深空宇宙星云与天文星盘底图
+  // 1. 深色《群星》深空宇宙 vs 浅色「水晶拂晓星穹（Opaline Dawn Cosmos）」双模式底图
   const bgCore = ctx.createRadialGradient(w * 0.5, h * 0.44, 16, w * 0.5, h * 0.5, Math.max(w, h) * 0.78);
-  bgCore.addColorStop(0, '#10193b');
-  bgCore.addColorStop(0.56, '#080d22');
-  bgCore.addColorStop(1, '#040611');
+  if (isDark) {
+    bgCore.addColorStop(0, '#10193b');
+    bgCore.addColorStop(0.56, '#080d22');
+    bgCore.addColorStop(1, '#040611');
+  } else {
+    bgCore.addColorStop(0, 'rgba(243, 248, 255, 0.96)');
+    bgCore.addColorStop(0.58, 'rgba(227, 237, 254, 0.97)');
+    bgCore.addColorStop(1, 'rgba(216, 226, 252, 0.98)');
+  }
   ctx.fillStyle = bgCore;
   ctx.fillRect(0, 0, w, h);
 
   const nebList = Array.isArray(memStarmapState.nebulae) ? memStarmapState.nebulae : [];
   const maxDim = Math.max(w, h);
   for (const nb of nebList) {
-    const nx = nb.rx * w + (memStarmapState.panX - w * 0.5) * 0.055;
-    const ny = nb.ry * h + (memStarmapState.panY - h * 0.5) * 0.055;
+    const driftX = Math.cos(tSec * (nb.freq || 0.2) + (nb.phase || 0)) * 22;
+    const driftY = Math.sin(tSec * ((nb.freq || 0.2) * 0.82) + (nb.phase || 0)) * 18;
+    const nx = nb.rx * w + driftX + (memStarmapState.panX - w * 0.5) * 0.055;
+    const ny = nb.ry * h + driftY + (memStarmapState.panY - h * 0.5) * 0.055;
     const nr = nb.rad * maxDim;
     const ng = ctx.createRadialGradient(nx, ny, nr * 0.05, nx, ny, nr);
-    ng.addColorStop(0, nb.c0);
-    ng.addColorStop(0.55, nb.c1);
-    ng.addColorStop(1, 'rgba(4, 6, 17, 0)');
+    ng.addColorStop(0, isDark ? nb.c0 : (nb.l0 || nb.c0));
+    ng.addColorStop(0.55, isDark ? nb.c1 : (nb.l1 || nb.c1));
+    ng.addColorStop(1, isDark ? 'rgba(4, 6, 17, 0)' : 'rgba(224, 235, 254, 0)');
     ctx.fillStyle = ng;
     ctx.beginPath();
     ctx.arc(nx, ny, nr, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // 1.1 天文星盘赤纬极坐标暗环与十字刻度
+  // 1.1 天文星盘赤纬极坐标环（外圈缓慢自转）与十字刻度
   ctx.save();
   const astroCx = w * 0.5 + (memStarmapState.panX - w * 0.5) * 0.08;
   const astroCy = h * 0.5 + (memStarmapState.panY - h * 0.5) * 0.08;
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.065)';
+  const minDim = Math.min(w, h);
+  ctx.strokeStyle = isDark ? 'rgba(148, 163, 184, 0.065)' : 'rgba(71, 85, 105, 0.105)';
   ctx.lineWidth = 1;
-  for (const ringRatio of [0.24, 0.44, 0.66]) {
+  for (const ringRatio of [0.24, 0.44]) {
     ctx.beginPath();
-    ctx.arc(astroCx, astroCy, Math.min(w, h) * ringRatio, 0, Math.PI * 2);
+    ctx.arc(astroCx, astroCy, minDim * ringRatio, 0, Math.PI * 2);
     ctx.stroke();
   }
+  ctx.save();
+  ctx.translate(astroCx, astroCy);
+  ctx.rotate((tSec * 0.022) % (Math.PI * 2));
+  ctx.setLineDash([6, 10]);
+  ctx.strokeStyle = isDark ? 'rgba(167, 139, 250, 0.085)' : 'rgba(99, 102, 241, 0.135)';
+  ctx.beginPath();
+  ctx.arc(0, 0, minDim * 0.64, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+
   ctx.setLineDash([3, 9]);
-  ctx.strokeStyle = 'rgba(125, 211, 252, 0.055)';
+  ctx.strokeStyle = isDark ? 'rgba(125, 211, 252, 0.055)' : 'rgba(37, 99, 235, 0.095)';
   ctx.beginPath();
   ctx.moveTo(0, astroCy);
   ctx.lineTo(w, astroCy);
@@ -3542,29 +2490,35 @@ function drawMemStarmapFrame() {
   ctx.stroke();
   ctx.restore();
 
-  // 1.2 三层无缝视差群星 + 四芒衍射亮星呼吸闪烁
+  // 1.2 动态三层视差漫游群星 + 呼吸闪烁四芒衍射亮星
   const scaleShift = (memStarmapState.scale - 1) * 38;
   for (const st of memStarmapState.bgStars) {
     const dep = st.depth || 0.12;
-    const rawX = st.x + memStarmapState.panX * dep + (st.x - w * 0.5) * dep * scaleShift * 0.015;
-    const rawY = st.y + memStarmapState.panY * dep + (st.y - h * 0.5) * dep * scaleShift * 0.015;
+    const sway = Math.sin(tSec * 0.65 + (st.phase || 0)) * (st.swayAmp || 2);
+    const driftX = (st.vx || 0) * tSec + sway;
+    const driftY = (st.vy || 0) * tSec + sway * 0.6;
+    const rawX = st.x + driftX + memStarmapState.panX * dep + (st.x - w * 0.5) * dep * scaleShift * 0.015;
+    const rawY = st.y + driftY + memStarmapState.panY * dep + (st.y - h * 0.5) * dep * scaleShift * 0.015;
     const sx = ((rawX % w) + w) % w;
     const sy = ((rawY % h) + h) % h;
-    const tw = 0.82 + 0.18 * Math.sin((nowMs * 0.001) * (st.speed || 1.8) + (st.phase || 0));
-    const alpha = Math.min(1, st.a * tw);
-    const rgb = st.rgb || '233, 213, 255';
+    const wave = 0.5 + 0.5 * Math.sin(tSec * (st.speed || 1.8) + (st.phase || 0));
+    const tw = 0.42 + 0.58 * wave;
+    const baseAlpha = isDark ? st.a : Math.min(0.95, st.a * 0.88 + 0.08);
+    const alpha = Math.min(1, baseAlpha * tw);
+    const rgb = isDark ? (st.rgb || '233, 213, 255') : (st.rgbLight || '59, 130, 246');
     if (st.bright) {
-      const halo = ctx.createRadialGradient(sx, sy, 0.2, sx, sy, st.r * 4.2);
-      halo.addColorStop(0, `rgba(${rgb}, ${alpha * 0.55})`);
+      const haloR = st.r * (3.6 + 1.2 * wave);
+      const halo = ctx.createRadialGradient(sx, sy, 0.2, sx, sy, haloR);
+      halo.addColorStop(0, `rgba(${rgb}, ${alpha * (isDark ? 0.55 : 0.36)})`);
       halo.addColorStop(1, `rgba(${rgb}, 0)`);
       ctx.fillStyle = halo;
       ctx.beginPath();
-      ctx.arc(sx, sy, st.r * 4.2, 0, Math.PI * 2);
+      ctx.arc(sx, sy, haloR, 0, Math.PI * 2);
       ctx.fill();
 
-      const spike = st.r * 3.6;
-      ctx.strokeStyle = `rgba(${rgb}, ${alpha * 0.62})`;
-      ctx.lineWidth = 0.85;
+      const spike = st.r * (2.8 + 1.6 * wave);
+      ctx.strokeStyle = `rgba(${rgb}, ${alpha * (isDark ? 0.64 : 0.56)})`;
+      ctx.lineWidth = isDark ? 0.85 : 0.95;
       ctx.beginPath();
       ctx.moveTo(sx - spike, sy);
       ctx.lineTo(sx + spike, sy);
@@ -3576,6 +2530,52 @@ function drawMemStarmapFrame() {
     ctx.beginPath();
     ctx.arc(sx, sy, st.r, 0, Math.PI * 2);
     ctx.fill();
+    if (!isDark && st.bright) {
+      ctx.fillStyle = `rgba(255, 255, 255, ${Math.min(1, alpha * 0.95)})`;
+      ctx.beginPath();
+      ctx.arc(sx, sy, st.r * 0.52, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // 1.3 偶发划过天际的柔光流星 / 彗尾
+  stepMemStarmapMeteors(nowMs, w, h);
+  if (Array.isArray(memStarmapState.meteors) && memStarmapState.meteors.length) {
+    for (const mt of memStarmapState.meteors) {
+      const age = nowMs - mt.bornAt;
+      if (age < 0 || age > mt.lifeMs) continue;
+      const p = age / mt.lifeMs;
+      const env = Math.sin(p * Math.PI);
+      const ageSec = age * 0.001;
+      const hx = mt.x0 + mt.vx * ageSec;
+      const hy = mt.y0 + mt.vy * ageSec;
+      const vLen = Math.hypot(mt.vx, mt.vy) || 1;
+      const ux = mt.vx / vLen;
+      const uy = mt.vy / vLen;
+      const curTail = mt.tailLen * (0.45 + 0.55 * env);
+      const tx = hx - ux * curTail;
+      const ty = hy - uy * curTail;
+      const mRgb = isDark ? mt.rgbDark : mt.rgbLight;
+
+      ctx.save();
+      const tg = ctx.createLinearGradient(tx, ty, hx, hy);
+      tg.addColorStop(0, `rgba(${mRgb}, 0)`);
+      tg.addColorStop(0.7, `rgba(${mRgb}, ${(isDark ? 0.42 : 0.34) * env})`);
+      tg.addColorStop(1, isDark ? `rgba(255, 255, 255, ${0.88 * env})` : `rgba(${mRgb}, ${0.82 * env})`);
+      ctx.strokeStyle = tg;
+      ctx.lineWidth = isDark ? 1.55 : 1.7;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(hx, hy);
+      ctx.stroke();
+
+      ctx.fillStyle = isDark ? `rgba(255, 255, 255, ${0.92 * env})` : `rgba(${mRgb}, ${0.88 * env})`;
+      ctx.beginPath();
+      ctx.arc(hx, hy, 1.65, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
   }
 
   ctx.translate(memStarmapState.panX, memStarmapState.panY);
@@ -3587,8 +2587,8 @@ function drawMemStarmapFrame() {
     const orbR = nd.orbitRadius || 115;
     ctx.save();
     const hubGlow = ctx.createRadialGradient(nd.x, nd.y, orbR * 0.08, nd.x, nd.y, orbR * 1.18);
-    hubGlow.addColorStop(0, 'rgba(251, 191, 36, 0.075)');
-    hubGlow.addColorStop(0.65, 'rgba(56, 189, 248, 0.035)');
+    hubGlow.addColorStop(0, isDark ? 'rgba(251, 191, 36, 0.075)' : 'rgba(245, 158, 11, 0.09)');
+    hubGlow.addColorStop(0.65, isDark ? 'rgba(56, 189, 248, 0.035)' : 'rgba(59, 130, 246, 0.045)');
     hubGlow.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = hubGlow;
     ctx.beginPath();
@@ -3596,14 +2596,14 @@ function drawMemStarmapFrame() {
     ctx.fill();
 
     ctx.setLineDash([5, 6]);
-    ctx.strokeStyle = 'rgba(251, 191, 36, 0.22)';
+    ctx.strokeStyle = isDark ? 'rgba(251, 191, 36, 0.22)' : 'rgba(217, 119, 6, 0.30)';
     ctx.lineWidth = 1.1;
     ctx.beginPath();
     ctx.arc(nd.x, nd.y, orbR, 0, Math.PI * 2);
     ctx.stroke();
 
     ctx.setLineDash([2, 8]);
-    ctx.strokeStyle = 'rgba(125, 211, 252, 0.12)';
+    ctx.strokeStyle = isDark ? 'rgba(125, 211, 252, 0.12)' : 'rgba(37, 99, 235, 0.16)';
     ctx.lineWidth = 0.85;
     ctx.beginPath();
     ctx.arc(nd.x, nd.y, orbR + 44, 0, Math.PI * 2);
@@ -3611,7 +2611,17 @@ function drawMemStarmapFrame() {
     ctx.restore();
   }
 
-  const focusId = memStarmapState.hoveredId || memStarmapState.selectedId;
+  const liveFocusId = memStarmapState.hoveredId || memStarmapState.selectedId;
+  if (liveFocusId) {
+    memStarmapState.activeFocusId = liveFocusId;
+    if (!memStarmapState.rafId && memStarmapState.focusMix <= 0) {
+      memStarmapState.focusMix = 1;
+    }
+  }
+  const focusMix = liveFocusId
+    ? Math.max(0.001, Number(memStarmapState.focusMix) || 0)
+    : (Number(memStarmapState.focusMix) || 0);
+  const focusId = focusMix > 0.01 ? (liveFocusId || memStarmapState.activeFocusId) : '';
   const focusNeighbors = focusId ? (memStarmapState.neighborsById.get(focusId) || new Set()) : null;
   const qLow = memStarmapState.search.trim().toLowerCase();
   const matchedIds = new Set();
@@ -3639,36 +2649,40 @@ function drawMemStarmapFrame() {
     const s = memStarmapState.nodeById.get(e.source);
     const t = memStarmapState.nodeById.get(e.target);
     if (!s || !t) continue;
-    const isFocusEdge = Boolean(focusId && (e.source === focusId || e.target === focusId));
-    const isDimmed = (focusId && !isFocusEdge) || (qLow && (!matchedIds.has(s.id) || !matchedIds.has(t.id)));
+    const isFocusEdge = Boolean(liveFocusId && (e.source === liveFocusId || e.target === liveFocusId));
+    const isSoftFocusEdge = Boolean(focusId && (e.source === focusId || e.target === focusId));
+    const searchDim = Boolean(qLow && (!matchedIds.has(s.id) || !matchedIds.has(t.id)));
+    const focusDimFactor = (!isSoftFocusEdge && focusId) ? focusMix : 0;
+    const lerpAlpha = (normalA, dimA) => (searchDim ? dimA : (normalA - (normalA - dimA) * focusDimFactor));
 
     ctx.save();
-    let pulseRgb = '125, 211, 252';
+    let pulseRgb = isDark ? '125, 211, 252' : '37, 99, 235';
     if (e.kind === 'shared_topic') {
-      pulseRgb = '192, 132, 252';
+      pulseRgb = isDark ? '192, 132, 252' : '124, 58, 237';
       ctx.setLineDash([5, 4]);
       ctx.strokeStyle = isFocusEdge
-        ? 'rgba(216, 180, 254, 0.96)'
-        : `rgba(167, 139, 250, ${isDimmed ? 0.08 : 0.38})`;
+        ? (isDark ? 'rgba(216, 180, 254, 0.96)' : 'rgba(124, 58, 237, 0.90)')
+        : `rgba(${isDark ? '167, 139, 250' : '124, 58, 237'}, ${lerpAlpha(isDark ? 0.38 : 0.34, 0.08).toFixed(3)})`;
       ctx.lineWidth = isFocusEdge ? 1.95 : 1.05;
     } else if (e.kind === 'relation') {
-      pulseRgb = '244, 114, 182';
+      pulseRgb = isDark ? '244, 114, 182' : '219, 39, 119';
       ctx.strokeStyle = isFocusEdge
-        ? 'rgba(249, 168, 212, 0.98)'
-        : `rgba(244, 114, 182, ${isDimmed ? 0.10 : 0.62})`;
+        ? (isDark ? 'rgba(249, 168, 212, 0.98)' : 'rgba(219, 39, 119, 0.92)')
+        : `rgba(${isDark ? '244, 114, 182' : '219, 39, 119'}, ${lerpAlpha(isDark ? 0.62 : 0.52, 0.10).toFixed(3)})`;
       ctx.lineWidth = isFocusEdge ? 2.3 : 1.45;
     } else if (e.kind === 'diary') {
-      pulseRgb = '232, 121, 249';
+      pulseRgb = isDark ? '232, 121, 249' : '192, 38, 211';
       ctx.setLineDash([2, 3]);
-      ctx.strokeStyle = `rgba(232, 121, 249, ${isDimmed ? 0.07 : (isFocusEdge ? 0.86 : 0.34)})`;
+      ctx.strokeStyle = `rgba(${isDark ? '232, 121, 249' : '192, 38, 211'}, ${(isFocusEdge ? 0.86 : lerpAlpha(0.32, 0.07)).toFixed(3)})`;
       ctx.lineWidth = 1.05;
     } else {
-      pulseRgb = '56, 189, 248';
+      pulseRgb = isDark ? '56, 189, 248' : '37, 99, 235';
       ctx.strokeStyle = isFocusEdge
-        ? 'rgba(110, 231, 183, 0.84)'
-        : `rgba(148, 163, 184, ${isDimmed ? 0.06 : 0.25})`;
+        ? (isDark ? 'rgba(110, 231, 183, 0.84)' : 'rgba(5, 150, 105, 0.80)')
+        : `rgba(${isDark ? '148, 163, 184' : '100, 116, 139'}, ${lerpAlpha(0.25, 0.06).toFixed(3)})`;
       ctx.lineWidth = isFocusEdge ? 1.55 : 0.9;
     }
+    const isDimmed = searchDim || focusDimFactor > 0.5;
     ctx.beginPath();
     ctx.moveTo(s.x, s.y);
     ctx.lineTo(t.x, t.y);
@@ -3737,7 +2751,7 @@ function drawMemStarmapFrame() {
       ctx.stroke();
 
       if (p < 0.72) {
-        ctx.strokeStyle = '#ffffff';
+        ctx.strokeStyle = isDark ? '#ffffff' : (rp.color || '#2563eb');
         ctx.globalAlpha = (1 - p / 0.72) * 0.65;
         ctx.lineWidth = 1.4;
         ctx.beginPath();
@@ -3750,7 +2764,7 @@ function drawMemStarmapFrame() {
           const dist = rp.baseR * 0.8 + easeOut * sp.dist;
           const sx = rp.x + Math.cos(sp.ang) * dist;
           const sy = rp.y + Math.sin(sp.ang) * dist;
-          ctx.fillStyle = sp.white ? '#ffffff' : (rp.color || '#bae6fd');
+          ctx.fillStyle = sp.white ? (isDark ? '#ffffff' : '#3b82f6') : (rp.color || '#38bdf8');
           ctx.globalAlpha = fade * 0.9;
           ctx.beginPath();
           ctx.arc(sx, sy, sp.r * (1 - p * 0.55), 0, Math.PI * 2);
@@ -3768,21 +2782,25 @@ function drawMemStarmapFrame() {
     if (!isStarmapNodeVisible(nd)) continue;
     const isHovered = nd.id === memStarmapState.hoveredId;
     const isSelected = nd.id === memStarmapState.selectedId;
+    const isFocusTarget = nd.id === focusId;
     const isNeighbor = Boolean(focusNeighbors && focusNeighbors.has(nd.id));
     const isSearchHit = Boolean(qLow && nodeMatchesStarmapSearch(nd, qLow));
-    const dimmed = (focusId && !isHovered && !isSelected && !isNeighbor)
-      || (qLow && !matchedIds.has(nd.id));
+    const searchDimNode = Boolean(qLow && !matchedIds.has(nd.id));
+    const focusDimNode = (focusId && !isHovered && !isSelected && !isFocusTarget && !isNeighbor) ? focusMix : 0;
+    const dimWeight = searchDimNode ? 1 : focusDimNode;
+    const dimmed = dimWeight > 0.55;
     const zPrio = (isHovered || isSelected || isSearchHit)
       ? 3
       : (nd.type === 'group' ? 2 : (nd.type === 'member' ? 1 : 0));
-    nodeDrawList.push({ nd, isHovered, isSelected, isSearchHit, dimmed, zPrio });
+    nodeDrawList.push({ nd, isHovered, isSelected, isSearchHit, dimmed, dimWeight, zPrio });
   }
   nodeDrawList.sort((a, b) => a.zPrio - b.zPrio);
 
   for (const item of nodeDrawList) {
-    const { nd, isHovered, isSelected, isSearchHit, dimmed } = item;
-    const baseColor = starmapNodeColor(nd, true);
-    const alpha = dimmed ? 0.18 : Math.min(1, Math.max(0.48, Number(nd.brightness) || 0.88));
+    const { nd, isHovered, isSelected, isSearchHit, dimmed, dimWeight } = item;
+    const baseColor = starmapNodeColor(nd, isDark);
+    const fullAlpha = Math.min(1, Math.max(0.48, Number(nd.brightness) || 0.88));
+    const alpha = fullAlpha - (fullAlpha - 0.18) * (dimWeight || 0);
     const restMult = isSelected ? 1.26 : (isHovered ? 1.16 : 1);
     const springMult = Number.isFinite(nd._renderScale) ? nd._renderScale : restMult;
     const r = Math.max(2.5, (Number(nd.radius) || 6) * springMult);
@@ -3889,7 +2907,7 @@ function drawMemStarmapFrame() {
     if (isSelected || isHovered || isSearchHit) {
       const selR = r + (nd.isOwner ? 6.2 : 3.8);
       ctx.lineWidth = isSelected ? 2.2 : 1.6;
-      ctx.strokeStyle = isSearchHit ? '#f59e0b' : '#ffffff';
+      ctx.strokeStyle = isSearchHit ? '#f59e0b' : (isDark ? '#ffffff' : '#2563eb');
       ctx.beginPath();
       ctx.arc(nd.x, nd.y, selR, 0, Math.PI * 2);
       ctx.stroke();
@@ -3981,11 +2999,13 @@ function drawMemStarmapFrame() {
     }
     ctx.lineWidth = 3.1;
     ctx.lineJoin = 'round';
-    ctx.strokeStyle = 'rgba(4, 7, 20, 0.92)';
+    ctx.strokeStyle = isDark ? 'rgba(4, 7, 20, 0.92)' : 'rgba(255, 255, 255, 0.94)';
     ctx.strokeText(lbl, nd.x, ty);
     ctx.fillStyle = dimmed
-      ? 'rgba(148, 163, 184, 0.42)'
-      : (isFocused ? '#ffffff' : (nd.type === 'group' ? '#fef3c7' : '#f1f5f9'));
+      ? (isDark ? 'rgba(148, 163, 184, 0.42)' : 'rgba(100, 116, 139, 0.45)')
+      : (isDark
+          ? (isFocused ? '#ffffff' : (nd.type === 'group' ? '#fef3c7' : '#f1f5f9'))
+          : (isFocused ? '#020617' : (nd.type === 'group' ? '#92400e' : '#0f172a')));
     ctx.fillText(lbl, nd.x, ty);
     ctx.restore();
   }
@@ -4004,9 +3024,11 @@ function drawMemStarmapFrame() {
     }
     ctx.lineWidth = 2.8;
     ctx.lineJoin = 'round';
-    ctx.strokeStyle = 'rgba(4, 7, 20, 0.92)';
+    ctx.strokeStyle = isDark ? 'rgba(4, 7, 20, 0.92)' : 'rgba(255, 255, 255, 0.94)';
     ctx.strokeText(el.label, el.mx, ty);
-    ctx.fillStyle = el.kind === 'shared_topic' ? '#e9d5ff' : '#fbcfe8';
+    ctx.fillStyle = isDark
+      ? (el.kind === 'shared_topic' ? '#e9d5ff' : '#fbcfe8')
+      : (el.kind === 'shared_topic' ? '#6d28d9' : '#be185d');
     ctx.fillText(el.label, el.mx, ty);
     ctx.restore();
   }
@@ -4019,13 +3041,12 @@ function stepMemStarmapVisualSprings(dtSec, nowMs) {
   let active = false;
   const dt = Math.min(0.034, Math.max(0.004, dtSec));
 
-  // 1) 相机弹簧（锚点锁死对数缩放弹簧 vs 空间平滑飞行对焦弹簧）
+  // 1) 相机弹簧（连续缩放采用 Apple .snappy 近临界紧致阻尼 zeta≈0.83，点击飞行对焦采用 .smooth 临界阻尼 zeta≈0.96 零晃动）
   if (memStarmapState.camMode === 'zoom') {
     const curLog = Math.log(Math.max(0.2, memStarmapState.scale));
     const tgtLog = Math.log(Math.max(0.2, memStarmapState.targetScale));
     const diff = tgtLog - curLog;
-    // 苹果欠阻尼弹性缩放 (stiffness=285, damping=22.5, zeta≈0.67)
-    memStarmapState.logScaleVel += (diff * 285 - memStarmapState.logScaleVel * 22.5) * dt;
+    memStarmapState.logScaleVel += (diff * 300 - memStarmapState.logScaleVel * 28.8) * dt;
     const nextLog = curLog + memStarmapState.logScaleVel * dt;
     const nextScale = Math.min(3.8, Math.max(0.28, Math.exp(nextLog)));
     memStarmapState.scale = nextScale;
@@ -4046,11 +3067,11 @@ function stepMemStarmapVisualSprings(dtSec, nowMs) {
     const dx = memStarmapState.targetPanX - memStarmapState.panX;
     const dy = memStarmapState.targetPanY - memStarmapState.panY;
     const ds = memStarmapState.targetScale - memStarmapState.scale;
-    const k = 225;
-    const d = 21;
+    const k = 260;
+    const d = 30.8;
     memStarmapState.panVelX += (dx * k - memStarmapState.panVelX * d) * dt;
     memStarmapState.panVelY += (dy * k - memStarmapState.panVelY * d) * dt;
-    memStarmapState.scaleVel += (ds * 245 - memStarmapState.scaleVel * 21.5) * dt;
+    memStarmapState.scaleVel += (ds * 270 - memStarmapState.scaleVel * 31.2) * dt;
     memStarmapState.panX += memStarmapState.panVelX * dt;
     memStarmapState.panY += memStarmapState.panVelY * dt;
     memStarmapState.scale = Math.min(3.8, Math.max(0.28, memStarmapState.scale + memStarmapState.scaleVel * dt));
@@ -4097,7 +3118,21 @@ function stepMemStarmapVisualSprings(dtSec, nowMs) {
     }
   }
 
-  // 3) 点击冲击波涟漪与相连星轨光子流光生命周期
+  // 3) 点击冲击波涟漪、相连星轨光子流光生命周期与聚焦遮罩平滑插值
+  const wantFocusMix = (memStarmapState.hoveredId || memStarmapState.selectedId) ? 1 : 0;
+  if (memStarmapState.hoveredId || memStarmapState.selectedId) {
+    memStarmapState.activeFocusId = memStarmapState.hoveredId || memStarmapState.selectedId;
+  }
+  const curFocusMix = Number(memStarmapState.focusMix) || 0;
+  if (Math.abs(wantFocusMix - curFocusMix) > 0.006) {
+    const blend = 1 - Math.exp(-dt * 18);
+    memStarmapState.focusMix = curFocusMix + (wantFocusMix - curFocusMix) * blend;
+    active = true;
+  } else {
+    memStarmapState.focusMix = wantFocusMix;
+    if (wantFocusMix === 0) memStarmapState.activeFocusId = '';
+  }
+
   if (Array.isArray(memStarmapState.ripples) && memStarmapState.ripples.length) {
     memStarmapState.ripples = memStarmapState.ripples.filter((rp) => (nowMs - rp.bornAt) <= 720);
     if (memStarmapState.ripples.length > 0) active = true;
@@ -4129,8 +3164,14 @@ function ensureMemStarmapAnimLoop() {
       memStarmapState.simStepsLeft -= 1;
     }
     const visualBusy = stepMemStarmapVisualSprings(dtSec, nowMs);
-    drawMemStarmapFrame();
-    if (memStarmapState.simStepsLeft > 0 || memStarmapState.dragNode || visualBusy) {
+    const highRate = Boolean(memStarmapState.simStepsLeft > 0 || memStarmapState.dragNode || memStarmapState.panning || visualBusy);
+    const ambientOk = isMemStarmapAmbientEligible();
+
+    if (highRate || (nowMs - (memStarmapState.lastAmbientDrawMs || 0)) >= 32) {
+      memStarmapState.lastAmbientDrawMs = nowMs;
+      drawMemStarmapFrame();
+    }
+    if (highRate || ambientOk) {
       memStarmapState.rafId = requestAnimationFrame(tick);
     } else {
       memStarmapState.lastTickMs = 0;
@@ -4138,6 +3179,7 @@ function ensureMemStarmapAnimLoop() {
   };
   memStarmapState.rafId = requestAnimationFrame(tick);
 }
+window.ensureMemStarmapAnimLoop = ensureMemStarmapAnimLoop;
 
 function scheduleMemStarmapSettle(steps = 42) {
   memStarmapState.simStepsLeft = Math.max(memStarmapState.simStepsLeft, steps);
@@ -4291,15 +3333,22 @@ function pickMemStarmapNodeAt(clientX, clientY) {
   return best;
 }
 
-function renderMemStarmapInspector(nd) {
+function renderMemStarmapInspector(nd, { animate = true } = {}) {
   const box = document.getElementById('memStarmapInspector');
   if (!box) return;
   if (!nd || !isStarmapNodeVisible(nd)) {
-    box.innerHTML = '<div class="mem-empty-hint">🐾 点击图谱中任意头像或记忆毛球，查看好感羁绊、近期原话，或直接在侧栏置顶 ★5 核心记忆与永久卡。</div>';
-    pulseMemStarmapInspector(box);
+    const wasEmpty = memStarmapState.inspectorModeSig === '__empty__' && box.children && box.children.length > 0;
+    memStarmapState.inspectorModeSig = '__empty__';
+    if (!wasEmpty) {
+      box.innerHTML = '<div class="mem-empty-hint">🐾 点击图谱中任意头像或记忆毛球，查看好感羁绊、近期原话，或直接在侧栏置顶 ★5 核心记忆与永久卡。</div>';
+      if (animate) pulseMemStarmapInspector(box);
+    }
     return;
   }
-  pulseMemStarmapInspector(box);
+  const nextSig = String(nd.id || '');
+  const changedNode = memStarmapState.inspectorModeSig !== nextSig;
+  memStarmapState.inspectorModeSig = nextSig;
+  if (animate && changedNode) pulseMemStarmapInspector(box);
   const connEdges = memStarmapState.edges.filter((e) => isStarmapEdgeVisible(e) && (e.source === nd.id || e.target === nd.id));
   const neighborPills = connEdges.slice(0, 12).map((e) => {
     const otherId = e.source === nd.id ? e.target : e.source;
@@ -4351,7 +3400,7 @@ function renderMemStarmapInspector(nd) {
       ? `<div class="meta" style="padding:6px 8px;border-radius:8px;background:rgba(245,158,11,0.09)">💡 此记忆当前处于「${esc(nd.clarityLabel || nd.clarityTier)}」降级态，猫猫主动通过 lookup 回想命中后将自动升温回鲜明。</div>`
       : '';
     box.innerHTML = `
-      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px"><span class="mem-cat-pill">${esc(nd.category || '事实')}</span> ${clarityBadges} ${isStar5 ? '<span class="mem-kind-pill" style="background:rgba(245,158,11,0.18);color:#d97706">★5 核心</span>' : ''} ${nd.noInject ? '<span class="mem-kind-pill" style="background:rgba(99,102,241,0.18);color:#6366f1">📌 永久卡</span>' : ''} <b>#${nd.factId}</b></div>
+      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px"><span class="mem-cat-pill">${esc(nd.category || '事实')}</span> ${clarityBadges} ${isStar5 ? '<span class="mem-kind-pill apple-badge-amber">★5 核心</span>' : ''} ${nd.noInject ? '<span class="mem-kind-pill apple-badge-indigo">📌 永久卡</span>' : ''} <b>#${nd.factId}</b></div>
       <div style="font-size:13px;line-height:1.6;font-weight:500">${esc(nd.content || nd.label)}</div>
       <div><div class="meta">保留度 ${retPct}% · 重要度 ★${nd.importance || 3} · 印证 ×${nd.hits || 1}${nd.factKey ? ` · 属性键: ${esc(nd.factKey)}` : ''}</div><div class="mem-retention-meter" aria-hidden="true"><i style="width:${Math.max(8, Math.min(100, retPct))}%"></i></div></div>
       ${degradedHint}
@@ -4489,6 +3538,8 @@ function bindMemStarmapCanvasEvents() {
   memStarmapState.boundEvents = true;
 
   canvas.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== undefined && ev.button !== 0) return;
+    ev.preventDefault();
     const hit = pickMemStarmapNodeAt(ev.clientX, ev.clientY);
     memStarmapState.movedDuringDrag = false;
     memStarmapState.dragStartX = ev.clientX;
@@ -4501,7 +3552,11 @@ function bindMemStarmapCanvasEvents() {
       scheduleMemStarmapSettle(18);
     } else {
       memStarmapState.camMode = 'idle';
+      memStarmapState.targetScale = memStarmapState.scale;
+      memStarmapState.targetPanX = memStarmapState.panX;
+      memStarmapState.targetPanY = memStarmapState.panY;
       memStarmapState.logScaleVel = 0;
+      memStarmapState.scaleVel = 0;
       memStarmapState.panVelX = 0;
       memStarmapState.panVelY = 0;
       memStarmapState.panning = true;
@@ -4570,10 +3625,15 @@ function bindMemStarmapCanvasEvents() {
     memStarmapState.panning = false;
     if (!moved && ev.type === 'pointerup') {
       const hit = wasNode || pickMemStarmapNodeAt(ev.clientX, ev.clientY);
-      memStarmapState.selectedId = hit ? hit.id : '';
-      renderMemStarmapInspector(hit);
+      const prevSelectedId = memStarmapState.selectedId;
+      const nextSelectedId = hit ? hit.id : '';
+      memStarmapState.selectedId = nextSelectedId;
       if (hit) {
+        renderMemStarmapInspector(hit, { animate: prevSelectedId !== nextSelectedId });
         triggerMemStarmapNodeClickFx(hit, { focusCamera: 'edge', zoomIn: false });
+      } else if (prevSelectedId) {
+        renderMemStarmapInspector(null, { animate: false });
+        ensureMemStarmapAnimLoop();
       } else {
         ensureMemStarmapAnimLoop();
       }
@@ -4641,12 +3701,17 @@ function bindMemStarmapCanvasEvents() {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
       pauseMemStarmapLoop();
+    } else if (isMemStarmapAmbientEligible()) {
+      ensureMemStarmapAnimLoop();
     }
   });
 
   if (typeof MutationObserver === 'function') {
     const themeMo = new MutationObserver(() => {
-      if (memUiState.topTab === 'starmap') drawMemStarmapFrame();
+      if (memUiState.topTab === 'starmap') {
+        drawMemStarmapFrame();
+        if (isMemStarmapAmbientEligible()) ensureMemStarmapAnimLoop();
+      }
     });
     themeMo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   }
@@ -4922,124 +3987,3 @@ document.getElementById('memStarmapZoomOutBtn')?.addEventListener('click', () =>
   zoomMemStarmapAt(1 / 1.26);
 });
 document.getElementById('memStarmapRefreshBtn')?.addEventListener('click', () => void loadMemStarmapTab());
-
-let memIdentityLinksCache = { ownerPair: null, links: [], resolvedLinks: [] };
-
-function renderMemIdentityLinksPanel(data = memIdentityLinksCache) {
-  const bannerEl = document.getElementById('memIdLinksOwnerBanner');
-  const summaryMetaEl = document.getElementById('memIdLinksSummaryMeta');
-  const listEl = document.getElementById('memIdLinkList');
-  if (!bannerEl || !listEl) return;
-  const op = data?.ownerPair || {};
-  const links = Array.isArray(data?.links) ? data.links : [];
-  const resolvedMap = new Map(
-    (Array.isArray(data?.resolvedLinks) ? data.resolvedLinks : [])
-      .filter((x) => x && !x.isOwner)
-      .map((x) => [x.id, x]),
-  );
-  if (summaryMetaEl) {
-    const activeCnt = links.filter((x) => x.enabled !== false).length;
-    summaryMetaEl.textContent = op.dualConfigured
-      ? `主人双端已自动互通 · 自定义绑定 ${activeCnt} 组`
-      : `自定义绑定 ${activeCnt} 组`;
-  }
-  if (op.dualConfigured) {
-    const resolvedSuffix = op.resolvedOwnerWechatUid && op.resolvedOwnerWechatUid !== op.ownerWechatId
-      ? ` -> 会话ID ${op.resolvedOwnerWechatUid}`
-      : '';
-    bannerEl.textContent = `主人双端已自动绑定互通：QQ ${op.ownerQQ} <-> 微信 ${op.ownerWechatId}${resolvedSuffix}（自动共享好感度、人物档案、长期记忆与私密共享账本）。下方可额外绑定同时使用 QQ 与微信的好友或群友，群聊场景依然严格隔离私聊隐私。`;
-  } else {
-    bannerEl.textContent = `提示：在「基础设置」配置管理员 QQ 并在「微信桥接」配置主人微信 ID 后，主人双端将自动互通（当前 QQ: ${op.ownerQQ || '未填'} · 微信: ${op.ownerWechatId || '未填'}）。下方可绑定其他双平台好友或群友。`;
-  }
-  if (!links.length) {
-    listEl.innerHTML = '<div class="mem-empty-hint">暂无自定义跨平台好友绑定。填写好友的 QQ 号与微信会话 ID（或微信备注）即可合并其好感度、人物画像与长期记忆。</div>';
-    return;
-  }
-  listEl.innerHTML = links.map((item) => {
-    const res = resolvedMap.get(item.id);
-    const resolvedUid = res?.wechat || res?.wechatUid || '';
-    const wxInfo = resolvedUid && resolvedUid !== item.wechat
-      ? `${esc(item.wechat)} (已解析 ${esc(resolvedUid)})`
-      : (resolvedUid ? esc(item.wechat) : `${esc(item.wechat)} (待首次微信会话自动解析)`);
-    const titleLabel = item.label ? `<b>${esc(item.label)}</b> · ` : '';
-    return `<div class="row" data-id-link-row="${esc(item.id)}" style="justify-content:space-between;align-items:center;padding:8px 10px;border-radius:10px;background:var(--surface-2,rgba(128,128,128,0.08));gap:10px;flex-wrap:wrap;font-size:12px">`
-      + `<div style="min-width:200px;flex:1">${titleLabel}QQ <code>${esc(item.qq)}</code> &lt;-&gt; 微信 <code>${wxInfo}</code></div>`
-      + `<div class="row" style="gap:6px;flex:0 0 auto">`
-      + `<button type="button" class="small" data-id-link-edit="${esc(item.id)}">填入编辑</button>`
-      + `<button type="button" class="small is-subtle-danger" data-id-link-del="${esc(item.id)}">解除绑定</button>`
-      + `</div>`
-      + `</div>`;
-  }).join('');
-}
-
-async function loadMemIdentityLinksPanel() {
-  if (!document.getElementById('memIdLinkList')) return;
-  try {
-    const r = await api('/api/memory-v2/identity-links');
-    if (!r?.ok) return;
-    memIdentityLinksCache = r;
-    renderMemIdentityLinksPanel(r);
-  } catch {}
-}
-
-document.getElementById('memIdLinkAddBtn')?.addEventListener('click', async () => {
-  const qqEl = document.getElementById('memIdLinkQqInput');
-  const wxEl = document.getElementById('memIdLinkWxInput');
-  const lblEl = document.getElementById('memIdLinkLabelInput');
-  const msgEl = document.getElementById('memIdLinkStatusMsg');
-  const qq = String(qqEl?.value || '').trim();
-  const wechat = String(wxEl?.value || '').trim();
-  const label = String(lblEl?.value || '').trim();
-  if (!qq || !wechat) {
-    if (msgEl) msgEl.textContent = '请同时填写 QQ 号与微信会话 ID / 备注';
-    return;
-  }
-  try {
-    const r = await api('/api/memory-v2/identity-links', 'POST', {
-      action: 'upsert',
-      item: { qq, wechat, label, enabled: true },
-    });
-    if (!r?.ok) throw new Error(r?.error || '保存失败');
-    memIdentityLinksCache = r;
-    renderMemIdentityLinksPanel(r);
-    if (qqEl) qqEl.value = '';
-    if (wxEl) wxEl.value = '';
-    if (lblEl) lblEl.value = '';
-    if (msgEl) msgEl.textContent = '已保存跨平台绑定并完成好感度双向同步';
-    void refreshSqliteMemoryOverview();
-  } catch (err) {
-    if (msgEl) msgEl.textContent = '保存失败：' + (err?.message ?? err);
-  }
-});
-
-document.getElementById('memIdLinkList')?.addEventListener('click', async (ev) => {
-  const editBtn = ev.target.closest('[data-id-link-edit]');
-  if (editBtn) {
-    const id = editBtn.getAttribute('data-id-link-edit');
-    const found = (memIdentityLinksCache.links || []).find((x) => x.id === id);
-    if (found) {
-      const qqEl = document.getElementById('memIdLinkQqInput');
-      const wxEl = document.getElementById('memIdLinkWxInput');
-      const lblEl = document.getElementById('memIdLinkLabelInput');
-      if (qqEl) qqEl.value = found.qq || '';
-      if (wxEl) wxEl.value = found.wechat || '';
-      if (lblEl) lblEl.value = found.label || '';
-    }
-    return;
-  }
-  const delBtn = ev.target.closest('[data-id-link-del]');
-  if (delBtn) {
-    const id = delBtn.getAttribute('data-id-link-del');
-    const msgEl = document.getElementById('memIdLinkStatusMsg');
-    try {
-      const r = await api('/api/memory-v2/identity-links', 'POST', { action: 'delete', id });
-      if (!r?.ok) throw new Error(r?.error || '解除失败');
-      memIdentityLinksCache = r;
-      renderMemIdentityLinksPanel(r);
-      if (msgEl) msgEl.textContent = '已解除该跨平台绑定';
-      void refreshSqliteMemoryOverview();
-    } catch (err) {
-      if (msgEl) msgEl.textContent = '解除失败：' + (err?.message ?? err);
-    }
-  }
-});

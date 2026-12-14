@@ -1229,13 +1229,12 @@ function applyPetMasterSwitchDomState(isEnabled, snap = null, floatSnap = null) 
   }
   if (masterChk) masterChk.checked = Boolean(isEnabled);
   if (masterTitle) {
-    masterTitle.textContent = isEnabled
-      ? '🟢 启用哈基米悬浮桌宠（总开关）'
-      : '⏸ 哈基米悬浮桌宠已关闭（开启后立即唤醒）';
+    masterTitle.innerHTML = isEnabled
+      ? '<span class="lg-status-dot is-ok" aria-hidden="true"></span>启用哈基米悬浮桌宠（总开关）'
+      : '<span class="lg-status-dot is-idle" aria-hidden="true"></span>哈基米悬浮桌宠已关闭（开启后立即唤醒）';
   }
   if (masterBar) {
-    masterBar.style.background = isEnabled ? 'rgba(16,185,129,0.07)' : 'rgba(148,163,184,0.08)';
-    masterBar.style.borderColor = isEnabled ? 'rgba(16,185,129,0.26)' : 'rgba(148,163,184,0.28)';
+    masterBar.classList.toggle('is-dormant', !isEnabled);
   }
   if (!isEnabled) {
     if (petFloatPollTimer) { clearInterval(petFloatPollTimer); petFloatPollTimer = null; }
@@ -1611,9 +1610,9 @@ async function loadDesktopPetConsolePanel() {
 
   document.getElementById('petCheckUpstreamBtn')?.addEventListener('click', async function () {
     this.disabled = true;
-    const oldText = this.textContent;
-    this.textContent = '⏳ 检查中…';
+    setPetElTextKeepSvg(this, '检查中…');
     const upPill = document.getElementById('petUpstreamVersionPill');
+    const installBtn = document.getElementById('petInstallUpstreamBtn');
     const repoLink = document.getElementById('petOpenUpstreamRepoLink');
     const msg = document.getElementById('petConsoleMsg');
     try {
@@ -1622,37 +1621,80 @@ async function loadDesktopPetConsolePanel() {
         if (upPill) {
           upPill.dataset.checked = '1';
           upPill.className = 'pill y';
-          upPill.textContent = `✨ 原作者有更新 v${r.latestVersion || 'new'} (当前基线 v${r.currentVersion || '0.2.5'})`;
+          upPill.textContent = `原作者有更新 v${r.latestVersion || 'new'} (当前 v${r.currentVersion || '0.2.5'})`;
+        }
+        if (installBtn) {
+          installBtn.hidden = !r.canInstall;
+          installBtn.dataset.targetVer = r.latestVersion || '';
+          setPetElTextKeepSvg(installBtn, r.latestVersion ? `一键更新到 v${r.latestVersion}` : '一键更新桌宠');
         }
         if (repoLink && (r.releaseUrl || r.repoUrl)) {
           repoLink.setAttribute('href', r.releaseUrl || r.repoUrl);
           repoLink.textContent = `↗ 查看原作者 v${r.latestVersion || ''} 发布页`;
         }
-        const tip = `✨ 原作者仓库 (${r.repoSlug || 'KCFindstr/hagemi-pet-agy'}) 有新版 v${r.latestVersion || ''}！点击右上角按钮即可前往查看（本地猫的记忆三端互通已受保护不被直接覆盖）。`;
+        const tip = `发现原作者仓库 (${r.repoSlug || 'KCFindstr/hagemi-pet-agy'}) 新版 v${r.latestVersion || ''}，可点击「一键更新」智能无损合并（自动保留三端记忆互通）。`;
         if (msg) { msg.textContent = tip; msg.className = 'meta ok'; }
         if (typeof showConsoleToast === 'function') showConsoleToast(tip);
       } else if (r && r.ok) {
+        if (installBtn) installBtn.hidden = true;
         if (upPill) {
           upPill.dataset.checked = '1';
           upPill.className = 'pill g';
-          upPill.textContent = `✅ 已对齐原作者最新 v${r.latestVersion || r.currentVersion || '0.2.5'}`;
+          upPill.textContent = `已对齐原作者最新 v${r.latestVersion || r.currentVersion || '0.2.5'}`;
         }
         if (repoLink && r.repoUrl) repoLink.setAttribute('href', r.repoUrl);
-        const tip = `✅ 当前桌宠内核已对齐原作者 ${r.repoSlug || 'KCFindstr/hagemi-pet-agy'} 最新发布版 (v${r.latestVersion || r.currentVersion || '0.2.5'})`;
+        const tip = `桌宠内核已对齐原作者 ${r.repoSlug || 'KCFindstr/hagemi-pet-agy'} 最新版 (v${r.latestVersion || r.currentVersion || '0.2.5'})`;
         if (msg) { msg.textContent = tip; msg.className = 'meta ok'; }
         if (typeof showConsoleToast === 'function') showConsoleToast(tip);
       } else {
-        const errTip = '⚠️ 暂时无法连接 GitHub 检查原作者仓库，可直接点击右侧链接访问';
+        const errTip = '暂时无法连接 GitHub 检查原作者仓库，可点击右侧链接访问';
         if (msg) { msg.textContent = errTip; msg.className = 'meta err'; }
         if (typeof showConsoleToast === 'function') showConsoleToast(errTip);
       }
     } catch (err) {
       if (typeof showConsoleToast === 'function') {
-        showConsoleToast('❌ ' + (err?.message ?? err));
+        showConsoleToast(String(err?.message ?? err));
       }
     } finally {
       this.disabled = false;
-      this.textContent = oldText;
+      setPetElTextKeepSvg(this, '检查原作者更新');
+    }
+  });
+
+  document.getElementById('petInstallUpstreamBtn')?.addEventListener('click', async function () {
+    this.disabled = true;
+    const targetVer = this.dataset.targetVer || '';
+    setPetElTextKeepSvg(this, '智能合并升级中…');
+    const upPill = document.getElementById('petUpstreamVersionPill');
+    const msg = document.getElementById('petConsoleMsg');
+    try {
+      const r = await api('/api/pet/upstream-install', 'POST', {});
+      if (r && r.ok && (r.phase === 'installed' || r.phase === 'current')) {
+        const newVer = r.currentVersion || targetVer || 'latest';
+        this.hidden = true;
+        if (upPill) {
+          upPill.dataset.checked = '1';
+          upPill.className = 'pill g';
+          upPill.textContent = `已升级至原作者 v${newVer}`;
+        }
+        const tip = `桌宠已一键合并升级至 v${newVer}（三端猫的记忆互通与液态玻璃渲染已无损保留），正在自动重启桌宠…`;
+        if (msg) { msg.textContent = tip; msg.className = 'meta ok'; }
+        if (typeof showConsoleToast === 'function') showConsoleToast(tip);
+        setTimeout(() => { void loadDesktopPetConsolePanel(); }, 2200);
+      } else {
+        const errTip = r?.reason === 'merge_conflict'
+          ? '该跨代版本涉及互通接口大改，已自动保护拦截，请通过插件右上角在线更新获取适配版。'
+          : '桌宠一键更新失败，请检查 GitHub 网络后重试。';
+        if (msg) { msg.textContent = errTip; msg.className = 'meta err'; }
+        if (typeof showConsoleToast === 'function') showConsoleToast(errTip);
+      }
+    } catch (err) {
+      const errTip = '桌宠一键更新失败：' + (err?.message ?? err);
+      if (msg) { msg.textContent = errTip; msg.className = 'meta err'; }
+      if (typeof showConsoleToast === 'function') showConsoleToast(errTip);
+    } finally {
+      this.disabled = false;
+      setPetElTextKeepSvg(this, targetVer ? `一键更新到 v${targetVer}` : '一键更新桌宠');
     }
   });
 

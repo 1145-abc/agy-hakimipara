@@ -132,6 +132,7 @@ function normalizeTagInput(tags) {
 export function createExtensionsAndStickersRoutes(ctx) {
   const {
     extensionManager,
+    extensionMarket,
     getStickerEntries,
     setStickerEntries,
     commitStickerEntries,
@@ -290,6 +291,16 @@ export function createExtensionsAndStickersRoutes(ctx) {
         sendJson({ ...res, extensions: extensionManager.list(), stats: extensionManager.getStats() }, res.ok ? 200 : (res.status || 400));
         return true;
       }
+      if (req.method === 'GET' && url.pathname === '/api/extensions/setup-guide') {
+        const id = String(url.searchParams.get('id') || '').trim();
+        if (!id) {
+          sendJson({ ok: false, error: '扩展 id 不能为空' }, 400);
+          return true;
+        }
+        const res = await extensionManager.getSetupGuide(id);
+        sendJson(res, res.ok ? 200 : (res.status || 400));
+        return true;
+      }
       if (req.method === 'POST' && url.pathname === '/api/extensions/test-command') {
         const body = await readBody();
         const id = String(body?.id ?? '').trim();
@@ -305,6 +316,94 @@ export function createExtensionsAndStickersRoutes(ctx) {
         });
         sendJson({ ...res, extensions: extensionManager.list(), stats: extensionManager.getStats() }, res.ok ? 200 : (res.status || 400));
         return true;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/extensions/scaffold') {
+        const body = await readBody();
+        if (typeof extensionManager.createScaffold !== 'function') {
+          sendJson({ ok: false, error: '当前加载器不支持脚手架创建' }, 501);
+          return true;
+        }
+        const res = await extensionManager.createScaffold({
+          id: body?.id,
+          name: body?.name,
+          description: body?.description,
+          module: body?.module,
+          author: body?.author,
+        });
+        if (res.ok) {
+          log(`控制台：已新建扩展模板 ${res.id}（所属模块：${res.moduleLabel}）`);
+        }
+        sendJson(res, res.ok ? 200 : (res.status || 400));
+        return true;
+      }
+      if (url.pathname.startsWith('/api/extensions/market/')) {
+        if (!extensionMarket) {
+          sendJson({ ok: false, error: '插件市场未启用' }, 503);
+          return true;
+        }
+        if (req.method === 'GET' && url.pathname === '/api/extensions/market/list') {
+          try {
+            const force = url.searchParams.get('force') === '1';
+            const moduleParam = String(url.searchParams.get('module') || '').trim();
+            const data = await extensionMarket.list({ force, module: moduleParam });
+            sendJson({
+              ok: true,
+              ...data,
+              extensions: extensionManager.list(),
+              stats: extensionManager.getStats(),
+            });
+          } catch (err) {
+            sendJson({ ok: false, error: err?.message ?? String(err) }, 502);
+          }
+          return true;
+        }
+        if (req.method === 'GET' && url.pathname === '/api/extensions/market/progress') {
+          sendJson({ ok: true, progress: extensionMarket.getProgress() });
+          return true;
+        }
+        if (req.method === 'GET' && url.pathname === '/api/extensions/market/config') {
+          sendJson({ ok: true, config: extensionMarket.getMarketConfig() });
+          return true;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/extensions/market/config') {
+          const body = await readBody();
+          const res = extensionMarket.updateMarketConfig({
+            sourceMode: body?.sourceMode,
+            registryUrl: body?.registryUrl,
+          });
+          sendJson(res, res.ok ? 200 : (res.status || 400));
+          return true;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/extensions/market/install') {
+          const body = await readBody();
+          const id = String(body?.id ?? '').trim();
+          const confirmCapabilities = body?.confirmCapabilities === true;
+          const res = await extensionMarket.install(id, { confirmCapabilities });
+          sendJson(
+            { ...res, extensions: extensionManager.list(), stats: extensionManager.getStats() },
+            res.ok || res.needConfirm ? 200 : (res.status || 400),
+          );
+          return true;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/extensions/market/update-all') {
+          const res = await extensionMarket.updateAll();
+          sendJson(
+            { ...res, extensions: extensionManager.list(), stats: extensionManager.getStats() },
+            res.ok ? 200 : (res.status || 500),
+          );
+          return true;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/extensions/market/remove') {
+          const body = await readBody();
+          const id = String(body?.id ?? '').trim();
+          const purge = body?.purge === true;
+          const res = await extensionMarket.remove(id, { purge });
+          sendJson(
+            { ...res, extensions: extensionManager.list(), stats: extensionManager.getStats() },
+            res.ok ? 200 : (res.status || 400),
+          );
+          return true;
+        }
       }
       sendJson({ ok: false, error: 'not found' }, 404);
       return true;

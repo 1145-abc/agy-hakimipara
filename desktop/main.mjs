@@ -33,9 +33,14 @@ if (process.platform === 'win32') app.setAppUserModelId('Hagemi.Pet');
 // She animates while other windows have focus, so Chromium must not throttle her.
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
-// Prevent transparent swapchain partial dirty-rect presentation from leaving stair-stepped rectangular tile borders during drag.
+// Prevent transparent swapchain partial dirty-rect presentation and GPU SharedImage / MPO colour-space shifts from tinting the pet's stage bounding box over underlying glass UI.
+app.commandLine.appendSwitch('force-color-profile', 'srgb');
+app.commandLine.appendSwitch('disable-accelerated-2d-canvas');
 app.commandLine.appendSwitch('ui-disable-partial-swap');
-if (process.platform === 'win32') app.commandLine.appendSwitch('disable-direct-composition-video-overlays');
+if (process.platform === 'win32') {
+  app.commandLine.appendSwitch('disable-direct-composition-video-overlays');
+  app.commandLine.appendSwitch('disable-features', 'DirectCompositionOverlays,DirectCompositionSoftwareOverlays,CanvasOopRasterization');
+}
 
 let win = null, tray = null, interactive = false, focused = false, shown = true;
 // Her own "Hide for 1 hour" hides her inside a window that is still shown.

@@ -70,6 +70,7 @@ import { createReminderStore } from './reminders.js';
 import { createBridgeRouter } from './routes/index.js';
 import { attachOneBotEventDispatch } from './events/onebot-dispatch.js';
 import { createExtensionManager } from './extensions-loader.js';
+import { createExtensionMarket } from './extension-market.js';
 import { createSemanticAuxClient, maskSemanticAuxConfig, normalizeSemanticAuxConfig } from './semantic-backend.js';
 import {
   DESKTOP_PET_SESSION_KEY,
@@ -475,6 +476,28 @@ async function main() {
     try { extensionManager.close?.(); } catch {}
     try { extensionManager.stopWatch(); } catch {}
   };
+
+  const extensionMarket = createExtensionMarket({
+    extensionManager,
+    localCatalogDir: path.join(CODE_ROOT, 'market-catalog'),
+    getConfig: () => cfg,
+    saveMarketConfig: (nextMarketCfg) => {
+      const configFile = path.join(ROOT, 'config.json');
+      const disk = readConfigObject(configFile);
+      const nextDisk = {
+        ...disk,
+        extensions: {
+          ...(disk.extensions && typeof disk.extensions === 'object' ? disk.extensions : {}),
+          market: nextMarketCfg,
+        },
+      };
+      atomicWriteJson(configFile, nextDisk);
+      if (!cfg.extensions || typeof cfg.extensions !== 'object') cfg.extensions = {};
+      cfg.extensions.market = nextMarketCfg;
+    },
+    pluginVersion: getLocalVersionInfo()?.version || '3.5.0',
+    log,
+  });
   void api.refreshClientLsStatus({ force: true }).catch(() => {});
 
   async function fetchModelCatalog() {
@@ -1607,7 +1630,7 @@ async function main() {
       botPermissions, silenceJudge, sqliteMemory, semanticAux, sharedMemory, genericAdapter,
       biliClient, BiliAuthError, companionState, agyDailySchedule, groupStyleManager,
       douyinCdp, douyinWatch, qzoneClient, runAutonomousQzonePost, syncQzoneAutoScheduler, tokenLedger, runtimeDb, slowWorkerPool, elasticRollover,
-      promptAudit, runtimeMetrics, onebotLauncher, priceTable, extensionManager, refImageStore,
+      promptAudit, runtimeMetrics, onebotLauncher, priceTable, extensionManager, extensionMarket, refImageStore,
       trpgStore, factCheckStore, reminderStore, musicClient, ncmTogether, autoHealWatchdog,
       drainSlowRuntimeQueue, readConfigObject, atomicWriteJson, atomicWriteText, readJsonSafe,
       normalizeSemanticAuxConfig, maskSemanticAuxConfig, runSleepWithSemantic, embedSingleFactQuietly,

@@ -1,0 +1,570 @@
+// 插件市场、模块分类规范、目录扩展加载与 PR 检查器单测 (scripts/test-extension-market.mjs)
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import {
+  CONSOLE_MODULES,
+  FALLBACK_MODULE_ID,
+  isKnownConsoleModule,
+  normalizeCapabilities,
+  normalizeExtensionModule,
+} from '../src/extension-modules.js';
+import { createExtensionManager } from '../src/extensions-loader.js';
+import {
+  SOURCE_FILE,
+  compareVersions,
+  createExtensionMarket,
+  createZipBuffer,
+  readZipBuffer,
+} from '../src/extension-market.js';
+import { createExtensionsAndStickersRoutes } from '../src/routes/extensions-and-stickers.js';
+import { checkAllExtensionPackages, checkExtensionPackageDir } from './market-check.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, '..');
+
+function buildMockExtensionFiles({
+  id,
+  name = id,
+  version = '1.0.0',
+  module = 'overview',
+  capabilities = [],
+  command = `/${id}`,
+  replyPrefix = 'ok',
+  extraFiles = {},
+}) {
+  const manifest = {
+    id,
+    name,
+    version,
+    description: `${name} desc`,
+    module,
+    author: 'Test Author',
+    license: 'MIT',
+    api: 1,
+    minPluginVersion: '3.1.5',
+    capabilities,
+  };
+  const indexCode = `export default {
+  id: ${JSON.stringify(id)},
+  name: ${JSON.stringify(name)},
+  version: ${JSON.stringify(version)},
+  module: ${JSON.stringify(module)},
+  commands: {
+    ${JSON.stringify(command)}: async ({ args }) => ({
+      handled: true,
+      reply: ${JSON.stringify(replyPrefix)} + (args ? ':' + args : ''),
+    }),
+  },
+};
+`;
+  return new Map([
+    ['extension.json', Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8')],
+    ['index.mjs', Buffer.from(indexCode, 'utf8')],
+    ['README.md', Buffer.from(`# ${name}\n`, 'utf8')],
+    ['LICENSE', Buffer.from('MIT\n', 'utf8')],
+    ...Object.entries(extraFiles).map(([k, v]) => [k, Buffer.isBuffer(v) ? v : Buffer.from(String(v), 'utf8')]),
+  ]);
+}
+
+test('extension-modules: 四大模块归一化、历史胶囊别名映射与兜底到 ops', () => {
+  assert.equal(CONSOLE_MODULES.length, 4);
+  assert.equal(isKnownConsoleModule('daily'), true);
+  assert.equal(isKnownConsoleModule('behavior'), true);
+  assert.equal(isKnownConsoleModule('channels'), true);
+  assert.equal(isKnownConsoleModule('ops'), true);
+  assert.equal(isKnownConsoleModule('unknown-cat'), false);
+
+  assert.equal(normalizeExtensionModule('daily').module, 'daily');
+  assert.equal(normalizeExtensionModule('overview').module, 'daily');
+  assert.equal(normalizeExtensionModule('daily-watch').module, 'daily');
+  assert.equal(normalizeExtensionModule('roles').module, 'daily');
+  assert.equal(normalizeExtensionModule('slang').module, 'behavior');
+  assert.equal(normalizeExtensionModule('bilibili').module, 'channels');
+  assert.equal(normalizeExtensionModule('operations').module, 'ops');
+
+  const fb1 = normalizeExtensionModule('');
+  assert.equal(fb1.module, FALLBACK_MODULE_ID);
+  assert.equal(fb1.fellBack, true);
+
+  const fb2 = normalizeExtensionModule('brand-new-category');
+  assert.equal(fb2.module, 'ops');
+  assert.equal(fb2.moduleLabel, '管理与运维');
+  assert.equal(fb2.fellBack, true);
+
+  assert.deepEqual(normalizeCapabilities(['network', 'unknown', 'network', 'onebot']), ['network', 'onebot']);
+});
+
+test('extensions-loader: 目录式扩展加载、多文件快照热重载、脚手架与状态清理', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-ext-dir-'));
+  const extDir = path.join(tmpDir, 'extensions');
+  const stateDir = path.join(tmpDir, 'state');
+  let mgr = null;
+  try {
+    mgr = createExtensionManager({ extensionsDir: extDir, stateDir });
+    await mgr.init();
+
+    // 1. 通过脚手架新建标准目录扩展（历史胶囊名 overview 自动归入 daily）
+    const sc = await mgr.createScaffold({
+      id: 'demo-helper',
+      name: '总览演示插件',
+      description: '测试目录式热重载',
+      module: 'overview',
+    });
+    assert.equal(sc.ok, true);
+    assert.equal(sc.module, 'daily');
+    assert.ok(fs.existsSync(path.join(extDir, 'demo-helper', 'extension.json')));
+    assert.ok(fs.existsSync(path.join(extDir, 'demo-helper', 'index.mjs')));
+    assert.ok(fs.existsSync(path.join(extDir, 'demo-helper', 'README.md')));
+    assert.ok(fs.existsSync(path.join(extDir, 'demo-helper', 'LICENSE')));
+
+    const list1 = mgr.list();
+    assert.equal(list1.length, 1);
+    assert.equal(list1[0].module, 'daily');
+    assert.equal(list1[0].moduleLabel, '日常工作台');
+    assert.equal(list1[0].source, 'local');
+    assert.equal(list1[0].isDirectory, true);
+
+    const cmd1 = await mgr.runCommand('/demo-helper hello', { sessionKey: 'group:1' });
+    assert.equal(cmd1.handled, true);
+    assert.match(cmd1.reply, /总览演示插件/);
+
+    // 2. 多文件编辑热重载（修改子文件 helper.mjs 并重新加载）
+    fs.writeFileSync(path.join(extDir, 'demo-helper', 'helper.mjs'), 'export const tag = "v2-sub";\n', 'utf8');
+    fs.writeFileSync(
+      path.join(extDir, 'demo-helper', 'index.mjs'),
+      `import { tag } from './helper.mjs';
+export default {
+  id: 'demo-helper',
+  name: '总览演示插件',
+  version: '1.0.1',
+  module: 'overview',
+  commands: { '/demo-helper': async () => ({ handled: true, reply: tag }) },
+};
+`,
+      'utf8',
+    );
+    await mgr.reload();
+    const cmd2 = await mgr.runCommand('/demo-helper', { sessionKey: 'group:1' });
+    assert.equal(cmd2.reply, 'v2-sub');
+
+    // 3. purgeState 清理停用与配置
+    mgr.setEnabled('demo-helper', false);
+    await mgr.updateConfig('demo-helper', { foo: 'bar' });
+    assert.equal(mgr.purgeState('demo-helper'), true);
+    await mgr.reload();
+    assert.equal(mgr.list()[0].enabled, true);
+  } finally {
+    mgr.close?.();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('extension-market: ZIP 打包校验与恶意路径/CRC/加密拦截', () => {
+  const zip = createZipBuffer([
+    ['extension.json', '{"id":"a","version":"1.0.0"}'],
+    ['sub/helper.mjs', 'export const x = 1;'],
+  ]);
+  const files = readZipBuffer(zip);
+  assert.equal(files.get('extension.json').toString('utf8'), '{"id":"a","version":"1.0.0"}');
+  assert.equal(files.get('sub/helper.mjs').toString('utf8'), 'export const x = 1;');
+
+  assert.throws(() => createZipBuffer([['../evil.mjs', 'x']]), /非法/);
+
+  // 篡改 ZIP 数据字节（跳过 30B local header + 14B 文件名 'extension.json'）应触发 CRC/解压校验失败
+  const corrupted = Buffer.from(zip);
+  corrupted[45] ^= 0xff;
+  assert.throws(() => readZipBuffer(corrupted));
+
+  // 构造恶意路径穿越 Central Directory 条目名（验证 readZipBuffer 拒绝）
+  const badBuf = Buffer.from(zip);
+  const idx = badBuf.lastIndexOf(Buffer.from('sub/helper.mjs'));
+  assert.ok(idx > 0);
+  badBuf.write('../evil.mjs'.padEnd(14, 'x').slice(0, 14), idx, 14, 'utf8');
+  assert.throws(() => readZipBuffer(badBuf), /不安全/);
+
+  assert.equal(compareVersions('1.2.0', '1.1.9'), 1);
+  assert.equal(compareVersions('1.2.0-beta.1', '1.2.0'), 0);
+});
+
+test('extension-market: 完整安装、权限确认、升级、撤回提示、保护自写扩展与安全卸载', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-mkt-'));
+  const extDir = path.join(tmpDir, 'extensions');
+  const stateDir = path.join(tmpDir, 'state');
+  let mgr = null;
+  try {
+    mgr = createExtensionManager({ extensionsDir: extDir, stateDir });
+    await mgr.init();
+
+    // 预置一个用户自己手写的同名扩展 hand-written
+    fs.mkdirSync(path.join(extDir, 'hand-written'), { recursive: true });
+    fs.writeFileSync(
+      path.join(extDir, 'hand-written', 'index.mjs'),
+      `export default { id: 'hand-written', name: '手写插件', commands: {} };`,
+      'utf8',
+    );
+    await mgr.reload();
+
+    // 构建远端模拟市场包（1 个带 network 权限的 persona 插件，1 个 overview 插件，1 个同名手写冲突插件，1 个未分类插件）
+    const pkgPersonaV1 = createZipBuffer(buildMockExtensionFiles({
+      id: 'cat-weather',
+      name: '猫猫天气',
+      version: '1.0.0',
+      module: 'persona',
+      capabilities: ['network'],
+      command: '/cw',
+      replyPrefix: 'sunny-v1',
+    }));
+    const pkgPersonaV2 = createZipBuffer(buildMockExtensionFiles({
+      id: 'cat-weather',
+      name: '猫猫天气',
+      version: '1.1.0',
+      module: 'persona',
+      capabilities: ['network'],
+      command: '/cw',
+      replyPrefix: 'sunny-v2',
+    }));
+    const pkgUncategorized = createZipBuffer(buildMockExtensionFiles({
+      id: 'mystery-tool',
+      name: '未知分类工具',
+      version: '1.0.0',
+      module: 'future-experimental-tab',
+      capabilities: [],
+      command: '/mys',
+      replyPrefix: 'mys-ok',
+    }));
+    const pkgHand = createZipBuffer(buildMockExtensionFiles({
+      id: 'hand-written',
+      name: '同名市场插件',
+      version: '1.0.0',
+      module: 'overview',
+      capabilities: [],
+    }));
+
+    const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
+    let useV2 = false;
+    let injectRevoked = false;
+    let failRemote = false;
+
+    const mockFetcher = async (url) => {
+      if (failRemote) throw new TypeError('fetch failed');
+      const u = String(url);
+      if (u.endsWith('/index.json')) {
+        const indexObj = {
+          schema: 1,
+          generatedAt: '2026-12-10T00:00:00Z',
+          assetsBase: 'https://example.invalid/assets/',
+          modules: [
+            {
+              id: 'cat-weather',
+              name: '猫猫天气',
+              version: useV2 ? '1.1.0' : '1.0.0',
+              description: '看天气',
+              module: 'persona',
+              author: 'Tester',
+              license: 'MIT',
+              api: 1,
+              minPluginVersion: '3.1.5',
+              capabilities: ['network'],
+              path: useV2 ? 'cat-weather-v1.1.0.zip' : 'cat-weather-v1.0.0.zip',
+              sha256: sha(useV2 ? pkgPersonaV2 : pkgPersonaV1),
+            },
+            {
+              id: 'mystery-tool',
+              name: '未知分类工具',
+              version: '1.0.0',
+              description: '应自动兜底到调试与运维',
+              module: 'future-experimental-tab',
+              author: 'Tester',
+              license: 'MIT',
+              api: 1,
+              minPluginVersion: '3.1.5',
+              capabilities: [],
+              path: 'mystery-tool-v1.0.0.zip',
+              sha256: sha(pkgUncategorized),
+            },
+            {
+              id: 'hand-written',
+              name: '同名市场插件',
+              version: '1.0.0',
+              description: '不能覆盖用户手写目录',
+              module: 'overview',
+              author: 'Tester',
+              license: 'MIT',
+              api: 1,
+              minPluginVersion: '3.1.5',
+              capabilities: [],
+              path: 'hand-written-v1.0.0.zip',
+              sha256: sha(pkgHand),
+            },
+          ],
+          revoked: injectRevoked ? [{ id: 'cat-weather', versions: ['1.0.0'], reason: '发现缺陷' }] : [],
+        };
+        return { ok: true, status: 200, json: async () => indexObj };
+      }
+      if (u.endsWith('cat-weather-v1.0.0.zip')) return { ok: true, status: 200, arrayBuffer: async () => pkgPersonaV1 };
+      if (u.endsWith('cat-weather-v1.1.0.zip')) return { ok: true, status: 200, arrayBuffer: async () => pkgPersonaV2 };
+      if (u.endsWith('mystery-tool-v1.0.0.zip')) return { ok: true, status: 200, arrayBuffer: async () => pkgUncategorized };
+      return { ok: false, status: 404 };
+    };
+
+    let marketCfg = { sourceMode: 'auto', registryUrl: 'https://example.invalid/registry/index.json' };
+    const market = createExtensionMarket({
+      extensionManager: mgr,
+      localCatalogDir: path.join(ROOT, 'market-catalog'),
+      getConfig: () => ({ extensions: { market: marketCfg } }),
+      saveMarketConfig: (next) => { marketCfg = next; },
+      pluginVersion: '3.1.5',
+      fetcher: mockFetcher,
+      retryMs: 10,
+    });
+
+    // 1. 列表校验：未知模块兜底归为 ops；手写同名扩展标为 foreign
+    const listed = await market.list({ force: true });
+    const mysItem = listed.list.find((x) => x.id === 'mystery-tool');
+    assert.equal(mysItem.module, 'ops');
+    assert.equal(mysItem.fellBackToOperations, true);
+    const handItem = listed.list.find((x) => x.id === 'hand-written');
+    assert.equal(handItem.foreign, true);
+
+    // 2. 禁止覆盖手写扩展
+    const foreignRes = await market.install('hand-written');
+    assert.equal(foreignRes.ok, false);
+    assert.match(foreignRes.error, /手写/);
+
+    // 3. 声明敏感能力时需先确认
+    const needConfirm = await market.install('cat-weather');
+    assert.equal(needConfirm.ok, false);
+    assert.equal(needConfirm.needConfirm, true);
+    assert.deepEqual(needConfirm.capabilities, ['network']);
+
+    // 4. 确认后原子安装并立即可执行命令
+    const installed = await market.install('cat-weather', { confirmCapabilities: true });
+    assert.equal(installed.ok, true);
+    assert.equal(installed.module, 'daily');
+    assert.ok(fs.existsSync(path.join(extDir, 'cat-weather', SOURCE_FILE)));
+    assert.equal((await mgr.runCommand('/cw bj')).reply, 'sunny-v1:bj');
+
+    // 5. 模拟撤回版本检测
+    injectRevoked = true;
+    const revList = await market.list({ force: true });
+    assert.equal(revList.revoked.length, 1);
+    assert.equal(revList.revoked[0].id, 'cat-weather');
+
+    // 6. 新版本发布后通过 updateAll 一键升级（权限未扩大自动放行）
+    injectRevoked = false;
+    useV2 = true;
+    const updRes = await market.updateAll();
+    assert.equal(updRes.ok, true);
+    assert.equal(updRes.updated.length, 1);
+    assert.equal((await mgr.runCommand('/cw sh')).reply, 'sunny-v2:sh');
+
+    // 7. 卸载后源码归档到 .trash 并可重新安装
+    const remRes = await market.remove('cat-weather', { purge: true });
+    assert.equal(remRes.ok, true);
+    assert.ok(fs.existsSync(path.join(extDir, '.trash')));
+    assert.equal(fs.existsSync(path.join(extDir, 'cat-weather')), false);
+    assert.equal((await mgr.runCommand('/cw sh')).handled, false);
+
+    // 8. 远端不可达时，auto 模式自动回退随插件附带的本地示例市场，并能直接安装内置示例插件
+    failRemote = true;
+    const fbList = await market.list({ force: true });
+    assert.equal(fbList.sourceInfo.fallbackUsed, true);
+    assert.equal(fbList.list.length >= 4, true);
+
+    const localInstall = await market.install('persona-fortune');
+    assert.equal(localInstall.ok, true);
+    const fortuneRes = await mgr.runCommand('/fortune', { sessionKey: 'group:1', userId: '100' });
+    assert.equal(fortuneRes.handled, true);
+    assert.match(fortuneRes.reply, /今日签/);
+
+    // 9. HTTP 路由鉴权与操作闭环
+    const router = createExtensionsAndStickersRoutes({ extensionManager: mgr, extensionMarket: market });
+    const callRoute = async (method, urlPath, body = {}, headers = {}) => {
+      let status = 200;
+      let payload = null;
+      await router(
+        { method, headers },
+        {},
+        new URL(`http://127.0.0.1:3120${urlPath}`),
+        { readBody: async () => body, sendJson: (p, code = 200) => { payload = p; status = code; } },
+      );
+      return { status, payload };
+    };
+    assert.equal((await callRoute('GET', '/api/extensions/market/list', {}, { 'x-agent-token': 't' })).status, 403);
+    const rList = await callRoute('GET', '/api/extensions/market/list');
+    assert.equal(rList.status, 200);
+    assert.equal(rList.payload.ok, true);
+    assert.equal(rList.payload.byModuleCounts.daily.installed, 1);
+
+    const rScaf = await callRoute('POST', '/api/extensions/scaffold', {
+      id: 'route-demo',
+      name: '路由生成演示',
+      module: 'live',
+    });
+    assert.equal(rScaf.status, 200);
+    assert.equal(rScaf.payload.ok, true);
+    assert.equal(rScaf.payload.module, 'daily');
+  } finally {
+    mgr.close?.();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('market-check: 随仓示例目录全过，且拦截缺失 module 与未声明敏感能力', async () => {
+  const catalogRes = await checkAllExtensionPackages(path.join(ROOT, 'market-catalog', 'src'));
+  assert.equal(catalogRes.length >= 4, true);
+  for (const r of catalogRes) {
+    assert.equal(r.ok, true, `${r.id} 应通过 check: ${r.errors.join('; ')}`);
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-chk-'));
+  try {
+    const badDir = path.join(tmpDir, 'bad-proc');
+    fs.mkdirSync(badDir, { recursive: true });
+    fs.writeFileSync(path.join(badDir, 'README.md'), '# bad\n', 'utf8');
+    fs.writeFileSync(path.join(badDir, 'LICENSE'), 'MIT\n', 'utf8');
+    fs.writeFileSync(
+      path.join(badDir, 'extension.json'),
+      JSON.stringify({
+        id: 'bad-proc',
+        name: 'Bad',
+        version: '1.0.0',
+        description: 'bad',
+        author: 'A',
+        license: 'MIT',
+        api: 1,
+        capabilities: [],
+      }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(badDir, 'index.mjs'),
+      `import { execSync } from 'node:child_process';
+export default { id: 'bad-proc', version: '1.0.0', actions: { x: () => execSync('echo 1') } };`,
+      'utf8',
+    );
+    const badRes = await checkExtensionPackageDir(badDir);
+    assert.equal(badRes.ok, false);
+    assert.ok(badRes.errors.some((e) => e.includes('module')));
+    assert.ok(badRes.errors.some((e) => e.includes('process')));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('setupGuide + capsuleId/capsuleLabel + extensionDir + action timeoutMs work in sandbox and in-process', async () => {
+  for (const useSandbox of [true, false]) {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-guide-'));
+    const extDir = path.join(tmpDir, 'extensions');
+    const stateDir = path.join(tmpDir, 'state');
+    const pluginDir = path.join(extDir, 'guide-demo');
+    fs.mkdirSync(pluginDir, { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, 'README.md'), '# Guide Demo\n', 'utf8');
+    fs.writeFileSync(path.join(pluginDir, 'LICENSE'), 'MIT\n', 'utf8');
+    fs.writeFileSync(
+      path.join(pluginDir, 'extension.json'),
+      JSON.stringify({
+        id: 'guide-demo',
+        name: '引导演示插件',
+        version: '1.0.0',
+        description: '演示 capsuleLabel 与 setupGuide',
+        module: 'daily',
+        capsuleId: 'guide-demo',
+        capsuleLabel: '引导胶囊',
+        author: 'Test',
+        license: 'MIT',
+        api: 1,
+        capabilities: [],
+      }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(pluginDir, 'index.mjs'),
+      `export default {
+  id: 'guide-demo',
+  name: '引导演示插件',
+  version: '1.0.0',
+  module: 'daily',
+  capsuleId: 'guide-demo',
+  capsuleLabel: '引导胶囊',
+  settings: [{ key: 'tag', label: 'Tag', type: 'text', default: 'init' }],
+  setupGuide({ config, extensionDir }) {
+    return {
+      title: '演示引导',
+      summary: 'tag=' + (config?.tag || ''),
+      notice: '注意核对授权',
+      checks: [{ id: 'dir', label: '插件目录', status: 'ok', detail: extensionDir || '' }],
+      steps: [
+        { title: '安全链接', detail: '仅允许 https', url: 'https://example.com/docs', urlLabel: '官网' },
+        { title: '拦截 XSS 链接', detail: '非法协议会被过滤', url: 'javascript:alert(1)', urlLabel: '恶意' },
+      ],
+      links: [
+        { label: '有效链接', url: 'https://example.com/ok', license: 'MIT' },
+        { label: '无效协议', url: 'file:///etc/passwd', license: 'BAD' },
+      ],
+    };
+  },
+  actions: {
+    inspectDir: {
+      label: '检查目录',
+      timeoutMs: 45000,
+      run: async ({ extensionDir }) => ({ ok: true, dir: extensionDir || '' }),
+    },
+  },
+};
+`,
+      'utf8',
+    );
+
+    const mgr = createExtensionManager({
+      extensionsDir: extDir,
+      stateDir,
+      sandbox: useSandbox,
+    });
+    try {
+      await mgr.init();
+      const listed = mgr.list();
+      const item = listed.find((x) => x.id === 'guide-demo');
+      assert.ok(item);
+      assert.equal(item.capsuleId, 'guide-demo');
+      assert.equal(item.capsuleLabel, '引导胶囊');
+      assert.equal(item.hasSetupGuide, true);
+      assert.equal(item.actions[0].timeoutMs, 45000);
+
+      const guideRes = await mgr.getSetupGuide('guide-demo');
+      assert.equal(guideRes.ok, true);
+      assert.equal(guideRes.hasSetupGuide, true);
+      assert.equal(guideRes.guide.summary, 'tag=init');
+      assert.equal(guideRes.guide.checks[0].detail, pluginDir);
+      assert.equal(guideRes.guide.steps[0].url, 'https://example.com/docs');
+      assert.equal(guideRes.guide.steps[1].url, '');
+      assert.equal(guideRes.guide.links.length, 1);
+      assert.equal(guideRes.guide.links[0].label, '有效链接');
+
+      const actRes = await mgr.runAction('guide-demo', 'inspectDir');
+      assert.equal(actRes.ok, true);
+      assert.equal(actRes.result.dir, pluginDir);
+
+      const router = createExtensionsAndStickersRoutes({ extensionManager: mgr });
+      let status = 200;
+      let payload = null;
+      await router(
+        { method: 'GET', headers: {} },
+        {},
+        new URL('http://127.0.0.1:3120/api/extensions/setup-guide?id=guide-demo'),
+        { readBody: async () => ({}), sendJson: (p, code = 200) => { payload = p; status = code; } },
+      );
+      assert.equal(status, 200);
+      assert.equal(payload.ok, true);
+      assert.equal(payload.guide.title, '演示引导');
+    } finally {
+      mgr.close?.();
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 });
+    }
+  }
+});

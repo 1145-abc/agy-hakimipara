@@ -1,0 +1,108 @@
+{
+  "schema": 1,
+  "generatedAt": "2026-12-10T16:30:00.000Z",
+  "assetsBase": "",
+  "modules": [
+    {
+      "id": "live-keyword-watch",
+      "name": "日常围观 · 关键词哨兵",
+      "version": "1.0.0",
+      "description": "围观群聊时自动统计关注关键词命中记录，不拦截正常聊天，支持控制台查看最近命中。",
+      "module": "daily",
+      "capsuleId": "live",
+      "capsuleLabel": "实时围观",
+      "tags": [
+        "实时围观",
+        "日常围观",
+        "关键词"
+      ],
+      "author": "HAKIMI☆PARA Community",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "3.1.5",
+      "requires": [],
+      "capabilities": [],
+      "path": "packages/live-keyword-watch-v1.0.0.zip",
+      "sha256": "b335d24cf7f95d265918a9d9c687a4ec7c8ea9de3f3d6857ef6efe59f72f6aab",
+      "sizeBytes": 2706,
+      "publishedAt": "2026-12-10"
+    },
+    {
+      "id": "ops-ping-doctor",
+      "name": "调试运维 · 回声诊断",
+      "version": "1.0.0",
+      "description": "提供 0-Token /ping 连通回声测试与运行耗时查看，适用于调试与运维验证扩展链路。",
+      "module": "ops",
+      "capsuleId": "operations",
+      "capsuleLabel": "调试与运维",
+      "tags": [
+        "调试",
+        "运维",
+        "Ping"
+      ],
+      "author": "HAKIMI☆PARA Community",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "3.1.5",
+      "requires": [],
+      "capabilities": [],
+      "path": "packages/ops-ping-doctor-v1.0.0.zip",
+      "sha256": "7dddbcff193e12f157f761adc46de29dc64deb5190aef362004c9ac1e57a9fcc",
+      "sizeBytes": 2101,
+      "publishedAt": "2026-12-10"
+    },
+    {
+      "id": "overview-quick-notes",
+      "name": "运行总览 · 快捷备忘",
+      "version": "1.0.0",
+      "description": "在聊天中通过 /memo 快速记事、查看与清空备忘，也可在控制台动作中一键预览。",
+      "module": "daily",
+      "capsuleId": "overview",
+      "capsuleLabel": "运行总览",
+      "tags": [
+        "总览",
+        "备忘录",
+        "效率"
+      ],
+      "author": "HAKIMI☆PARA Community",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "3.1.5",
+      "requires": [],
+      "capabilities": [],
+      "path": "packages/overview-quick-notes-v1.0.0.zip",
+      "sha256": "dc5ba5eb6400b659fdfe98e2ba26b764042b8560284a73c0a3d35745408cf95a",
+      "sizeBytes": 2575,
+      "publishedAt": "2026-12-10"
+    },
+    {
+      "id": "persona-fortune",
+      "name": "猫猫形象 · 今日运势签",
+      "version": "1.0.0",
+      "description": "群友发送 /fortune 或 /今日运势 即可由猫猫抽一签，支持切换活泼/傲娇语气。",
+      "module": "daily",
+      "capsuleId": "persona",
+      "capsuleLabel": "猫猫形象",
+      "tags": [
+        "猫猫形象",
+        "运势",
+        "互动"
+      ],
+      "author": "HAKIMI☆PARA Community",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "3.1.5",
+      "requires": [],
+      "capabilities": [],
+      "path": "packages/persona-fortune-v1.0.0.zip",
+      "sha256": "b391a8c793f2983de85660b284fb4bec30757f71c3f6dd0898d7f12ad5bedb7a",
+      "sizeBytes": 2569,
+      "publishedAt": "2026-12-10"
+    }
+  ],
+  "revoked": []
+}

@@ -1,0 +1,14 @@
+{
+  "id": "live-keyword-watch",
+  "name": "日常围观 · 关键词哨兵",
+  "version": "1.0.0",
+  "description": "围观群聊时自动统计关注关键词命中记录，不拦截正常聊天，支持控制台查看最近命中。",
+  "module": "live",
+  "tags": ["实时围观", "日常围观", "关键词"],
+  "author": "HAKIMI☆PARA Community",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "3.1.5",
+  "requires": [],
+  "capabilities": []
+}

@@ -58,17 +58,45 @@ export function stripSensitiveEnv(rawEnv = process.env, { sandboxHomeDir = '' } 
   return clean;
 }
 
+const SKIP_DIR_NAMES = new Set(['node_modules', '.git', '.hakimi-cache', '.trash']);
+const SNAPSHOT_DIR_NAME = '.hakimi-cache';
+const MARKET_SOURCE_FILE = '.hakimi-source.json';
+
+function readHostJsonSafe(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 function listCandidateExtensionFiles(dirPath) {
   if (!dirPath || !fs.existsSync(dirPath)) return [];
   try {
     return fs.readdirSync(dirPath, { withFileTypes: true })
       .filter((e) => {
-        if (!e.isFile()) return false;
         const fn = e.name;
-        if (fn.startsWith('_') || fn.startsWith('.') || /\.example\./i.test(fn)) return false;
-        return /\.(?:mjs|js)$/i.test(fn);
+        if (fn.startsWith('_') || fn.startsWith('.')) return false;
+        if (e.isFile()) {
+          if (/\.example\./i.test(fn)) return false;
+          return /\.(?:mjs|js)$/i.test(fn);
+        }
+        if (e.isDirectory()) {
+          if (SKIP_DIR_NAMES.has(fn)) return false;
+          const dirFull = path.join(dirPath, fn);
+          const manifest = readHostJsonSafe(path.join(dirFull, 'extension.json'));
+          const entryName = String(manifest?.entry || 'index.mjs').trim();
+          return fs.existsSync(path.join(dirFull, entryName))
+            || fs.existsSync(path.join(dirFull, 'index.mjs'))
+            || fs.existsSync(path.join(dirFull, 'index.js'));
+        }
+        return false;
       })
-      .sort((a, b) => a.name.localeCompare(b.name));
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((e) => ({ name: e.name, isDirectory: e.isDirectory() }));
   } catch {
     return [];
   }
@@ -81,10 +109,85 @@ import readline from 'node:readline';
 import { pathToFileURL } from 'node:url';
 
 const VALID_SETTING_TYPES = new Set(['boolean', 'text', 'password', 'number', 'textarea', 'select']);
+const SKIP_DIR_NAMES = new Set(['node_modules', '.git', '.hakimi-cache', '.trash']);
+const SNAPSHOT_DIR_NAME = '.hakimi-cache';
+const MARKET_SOURCE_FILE = '.hakimi-source.json';
 const plugins = new Map(); // id -> { meta, mod, commands, hooks, actions, onConfigChange }
 
 function isPlainObject(v) {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+function readJsonFileSafe(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, 'utf8').replace(/^\\uFEFF/, '');
+    const parsed = JSON.parse(raw);
+    return isPlainObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function collectExtFiles(dir, base = dir, out = []) {
+  let entries = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const ent of entries) {
+    if (SKIP_DIR_NAMES.has(ent.name)) continue;
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) {
+      collectExtFiles(full, base, out);
+    } else if (ent.isFile()) {
+      out.push(path.relative(base, full));
+    }
+  }
+  return out;
+}
+
+function computeDirStamp(dir) {
+  const files = collectExtFiles(dir);
+  let maxMtime = 0;
+  for (const rel of files) {
+    try {
+      const m = fs.statSync(path.join(dir, rel)).mtimeMs;
+      if (m > maxMtime) maxMtime = m;
+    } catch {}
+  }
+  return Math.round(maxMtime) + '_' + files.length;
+}
+
+function copyDirSnapshot(srcDir, dstDir) {
+  fs.mkdirSync(dstDir, { recursive: true });
+  for (const ent of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    if (SKIP_DIR_NAMES.has(ent.name)) continue;
+    const src = path.join(srcDir, ent.name);
+    const dst = path.join(dstDir, ent.name);
+    if (ent.isDirectory()) {
+      copyDirSnapshot(src, dst);
+    } else if (ent.isFile()) {
+      fs.copyFileSync(src, dst);
+    }
+  }
+}
+
+function prepareDirectoryEntrySnapshot(extRootDir, entryFileName, stamp) {
+  const cacheRoot = path.join(extRootDir, SNAPSHOT_DIR_NAME);
+  const snapDir = path.join(cacheRoot, stamp);
+  if (!fs.existsSync(path.join(snapDir, entryFileName))) {
+    copyDirSnapshot(extRootDir, snapDir);
+  }
+  try {
+    for (const ent of fs.readdirSync(cacheRoot, { withFileTypes: true })) {
+      if (ent.isDirectory() && ent.name !== stamp) {
+        fs.rmSync(path.join(cacheRoot, ent.name), { recursive: true, force: true });
+      }
+    }
+  } catch {}
+  return path.join(snapDir, entryFileName);
 }
 
 function normalizeSettingOptions(rawOpts) {
@@ -165,10 +268,15 @@ function normalizeActionDefs(rawActions) {
     if (typeof rawSpec === 'function') {
       out[id] = { id, label: id, description: '', run: rawSpec };
     } else if (isPlainObject(rawSpec) && typeof rawSpec.run === 'function') {
+      const rawTimeout = Number(rawSpec.timeoutMs);
+      const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0
+        ? Math.max(3000, Math.min(180000, Math.round(rawTimeout)))
+        : undefined;
       out[id] = {
         id,
         label: String(rawSpec.label || id).trim().slice(0, 48),
         description: String(rawSpec.description || '').trim().slice(0, 160),
+        ...(timeoutMs ? { timeoutMs } : {}),
         run: rawSpec.run,
       };
     }
@@ -176,11 +284,11 @@ function normalizeActionDefs(rawActions) {
   return out;
 }
 
-function normalizeLoadedModule(rawMod, fileName) {
+function normalizeLoadedModule(rawMod, fileName, manifest = null) {
   const def = rawMod && typeof rawMod.default === 'object' ? rawMod.default : rawMod;
   if (!def || typeof def !== 'object') return null;
   const fallbackId = fileName.replace(/\\.(?:mjs|js|cjs)$/i, '');
-  const id = String(def.id || fallbackId).trim().replace(/[^\\w.-]/g, '_');
+  const id = String(def.id || manifest?.id || fallbackId).trim().replace(/[^\\w.-]/g, '_');
   if (!id) return null;
 
   const commands = [];
@@ -243,18 +351,39 @@ function normalizeLoadedModule(rawMod, fileName) {
   }
 
   const actions = normalizeActionDefs(def.actions);
+  const setupGuide = typeof def.setupGuide === 'function' ? def.setupGuide : null;
+  const rawModule = def.module ?? manifest?.module ?? '';
+  const capsuleId = String(def.capsuleId || manifest?.capsuleId || '').trim().slice(0, 64);
+  const capsuleLabel = String(def.capsuleLabel || manifest?.capsuleLabel || '').trim().slice(0, 40);
+  const capabilities = Array.isArray(manifest?.capabilities)
+    ? manifest.capabilities
+    : (Array.isArray(def.capabilities) ? def.capabilities : []);
+  const rawTags = Array.isArray(manifest?.tags)
+    ? manifest.tags
+    : (Array.isArray(def.tags) ? def.tags : []);
+  const tags = [...new Set(rawTags.map((t) => String(t || '').trim().slice(0, 24)).filter(Boolean))].slice(0, 10);
 
   return {
     id,
-    name: String(def.name || id).trim().slice(0, 60),
-    version: String(def.version || '1.0.0').trim().slice(0, 24),
-    description: String(def.description || '').trim().slice(0, 200),
+    name: String(def.name || manifest?.name || id).trim().slice(0, 60),
+    version: String(def.version || manifest?.version || '1.0.0').trim().slice(0, 24),
+    description: String(def.description || manifest?.description || '').trim().slice(0, 200),
+    author: String(manifest?.author || def.author || '').trim().slice(0, 60),
+    license: String(manifest?.license || def.license || '').trim().slice(0, 32),
+    homepage: String(manifest?.homepage || def.homepage || '').trim().slice(0, 200),
+    api: Number(manifest?.api ?? def.api ?? 1) || 1,
+    module: String(rawModule || '').trim(),
+    capsuleId,
+    capsuleLabel,
+    tags,
+    capabilities,
     fileName,
     commands,
     hooks,
     settings,
     defaultConfig,
     actions,
+    setupGuide,
     onConfigChange,
   };
 }
@@ -264,17 +393,146 @@ async function loadFromDir(dirPath, disabledList = []) {
   if (!dirPath || !fs.existsSync(dirPath)) return [];
   const disabledSet = new Set(Array.isArray(disabledList) ? disabledList.map((x) => String(x || '').trim()) : []);
   const entries = fs.readdirSync(dirPath, { withFileTypes: true })
-    .filter((e) => {
-      if (!e.isFile()) return false;
-      const fn = e.name;
-      if (fn.startsWith('_') || fn.startsWith('.') || /\\.example\\./i.test(fn)) return false;
-      return /\\.(?:mjs|js)$/i.test(fn);
-    })
     .sort((a, b) => a.name.localeCompare(b.name));
 
   const loaded = [];
   for (const entry of entries) {
     const fn = entry.name;
+    if (fn.startsWith('_') || fn.startsWith('.')) continue;
+
+    if (entry.isDirectory()) {
+      if (SKIP_DIR_NAMES.has(fn)) continue;
+      const dirFull = path.join(dirPath, fn);
+      const manifest = readJsonFileSafe(path.join(dirFull, 'extension.json'));
+      const marketSource = readJsonFileSafe(path.join(dirFull, MARKET_SOURCE_FILE));
+      const extId = String(manifest?.id || fn).trim().replace(/[^\\w.-]/g, '_');
+
+      let entryFile = String(manifest?.entry || 'index.mjs').trim();
+      if (!fs.existsSync(path.join(dirFull, entryFile))) {
+        if (fs.existsSync(path.join(dirFull, 'index.mjs'))) entryFile = 'index.mjs';
+        else if (fs.existsSync(path.join(dirFull, 'index.js'))) entryFile = 'index.js';
+        else continue;
+      }
+
+      if (disabledSet.has(extId) || disabledSet.has(fn)) {
+        loaded.push({
+          id: extId,
+          name: String(manifest?.name || extId).trim().slice(0, 60),
+          version: String(manifest?.version || '-').trim().slice(0, 24),
+          description: '已停用（未加载）',
+          author: String(manifest?.author || '').trim().slice(0, 60),
+          license: String(manifest?.license || '').trim().slice(0, 32),
+          homepage: String(manifest?.homepage || '').trim().slice(0, 200),
+          api: Number(manifest?.api ?? 1) || 1,
+          module: String(manifest?.module || '').trim(),
+          capsuleId: String(manifest?.capsuleId || '').trim().slice(0, 64),
+          capsuleLabel: String(manifest?.capsuleLabel || '').trim().slice(0, 40),
+          tags: Array.isArray(manifest?.tags) ? manifest.tags : [],
+          capabilities: Array.isArray(manifest?.capabilities) ? manifest.capabilities : [],
+          source: marketSource ? 'market' : 'local',
+          marketSource: marketSource || null,
+          isDirectory: true,
+          dirPath: dirFull,
+          fileName: path.join(fn, entryFile),
+          filePath: path.join(dirFull, entryFile),
+          commands: [],
+          commandTriggers: [],
+          hooks: [],
+          settings: [],
+          defaultConfig: {},
+          actions: [],
+          hasSetupGuide: false,
+          hasOnConfigChange: false,
+          skippedDisabled: true,
+          loadFailed: false,
+        });
+        continue;
+      }
+
+      try {
+        const stamp = computeDirStamp(dirFull);
+        const snapEntry = prepareDirectoryEntrySnapshot(dirFull, entryFile, stamp);
+        const url = pathToFileURL(snapEntry).href + '?v=' + stamp + '_' + Date.now();
+        const raw = await import(url);
+        const norm = normalizeLoadedModule(raw, fn, manifest);
+        if (!norm) throw new Error('扩展未导出有效默认对象');
+        const meta = {
+          id: norm.id,
+          name: norm.name,
+          version: norm.version,
+          description: norm.description,
+          author: norm.author,
+          license: norm.license,
+          homepage: norm.homepage,
+          api: norm.api,
+          module: norm.module,
+          capsuleId: norm.capsuleId,
+          capsuleLabel: norm.capsuleLabel,
+          tags: norm.tags,
+          capabilities: norm.capabilities,
+          source: marketSource ? 'market' : 'local',
+          marketSource: marketSource || null,
+          isDirectory: true,
+          dirPath: dirFull,
+          fileName: path.join(fn, entryFile),
+          filePath: path.join(dirFull, entryFile),
+          commands: norm.commands.map((c) => ({ trigger: c.trigger, description: c.description })),
+          commandTriggers: norm.commands.map((c) => c.trigger),
+          hooks: Object.keys(norm.hooks),
+          settings: norm.settings,
+          defaultConfig: norm.defaultConfig,
+          actions: Object.values(norm.actions).map((a) => ({
+            id: a.id,
+            label: a.label,
+            description: a.description,
+            ...(a.timeoutMs ? { timeoutMs: a.timeoutMs } : {}),
+          })),
+          hasSetupGuide: typeof norm.setupGuide === 'function',
+          hasOnConfigChange: typeof norm.onConfigChange === 'function',
+          skippedDisabled: false,
+          loadFailed: false,
+        };
+        plugins.set(norm.id, { meta, norm });
+        loaded.push(meta);
+      } catch (err) {
+        const errMsg = String(err?.message || err).slice(0, 200);
+        loaded.push({
+          id: extId,
+          name: String(manifest?.name || extId).trim().slice(0, 60),
+          version: String(manifest?.version || '-').trim().slice(0, 24),
+          description: '加载失败',
+          author: String(manifest?.author || '').trim().slice(0, 60),
+          license: String(manifest?.license || '').trim().slice(0, 32),
+          homepage: String(manifest?.homepage || '').trim().slice(0, 200),
+          api: Number(manifest?.api ?? 1) || 1,
+          module: String(manifest?.module || '').trim(),
+          capsuleId: String(manifest?.capsuleId || '').trim().slice(0, 64),
+          capsuleLabel: String(manifest?.capsuleLabel || '').trim().slice(0, 40),
+          tags: Array.isArray(manifest?.tags) ? manifest.tags : [],
+          capabilities: Array.isArray(manifest?.capabilities) ? manifest.capabilities : [],
+          source: marketSource ? 'market' : 'local',
+          marketSource: marketSource || null,
+          isDirectory: true,
+          dirPath: dirFull,
+          fileName: path.join(fn, entryFile),
+          filePath: path.join(dirFull, entryFile),
+          commands: [],
+          commandTriggers: [],
+          hooks: [],
+          settings: [],
+          defaultConfig: {},
+          actions: [],
+          hasSetupGuide: false,
+          hasOnConfigChange: false,
+          skippedDisabled: false,
+          loadFailed: true,
+          loadError: errMsg,
+        });
+      }
+      continue;
+    }
+
+    if (!entry.isFile() || /\\.example\\./i.test(fn) || !/\\.(?:mjs|js)$/i.test(fn)) continue;
     const fileStemId = fn.replace(/\\.(?:mjs|js)$/i, '');
     const full = path.join(dirPath, fn);
     if (disabledSet.has(fileStemId)) {
@@ -283,13 +541,27 @@ async function loadFromDir(dirPath, disabledList = []) {
         name: fileStemId,
         version: '-',
         description: '已停用（未加载）',
+        author: '',
+        license: '',
+        homepage: '',
+        api: 1,
+        module: '',
+        capsuleId: '',
+        capsuleLabel: '',
+        tags: [],
+        capabilities: [],
+        source: 'local',
+        marketSource: null,
+        isDirectory: false,
         fileName: fn,
         filePath: full,
         commands: [],
+        commandTriggers: [],
         hooks: [],
         settings: [],
         defaultConfig: {},
         actions: [],
+        hasSetupGuide: false,
         hasOnConfigChange: false,
         skippedDisabled: true,
         loadFailed: false,
@@ -308,6 +580,18 @@ async function loadFromDir(dirPath, disabledList = []) {
         name: norm.name,
         version: norm.version,
         description: norm.description,
+        author: norm.author,
+        license: norm.license,
+        homepage: norm.homepage,
+        api: norm.api,
+        module: norm.module,
+        capsuleId: norm.capsuleId,
+        capsuleLabel: norm.capsuleLabel,
+        tags: norm.tags,
+        capabilities: norm.capabilities,
+        source: 'local',
+        marketSource: null,
+        isDirectory: false,
         fileName: fn,
         filePath: full,
         commands: norm.commands.map((c) => ({ trigger: c.trigger, description: c.description })),
@@ -315,7 +599,13 @@ async function loadFromDir(dirPath, disabledList = []) {
         hooks: Object.keys(norm.hooks),
         settings: norm.settings,
         defaultConfig: norm.defaultConfig,
-        actions: Object.values(norm.actions).map((a) => ({ id: a.id, label: a.label, description: a.description })),
+        actions: Object.values(norm.actions).map((a) => ({
+          id: a.id,
+          label: a.label,
+          description: a.description,
+          ...(a.timeoutMs ? { timeoutMs: a.timeoutMs } : {}),
+        })),
+        hasSetupGuide: typeof norm.setupGuide === 'function',
         hasOnConfigChange: typeof norm.onConfigChange === 'function',
         skippedDisabled: false,
         loadFailed: false,
@@ -329,6 +619,18 @@ async function loadFromDir(dirPath, disabledList = []) {
         name: fileStemId,
         version: '-',
         description: '加载失败',
+        author: '',
+        license: '',
+        homepage: '',
+        api: 1,
+        module: '',
+        capsuleId: '',
+        capsuleLabel: '',
+        tags: [],
+        capabilities: [],
+        source: 'local',
+        marketSource: null,
+        isDirectory: false,
         fileName: fn,
         filePath: full,
         commands: [],
@@ -337,6 +639,7 @@ async function loadFromDir(dirPath, disabledList = []) {
         settings: [],
         defaultConfig: {},
         actions: [],
+        hasSetupGuide: false,
         hasOnConfigChange: false,
         skippedDisabled: false,
         loadFailed: true,
@@ -401,6 +704,7 @@ rl.on('line', async (line) => {
                 argsList: argsText ? argsText.split(/\\s+/) : [],
                 config: cfg,
                 getConfig: () => ({ ...cfg }),
+                extensionDir: item.meta.dirPath || '',
                 log: sandboxLog,
               });
               hits.push(pid);
@@ -457,6 +761,7 @@ rl.on('line', async (line) => {
           argsList: argsText ? argsText.split(/\\s+/) : [],
           config: cfg,
           getConfig: () => ({ ...cfg }),
+          extensionDir: item.meta.dirPath || '',
           log: sandboxLog,
         });
         const isStr = typeof res === 'string';
@@ -502,12 +807,36 @@ rl.on('line', async (line) => {
       const cfg = params?.config && typeof params.config === 'object' ? params.config : {};
       const payload = isPlainObject(params?.payload) ? params.payload : {};
       try {
-        const out = await action.run({ config: cfg, payload, log: sandboxLog });
+        const out = await action.run({ config: cfg, payload, extensionDir: item.meta.dirPath || '', log: sandboxLog });
         reply({ ok: true, result: { ok: true, id: pid, action: actKey, result: out === undefined ? null : out } });
       } catch (err) {
         reply({
           ok: true,
           result: { ok: false, status: 500, id: pid, action: actKey, error: String(err?.message || err).slice(0, 200) },
+        });
+      }
+      return;
+    }
+    if (method === 'getSetupGuide') {
+      const pid = String(params?.id || '').trim();
+      const item = plugins.get(pid);
+      if (!item) {
+        reply({ ok: true, result: { ok: false, status: 404, error: '扩展不存在或未加载' } });
+        return;
+      }
+      const guideFn = item.norm.setupGuide;
+      if (typeof guideFn !== 'function') {
+        reply({ ok: true, result: { ok: true, id: pid, hasSetupGuide: false, guide: null } });
+        return;
+      }
+      const cfg = params?.config && typeof params.config === 'object' ? params.config : {};
+      try {
+        const out = await guideFn({ config: cfg, extensionDir: item.meta.dirPath || '', log: sandboxLog });
+        reply({ ok: true, result: { ok: true, id: pid, hasSetupGuide: true, guide: out === undefined ? null : out } });
+      } catch (err) {
+        reply({
+          ok: true,
+          result: { ok: false, status: 500, id: pid, error: String(err?.message || err).slice(0, 200) },
         });
       }
       return;
@@ -521,7 +850,7 @@ rl.on('line', async (line) => {
       }
       const cfg = params?.config && typeof params.config === 'object' ? params.config : {};
       try {
-        await item.norm.onConfigChange({ config: { ...cfg }, log: sandboxLog });
+        await item.norm.onConfigChange({ config: { ...cfg }, extensionDir: item.meta.dirPath || '', log: sandboxLog });
         reply({ ok: true, result: { ok: true } });
       } catch (err) {
         reply({ ok: true, result: { ok: false, error: String(err?.message || err).slice(0, 200) } });
@@ -701,6 +1030,7 @@ export function createSandboxedPluginHost({
         killChild(`plugin rpc "${method}" timed out (${budget}ms)`);
         reject(new Error(`plugin rpc "${method}" timed out (${budget}ms)`));
       }, budget);
+      timer.unref?.();
       pending.set(id, { resolve, reject, timer });
       syncChildRefState(proc);
       try {
@@ -723,15 +1053,72 @@ export function createSandboxedPluginHost({
       return [];
     }
     const disabledSet = new Set(Array.isArray(disabledIds) ? disabledIds.map((x) => String(x || '').trim()) : []);
-    const hasLoadable = entries.some((e) => !disabledSet.has(e.name.replace(/\.(?:mjs|js)$/i, '')));
+    const hasLoadable = entries.some((e) => {
+      if (e.isDirectory) {
+        const manifest = readHostJsonSafe(path.join(targetDir, e.name, 'extension.json'));
+        const eid = String(manifest?.id || e.name).trim();
+        return !disabledSet.has(eid) && !disabledSet.has(e.name);
+      }
+      return !disabledSet.has(e.name.replace(/\.(?:mjs|js)$/i, ''));
+    });
     if (!hasLoadable) {
       cachedManifests = entries.map((e) => {
+        if (e.isDirectory) {
+          const dirFull = path.join(targetDir, e.name);
+          const manifest = readHostJsonSafe(path.join(dirFull, 'extension.json'));
+          const marketSource = readHostJsonSafe(path.join(dirFull, MARKET_SOURCE_FILE));
+          const eid = String(manifest?.id || e.name).trim();
+          const entryName = String(manifest?.entry || 'index.mjs').trim();
+          return {
+            id: eid,
+            name: String(manifest?.name || eid).trim(),
+            version: String(manifest?.version || '-').trim(),
+            description: '已停用（未加载）',
+            author: String(manifest?.author || '').trim(),
+            license: String(manifest?.license || '').trim(),
+            homepage: String(manifest?.homepage || '').trim(),
+            api: Number(manifest?.api ?? 1) || 1,
+            module: String(manifest?.module || '').trim(),
+            capsuleId: String(manifest?.capsuleId || '').trim().slice(0, 64),
+            capsuleLabel: String(manifest?.capsuleLabel || '').trim().slice(0, 40),
+            tags: Array.isArray(manifest?.tags) ? manifest.tags : [],
+            capabilities: Array.isArray(manifest?.capabilities) ? manifest.capabilities : [],
+            source: marketSource ? 'market' : 'local',
+            marketSource: marketSource || null,
+            isDirectory: true,
+            dirPath: dirFull,
+            fileName: path.join(e.name, entryName),
+            filePath: path.join(dirFull, entryName),
+            commands: [],
+            commandTriggers: [],
+            hooks: [],
+            settings: [],
+            defaultConfig: {},
+            actions: [],
+            hasSetupGuide: false,
+            hasOnConfigChange: false,
+            skippedDisabled: true,
+            loadFailed: false,
+          };
+        }
         const stem = e.name.replace(/\.(?:mjs|js)$/i, '');
         return {
           id: stem,
           name: stem,
           version: '-',
           description: '已停用（未加载）',
+          author: '',
+          license: '',
+          homepage: '',
+          api: 1,
+          module: '',
+          capsuleId: '',
+          capsuleLabel: '',
+          tags: [],
+          capabilities: [],
+          source: 'local',
+          marketSource: null,
+          isDirectory: false,
           fileName: e.name,
           filePath: path.join(targetDir, e.name),
           commands: [],
@@ -740,6 +1127,7 @@ export function createSandboxedPluginHost({
           settings: [],
           defaultConfig: {},
           actions: [],
+          hasSetupGuide: false,
           hasOnConfigChange: false,
           skippedDisabled: true,
           loadFailed: false,
@@ -759,7 +1147,8 @@ export function createSandboxedPluginHost({
     if (watcher || !targetDir || !fs.existsSync(targetDir)) return;
     try {
       watcher = fs.watch(targetDir, (_eventType, filename) => {
-        if (filename && !/\.m?js$/i.test(String(filename))) return;
+        const fn = String(filename || '');
+        if (fn && (fn.startsWith('_') || fn.startsWith('.'))) return;
         if (reloadTimer) clearTimeout(reloadTimer);
         reloadTimer = setTimeout(() => {
           reloadTimer = null;
@@ -801,6 +1190,8 @@ export function createSandboxedPluginHost({
       callRpc('testCommand', { id, text, ctx, config }, timeoutMs),
     runAction: (id, actionId, { config = {}, payload = {}, timeoutMs = 10_000 } = {}) =>
       callRpc('runAction', { id, actionId, config, payload }, timeoutMs),
+    getSetupGuide: (id, { config = {}, timeoutMs = callTimeoutMs } = {}) =>
+      callRpc('getSetupGuide', { id, config }, timeoutMs),
     runConfigChange: (id, { config = {}, timeoutMs = callTimeoutMs } = {}) =>
       callRpc('runConfigChange', { id, config }, timeoutMs),
     runHook: (hookName, { ctx = {}, configs = {}, disabledIds = [], timeoutMs = callTimeoutMs } = {}) =>

@@ -1,0 +1,14 @@
+{
+  "id": "persona-fortune",
+  "name": "猫猫形象 · 今日运势签",
+  "version": "1.0.0",
+  "description": "群友发送 /fortune 或 /今日运势 即可由猫猫抽一签，支持切换活泼/傲娇语气。",
+  "module": "persona",
+  "tags": ["猫猫形象", "运势", "互动"],
+  "author": "HAKIMI☆PARA Community",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "3.1.5",
+  "requires": [],
+  "capabilities": []
+}

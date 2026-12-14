@@ -266,7 +266,7 @@ function renderUsageChart(series) {
   for (let i = 0; i <= 2; i += 1) {
     const y = padT + plotH - (plotH * i) / 2;
     svg.appendChild(svgEl('line', {
-      class: i === 0 ? 'usage-grid is-baseline' : 'usage-grid is-dashed',
+      class: i === 0 ? 'usage-grid is-baseline' : 'usage-grid is-subgrid',
       x1: padL,
       y1: y,
       x2: W - padR,
@@ -612,7 +612,7 @@ function renderUsageConversations(r) {
   const sym = r.symbol || '¥';
   usageConversationsCache = list;
   if (!list.length) {
-    box.innerHTML = '<div class="empty-state"><strong>还没有用量记录</strong><p>QQ 会话产生一次 LLM 调用后，这里会按群 / 好友列出 token 与花费。新账本从桥接重启后开始记账。</p></div>';
+    patchHtmlIfChanged(box, '<div class="empty-state"><strong>还没有用量记录</strong><p>QQ 会话产生一次 LLM 调用后，这里会按群 / 好友列出 token 与花费。新账本从桥接重启后开始记账。</p></div>');
     return;
   }
   const maxCost = Math.max(...list.map(x => Number(x.cost) || 0), 0);
@@ -648,14 +648,15 @@ function renderUsageConversations(r) {
     const fallback = r.priceTable?.fallbackModel || '兜底模型';
     html += `<div class="meta" style="padding:8px 10px">⚠️ 有模型未登记在价目表里，这部分按 <code>${esc(fallback)}</code> 兜底价估算，可在 <code>config.json</code> 的 <code>pricing.models</code> 补充。</div>`;
   }
-  box.innerHTML = html;
-  box.querySelectorAll('[data-usage-key]').forEach(btn => btn.addEventListener('click', () => {
-    usageSelectedKey = btn.dataset.usageKey;
-    box.querySelectorAll('[data-usage-key]').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.usageKey === usageSelectedKey)));
-    const sel = document.getElementById('usageKeySelect');
-    if (sel) sel.value = usageSelectedKey;
-    refreshUsageTurns({ animate: true });
-  }));
+  if (patchHtmlIfChanged(box, html)) {
+    box.querySelectorAll('[data-usage-key]').forEach(btn => btn.addEventListener('click', () => {
+      usageSelectedKey = btn.dataset.usageKey;
+      box.querySelectorAll('[data-usage-key]').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.usageKey === usageSelectedKey)));
+      const sel = document.getElementById('usageKeySelect');
+      if (sel) sel.value = usageSelectedKey;
+      refreshUsageTurns({ animate: true });
+    }));
+  }
 }
 
 function rerenderUsageSessionNames() {
@@ -674,7 +675,7 @@ function renderUsageTurns(r, { animate = false } = {}) {
       + (Number(r.unattributedCost) > 0 ? ` ｜ 未逐轮归属 ${usageMoney(r.unattributedCost, sym)}` : '');
   }
   if (!rows.length) {
-    box.innerHTML = '<div class="meta" style="padding:12px 14px">该会话还没有可追溯的逐轮记录（只有累计值）。</div>';
+    patchHtmlIfChanged(box, renderAppleEmptyState({ icon: 'clock', title: '该会话尚无逐轮明细', hint: '仅保留历史累计值，新唤醒后自动记录逐轮消耗' }));
   } else {
     let html = '<table><tr><th class="num">轮次</th><th>结束时间</th><th class="num">步数</th><th class="num">未命中输入</th><th class="num">命中输入</th><th class="num">命中率</th><th class="num">输出</th><th class="num">花费</th><th>时段</th></tr>';
     for (const t of rows) {
@@ -691,7 +692,7 @@ function renderUsageTurns(r, { animate = false } = {}) {
         + `<td>${usageTierTag(t.tier)}</td>`
         + '</tr>';
     }
-    box.innerHTML = html + '</table>';
+    patchHtmlIfChanged(box, html + '</table>');
   }
   if (animate) {
     if (typeof window.staggerRevealCards === 'function') {
@@ -711,7 +712,7 @@ function renderUsageRecent(r) {
   const box = document.getElementById('usageRecent');
   const list = r.entries || [];
   const sym = r.symbol || '¥';
-  if (!list.length) { box.innerHTML = '<span class="meta">（空）</span>'; return; }
+  if (!list.length) { patchHtmlIfChanged(box, renderAppleEmptyState({ icon: 'clock', title: '暂无最近调用流水' })); return; }
   let html = '<table><tr><th>时间</th><th>会话</th><th class="num">轮</th><th class="num">步</th><th class="num">未命中</th><th class="num">命中</th><th class="num">输出</th><th class="num">花费</th><th>时段</th></tr>';
   for (const e of list) {
     html += '<tr>'
@@ -726,7 +727,7 @@ function renderUsageRecent(r) {
       + `<td>${usageTierTag(e.tier)}</td>`
       + '</tr>';
   }
-  box.innerHTML = html + '</table>';
+  patchHtmlIfChanged(box, html + '</table>');
 }
 
 function renderUsagePrices(pt) {
@@ -757,7 +758,7 @@ function renderUsagePrices(pt) {
   html += isFlat
     ? `<div class="meta" style="padding:8px 10px">上表为<b>官方统一单价</b>（${esc(unitLabel)}）。当前时刻属于 <b>${tier ? esc(tier.tierLabel) : '统一价'}</b>${tier?.estimated ? '，且价目表里没有 <code>' + esc(tier.model) + '</code>，按兜底价估算' : ''}。</div>`
     : `<div class="meta" style="padding:8px 10px">上表为<b>空闲时段</b>单价（${esc(unitLabel)}）。当前时刻属于 <b>${tier ? esc(tier.tierLabel) : '—'}</b>${tier?.estimated ? '，且价目表里没有 <code>' + esc(tier.model) + '</code>，按兜底价估算' : ''}。</div>`;
-  box.innerHTML = html;
+  patchHtmlIfChanged(box, html);
 }
 
 async function refreshUsage() {
@@ -846,7 +847,7 @@ function renderPromptAudit(data) {
   const avg = Array.isArray(data?.averageBreakdown) ? data.averageBreakdown : [];
   const latest = data?.latest || null;
   if (!count || !latest) {
-    box.innerHTML = '<span class="meta">尚无已采集的唤醒 Prompt 记录（下次群聊/私聊唤醒后自动展示各模块 Token 占比）</span>';
+    patchHtmlIfChanged(box, renderAppleEmptyState({ icon: 'chart', title: '尚无唤醒 Prompt 采样', hint: '下次群聊或私聊唤醒后自动拆解各模块 Token 占比' }));
     return;
   }
   const latestById = new Map((latest.breakdown || []).map((b) => [b.id, b]));
@@ -865,7 +866,7 @@ function renderPromptAudit(data) {
       + `<td class="num"><div class="usage-bar-wrap"><span class="usage-bar-track"><span class="usage-bar-fill" style="width:${pct}%"></span></span><span>${esc(pct)}%</span></div></td>`
       + '</tr>';
   }
-  box.innerHTML = html + '</table>';
+  patchHtmlIfChanged(box, html + '</table>');
 }
 
 function renderSavingsEstimate(est) {
@@ -873,7 +874,7 @@ function renderSavingsEstimate(est) {
   if (!box) return;
   const items = Array.isArray(est?.items) ? est.items : [];
   if (!items.length) {
-    box.innerHTML = '<span class="meta">暂无省流预估数据</span>';
+    patchHtmlIfChanged(box, renderAppleEmptyState({ icon: 'sparkle', title: '暂无省流预估数据' }));
     return;
   }
   const sym = est.currencySymbol || '¥';
@@ -898,7 +899,7 @@ function renderSavingsEstimate(est) {
       + `<td class="meta">${esc(it.recommendation || '')}</td>`
       + '</tr>';
   }
-  box.innerHTML = summaryLine + html + '</table>';
+  patchHtmlIfChanged(box, summaryLine + html + '</table>');
 }
 
 async function refreshSavingsEstimate() {
@@ -945,7 +946,7 @@ function renderUsageDailyBill(data) {
       : '尚无按日聚合账单';
   }
   if (!days.length) {
-    box.innerHTML = '<div class="meta" style="padding:10px 12px">runtime.db 尚无所选时间窗内的按日 Token 账单记录（对话产生回复后自动按日、按群实时写入 SQLite WAL）。</div>';
+    patchHtmlIfChanged(box, renderAppleEmptyState({ icon: 'chart', title: '所选时间窗内尚无按日账单', hint: '产生对话回复后自动按日与会话写入本地账本' }));
     return;
   }
   let html = '<table><tr><th>日期 (北京时间)</th><th class="num">对话轮数</th><th class="num">未命中输入</th><th class="num">缓存命中</th><th class="num">缓存命中率</th><th class="num">输出</th><th class="num">思考 Token</th><th class="num">当日预估花费</th></tr>';
@@ -975,7 +976,7 @@ function renderUsageDailyBill(data) {
     }).join('');
     html += `<div class="meta" style="padding:8px 10px">窗口内活跃会话消耗 Top：${topChips}</div>`;
   }
-  box.innerHTML = html;
+  patchHtmlIfChanged(box, html);
 }
 
 async function refreshUsageDailyBill() {

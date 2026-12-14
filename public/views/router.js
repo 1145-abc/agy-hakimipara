@@ -2,9 +2,9 @@ let toastTimer;
 let toastHideTimer;
 function inferConsoleToastKind(msg) {
   const s = String(msg || '').trim();
-  if (s.startsWith('✅') || s.includes('成功') || s.includes('已保存') || s.includes('已复制')) return 'ok';
+  if (/^(?:✅|🟢)/.test(s) || s.includes('成功') || s.includes('已保存') || s.includes('已复制') || s.includes('已完成')) return 'ok';
   if (s.startsWith('❌') || s.includes('失败') || s.includes('错误')) return 'err';
-  if (s.startsWith('⚠️') || s.includes('警告')) return 'warn';
+  if (/^(?:⚠️|⚠|🟡)/.test(s) || s.includes('警告')) return 'warn';
   return 'info';
 }
 function stripLeadingToastEmoji(msg) {
@@ -12,7 +12,7 @@ function stripLeadingToastEmoji(msg) {
   const root = typeof document !== 'undefined' ? document.documentElement : null;
   const variant = root?.dataset?.themeVariant || '';
   if (variant === 'google-dark' || variant === 'google-light') return raw;
-  const cleaned = raw.replace(/^(?:[✅❌⚠ℹ🔔💡✨🎉]|⚠️|ℹ️)\s*/u, '');
+  const cleaned = raw.replace(/^(?:[✅❌⚠ℹ🔔💡✨🎉🟢🟡🔴⚪⚫💤⏸⏹⏳⏰🔄🎨👗🔍📌🎵📺📱🚀⚡🧹🗑📂💾🔑🛡🐾👑🌐🔗📦])\uFE0F?\s*/u, '');
   return cleaned || raw;
 }
 function showConsoleToast(message) {
@@ -189,11 +189,12 @@ function spawnOutgoingPageGhosts(prevPage, dirY = 1, span = 1) {
   }
 }
 
-function staggerRevealCards(nodeList, { baseDelay = 0, stepMs = 26, maxDelay = 90, sortVisual = true, shiftY = null } = {}) {
+function staggerRevealCards(nodeList, { baseDelay = 0, stepMs = 26, maxDelay = 160, sortVisual = true, shiftY = null } = {}) {
   if (__reducedMotionQuery && __reducedMotionQuery.matches) return;
   if (!nodeList) return;
-  stepMs = Math.min(stepMs, 34);
-  maxDelay = Math.min(maxDelay, 120);
+  const hasNativeCssAnim = typeof window !== 'undefined' && typeof window.AnimationEvent === 'function';
+  stepMs = Math.min(stepMs, 36);
+  maxDelay = Math.min(maxDelay, hasNativeCssAnim ? 185 : 110);
   baseDelay = Math.min(baseDelay, 80);
   let items = Array.from(nodeList).filter((el) => el && !el.hidden && !el.classList?.contains('persona-tab-hidden') && el.offsetParent !== null);
   if (!items.length) return;
@@ -207,10 +208,29 @@ function staggerRevealCards(nodeList, { baseDelay = 0, stepMs = 26, maxDelay = 9
     items = measured.map((m) => m.el);
   }
 
+  const interruptedSnaps = new Map();
   let hadActiveAnim = false;
   for (const el of items) {
     const prevTimer = __staggerTimers.get(el);
     if (prevTimer) clearTimeout(prevTimer);
+    const wasRunning = el.classList.contains('is-stagger-pop') || Boolean(el.__appleSmoothWaapi);
+    if (wasRunning && hasNativeCssAnim && typeof window.getComputedStyle === 'function' && typeof el.animate === 'function') {
+      try {
+        const cs = window.getComputedStyle(el);
+        const tf = cs.transform;
+        const op = parseFloat(cs.opacity);
+        if (tf && tf !== 'none') {
+          interruptedSnaps.set(el, {
+            transform: tf,
+            opacity: Number.isFinite(op) ? Math.max(0.18, Math.min(1, op)) : 0.85,
+          });
+        }
+      } catch {}
+    }
+    if (el.__appleSmoothWaapi) {
+      try { el.__appleSmoothWaapi.cancel(); } catch {}
+      el.__appleSmoothWaapi = null;
+    }
     if (el.classList.contains('is-stagger-pop')) {
       hadActiveAnim = true;
       el.classList.remove('is-stagger-pop');
@@ -218,15 +238,37 @@ function staggerRevealCards(nodeList, { baseDelay = 0, stepMs = 26, maxDelay = 9
     el.style.removeProperty('--stagger-delay');
     el.style.removeProperty('--lg-page-shift-y');
   }
-  // 仅当打断正在播出的级联动画时才按需局部重排，常规首次切页省去全页 document.body.offsetWidth 强制同步重排
-  if (hadActiveAnim) {
+  // 仅当打断正在播出的级联动画且无 WAAPI 连续接管时才按需局部重排
+  if (hadActiveAnim && interruptedSnaps.size === 0) {
     void document.body.offsetWidth;
   }
 
-  const hasNativeCssAnim = typeof window !== 'undefined' && typeof window.AnimationEvent === 'function';
   const hasCustomY = Number.isFinite(shiftY);
   items.forEach((el, idx) => {
     const delay = Math.min(maxDelay, baseDelay + idx * stepMs);
+    const snap = interruptedSnaps.get(el);
+    if (snap && typeof el.animate === 'function') {
+      if (hasCustomY) el.style.setProperty('--lg-page-shift-y', `${Math.round(shiftY)}px`);
+      const waapi = el.animate(
+        [
+          { opacity: snap.opacity, transform: snap.transform },
+          { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
+        ],
+        { duration: 260, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' }
+      );
+      el.__appleSmoothWaapi = waapi;
+      const clearWaapi = () => {
+        if (el.__appleSmoothWaapi === waapi) {
+          try { waapi.cancel(); } catch {}
+          el.__appleSmoothWaapi = null;
+        }
+        el.style.removeProperty('--lg-page-shift-y');
+      };
+      waapi.onfinish = clearWaapi;
+      waapi.oncancel = clearWaapi;
+      return;
+    }
+
     el.style.setProperty('--stagger-delay', `${delay}ms`);
     if (hasCustomY) el.style.setProperty('--lg-page-shift-y', `${Math.round(shiftY)}px`);
     el.classList.add('is-stagger-pop');
@@ -242,26 +284,84 @@ function staggerRevealCards(nodeList, { baseDelay = 0, stepMs = 26, maxDelay = 9
       el.style.removeProperty('--lg-page-shift-y');
     };
     el.addEventListener('animationend', cleanup, { once: true });
-    const fallbackMs = hasNativeCssAnim ? (delay + 410) : Math.min(285, delay + 205);
+    const fallbackMs = hasNativeCssAnim ? (delay + 390) : Math.min(285, delay + 205);
     __staggerTimers.set(el, setTimeout(cleanup, fallbackMs));
   });
 }
 window.staggerRevealCards = staggerRevealCards;
 
+var __dockPopTimer = 0;
+function collectPageInnerCascadeItems(page, visibleSections) {
+  if (!Array.isArray(visibleSections) || !visibleSections.length) return [];
+  const collected = [];
+  const seen = new Set(visibleSections);
+  const pushValid = (el, cap = 10) => {
+    if (!el || seen.has(el) || collected.length >= cap) return;
+    if (el.hidden || el.offsetParent === null) return;
+    if (el.classList?.contains('has-lg-thumb') || el.classList?.contains('ms-effort-track') || el.classList?.contains('lg-bottom-dock')) return;
+    seen.add(el);
+    collected.push(el);
+  };
+
+  if (page === 'overview') {
+    document.querySelectorAll('#section-observability:not([hidden]) .ov-live-item').forEach((el) => pushValid(el, 12));
+    document.querySelectorAll('#section-engine:not([hidden]) #msModelGrid > .ms-model-card, #section-engine:not([hidden]) .ms-scope-sidebar').forEach((el) => pushValid(el, 12));
+    return collected;
+  }
+
+  const PRIMARY_INNER_SEL = [
+    '.metrics:not([hidden]) > .metric',
+    '.usage-ab-card',
+    '#usageChartWrap',
+    '.v2-preset-card',
+    '#v2ReplySpeedBar',
+    '.wake-monitor-item',
+    '.sc-asr-card',
+    '.sc-sliders-card',
+    '.sc-rhythm-card',
+    '.v2-feat',
+    '.v2-tool-group',
+    '.persona-item',
+    '#petMasterBar',
+    '.lg-pet-hero-card',
+    '.official-pack-card',
+    '.mem-topbar',
+    '#memPanelStarmap',
+    '.mem-sidebar-pane',
+    '.mem-detail-pane',
+    '.mem-sub-section',
+    '.ob-status-card',
+    '.ob-preset-card',
+    '.bili-account-card',
+  ].join(', ');
+
+  for (const sec of visibleSections) {
+    if (!sec || typeof sec.querySelectorAll !== 'function') continue;
+    const beforeCount = collected.length;
+    sec.querySelectorAll(PRIMARY_INNER_SEL).forEach((el) => pushValid(el, 10));
+    if (collected.length === beforeCount) {
+      sec.querySelectorAll(':scope > .setting-list, :scope > .bili-switch-grid, :scope > .lg-inset-group, :scope > details.settings-group, :scope > .tool-log-table, #liveToolbar, #liveSplitLayout > *').forEach((el) => pushValid(el, 8));
+    }
+    if (collected.length >= 10) break;
+  }
+  return collected;
+}
+
 function triggerPageCardCascade(page, { dirY = 1, span = 1 } = {}) {
   if (__reducedMotionQuery && __reducedMotionQuery.matches) return;
   const streamlined = isStreamlinedMotionTheme();
   const sign = dirY < 0 ? -1 : 1;
-  const shiftY = Math.round(sign * Math.min(38, 26 + Math.max(0, (Number(span) || 1) - 1) * 2.2));
+  const shiftY = Math.round(sign * Math.min(26, 18 + Math.max(0, (Number(span) || 1) - 1) * 1.3));
   const heading = document.querySelector('.page-heading');
   if (heading) {
-    heading.style.setProperty('--lg-page-shift-y', `${Math.round(sign * 18)}px`);
+    heading.style.setProperty('--lg-page-shift-y', `${Math.round(sign * 12)}px`);
     heading.style.animation = 'none';
     void heading.offsetWidth;
     heading.style.animation = '';
   }
 
   const topCards = [];
+  const visibleSections = [];
   const jumpNav = document.querySelector(`.page-jump-nav[data-page="${page}"]:not([hidden])`);
   if (jumpNav && !jumpNav.classList?.contains('lg-bottom-dock')) topCards.push(jumpNav);
   if (page === 'persona') {
@@ -274,10 +374,13 @@ function triggerPageCardCascade(page, { dirY = 1, span = 1 } = {}) {
     document.querySelectorAll('#overviewSummary:not([hidden]) > .metric').forEach((m) => topCards.push(m));
   }
   document.querySelectorAll(`section.card[data-page="${page}"]:not([hidden])`).forEach((sec) => {
-    if (!sec.classList?.contains('persona-tab-hidden')) topCards.push(sec);
+    if (!sec.classList?.contains('persona-tab-hidden')) {
+      topCards.push(sec);
+      visibleSections.push(sec);
+    }
   });
 
-  // 按屏幕真实视觉流排定主卡片弹出次序；向上回切侧边栏时自下而上或同步回落
+  // 按屏幕真实视觉流排定主卡片弹出次序（对齐第一页运行总览的完整多卡波浪级联弹簧展开）
   const measuredTop = topCards
     .filter((el) => el.offsetParent !== null)
     .map((el) => {
@@ -286,13 +389,36 @@ function triggerPageCardCascade(page, { dirY = 1, span = 1 } = {}) {
     })
     .sort((a, b) => (a.row !== b.row ? a.row - b.row : a.left - b.left));
 
-  // Emil remove-animations / apple-design: 侧栏一级切页根据菜单相对上下方向执行纵向同向空间滑移 + 内部焦平面凝结
   staggerRevealCards(
     measuredTop.map((x) => x.el),
     streamlined
-      ? { baseDelay: 0, stepMs: 22, maxDelay: 80, sortVisual: false, shiftY }
-      : { baseDelay: 0, stepMs: 28, maxDelay: 90, sortVisual: false, shiftY }
+      ? { baseDelay: 0, stepMs: 22, maxDelay: 120, sortVisual: false, shiftY }
+      : { baseDelay: 0, stepMs: 28, maxDelay: 175, sortVisual: false, shiftY }
   );
+
+  // 为所有单卡/多卡页面同步驱动内部子卡片错峰波浪弹出，使全站任意页面切换均呈现与第一页一致的层叠弹性呼吸感
+  const innerItems = collectPageInnerCascadeItems(page, visibleSections);
+  if (innerItems.length) {
+    const innerShiftY = Math.round(sign * Math.min(20, 14 + Math.max(0, (Number(span) || 1) - 1) * 1.1));
+    staggerRevealCards(
+      innerItems,
+      streamlined
+        ? { baseDelay: 16, stepMs: 18, maxDelay: 110, sortVisual: true, shiftY: innerShiftY }
+        : { baseDelay: 20, stepMs: 24, maxDelay: 165, sortVisual: true, shiftY: innerShiftY }
+    );
+  }
+
+  const dockHost = document.getElementById('lgBottomDockHost');
+  if (dockHost && !dockHost.hidden && !streamlined) {
+    if (__dockPopTimer) clearTimeout(__dockPopTimer);
+    dockHost.classList.remove('is-dock-page-pop');
+    void dockHost.offsetWidth;
+    dockHost.classList.add('is-dock-page-pop');
+    __dockPopTimer = setTimeout(() => {
+      __dockPopTimer = 0;
+      dockHost.classList.remove('is-dock-page-pop');
+    }, 410);
+  }
 }
 window.triggerPageCardCascade = triggerPageCardCascade;
 
@@ -414,11 +540,11 @@ function resolveActivePanelsForSubTabTrack(track) {
   if (id === 'v2MainTabs') {
     const inner = Array.from(document.querySelectorAll('#section-social-v2 [data-v2-panel]')).filter(isSubTabElVisible);
     const fact = document.getElementById('section-v2-factcheck');
-    const trpg = document.getElementById('section-v2-trpg');
     const qzone = document.getElementById('section-v2-qzone');
+    const trpg = document.getElementById('section-v2-trpg');
     if (isSubTabElVisible(fact)) inner.push(fact);
-    if (isSubTabElVisible(trpg)) inner.push(trpg);
     if (isSubTabElVisible(qzone)) inner.push(qzone);
+    if (isSubTabElVisible(trpg)) inner.push(trpg);
     return inner;
   }
   if (id === 'slangMainTabs') {
@@ -646,6 +772,13 @@ function transitionSubTabPanels({ prevEls = [], nextEls = [], dir = 1, span = 1,
       el.addEventListener?.('animationend', cleanup);
       __lgSubTabEnterTimers.set(el, setTimeout(() => cleanup(null), 380 + delay));
     });
+    const subCascade = collectPageInnerCascadeItems(
+      typeof currentConsolePage === 'string' ? currentConsolePage : '',
+      liveNext
+    );
+    if (subCascade.length) {
+      staggerRevealCards(subCascade, { baseDelay: 14, stepMs: 22, maxDelay: 145, sortVisual: true, shiftY: 14 });
+    }
   }
 }
 window.transitionSubTabPanels = transitionSubTabPanels;
@@ -676,6 +809,7 @@ document.addEventListener('click', (ev) => {
 
   ev.preventDefault();
   const prev = __detailsState.get(det);
+  const wasInFlight = Boolean(prev && prev.timer);
   if (prev && prev.timer) clearTimeout(prev.timer);
 
   const isClosing = det.open && !det.classList.contains('is-closing');
@@ -688,6 +822,14 @@ document.addEventListener('click', (ev) => {
     det.classList.remove('is-drawer-opening');
   };
 
+  let liveOpacity = '';
+  let liveTransform = '';
+  if (wasInFlight && typeof window.getComputedStyle === 'function') {
+    const cs = window.getComputedStyle(content);
+    liveOpacity = cs && cs.opacity ? String(cs.opacity) : '';
+    liveTransform = cs && cs.transform && cs.transform !== 'none' ? String(cs.transform) : '';
+  }
+
   const fastMotion = isStreamlinedMotionTheme();
   if (isClosing) {
     const startH = content.offsetHeight;
@@ -696,13 +838,13 @@ document.addEventListener('click', (ev) => {
     content.style.overflow = 'hidden';
     content.style.transition = 'none';
     content.style.height = `${startH}px`;
-    content.style.opacity = '1';
-    content.style.transform = 'translate3d(0, 0, 0)';
+    content.style.opacity = liveOpacity || '1';
+    content.style.transform = liveTransform || 'translate3d(0, 0, 0)';
     void content.offsetHeight;
-    const dur = fastMotion ? 115 : 180;
+    const dur = fastMotion ? 115 : 170;
     content.style.transition = fastMotion
       ? `height ${dur}ms cubic-bezier(0.2, 0, 0, 1), opacity ${dur}ms ease`
-      : 'height 0.18s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.15s ease, transform 0.18s cubic-bezier(0.32, 0.72, 0, 1)';
+      : 'height 0.17s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.15s ease, transform 0.17s cubic-bezier(0.32, 0.72, 0, 1)';
     content.style.height = '0px';
     content.style.opacity = '0';
     if (!fastMotion) content.style.transform = 'translate3d(0, -5px, 0)';
@@ -724,8 +866,10 @@ document.addEventListener('click', (ev) => {
     const endH = content.scrollHeight;
     content.style.overflow = 'hidden';
     content.style.height = `${curH}px`;
-    content.style.opacity = curH > 0 ? '0.72' : '0';
-    if (!fastMotion) content.style.transform = 'translate3d(0, -6px, 0)';
+    content.style.opacity = liveOpacity || (curH > 0 ? '0.78' : '0');
+    if (!fastMotion) {
+      content.style.transform = liveTransform || (curH > 0 ? 'translate3d(0, -2px, 0)' : 'translate3d(0, -6px, 0)');
+    }
     void content.offsetHeight;
     const dur = fastMotion ? 130 : 230;
     content.style.transition = fastMotion
@@ -741,7 +885,7 @@ document.addEventListener('click', (ev) => {
     }, dur + 16);
     __detailsState.set(det, { timer });
 
-    if (!fastMotion) {
+    if (!fastMotion && !wasInFlight) {
       const innerCards = det.querySelectorAll('.v2-tool-item');
       if (innerCards.length > 0) {
         staggerRevealCards(Array.from(innerCards).slice(0, 32), { baseDelay: 8, stepMs: 14, maxDelay: 84, sortVisual: true });
@@ -753,7 +897,7 @@ document.addEventListener('click', (ev) => {
   }
 });
 
-// ── 全站模态弹窗 (.modal-overlay) 触发点锚定苹果弹簧绽放与无阻塞丝滑离场引擎 ─────────
+// ── 全站模态弹窗 (.modal-overlay) 触发点锚定苹果弹簧绽放与可打断速度继承离场引擎 ─────────
 (function mountAppleModalChoreography() {
   if (typeof MutationObserver !== 'function') return;
   let lastTriggerX = 0;
@@ -768,6 +912,9 @@ document.addEventListener('click', (ev) => {
   }, { passive: true, capture: true });
 
   const modalCloseTimers = new WeakMap();
+  const modalOpenTimestamps = new WeakMap();
+  const modalWaapiMap = new WeakMap();
+
   document.querySelectorAll('.modal-overlay').forEach((overlay) => {
     if (!overlay || overlay.classList?.contains('lg-modal-bound')) return;
     overlay.classList?.add('lg-modal-bound');
@@ -776,7 +923,27 @@ document.addEventListener('click', (ev) => {
       const isOpen = overlay.classList.contains('open');
       if (isOpen === wasOpen) return;
       wasOpen = isOpen;
+
+      const modalEl = overlay.querySelector?.(':scope > .modal') || null;
       const prevTimer = modalCloseTimers.get(overlay);
+      const wasClosingMidFlight = Boolean(prevTimer);
+      const openedAt = modalOpenTimestamps.get(overlay) || 0;
+      const wasOpeningMidFlight = !isOpen && (Date.now() - openedAt) < 250;
+
+      let snapOp = '';
+      let snapTf = '';
+      if (modalEl && (wasClosingMidFlight || wasOpeningMidFlight) && typeof window.getComputedStyle === 'function') {
+        const cs = window.getComputedStyle(modalEl);
+        snapOp = cs && cs.opacity ? String(cs.opacity) : '';
+        snapTf = cs && cs.transform && cs.transform !== 'none' ? String(cs.transform) : '';
+      }
+      const prevAnim = modalEl ? modalWaapiMap.get(modalEl) : null;
+      if (prevAnim) {
+        try { prevAnim.cancel(); } catch (_) {}
+        modalWaapiMap.delete(modalEl);
+        if (modalEl && modalEl.style) modalEl.style.animation = '';
+      }
+
       if (prevTimer) {
         clearTimeout(prevTimer);
         modalCloseTimers.delete(overlay);
@@ -786,6 +953,7 @@ document.addEventListener('click', (ev) => {
         window.__lgYieldWebglForTransition(isOpen ? 245 : 175);
       }
       if (isOpen) {
+        modalOpenTimestamps.set(overlay, Date.now());
         document.getElementById('lgVolumetric')?.classList?.remove('is-playing');
         overlay.classList.remove('is-closing');
         if (!reduced && (Date.now() - lastTriggerAt) < 900 && window.innerWidth > 0 && window.innerHeight > 0) {
@@ -797,16 +965,197 @@ document.addEventListener('click', (ev) => {
           overlay.style?.setProperty('--modal-ox', '0px');
           overlay.style?.setProperty('--modal-oy', '12px');
         }
+        if (!reduced && wasClosingMidFlight && modalEl && snapTf && typeof modalEl.animate === 'function') {
+          modalEl.style.animation = 'none';
+          const anim = modalEl.animate([
+            { opacity: snapOp || '0.5', transform: snapTf },
+            { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
+          ], { duration: 210, easing: 'cubic-bezier(0.22, 1.02, 0.36, 1)' });
+          modalWaapiMap.set(modalEl, anim);
+          anim.onfinish = () => {
+            if (modalWaapiMap.get(modalEl) === anim) {
+              modalWaapiMap.delete(modalEl);
+              modalEl.style.animation = '';
+            }
+          };
+        }
       } else if (!reduced) {
         overlay.classList.add('is-closing');
+        if (wasOpeningMidFlight && modalEl && snapTf && typeof modalEl.animate === 'function') {
+          modalEl.style.animation = 'none';
+          const anim = modalEl.animate([
+            { opacity: snapOp || '0.85', transform: snapTf },
+            { opacity: 0, transform: 'translate3d(0, 6px, 0) scale(0.96)' },
+          ], { duration: 155, easing: 'cubic-bezier(0.32, 0, 0.67, 0)' });
+          modalWaapiMap.set(modalEl, anim);
+        }
         const t = setTimeout(() => {
           overlay.classList.remove('is-closing');
           modalCloseTimers.delete(overlay);
+          if (modalEl) {
+            const curA = modalWaapiMap.get(modalEl);
+            if (curA) { try { curA.cancel(); } catch (_) {} modalWaapiMap.delete(modalEl); }
+            if (modalEl.style) modalEl.style.animation = '';
+          }
         }, 172);
         modalCloseTimers.set(overlay, t);
       }
     }).observe(overlay, { attributes: true, attributeFilter: ['class'] });
   });
+
+  // ── Apple macOS 模态层与抽屉焦点闭环管理（Focus Trap + inert 背景隔离 + 触发源焦点归还）──
+  const FOCUSABLE_SEL = 'a[href], button:not(:disabled), input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+  const activeDialogStack = [];
+  const returnFocusMap = new WeakMap();
+  let lastFocusedTrigger = null;
+
+  document.addEventListener?.('pointerdown', (ev) => {
+    const btn = ev?.target?.closest?.('button, a[href], summary, [role="button"], [tabindex]');
+    if (btn) lastFocusedTrigger = btn;
+  }, { passive: true, capture: true });
+
+  function getBackgroundShellNodes() {
+    return [
+      document.querySelector?.('.sidebar'),
+      document.querySelector?.('.workspace'),
+      document.getElementById?.('lgBottomDockHost'),
+    ].filter(Boolean);
+  }
+
+  function syncBackgroundInertState() {
+    const shouldInert = activeDialogStack.length > 0;
+    for (const node of getBackgroundShellNodes()) {
+      if (shouldInert) {
+        node.inert = true;
+        node.setAttribute?.('aria-hidden', 'true');
+      } else {
+        node.inert = false;
+        node.removeAttribute?.('aria-hidden');
+      }
+    }
+  }
+
+  function isElementVisibleForFocus(el) {
+    if (!el || el.hidden || el.disabled) return false;
+    if (typeof el.closest === 'function' && el.closest('[hidden]')) return false;
+    if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) return false;
+    return true;
+  }
+
+  function getFocusableWithin(container) {
+    if (!container || typeof container.querySelectorAll !== 'function') return [];
+    return Array.from(container.querySelectorAll(FOCUSABLE_SEL)).filter(isElementVisibleForFocus);
+  }
+
+  function pushActiveDialog(hostEl, dialogContainer) {
+    if (!hostEl) return;
+    const prevIdx = activeDialogStack.findIndex((x) => x.host === hostEl);
+    if (prevIdx !== -1) activeDialogStack.splice(prevIdx, 1);
+    const activeEl = document.activeElement;
+    const opener = (activeEl && activeEl !== document.body && activeEl !== document.documentElement && !hostEl.contains?.(activeEl))
+      ? activeEl
+      : lastFocusedTrigger;
+    if (opener) returnFocusMap.set(hostEl, opener);
+    activeDialogStack.push({ host: hostEl, container: dialogContainer || hostEl });
+    syncBackgroundInertState();
+    setTimeout(() => {
+      if (!activeDialogStack.some((x) => x.host === hostEl)) return;
+      const box = dialogContainer || hostEl;
+      if (document.activeElement && box.contains?.(document.activeElement)) return;
+      const focusables = getFocusableWithin(box);
+      const preferred = box.querySelector?.('[autofocus]') || focusables[0] || box;
+      if (preferred && typeof preferred.focus === 'function') {
+        try { preferred.focus({ preventScroll: true }); } catch { preferred.focus(); }
+      }
+    }, 18);
+  }
+
+  function popActiveDialog(hostEl) {
+    if (!hostEl) return;
+    const idx = activeDialogStack.findIndex((x) => x.host === hostEl);
+    if (idx === -1) return;
+    activeDialogStack.splice(idx, 1);
+    syncBackgroundInertState();
+    const opener = returnFocusMap.get(hostEl);
+    returnFocusMap.delete(hostEl);
+    if (activeDialogStack.length === 0 && opener && opener.isConnected && typeof opener.focus === 'function') {
+      setTimeout(() => {
+        if (activeDialogStack.length > 0) return;
+        try { opener.focus({ preventScroll: true }); } catch { opener.focus(); }
+      }, 16);
+    }
+  }
+
+  document.querySelectorAll('.modal-overlay').forEach((overlay) => {
+    const dialogBox = overlay.querySelector?.(':scope > .modal') || overlay;
+    let openState = overlay.classList.contains('open');
+    if (openState) pushActiveDialog(overlay, dialogBox);
+    new MutationObserver(() => {
+      const nextOpen = overlay.classList.contains('open') && !overlay.classList.contains('is-closing');
+      if (nextOpen === openState) return;
+      openState = nextOpen;
+      if (nextOpen) pushActiveDialog(overlay, dialogBox);
+      else popActiveDialog(overlay);
+    }).observe(overlay, { attributes: true, attributeFilter: ['class'] });
+  });
+
+  for (const extraId of ['sessionDetailDrawer', 'wpGalleryModal']) {
+    const extraEl = document.getElementById(extraId);
+    if (!extraEl) continue;
+    let extraOpen = !extraEl.hidden && !extraEl.classList.contains('is-closing');
+    if (extraOpen) pushActiveDialog(extraEl, extraEl);
+    new MutationObserver(() => {
+      const nextOpen = !extraEl.hidden && !extraEl.classList.contains('is-closing');
+      if (nextOpen === extraOpen) return;
+      extraOpen = nextOpen;
+      if (nextOpen) pushActiveDialog(extraEl, extraEl);
+      else popActiveDialog(extraEl);
+    }).observe(extraEl, { attributes: true, attributeFilter: ['hidden', 'class'] });
+  }
+
+  document.addEventListener?.('keydown', (ev) => {
+    if (activeDialogStack.length === 0) return;
+    const top = activeDialogStack[activeDialogStack.length - 1];
+    if (!top || !top.container) return;
+
+    if (ev.key === 'Escape') {
+      if (top.host.id === 'sessionDetailDrawer') {
+        const closeBtn = document.getElementById('sdCloseBtn');
+        if (closeBtn) { ev.preventDefault(); closeBtn.click(); }
+      } else if (top.host.classList?.contains('modal-overlay')) {
+        const closeTrigger = top.container.querySelector?.('[id$="CloseBtn"], [id$="Cancel"], .modal-close, button[aria-label*="关闭"]');
+        ev.preventDefault();
+        if (closeTrigger) closeTrigger.click();
+        else top.host.classList.remove('open');
+      }
+      return;
+    }
+
+    if (ev.key !== 'Tab') return;
+    const list = getFocusableWithin(top.container);
+    if (list.length === 0) {
+      ev.preventDefault();
+      if (typeof top.container.focus === 'function') top.container.focus();
+      return;
+    }
+    const first = list[0];
+    const last = list[list.length - 1];
+    const cur = document.activeElement;
+    if (ev.shiftKey) {
+      if (cur === first || !top.container.contains?.(cur)) {
+        ev.preventDefault();
+        last.focus();
+      }
+    } else if (cur === last || !top.container.contains?.(cur)) {
+      ev.preventDefault();
+      first.focus();
+    }
+  }, true);
+
+  window.__appleModalFocusController = {
+    getStackSize: () => activeDialogStack.length,
+    getFocusableWithin,
+  };
 })();
 const consolePageAliases = {
   whitelist: 'sessions',
@@ -819,9 +1168,26 @@ const consolePageAliases = {
   dy: 'douyin',
   music: 'ncm',
   netease: 'ncm',
+  store: 'market',
+  plugins: 'market',
 };
 function normalizeConsolePage(page) {
   const raw = String(page || '').trim();
+  if (raw.startsWith('ext:')) {
+    const extId = raw.slice(4).trim();
+    if (extId && window.__installedExtensionsMap instanceof Map && window.__installedExtensionsMap.has(extId)) {
+      return `ext:${extId}`;
+    }
+    return 'overview';
+  }
+  const extAliasMap = window.__extCapsuleAliases;
+  if (extAliasMap && Object.hasOwn(extAliasMap, raw)) {
+    const extView = String(extAliasMap[raw] || '');
+    const extId = extView.startsWith('ext:') ? extView.slice(4) : '';
+    if (extId && window.__installedExtensionsMap instanceof Map && window.__installedExtensionsMap.has(extId)) {
+      return `ext:${extId}`;
+    }
+  }
   const mapped = Object.hasOwn(consolePageAliases, raw) ? consolePageAliases[raw] : raw;
   return Object.hasOwn(consolePages, mapped) ? mapped : 'overview';
 }
@@ -1009,11 +1375,29 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     if (typeof closeMusicConfigPage === 'function') closeMusicConfigPage(false);
   }
   if (isInteractiveSwitch) {
-    spawnOutgoingPageGhosts(prevPage, navMotion.dirY, navMotion.span);
+    // 清理可能残留的旧页克隆层，保持与切入第一页一致的清透无重影级联弹簧入场
+    document.querySelectorAll?.('.lg-page-exit-ghost')?.forEach((n) => {
+      try { n.remove(); } catch {}
+    });
   }
   currentConsolePage = page;
+  const isExtPage = page.startsWith('ext:');
+  const activeExtId = isExtPage ? page.slice(4) : '';
+  const activeExt = isExtPage && window.__installedExtensionsMap instanceof Map
+    ? window.__installedExtensionsMap.get(activeExtId)
+    : null;
+  const extPageEl = document.getElementById('extCapsulePage');
+  if (extPageEl && isExtPage) {
+    extPageEl.dataset.page = page;
+  }
   ensurePageBootLoaded(page);
-  document.querySelectorAll('[data-page]').forEach(el => { el.hidden = el.dataset.page !== page; });
+  document.querySelectorAll('[data-page]').forEach((el) => {
+    if (el.id === 'onboardingQuickBanner') {
+      el.hidden = page !== 'overview' || el.dataset?.shouldShow !== '1';
+      return;
+    }
+    el.hidden = isExtPage ? el.id !== 'extCapsulePage' : el.dataset.page !== page;
+  });
   // 紧跟在全局 [data-page] 切换后同步二级单焦点分栏与已连接自动收起状态，杜绝跨页泄漏与整页长墙堆叠
   if (typeof window.syncOnboardingSectionVisibility === 'function') {
     window.syncOnboardingSectionVisibility();
@@ -1086,10 +1470,22 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     window.syncPrimaryNavThumb({ immediate: !window.__allViewsBootstrapped });
   }
   const bc = document.getElementById('breadcrumbPage');
-  if (bc) bc.textContent = consolePages[page][0];
-  document.getElementById('pageTitle').textContent = consolePages[page][0];
-  document.getElementById('pageDescription').textContent = consolePages[page][2];
-  document.title = consolePages[page][0] + ' · AGY哈基米控制台';
+  const pageTitleText = isExtPage
+    ? (activeExt?.capsuleLabel || activeExt?.name || activeExtId || '扩展插件')
+    : consolePages[page][0];
+  const pageDescText = isExtPage
+    ? (activeExt?.description || `扩展插件 ${activeExtId}`)
+    : consolePages[page][2];
+  if (bc) bc.textContent = pageTitleText;
+  document.getElementById('pageTitle').textContent = pageTitleText;
+  document.getElementById('pageDescription').textContent = pageDescText;
+  document.title = pageTitleText + ' · AGY哈基米控制台';
+  if (isExtPage && typeof window.renderExtensionCapsulePage === 'function') {
+    window.renderExtensionCapsulePage(activeExtId);
+  }
+  if (typeof window.onConsolePageChangedForSidebar === 'function') {
+    window.onConsolePageChangedForSidebar(page);
+  }
   if (updateHash && location.hash !== '#' + page) history.pushState({}, '', '#' + page);
   closeConsoleSearch();
   // 触发当前页面所有顶层卡片按侧边栏相对上下方向执行纵向空间同频滑移与焦平面凝结
@@ -1144,6 +1540,9 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
       if (typeof loadJoinRequestsPanel === 'function') void loadJoinRequestsPanel({ fillForm: false });
     } else if (page === 'operations') {
       if (typeof refreshExtensionsPanel === 'function') void refreshExtensionsPanel();
+    } else if (page === 'market') {
+      if (typeof renderMarketPage === 'function') renderMarketPage();
+      if (typeof refreshExtensionMarket === 'function') void refreshExtensionMarket({ force: false });
     } else if (page === 'bilibili') {
       if (typeof refreshBiliAdmin === 'function') void refreshBiliAdmin({ fillForm: !biliFormLoaded });
     } else if (page === 'douyin') {
@@ -1903,6 +2302,8 @@ let __ovLastSocialV2Config = null;
 let __ovLastSocialV2Slang = null;
 let __ovLastWakeHourly = null;
 let __ovLastDouyinStatus = null;
+let __ovLastNcmStatus = null;
+let __ovLastMemOverview = null;
 let __ovSelectedPresetId = '';
 
 const OV_PRESET_LABELS = Object.freeze({
@@ -2065,30 +2466,93 @@ function formatOvRelativeTime(ts) {
   return `${Math.floor(diffSec / 86400)}天前有消息`;
 }
 
-function setOvChannelRowState(chipId, dotId, detailId, label, text, tone) {
+function setOvChannelRowState(chipId, dotId, detailId, label, text, tone, fullTip = '') {
   const dot = document.getElementById(dotId);
   const chip = document.getElementById(chipId);
   const detail = document.getElementById(detailId);
   if (dot) dot.className = `ov-dot ${tone || 'is-idle'}`;
   if (detail) detail.textContent = String(text || '—');
-  if (chip) chip.title = `${label}：${text || '—'}（点击配置）`;
+  if (chip) chip.title = `${label}：${fullTip || text || '—'}（点击配置）`;
 }
 
-function renderOverviewChannelsTile(status, douyinData) {
+function renderOverviewMemoryTile(memOv) {
+  const mainEl = document.getElementById('ovMemoryMain');
+  const metaEl = document.getElementById('ovMemoryMeta');
+  const stateEl = document.getElementById('ovMemoryState');
+  const dotEl = document.getElementById('ovMemoryDot');
+  const fFacts = document.getElementById('ovMemFlagFacts');
+  const fWiki = document.getElementById('ovMemFlagWiki');
+  const fEvents = document.getElementById('ovMemFlagEvents');
+  if (!mainEl) return;
+
+  const ov = (memOv && typeof memOv === 'object')
+    ? memOv
+    : (typeof memUiState !== 'undefined' && memUiState?.overview ? memUiState.overview : null);
+  if (!ov || typeof ov !== 'object') return;
+
+  const c = ov.counts || {};
+  const rawList = Array.isArray(ov.profiles) ? ov.profiles : [];
+  let profilesCount = Number(c.l2 || 0);
+  if (rawList.length) {
+    profilesCount = typeof mergeProfilesByUser === 'function'
+      ? mergeProfilesByUser(rawList).length
+      : rawList.length;
+  }
+  const factsCount = Number(c.l1 || 0);
+  const wikiCount = Number(c.wikiPages || 0);
+  const eventsCount = Number(c.l0 || 0);
+  const dmCount = Number(c.dmProfiles || 0);
+  const conflictsCount = Number(c.conflicts || 0);
+  const dlqCount = Number(c.dlqPending || 0);
+
+  mainEl.textContent = `${profilesCount} 画像`;
+  if (stateEl) {
+    stateEl.textContent = conflictsCount > 0
+      ? `待裁决 ${conflictsCount}`
+      : `星图 ${profilesCount + factsCount}`;
+  }
+  if (metaEl) {
+    metaEl.textContent = dlqCount > 0 ? `待重试 ${dlqCount}` : `私聊 ${dmCount}`;
+  }
+  if (dotEl) {
+    dotEl.className = dlqCount > 0 ? 'ov-dot is-err' : (conflictsCount > 0 ? 'ov-dot is-active' : 'ov-dot is-ok');
+  }
+  if (fFacts) {
+    fFacts.textContent = `事实 ${factsCount}`;
+    fFacts.classList.toggle('is-on', factsCount > 0);
+  }
+  if (fWiki) {
+    fWiki.textContent = `Wiki ${wikiCount}`;
+    fWiki.classList.toggle('is-on', wikiCount > 0);
+  }
+  if (fEvents) {
+    const evShort = eventsCount >= 10000 ? `${(eventsCount / 1000).toFixed(1)}k` : String(eventsCount);
+    fEvents.textContent = `事件 ${evShort}`;
+    fEvents.classList.toggle('is-on', eventsCount > 0);
+  }
+  const navCnt = document.getElementById('navMemoryCount');
+  if (navCnt && (navCnt.textContent === '—' || !navCnt.textContent)) {
+    navCnt.textContent = String(profilesCount);
+  }
+}
+
+function renderOverviewChannelsTile(status, douyinData, ncmData) {
   const sumEl = document.getElementById('ovChannelsSummary');
   const st = status && typeof status === 'object' ? status : {};
   const bili = st.bilibili || {};
   let biliText = '未登录';
+  let biliTip = '未登录';
   let biliTone = 'is-idle';
   if (bili.loggedIn) {
     const base = bili.enabled ? '监听中' : '已连接';
     const q = bili.quota;
-    biliText = (q && Number.isFinite(Number(q.commentsLimit)))
+    biliText = base;
+    biliTip = (q && Number.isFinite(Number(q.commentsLimit)))
       ? `${base} · 评论 ${Number(q.commentsUsed || 0)}/${Number(q.commentsLimit)}`
       : base;
     biliTone = 'is-ok';
   }
-  setOvChannelRowState('ovChBiliChip', 'ovChBiliDot', 'ovChBiliDetail', 'B站', biliText, biliTone);
+  setOvChannelRowState('ovChBiliChip', 'ovChBiliDot', 'ovChBiliDetail', 'B站', biliText, biliTone, biliTip);
 
   let dyText = '空闲';
   let dyTone = 'is-idle';
@@ -2102,14 +2566,14 @@ function renderOverviewChannelsTile(status, douyinData) {
         dyText = '播放中';
         dyTone = 'is-active is-pulse';
       } else {
-        dyText = douyinData.runtime?.windowState === 'minimized' ? '后台待命' : '已就绪';
+        dyText = douyinData.runtime?.windowState === 'minimized' ? '待命' : '已就绪';
         dyTone = 'is-ok';
       }
     }
   } else {
     const navDy = document.getElementById('navDouyinBadge')?.textContent?.trim();
     if (navDy) {
-      dyText = navDy;
+      dyText = navDy === '后台待命' ? '待命' : navDy;
       if (navDy === '刷片中' || navDy === '播放中') dyTone = 'is-active is-pulse';
       else if (navDy === '已就绪' || navDy === '后台待命') dyTone = 'is-ok';
     }
@@ -2117,26 +2581,66 @@ function renderOverviewChannelsTile(status, douyinData) {
   setOvChannelRowState('ovChDouyinChip', 'ovChDouyinDot', 'ovChDouyinDetail', '抖音', dyText, dyTone);
 
   const wc = st.wechat || {};
-  let wcText = '去接入 →';
+  let wcText = '去接入';
+  let wcTip = '去接入 →';
   let wcTone = 'is-idle';
   if (wc.enabled) {
     if (wc.connected) {
       const rel = wc.lastPacketAt > 0 ? formatOvRelativeTime(wc.lastPacketAt) : '';
-      wcText = rel ? `已连接 · ${rel}` : '已连接';
+      wcText = '已连接';
+      wcTip = rel ? `已连接 · ${rel}` : '已连接';
       wcTone = 'is-ok';
     } else {
       wcText = '待连接';
+      wcTip = '待连接';
       wcTone = 'is-idle';
     }
   }
-  setOvChannelRowState('ovChWechatChip', 'ovChWechatDot', 'ovChWechatDetail', '微信', wcText, wcTone);
+  setOvChannelRowState('ovChWechatChip', 'ovChWechatDot', 'ovChWechatDetail', '微信', wcText, wcTone, wcTip);
 
-  const activeCount = [biliTone, dyTone, wcTone].filter((t) => t !== 'is-idle').length;
-  if (sumEl) sumEl.textContent = activeCount > 0 ? `${activeCount} / 3 活跃` : '均空闲';
+  let ncmText = '未登录';
+  let ncmTip = '未扫码登录';
+  let ncmTone = 'is-idle';
+  if (ncmData && typeof ncmData === 'object') {
+    const room = ncmData.room;
+    const inRoom = Boolean(room && room.active);
+    const playing = Boolean(inRoom && room.playing);
+    const trackName = room?.track?.name ? String(room.track.name) : '';
+    if (ncmData.loggedIn) {
+      if (playing) {
+        ncmText = '听歌中';
+        ncmTip = trackName ? `听歌中 · ${trackName}` : '一起听播放中';
+        ncmTone = 'is-active is-pulse';
+      } else if (inRoom) {
+        ncmText = '在房';
+        ncmTip = trackName ? `在房待命 · ${trackName}` : '一起听房间待命';
+        ncmTone = 'is-ok';
+      } else {
+        ncmText = '已登录';
+        ncmTip = ncmData.profile?.nickname ? `已登录 · ${ncmData.profile.nickname}` : '已登录空闲';
+        ncmTone = 'is-ok';
+      }
+    }
+    const navNcm = document.getElementById('navNcmBadge');
+    if (navNcm) {
+      navNcm.textContent = !ncmData.loggedIn ? '扫码' : (playing ? '听歌中' : (inRoom ? '在房' : '空闲'));
+    }
+  } else {
+    const navNcmText = document.getElementById('navNcmBadge')?.textContent?.trim();
+    if (navNcmText && navNcmText !== '扫码') {
+      ncmText = navNcmText === '空闲' ? '已登录' : navNcmText;
+      ncmTip = ncmText;
+      ncmTone = navNcmText === '听歌中' ? 'is-active is-pulse' : 'is-ok';
+    }
+  }
+  setOvChannelRowState('ovChNcmChip', 'ovChNcmDot', 'ovChNcmDetail', '网易云', ncmText, ncmTone, ncmTip);
+
+  const activeCount = [biliTone, dyTone, wcTone, ncmTone].filter((t) => t !== 'is-idle').length;
+  if (sumEl) sumEl.textContent = activeCount > 0 ? `${activeCount} / 4 活跃` : '均空闲';
 }
 
 async function refreshOverviewExtras(status, { force = false } = {}) {
-  const hasTiles = document.getElementById('ovPresetTile') || document.getElementById('ovChannelsTile');
+  const hasTiles = document.getElementById('ovPresetTile') || document.getElementById('ovChannelsTile') || document.getElementById('ovMemoryTile');
   if (!hasTiles) return;
   const paused = Boolean(status?.socialV2Paused);
   if (__ovLastSocialV2Config) {
@@ -2145,7 +2649,8 @@ async function refreshOverviewExtras(status, { force = false } = {}) {
       wakeHourly: __ovLastWakeHourly,
     });
   }
-  renderOverviewChannelsTile(status, __ovLastDouyinStatus);
+  renderOverviewMemoryTile(__ovLastMemOverview);
+  renderOverviewChannelsTile(status, __ovLastDouyinStatus, __ovLastNcmStatus);
 
   const now = Date.now();
   if (__ovExtrasInFlight || document.hidden) return;
@@ -2153,9 +2658,11 @@ async function refreshOverviewExtras(status, { force = false } = {}) {
   __ovExtrasFetchAt = now;
   __ovExtrasInFlight = true;
   try {
-    const [cfgSettled, dySettled] = await Promise.allSettled([
+    const [cfgSettled, dySettled, ncmSettled, memSettled] = await Promise.allSettled([
       api('/api/socialV2/config'),
       api('/api/douyin/status'),
+      api('/api/ncm/status'),
+      api('/api/memory-v2/overview'),
     ]);
     if (cfgSettled.status === 'fulfilled' && cfgSettled.value?.config) {
       __ovLastSocialV2Config = cfgSettled.value.config;
@@ -2169,8 +2676,15 @@ async function refreshOverviewExtras(status, { force = false } = {}) {
     }
     if (dySettled.status === 'fulfilled' && dySettled.value?.ok) {
       __ovLastDouyinStatus = dySettled.value;
-      renderOverviewChannelsTile(lastKnownStatus || status, __ovLastDouyinStatus);
     }
+    if (ncmSettled.status === 'fulfilled' && ncmSettled.value?.ok) {
+      __ovLastNcmStatus = ncmSettled.value;
+    }
+    if (memSettled.status === 'fulfilled' && memSettled.value?.ok) {
+      __ovLastMemOverview = memSettled.value;
+      renderOverviewMemoryTile(__ovLastMemOverview);
+    }
+    renderOverviewChannelsTile(lastKnownStatus || status, __ovLastDouyinStatus, __ovLastNcmStatus);
   } finally {
     __ovExtrasInFlight = false;
   }
@@ -2803,7 +3317,9 @@ function updateOverview(status, modeLabel) {
   if (banner) {
     const hasAllow = ((status.allowGroups || []).length > 0) || ((status.allowPrivate || []).length > 0) || Boolean(status.ownerQQ);
     const obConn = Boolean(obStatus && obStatus.connected);
-    banner.hidden = obConn && hasAllow;
+    const needGuide = !(obConn && hasAllow);
+    if (banner.dataset) banner.dataset.shouldShow = needGuide ? '1' : '0';
+    banner.hidden = currentConsolePage !== 'overview' || !needGuide;
     const bannerBtn = document.getElementById('onboardingBannerBtn');
     if (!obConn) {
       document.getElementById('onboardingBannerTitle').textContent = '🔌 第一步：接入你的 OneBot v11 机器人（NapCat / LLOneBot / Lagrange）';

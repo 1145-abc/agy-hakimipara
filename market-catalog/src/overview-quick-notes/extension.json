@@ -1,0 +1,14 @@
+{
+  "id": "overview-quick-notes",
+  "name": "运行总览 · 快捷备忘",
+  "version": "1.0.0",
+  "description": "在聊天中通过 /memo 快速记事、查看与清空备忘，也可在控制台动作中一键预览。",
+  "module": "overview",
+  "tags": ["总览", "备忘录", "效率"],
+  "author": "HAKIMI☆PARA Community",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "3.1.5",
+  "requires": [],
+  "capabilities": []
+}

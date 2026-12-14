@@ -1896,7 +1896,9 @@ tr:last-child td {
 /* 高频布局与排版辅助工具类 */
 .u-flex-1 { flex: 1; }
 .u-flex-2 { flex: 2; }
-.u-flex-1-min220 { flex: 1; min-width: 220px; }
+.u-flex-1-min220 { flex: 1; min-width: min(220px, 100%); }
+.u-flex-1-min240 { flex: 1; min-width: min(240px, 100%); }
+.u-flex-2-min240 { flex: 2; min-width: min(240px, 100%); }
 .u-w-70 { width: 70px; }
 .u-w-80 { width: 80px; }
 .u-w-90 { width: 90px; }
@@ -1917,21 +1919,34 @@ tr:last-child td {
 .u-row-wrap { gap: var(--sp-2); flex-wrap: wrap; }
 .u-row-wrap-mt { margin-top: 10px; gap: var(--sp-2); flex-wrap: wrap; align-items: center; }
 .u-no-shrink { flex: 0 0 auto; margin: 0; }
-.u-flex-1-min160 { flex: 1; min-width: 160px; }
-.u-flex-1-min180 { flex: 1; min-width: 180px; }
-.u-flex-1-min200 { flex: 1; min-width: 200px; }
+.u-flex-1-min160 { flex: 1; min-width: min(160px, 100%); }
+.u-flex-1-min180 { flex: 1; min-width: min(180px, 100%); }
+.u-flex-1-min200 { flex: 1; min-width: min(200px, 100%); }
+main { container-type: inline-size; container-name: main-canvas; }
 .u-w-110 { width: 110px; }
 .u-w-120 { width: 120px; }
 .u-minw-110 { min-width: 110px; }
 .u-sub-note { font-size: 11.5px; margin-top: 2px; }
 .u-summary-title { cursor: pointer; font-size: 12.5px; font-weight: 600; }
 /* 运行总览：实时监控统一三格三层骨架 + 紧凑数据块栏 + 状态动效 */
+#section-observability .wake-monitor-head {
+  align-items: center;
+  gap: 8px 12px;
+}
+.ov-head-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
 .ov-stat-bar {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
-  margin-top: 6px;
+  margin-top: 0;
 }
 .ov-stat-chip {
   display: inline-flex;
@@ -1957,10 +1972,16 @@ tr:last-child td {
 }
 .ov-live-list {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
+  align-items: stretch;
 }
-@media (max-width: 860px) {
+@media (max-width: 1120px) {
+  .ov-live-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 640px) {
   .ov-live-list {
     grid-template-columns: 1fr;
   }
@@ -1975,11 +1996,11 @@ button.ov-live-item,
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  gap: 8px;
+  justify-content: flex-start;
+  gap: 5px;
   width: 100%;
-  min-height: 102px;
-  padding: 12px 14px;
+  min-height: 0;
+  padding: 10px 13px;
   border-radius: 12px;
   border: 1px solid var(--card-border);
   background: var(--surface-subtle);
@@ -2061,7 +2082,7 @@ button.ov-live-item.is-error::before {
   width: 100%;
 }
 .ov-tile-val {
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--text-strong);
   line-height: 1.25;
@@ -2079,11 +2100,12 @@ button.ov-live-item.is-error::before {
   flex-shrink: 0;
 }
 .ov-tile-sub {
+  margin-top: auto;
   min-width: 0;
   width: 100%;
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-secondary);
-  line-height: 1.35;
+  line-height: 1.32;
 }
 .ov-tile-ellipsis {
   display: -webkit-box;
@@ -2163,8 +2185,8 @@ i.ov-dot.is-pulse {
 .ov-quota-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-top: 7px;
+  gap: 6px;
+  margin-top: 4px;
 }
 .ov-quota-text {
   font-size: 11px;
@@ -2196,18 +2218,20 @@ i.ov-quota-fill.is-full {
   background: var(--err);
 }
 .ov-ch-list {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
   width: 100%;
+  margin-top: auto;
 }
 button.ov-ch-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 5px;
+  min-width: 0;
   width: 100%;
-  padding: 4px 6px;
+  padding: 4px 7px;
   margin: 0;
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
@@ -2215,7 +2239,8 @@ button.ov-ch-row {
   box-shadow: none;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
-  font-size: 12px;
+  font-size: 11.5px;
+  line-height: 1.35;
   color: var(--text-secondary);
   cursor: pointer;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
@@ -2253,6 +2278,12 @@ button.ov-ch-row:hover:not(:disabled) {
   .ov-live-item::before {
     transition: none;
   }
+}
+#ovClientLsSpeedupDrawer {
+  padding: 5px 11px;
+}
+#ovClientLsSpeedupDrawer[open] {
+  padding: 10px 14px;
 }
 /* 独立配置页有未保存改动提示 */
 button.is-dirty-hint {

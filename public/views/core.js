@@ -52,6 +52,9 @@ function ensureCatModalDom() {
 let __catModalCloseTimer = null;
 function showCatDialog({ message, mode = 'confirm', defaultValue = '' }) {
   return new Promise((resolve) => {
+    const returnFocusEl = (typeof document !== 'undefined' && document.activeElement && document.activeElement !== document.body)
+      ? document.activeElement
+      : null;
     const backdrop = ensureCatModalDom();
     if (__catModalCloseTimer) {
       clearTimeout(__catModalCloseTimer);
@@ -75,6 +78,25 @@ function showCatDialog({ message, mode = 'confirm', defaultValue = '' }) {
     let settled = false;
     const onDocKeyDown = (ev) => {
       if (settled) return;
+      if (ev.key === 'Tab') {
+        const focusList = [
+          mode === 'prompt' ? inputEl : null,
+          mode !== 'alert' ? cancelBtn : null,
+          okBtn,
+        ].filter((el) => el && !el.hidden && !el.disabled);
+        if (focusList.length > 0) {
+          const first = focusList[0];
+          const last = focusList[focusList.length - 1];
+          if (ev.shiftKey && (document.activeElement === first || !backdrop.contains?.(document.activeElement))) {
+            ev.preventDefault();
+            last.focus();
+          } else if (!ev.shiftKey && (document.activeElement === last || !backdrop.contains?.(document.activeElement))) {
+            ev.preventDefault();
+            first.focus();
+          }
+        }
+        return;
+      }
       if (ev.key === 'Escape') {
         ev.preventDefault();
         ev.stopPropagation();
@@ -87,6 +109,12 @@ function showCatDialog({ message, mode = 'confirm', defaultValue = '' }) {
     };
     document.addEventListener('keydown', onDocKeyDown, true);
 
+    const restoreCallerFocus = () => {
+      if (returnFocusEl && returnFocusEl.isConnected && typeof returnFocusEl.focus === 'function') {
+        try { returnFocusEl.focus({ preventScroll: true }); } catch { returnFocusEl.focus(); }
+      }
+    };
+
     const cleanup = (result) => {
       if (settled) return;
       settled = true;
@@ -98,12 +126,14 @@ function showCatDialog({ message, mode = 'confirm', defaultValue = '' }) {
       const reduced = document.documentElement?.classList?.contains('spring-reduced-motion');
       if (reduced) {
         backdrop.hidden = true;
+        restoreCallerFocus();
       } else {
         backdrop.classList.add('is-closing');
         __catModalCloseTimer = setTimeout(() => {
           backdrop.classList.remove('is-closing');
           backdrop.hidden = true;
           __catModalCloseTimer = null;
+          restoreCallerFocus();
         }, 150);
       }
       resolve(result);
@@ -134,6 +164,43 @@ function uiAlert(message) {
   }
   return showCatDialog({ message, mode: 'alert' });
 }
+
+/**
+ * 签名短路 + 滚动锚点保留的增量 HTML 更新器：
+ * - 当渲染出的 HTML 字符串与上一次一致且节点树未被外部清空时直接短路返回 false，实现零 DOM 抖动；
+ * - 有变更时保留容器自身的 scrollTop / scrollLeft，返回 true 供调用方按需补绑事件。
+ */
+function patchHtmlIfChanged(el, nextHtml) {
+  if (!el) return false;
+  const html = String(nextHtml ?? '');
+  const hasDom = html === '' ? el.childNodes.length === 0 : el.childNodes.length > 0;
+  if (el.__appleHtmlSig === html && hasDom) return false;
+  const prevTop = el.scrollTop;
+  const prevLeft = el.scrollLeft;
+  el.innerHTML = html;
+  el.__appleHtmlSig = html;
+  if (prevTop > 0) el.scrollTop = prevTop;
+  if (prevLeft > 0) el.scrollLeft = prevLeft;
+  return true;
+}
+window.patchHtmlIfChanged = patchHtmlIfChanged;
+
+const __APPLE_EMPTY_ICONS = {
+  tray: '<svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13h4.5l1.5 2.5h4L15.5 13H20"/><path d="M5.4 6h13.2a1.5 1.5 0 0 1 1.46 1.15L21.5 13v5a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2v-5l1.44-5.85A1.5 1.5 0 0 1 5.4 6Z"/></svg>',
+  clock: '<svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v4.8l3.2 1.9"/></svg>',
+  photo: '<svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="8.8" cy="9.5" r="1.5"/><path d="m20.5 15.5-4.3-4.3a1.5 1.5 0 0 0-2.1 0L7 18.3"/></svg>',
+  chart: '<svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5h16"/><path d="M7.5 16v-4.5"/><path d="M12 16V8"/><path d="M16.5 16v-7"/></svg>',
+  sparkle: '<svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 1.9 5.1 5.1 1.9-5.1 1.9-1.9 5.1-1.9-5.1-5.1-1.9 5.1-1.9Z"/></svg>',
+  shield: '<svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 5 6.5v5.2c0 4.5 3 7.9 7 8.8 4-.9 7-4.3 7-8.8V6.5Z"/><path d="m9.2 12.2 1.9 1.9 3.8-3.8"/></svg>',
+};
+
+function renderAppleEmptyState({ icon = 'tray', title = '暂无记录', hint = '', compact = true } = {}) {
+  const safeTitle = String(title ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const safeHint = String(hint ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const svg = __APPLE_EMPTY_ICONS[icon] || __APPLE_EMPTY_ICONS.tray;
+  return `<div class="apple-empty-state${compact ? ' is-compact' : ''}" role="status">${svg}<div class="apple-empty-copy"><span class="apple-empty-title">${safeTitle}</span>${safeHint ? `<span class="apple-empty-hint">${safeHint}</span>` : ''}</div></div>`;
+}
+window.renderAppleEmptyState = renderAppleEmptyState;
 
 function getMcpFrontendTimeoutMs(relPath) {
   if (relPath.startsWith('api/system/update-apply')) return 305_000;
@@ -331,8 +398,8 @@ function showUiStaleBanner() {
   if (document.getElementById('catUiStaleBanner')) return;
   const bar = document.createElement('div');
   bar.id = 'catUiStaleBanner';
+  bar.className = 'cat-stale-banner';
   bar.setAttribute('role', 'status');
-  bar.style.cssText = 'position:sticky;top:0;z-index:9999;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 14px;background:linear-gradient(90deg,#1d4ed8,#4f46e5);color:#fff;font-size:12.5px;box-shadow:0 4px 16px rgba(0,0,0,.28)';
   const msg = document.createElement('span');
   msg.textContent = typeof window.__catMcpReloadInPlace === 'function'
     ? '控制台前端代码已更新，当前标签页仍运行旧版缓存；可点击右侧「原地加载新版」直接刷新界面，或重开控制台标签页。'
@@ -343,8 +410,7 @@ function showUiStaleBanner() {
     const reloadBtn = document.createElement('button');
     reloadBtn.type = 'button';
     reloadBtn.id = 'catUiReloadInPlaceBtn';
-    reloadBtn.className = 'small';
-    reloadBtn.style.cssText = 'background:#fff;color:#1e293b;border:0;font-weight:600';
+    reloadBtn.className = 'small cat-stale-btn-solid';
     reloadBtn.textContent = '原地加载新版';
     reloadBtn.addEventListener('click', async () => {
       reloadBtn.disabled = true;
@@ -364,10 +430,9 @@ function showUiStaleBanner() {
   if (typeof window.__catMcpOpenBrowser === 'function') {
     const openBtn = document.createElement('button');
     openBtn.type = 'button';
-    openBtn.className = 'small';
-    openBtn.style.cssText = typeof window.__catMcpReloadInPlace === 'function'
-      ? 'background:rgba(255,255,255,.2);color:#fff;border:1px solid rgba(255,255,255,.4);font-weight:600'
-      : 'background:#fff;color:#1e293b;border:0;font-weight:600';
+    openBtn.className = typeof window.__catMcpReloadInPlace === 'function'
+      ? 'small cat-stale-btn-ghost'
+      : 'small cat-stale-btn-solid';
     openBtn.textContent = '在浏览器打开新版';
     openBtn.addEventListener('click', () => {
       const topBtn = document.getElementById('openExternalBrowser');
@@ -387,8 +452,7 @@ function showUiStaleBanner() {
   }
   const closeBtn = document.createElement('button');
   closeBtn.type = 'button';
-  closeBtn.className = 'small';
-  closeBtn.style.cssText = 'background:rgba(255,255,255,.18);color:#fff;border:1px solid rgba(255,255,255,.35)';
+  closeBtn.className = 'small cat-stale-btn-ghost';
   closeBtn.textContent = '知道了';
   closeBtn.addEventListener('click', () => bar.remove());
   actions.appendChild(closeBtn);
