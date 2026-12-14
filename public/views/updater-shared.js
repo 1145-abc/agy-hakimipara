@@ -2284,9 +2284,11 @@ function renderExtensionsTable(data) {
     const modBadge = `<span class="pill">${esc(ext.moduleLabel || '管理与运维')}</span>`;
     const statLine = `命中 ${Number(ext.hitCount) || 0} · 异常 ${Number(ext.errorCount) || 0}`
       + (ext.lastError ? `<div class="meta err">${esc(ext.lastError)}</div>` : '');
-    const uninstallBtn = ext.source === 'market'
-      ? `<button type="button" class="small is-subtle-danger" data-ext-remove="${esc(ext.id)}">卸载</button>`
+    const isTestPlaceholder = Boolean(ext.placeholder || String(ext.id || '').startsWith('test-'));
+    const publishBtn = !isTestPlaceholder
+      ? `<button type="button" class="small" data-ext-publish="${esc(ext.id)}" title="打包并提交到 GitHub MOD 仓库">提交 MOD</button>`
       : '';
+    const uninstallBtn = `<button type="button" class="small is-subtle-danger" data-ext-remove="${esc(ext.id)}" data-ext-local="${ext.source === 'market' ? '0' : '1'}">卸载</button>`;
     html += '<tr>'
       + `<td><b>${esc(ext.name)}</b> <code class="u-fs-11">${esc(ext.id)}</code> ${sourceBadge}<div class="meta">${esc(ext.description || ext.fileName || '')}</div></td>`
       + `<td>${modBadge}</td>`
@@ -2296,6 +2298,7 @@ function renderExtensionsTable(data) {
       + `<td class="meta">${statLine}</td>`
       + `<td class="u-nowrap"><div class="row" style="gap:6px;flex-wrap:nowrap">`
       + `<button type="button" class="small" data-ext-open-cap="${esc(ext.id)}" title="打开专属插件胶囊页进行设置、环境引导与动作调试">设置 / 调试</button>`
+      + publishBtn
       + `<button type="button" class="small" data-ext-hide="${esc(ext.id)}" data-next-hidden="${isManualHidden ? '0' : '1'}" title="${isManualHidden ? '恢复到所属模块显示' : '移入左侧已隐藏插件折叠栏'}">${isManualHidden ? '显示' : '隐藏'}</button>`
       + `<button type="button" class="small" data-ext-toggle="${esc(ext.id)}" data-ext-next="${ext.enabled ? '0' : '1'}" ${ext.loadFailed ? 'disabled' : ''}>${ext.enabled ? '停用' : '启用'}</button>`
       + uninstallBtn
@@ -2308,6 +2311,13 @@ function renderExtensionsTable(data) {
     const id = btn.dataset.extOpenCap;
     if (id && typeof setConsolePage === 'function') {
       setConsolePage(`ext:${id}`, { focus: true });
+    }
+  }));
+
+  listEl.querySelectorAll('[data-ext-publish]').forEach((btn) => btn.addEventListener('click', () => {
+    const id = btn.dataset.extPublish;
+    if (id && typeof window.openModPublishModal === 'function') {
+      void window.openModPublishModal(id);
     }
   }));
 
@@ -2335,8 +2345,9 @@ function renderExtensionsTable(data) {
 
   listEl.querySelectorAll('[data-ext-remove]').forEach((btn) => btn.addEventListener('click', async () => {
     const id = btn.dataset.extRemove;
+    const allowLocal = btn.dataset.extLocal === '1';
     if (id && typeof window.uninstallMarketExtension === 'function') {
-      await window.uninstallMarketExtension(id);
+      await window.uninstallMarketExtension(id, { allowLocal });
     }
   }));
 }

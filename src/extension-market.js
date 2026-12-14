@@ -20,6 +20,7 @@ import {
   normalizeExtensionModule,
 } from './extension-modules.js';
 import { MARKET_SOURCE_FILE } from './extensions-loader.js';
+import { createExtensionPublisher, normalizeLocalExtensionInput } from './extension-publisher.js';
 import { proxyAwareFetch } from './system-proxy.js';
 
 export const MARKET_SCHEMA_VERSION = 1;
@@ -995,30 +996,272 @@ export function createExtensionMarket({
     };
   });
 
-  const remove = (id, { purge = false } = {}) => runExclusive(async () => {
+  const localStagedApprovals = new Map();
+  const publisher = createExtensionPublisher({
+    extensionManager,
+    fetcher,
+    log,
+  });
+
+  function listExistingExtensionTargets(id) {
+    const candidates = [
+      dirOf(id),
+      path.join(extDir(), `${id}.mjs`),
+      path.join(extDir(), `${id}.js`),
+    ];
+    return candidates.filter((p) => fs.existsSync(p));
+  }
+
+  async function reloadAndVerifyLocal(id, shouldExist = true) {
+    await extensionManager.reload({
+      changedEntry: id,
+      validate(manifests) {
+        const rec = manifests.find((item) => item.id === id);
+        if (!shouldExist) {
+          if (rec) throw new Error('回滚移除后扩展仍存在注册记录');
+          return;
+        }
+        if (!rec || rec.loadFailed) {
+          throw new Error(rec?.loadError || '本地插件入口在沙箱中加载失败');
+        }
+      },
+    });
+    const rec = extensionManager.list().find((item) => item.id === id);
+    if (!shouldExist) {
+      if (rec) throw new Error('回滚移除后扩展仍存在注册记录');
+      return;
+    }
+    if (!rec || rec.loadFailed) {
+      throw new Error(rec?.lastError || '未找到已加载的本地插件');
+    }
+  }
+
+  async function placeLocalPackageAtomic(normalized) {
+    const rootDir = extDir();
+    fs.mkdirSync(rootDir, { recursive: true });
+    const work = fs.mkdtempSync(path.join(rootDir, `.${normalized.id}.local-installing-`));
+    const stage = path.join(work, 'candidate');
+    const backupDir = path.join(work, 'previous');
+    const target = dirOf(normalized.id);
+    const movedBackups = [];
+    let keepBackup = false;
+
+    try {
+      fs.mkdirSync(stage, { recursive: true });
+      fs.mkdirSync(backupDir, { recursive: true });
+      const stageRoot = path.resolve(stage);
+      for (const [name, data] of normalized.files.entries()) {
+        const dest = path.resolve(stage, name);
+        if (!isInsideDir(stageRoot, dest)) {
+          throw new Error(`本地安装包路径越界：${name}`);
+        }
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.writeFileSync(dest, data);
+      }
+
+      const existingPaths = listExistingExtensionTargets(normalized.id);
+      for (const origPath of existingPaths) {
+        if (fs.lstatSync(origPath).isSymbolicLink()) {
+          throw new Error(`目标扩展包含符号链接，已拒绝覆盖：${path.basename(origPath)}`);
+        }
+        const bakPath = path.join(backupDir, path.basename(origPath));
+        renameWithWinRetry(origPath, bakPath);
+        movedBackups.push({ origPath, bakPath });
+      }
+
+      let swapped = false;
+      try {
+        renameWithWinRetry(stage, target);
+        swapped = true;
+        progress = { ...(progress || {}), id: normalized.id, name: normalized.manifest.name, stage: 'start' };
+        await reloadAndVerifyLocal(normalized.id, true);
+      } catch (err) {
+        const detail = err?.message || String(err);
+        try {
+          if (swapped && fs.existsSync(target)) renameWithWinRetry(target, stage);
+          for (const item of movedBackups.reverse()) {
+            renameWithWinRetry(item.bakPath, item.origPath);
+          }
+        } catch (restoreErr) {
+          keepBackup = true;
+          throw new Error(`本地安装失败：${detail}；回滚失败：${restoreErr.message}（备份保留在 ${path.basename(work)}）`);
+        }
+        if (swapped && !err.retainedHost) {
+          try {
+            await reloadAndVerifyLocal(normalized.id, movedBackups.length > 0);
+          } catch (reloadErr) {
+            throw new Error(`本地插件加载失败：${detail}；目录已复原但重载异常：${reloadErr.message}`);
+          }
+        }
+        throw new Error(`本地插件安装失败：${detail}；${movedBackups.length > 0 ? '已自动回滚原版本' : '已取消安装'}`);
+      }
+    } finally {
+      if (!keepBackup) {
+        try {
+          fs.rmSync(work, { recursive: true, force: true });
+        } catch (cleanupErr) {
+          log(`[market] 本地安装暂存清理失败 ${path.basename(work)}: ${cleanupErr.message}`);
+        }
+      }
+    }
+  }
+
+  const installLocal = (input = {}, {
+    confirmCapabilities = false,
+    approvalId = '',
+    overwrite = false,
+  } = {}) => runExclusive(async () => {
+    const now = Date.now();
+    for (const [k, rec] of localStagedApprovals.entries()) {
+      if (rec.until <= now) localStagedApprovals.delete(k);
+    }
+
+    let normalized = null;
+    let staged = approvalId ? localStagedApprovals.get(approvalId) : null;
+    if (staged) {
+      normalized = staged.normalized;
+    } else {
+      try {
+        normalized = normalizeLocalExtensionInput({ ...input, pluginVersion });
+      } catch (err) {
+        return { ok: false, status: 400, error: err?.message || String(err) };
+      }
+    }
+
+    progress = {
+      id: normalized.id,
+      name: normalized.manifest.name,
+      stage: 'install',
+      received: normalized.sizeBytes,
+      total: normalized.sizeBytes,
+    };
+
+    const currentInstalled = extensionManager.list();
+    const installedMap = new Map(currentInstalled.map((item) => [item.id, item]));
+    const missingDeps = (Array.isArray(normalized.manifest.requires) ? normalized.manifest.requires : [])
+      .filter((dep) => !installedMap.has(dep));
+    if (missingDeps.length > 0) {
+      return { ok: false, status: 400, error: `需先安装依赖扩展：${missingDeps.join('、')}` };
+    }
+
+    const existsAlready = hasAnyExtensionTarget(normalized.id);
+    const existingMarketSrc = readSource(normalized.id);
+    if (existsAlready && !overwrite) {
+      const nextApprovalId = approvalId && staged ? approvalId : crypto.randomUUID();
+      if (localStagedApprovals.size >= 16 && !localStagedApprovals.has(nextApprovalId)) {
+        localStagedApprovals.delete(localStagedApprovals.keys().next().value);
+      }
+      localStagedApprovals.set(nextApprovalId, { normalized, until: now + 300_000 });
+      return {
+        ok: false,
+        status: 200,
+        needOverwrite: true,
+        approvalId: nextApprovalId,
+        id: normalized.id,
+        name: normalized.manifest.name,
+        version: normalized.manifest.version,
+        existingSource: existingMarketSrc ? 'market' : 'local',
+        capabilities: normalized.capabilities,
+        capabilityDetails: normalized.capabilityDetails,
+        message: existingMarketSrc
+          ? `本地已安装同名商店插件「${normalized.id}」v${existingMarketSrc.version || ''}，确认用本地包覆盖并转为本地扩展吗？`
+          : `本地已存在扩展「${normalized.id}」，确认覆盖更新并保留现有插件配置吗？`,
+      };
+    }
+
+    if (normalized.capabilities.length > 0 && !confirmCapabilities) {
+      const nextApprovalId = approvalId && staged ? approvalId : crypto.randomUUID();
+      if (localStagedApprovals.size >= 16 && !localStagedApprovals.has(nextApprovalId)) {
+        localStagedApprovals.delete(localStagedApprovals.keys().next().value);
+      }
+      localStagedApprovals.set(nextApprovalId, {
+        normalized,
+        overwriteApproved: Boolean(overwrite || !existsAlready),
+        until: now + 300_000,
+      });
+      return {
+        ok: false,
+        status: 200,
+        needConfirm: true,
+        approvalId: nextApprovalId,
+        id: normalized.id,
+        name: normalized.manifest.name,
+        version: normalized.manifest.version,
+        capabilities: normalized.capabilities,
+        capabilityDetails: normalized.capabilityDetails,
+        undeclaredCapabilities: normalized.undeclaredCapabilities,
+        overwrite: Boolean(overwrite),
+        message: `本地插件「${normalized.manifest.name}」使用或声明了敏感运行权限，请确认信任后再安装`,
+      };
+    }
+
+    if (confirmCapabilities && approvalId) {
+      if (!staged) {
+        return { ok: false, status: 409, error: '本地安装授权已过期，请重新选择安装包后再试' };
+      }
+      localStagedApprovals.delete(approvalId);
+    } else if (approvalId) {
+      localStagedApprovals.delete(approvalId);
+    }
+
+    extensionManager.pauseWatch?.(normalized.id);
+    try {
+      await placeLocalPackageAtomic(normalized);
+    } finally {
+      extensionManager.resumeWatch?.();
+    }
+
+    log(`[market] 已从本地安装扩展「${normalized.manifest.name}」(${normalized.id}@v${normalized.manifest.version}，归属模块：${normalized.moduleLabel})`);
+    return {
+      ok: true,
+      id: normalized.id,
+      name: normalized.manifest.name,
+      version: normalized.manifest.version,
+      module: normalized.module,
+      moduleLabel: normalized.moduleLabel,
+      autoWrapped: normalized.autoWrapped,
+      message: `本地插件「${normalized.manifest.name}」v${normalized.manifest.version} 安装成功（已挂载至「${normalized.moduleLabel}」）`,
+    };
+  });
+
+  const remove = (id, { purge = false, allowLocal = false } = {}) => runExclusive(async () => {
     if (typeof id !== 'string' || !ID_RE.test(id)) {
       return { ok: false, status: 400, error: '无效的插件 ID' };
     }
     const src = readSource(id);
-    if (!src) {
+    if (!src && !allowLocal) {
       return { ok: false, status: 400, error: `「${id}」不是通过插件商店安装的扩展，不可在此卸载` };
     }
-    const targetDir = dirOf(id);
+    const targets = src ? [dirOf(id)] : listExistingExtensionTargets(id);
+    if (!targets.length || !fs.existsSync(targets[0])) {
+      return { ok: false, status: 404, error: `未找到待卸载的扩展「${id}」` };
+    }
     const trashRoot = path.join(extDir(), '.trash');
     fs.mkdirSync(trashRoot, { recursive: true });
 
-    if (fs.lstatSync(trashRoot).isSymbolicLink() || !fs.lstatSync(targetDir).isDirectory()) {
-      throw new Error('插件目录或回收站目录异常（含符号链接或非目录），已拒绝卸载');
+    if (fs.lstatSync(trashRoot).isSymbolicLink()) {
+      throw new Error('回收站目录异常（含符号链接），已拒绝卸载');
+    }
+    for (const t of targets) {
+      const st = fs.lstatSync(t);
+      if (st.isSymbolicLink() || (src && !st.isDirectory())) {
+        throw new Error('插件目录或文件异常（含符号链接），已拒绝卸载');
+      }
     }
 
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const archiveName = `${id}-${stamp}-${crypto.randomBytes(4).toString('hex')}`;
-    const archiveAbs = path.join(trashRoot, archiveName);
-    const archiveRel = `extensions/.trash/${archiveName}`;
+    const archiveBase = `${id}-${stamp}-${crypto.randomBytes(4).toString('hex')}`;
+    const archiveRelList = [];
 
     extensionManager.pauseWatch?.(id);
     try {
-      renameWithWinRetry(targetDir, archiveAbs);
+      for (const t of targets) {
+        const extSuffix = fs.lstatSync(t).isFile() ? path.extname(t) : '';
+        const archiveName = `${archiveBase}${extSuffix}`;
+        const archiveAbs = path.join(trashRoot, archiveName);
+        renameWithWinRetry(t, archiveAbs);
+        archiveRelList.push(`extensions/.trash/${archiveName}`);
+      }
       if (purge) {
         extensionManager.purgeState?.(id);
       }
@@ -1027,7 +1270,8 @@ export function createExtensionMarket({
     }
 
     await extensionManager.reload({ changedEntry: id, warm: false });
-    log(`[market] 已卸载市场插件「${id}」，源码已归档至 ${archiveRel}${purge ? '（已清理设置）' : ''}`);
+    const archiveRel = archiveRelList[0] || `extensions/.trash/${archiveBase}`;
+    log(`[market] 已卸载${src ? '市场' : '本地'}插件「${id}」，源码已归档至 ${archiveRel}${purge ? '（已清理设置）' : ''}`);
     return {
       ok: true,
       id,
@@ -1043,7 +1287,14 @@ export function createExtensionMarket({
     updateMarketConfig,
     list,
     install,
+    installLocal,
     updateAll,
     remove,
+    getPublishConfig: publisher.getPublishConfig,
+    updatePublishConfig: publisher.updatePublishConfig,
+    verifyGithubAuth: publisher.verifyGithubAuth,
+    inspectForPublish: publisher.inspectForPublish,
+    exportZipPackage: publisher.exportZipPackage,
+    publishToGithub: publisher.publishToGithub,
   };
 }

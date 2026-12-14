@@ -397,11 +397,135 @@ export function createExtensionsAndStickersRoutes(ctx) {
           const body = await readBody();
           const id = String(body?.id ?? '').trim();
           const purge = body?.purge === true;
-          const res = await extensionMarket.remove(id, { purge });
+          const allowLocal = body?.allowLocal === true;
+          const res = await extensionMarket.remove(id, { purge, allowLocal });
           sendJson(
             { ...res, extensions: extensionManager.list(), stats: extensionManager.getStats() },
             res.ok ? 200 : (res.status || 400),
           );
+          return true;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/extensions/market/install-local') {
+          try {
+            const body = typeof req?.on === 'function'
+              ? await readJsonBodyWithLimit(req, 30 * 1024 * 1024, 45_000)
+              : await readBody();
+            const res = await extensionMarket.installLocal(
+              {
+                zipBase64: body?.zipBase64,
+                fileName: body?.fileName,
+                files: body?.files,
+                localPath: body?.localPath,
+                overrideId: body?.overrideId,
+                overrideName: body?.overrideName,
+                overrideModule: body?.overrideModule,
+                author: body?.author,
+              },
+              {
+                confirmCapabilities: body?.confirmCapabilities === true,
+                approvalId: String(body?.approvalId || '').trim(),
+                overwrite: body?.overwrite === true,
+              },
+            );
+            sendJson(
+              { ...res, extensions: extensionManager.list(), stats: extensionManager.getStats() },
+              res.ok || res.needConfirm || res.needOverwrite ? 200 : (res.status || 400),
+            );
+          } catch (err) {
+            sendJson({ ok: false, error: err?.message ?? String(err) }, 400);
+          }
+          return true;
+        }
+        if (req.method === 'GET' && url.pathname === '/api/extensions/market/publish-config') {
+          sendJson(extensionMarket.getPublishConfig());
+          return true;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/extensions/market/publish-config') {
+          const body = await readBody();
+          const res = extensionMarket.updatePublishConfig({
+            repo: body?.repo,
+            branch: body?.branch,
+            githubToken: body?.githubToken,
+            clearToken: body?.clearToken === true,
+          });
+          sendJson(res, res.ok ? 200 : (res.status || 400));
+          return true;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/extensions/market/publish-verify') {
+          const body = await readBody();
+          const res = await extensionMarket.verifyGithubAuth({
+            githubToken: body?.githubToken,
+            repo: body?.repo,
+          });
+          sendJson(res, res.ok ? 200 : (res.status || 400));
+          return true;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/extensions/market/publish-inspect') {
+          try {
+            const body = await readBody();
+            const id = String(body?.id || '').trim();
+            const res = await extensionMarket.inspectForPublish(id, {
+              patch: body?.patch || null,
+              autoFix: body?.autoFix === true,
+              persistChanges: body?.persistChanges === true,
+            });
+            sendJson({
+              ok: true,
+              id: res.id,
+              diskChanged: res.diskChanged,
+              wasSingleFile: res.wasSingleFile,
+              fileList: res.fileList,
+              zipFileName: res.zipFileName,
+              sha256: res.sha256,
+              sizeBytes: res.sizeBytes,
+              registryEntry: res.registryEntry,
+              audit: res.audit,
+              reviewMarkdown: res.reviewMarkdown,
+              issueFallbackUrl: res.issueFallbackUrl,
+              publishConfig: res.publishConfig,
+              ...(res.diskChanged ? { extensions: extensionManager.list(), stats: extensionManager.getStats() } : {}),
+            });
+          } catch (err) {
+            sendJson({ ok: false, error: err?.message ?? String(err) }, 400);
+          }
+          return true;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/extensions/market/export') {
+          try {
+            const body = await readBody();
+            const id = String(body?.id || '').trim();
+            const res = await extensionMarket.exportZipPackage(id, {
+              patch: body?.patch || null,
+              autoFix: body?.autoFix !== false,
+              persistChanges: body?.persistChanges === true,
+            });
+            sendJson(res);
+          } catch (err) {
+            sendJson({ ok: false, error: err?.message ?? String(err) }, 400);
+          }
+          return true;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/extensions/market/publish-github') {
+          try {
+            const body = await readBody();
+            const id = String(body?.id || '').trim();
+            const res = await extensionMarket.publishToGithub(id, {
+              mode: body?.mode === 'direct' ? 'direct' : 'pr',
+              patch: body?.patch || null,
+              autoFix: body?.autoFix !== false,
+              githubToken: body?.githubToken || '',
+              rememberToken: body?.rememberToken === true,
+              repo: body?.repo || '',
+              branch: body?.branch || '',
+              allowSameVersionOverwrite: body?.allowSameVersionOverwrite === true,
+            });
+            sendJson(
+              { ...res, extensions: extensionManager.list(), stats: extensionManager.getStats() },
+              res.ok ? 200 : (res.status || 400),
+            );
+          } catch (err) {
+            sendJson({ ok: false, error: err?.message ?? String(err) }, err?.status || 500);
+          }
           return true;
         }
       }

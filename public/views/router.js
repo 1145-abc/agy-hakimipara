@@ -4049,7 +4049,7 @@ document.addEventListener('keydown', (event) => {
       closeStickerEditModal();
       return;
     }
-    for (const overlayId of ['feedbackModalOverlay', 'updateModalOverlay']) {
+    for (const overlayId of ['localInstallModalOverlay', 'modPublishModalOverlay', 'feedbackModalOverlay', 'updateModalOverlay']) {
       const ov = document.getElementById(overlayId);
       if (ov && ov.classList.contains('open')) {
         ov.classList.remove('open');

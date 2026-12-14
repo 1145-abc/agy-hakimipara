@@ -244,3 +244,120 @@ test('已安装页按 P95 展示诊断，手动刷新仅读取本地统计', asy
   assert.equal(button.disabled, false);
   assert.equal(ctx.renderPluginDiagnostics({}), '');
 });
+
+test('本地安装经历覆盖确认与权限确认时复用 approvalId，完成后高亮切入已安装页；本地卸载传递 allowLocal', async () => {
+  const { ctx, calls, notifications } = harness();
+  const confirms = [];
+  ctx.uiConfirm = async (msg) => {
+    confirms.push(msg);
+    return true;
+  };
+  const task = ctx.installLocalExtension({ localPath: './fixtures/my-local-mod' });
+  assert.equal(calls[0].url, '/api/extensions/market/install-local');
+  assert.equal(calls[0].body.localPath, './fixtures/my-local-mod');
+  assert.equal(calls[0].body.overwrite, false);
+  assert.equal(calls[0].body.confirmCapabilities, false);
+
+  calls[0].resolve({
+    ok: false,
+    needOverwrite: true,
+    approvalId: 'local-stage-1',
+    id: 'my-local-mod',
+    message: '本地已存在扩展「my-local-mod」',
+  });
+  await flush();
+  assert.equal(confirms.length, 1);
+  assert.equal(calls[1].url, '/api/extensions/market/install-local');
+  assert.equal(calls[1].body.approvalId, 'local-stage-1');
+  assert.equal(calls[1].body.overwrite, true);
+  assert.equal(calls[1].body.localPath, undefined);
+
+  calls[1].resolve({
+    ok: false,
+    needConfirm: true,
+    approvalId: 'local-stage-1',
+    id: 'my-local-mod',
+    name: '本地好插件',
+    version: '1.0.0',
+    capabilityDetails: [{ label: '网络请求', description: '允许访问外部接口' }],
+    undeclaredCapabilities: ['network'],
+  });
+  await flush();
+  assert.equal(confirms.length, 2);
+  assert.match(confirms[1], /静态扫描自动识别并补齐/);
+  assert.equal(calls[2].body.approvalId, 'local-stage-1');
+  assert.equal(calls[2].body.overwrite, true);
+  assert.equal(calls[2].body.confirmCapabilities, true);
+
+  calls[2].resolve({
+    ok: true,
+    id: 'my-local-mod',
+    message: '本地插件安装成功',
+    extensions: [{ id: 'my-local-mod', source: 'local' }],
+  });
+  await flush();
+  assert.equal(calls[3].url, '/api/extensions/market/list');
+  calls[3].resolve(list('my-local-mod'));
+  await task;
+  assert.equal(ctx.marketTab, 'installed');
+  assert.equal(ctx.marketHighlightPluginId, 'my-local-mod');
+  assert.match(notifications.at(-1), /本地插件安装成功/);
+
+  const rmTask = ctx.uninstallMarketExtension('my-local-mod', { allowLocal: true });
+  await flush();
+  assert.equal(calls[4].url, '/api/extensions/market/remove');
+  assert.equal(calls[4].body.allowLocal, true);
+  calls[4].resolve({ ok: true, id: 'my-local-mod', message: '已卸载本地扩展' });
+  await flush();
+  calls[5].resolve(list('other'));
+  await rmTask;
+});
+
+test('MOD 发布提交遇到远端同版本冲突时自动引导递增版本号并重试成功', async () => {
+  const { ctx, calls, elements, notifications } = harness();
+  ctx.esc = (s) => String(s);
+  elements.modPubPluginSelect = { value: 'hello-mod' };
+  elements.modPubVersion = { value: '1.0.0' };
+  elements.modPubMode = { value: 'pr' };
+  elements.modPubRepo = { value: 'LeisureLake/agy-hakimipara' };
+  elements.modPubResultBox = { hidden: true, querySelector: () => null };
+  ctx.uiConfirm = async () => true;
+
+  const pubTask = ctx.submitModToGithub({ allowVersionBumpPrompt: true });
+  assert.equal(calls[0].url, '/api/extensions/market/publish-github');
+  assert.equal(calls[0].body.id, 'hello-mod');
+  assert.equal(calls[0].body.patch.version, '1.0.0');
+
+  calls[0].resolve({
+    ok: false,
+    status: 409,
+    needVersionBump: true,
+    suggestedVersion: '1.0.1',
+    error: '远端已存在 hello-mod v1.0.0',
+  });
+  await flush();
+  assert.equal(elements.modPubVersion.value, '1.0.1');
+  assert.equal(calls[1].url, '/api/extensions/market/publish-github');
+  assert.equal(calls[1].body.patch.version, '1.0.1');
+
+  calls[1].resolve({
+    ok: true,
+    mode: 'pr',
+    id: 'hello-mod',
+    version: '1.0.1',
+    prNumber: 92,
+    prUrl: '#pr-92',
+    message: '已成功发起 PR #92',
+    extensions: [{ id: 'hello-mod', version: '1.0.1' }],
+  });
+  await flush();
+  assert.equal(calls[2].url, '/api/extensions/market/list');
+  calls[2].resolve(list('hello-mod'));
+  await flush();
+  assert.equal(calls[3].url, '/api/extensions/market/publish-inspect');
+  calls[3].resolve({ ok: true, zipFileName: 'hello-mod-v1.0.1.zip', audit: { ok: true, errors: [] }, registryEntry: { id: 'hello-mod', version: '1.0.1' } });
+  await pubTask;
+  assert.match(notifications.at(-1), /PR #92/);
+  assert.equal(elements.modPubResultBox.hidden, false);
+});
+
