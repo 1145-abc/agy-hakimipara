@@ -2666,10 +2666,43 @@ button:active:not(:disabled) {
   .market-page-head,
   .ext-capsule-head {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 12px 16px;
     flex-wrap: wrap;
+  }
+  .market-head-copy {
+    min-width: 0;
+    flex: 1 1 240px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .market-head-title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .market-head-title-row h2 {
+    margin: 0 !important;
+    line-height: 1.25;
+  }
+  .market-head-sub {
+    margin: 0 !important;
+    line-height: 1.4;
+  }
+  .market-head-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+  }
+  .market-head-actions > button {
+    margin: 0 !important;
+    white-space: nowrap;
+    flex: 0 0 auto;
   }
   .ext-capsule-head {
     padding-bottom: 14px;
