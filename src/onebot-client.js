@@ -1726,6 +1726,25 @@ export class OneBotClient extends EventEmitter {
     return this.call('get_version_info', {}, options);
   }
 
+  async setInputStatus(userId, eventType = 1, options = {}) {
+    if (this._inputStatusUnsupported) return null;
+    const uid = String(userId ?? '').trim();
+    if (!uid || !/^\d+$/.test(uid)) return null;
+    try {
+      return await this.call('set_input_status', {
+        user_id: uid,
+        event_type: Number(eventType) || 1,
+      }, { timeoutMs: 800, ...options });
+    } catch (err) {
+      const msg = String(err?.message ?? err ?? '');
+      const rc = Number(err?.retcode);
+      if ([1404, 10002, 10004, 404].includes(rc) || /10002|1404|404|unsupported|not[_\s-]*found|不支持|未知动作/i.test(msg)) {
+        this._inputStatusUnsupported = true;
+      }
+      return null;
+    }
+  }
+
   sendPrivateMessage(userId, message, options = {}) {
     return this.call('send_private_msg', {
       user_id: Number.isFinite(Number(userId)) ? Number(userId) : userId,

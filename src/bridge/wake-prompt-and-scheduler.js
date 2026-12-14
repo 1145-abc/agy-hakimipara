@@ -1568,6 +1568,19 @@ export function createWakePromptAndScheduler(deps) {
     const last = latestIncomingV2(st);
     if (!last || looksLikeUnfinished(last.tail || last.plain || last.text)) return;
     prewarmWakeInputs(key, reason, st, ticket);
+    if (cfg.socialV2?.send?.typingStatus !== false && /^qq:private:\d+$/.test(key)) {
+      const nowMs = Date.now();
+      if (!st._lastTypingStatusAt || (nowMs - st._lastTypingStatusAt) >= 4000) {
+        st._lastTypingStatusAt = nowMs;
+        const privUid = key.slice('qq:private:'.length);
+        try {
+          const targetBot = typeof getBotForKey === 'function' ? getBotForKey(key) : null;
+          if (targetBot && typeof targetBot.setInputStatus === 'function') {
+            void Promise.resolve(targetBot.setInputStatus(privUid, 1)).catch(() => {});
+          }
+        } catch {}
+      }
+    }
   }
 
   function canShortenDirectAtV2(key, st, direct) {

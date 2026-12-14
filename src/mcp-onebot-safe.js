@@ -7,6 +7,7 @@
 //   allow.groups / allow.private，否则拒绝 —— agent 只能往被允许的地方发消息。
 // - 所有调用走 OneBot HTTP API（httpUrl + accessToken）。
 import { registerExtendedMediaTools, registerScheduleNcmAndAdminTools } from './onebot-mcp/extended-agent-tools.js';
+import { createMcpRuntimeHttp, errorText } from './onebot-mcp/runtime-config-and-http.js';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -132,80 +133,26 @@ function sharedMemoryKeyGuard(key) {
   return '';
 }
 
-function loadConfig() {
-  try {
-    let text = fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8');
-    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
-    return JSON.parse(text);
-  } catch {
-    return {};
-  }
-}
-
-const cfg = loadConfig();
-
-function getConfig() {
-  return loadConfig();
-}
-
-function resolveOwnerWechatUidForMcp(c = cfg) {
-  const raw = String(c?.wechat?.ownerWechatId ?? '')
-    .trim()
-    .replace(/^wechat:(?:private:)?/i, '')
-    .replace(/^private:/i, '')
-    .trim();
-  if (!raw) return '';
-  if (/^\d+$/.test(raw)) return raw;
-  try {
-    const contacts = JSON.parse(fs.readFileSync(path.join(ROOT, 'state', 'contacts-cache.json'), 'utf8'));
-    const friends = Array.isArray(contacts?.friends) ? contacts.friends : [];
-    const hit = friends.find((f) => f && (!f.platform || f.platform === 'wechat') && (
-      f.rawId === raw || f.wxid === raw || String(f.id ?? f.user_id ?? '') === raw || f.remark === raw || f.nickname === raw
-    ));
-    const mapped = hit ? String(hit.id ?? hit.user_id ?? '').trim() : '';
-    if (/^\d+$/.test(mapped)) return mapped;
-  } catch {}
-  try {
-    const idMapRaw = JSON.parse(fs.readFileSync(path.join(ROOT, 'state', 'wechat-id-map.json'), 'utf8'));
-    const entries = idMapRaw?.entries && typeof idMapRaw.entries === 'object' ? idMapRaw.entries : idMapRaw;
-    if (entries && typeof entries === 'object') {
-      for (const dk of [raw, `u:${raw}`]) {
-        const e = entries[dk];
-        if (e && e.is_group !== true && !String(dk).startsWith('g:') && /^\d+$/.test(String(e.id ?? ''))) return String(e.id);
-      }
-      for (const [k, e] of Object.entries(entries)) {
-        if (!e || e.is_group === true || String(k).startsWith('g:')) continue;
-        if (/^\d+$/.test(String(e.id ?? '')) && (e.wxid === raw || e.raw_id === raw || e.rawId === raw || e.name === raw)) return String(e.id);
-      }
-    }
-  } catch {}
-  return '';
-}
-
-function getAccess() {
-  const c = getConfig();
-  const owner = c.ownerQQ != null && String(c.ownerQQ).trim() !== '' ? String(c.ownerQQ).trim() : '';
-  const ownerWx = resolveOwnerWechatUidForMcp(c);
-  const allowPrivate = (c.allow?.private ?? []).map(String);
-  if (owner && !allowPrivate.includes(owner)) allowPrivate.push(owner);
-  if (ownerWx && !allowPrivate.includes(`wechat:private:${ownerWx}`)) allowPrivate.push(`wechat:private:${ownerWx}`);
-  return {
-    allowGroups: (c.allow?.groups ?? []).map(String),
-    allowPrivate,
-    denyGroups: (c.deny?.groups ?? []).map(String),
-    denyPrivate: (c.deny?.private ?? []).map(String),
-    allowAllWhenEmpty: c.allowAllWhenEmpty === true
-  };
-}
-
-function getOneBotConfig() {
-  const c = getConfig();
-  const ob = c.onebot ?? {};
-  return {
-    httpUrl: String(ob.httpUrl ?? '').trim().replace(/\/+$/, ''),
-    token: String(ob.accessToken ?? '').trim()
-  };
-}
+const mcpRuntimeHttp = createMcpRuntimeHttp({
+  rootDir: ROOT,
+  rawSelfKeyEnv: RAW_SELF_KEY_ENV,
+  boundAgentTokenEnv: BOUND_AGENT_TOKEN_ENV,
+});
+const {
+  getConfig,
+  resolveOwnerWechatUidForMcp,
+  getAccess,
+  getOneBotConfig,
+  agentApiBase,
+  readConsoleToken,
+  readDesktopOwnerToken,
+  desktopOwnerHeaders,
+  agentHeaders,
+  agentApi,
+  agentApiLongPoll,
+  onebot,
+} = mcpRuntimeHttp;
+const cfg = getConfig();
 
 // 与 bridge.allowed 保持一致：allow 列表为空时按 allowAllWhenEmpty 放行
 function isAllowed(allowList, denyList, id, allowAllWhenEmpty) {
@@ -215,7 +162,6 @@ function isAllowed(allowList, denyList, id, allowAllWhenEmpty) {
   return allowAllWhenEmpty;
 }
 
-// 兼容模型把单条消息序列化成 JSON 字符串的情况，例如 "\"你好\"" → "你好"。
 function unquoteJsonString(value) {
   if (typeof value !== 'string') return value;
   const t = value.trim();
@@ -226,251 +172,6 @@ function unquoteJsonString(value) {
     } catch {}
   }
   return value;
-}
-
-// 说明：本文件曾经有一对 escapeCqText() / messageSegments()，用于在 MCP 侧构造消息段。
-// 它们从来没有被任何工具调用（发送一律走桥接的 /api/send/*，由桥接统一构造文本段并做
-// CQ 转义，见 bridge.js 的 onebotSend），属于"看起来在防护、实际是死代码"的假安全。
-// 这里直接删除，避免以后有人以为 MCP 侧还有一道 CQ 转义而放松桥接那一层。
-
-async function onebot(action, params = {}) {
-  // 优先走桥接主进程的内部代理接口（同时兼容反向 WS、纯正向 WS 与混合 HTTP 模式）
-  const consoleToken = readConsoleToken();
-  if (consoleToken) {
-    try {
-      const proxyRes = await fetch(`${agentApiBase()}/api/onebot/proxy`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-console-token': consoleToken,
-        },
-        body: JSON.stringify({ action, params }),
-        signal: AbortSignal.timeout(15000),
-      });
-      const proxyBody = await proxyRes.json().catch(() => null);
-      if (proxyRes.ok && proxyBody?.ok) {
-        return proxyBody.data;
-      }
-      if (proxyBody?.error && !getOneBotConfig().httpUrl) {
-        throw new Error(String(proxyBody.error));
-      }
-    } catch (proxyErr) {
-      if (!getOneBotConfig().httpUrl) throw proxyErr;
-    }
-  }
-
-  const { httpUrl, token } = getOneBotConfig();
-  if (!httpUrl) {
-    throw new Error(`OneBot 尚未连接（无法执行 ${action}），请在控制台「机器人接入」页检查连接状态`);
-  }
-  const res = await fetch(`${httpUrl}/${action}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
-    body: JSON.stringify(params),
-    signal: AbortSignal.timeout(15000)
-  });
-  if (!res.ok) {
-    const hint = res.status === 426 ? '；HTTP 426 通常表示 httpUrl 指向了 WebSocket 端口，请检查 config.json 的 onebot.httpUrl' : '';
-    throw new Error(`HTTP ${res.status}${hint}`);
-  }
-  const body = await res.json();
-  if (body.status !== 'ok' || body.retcode !== 0) {
-    throw new Error(`OneBot ${action} 失败: retcode=${body.retcode} ${body.wording ?? ''}`);
-  }
-  return body.data;
-}
-
-// 桥接控制台/内部 Agent API 访问：二代仿真模式的状态工具都通过这里读写桥接内存态。
-function agentApiBase() {
-  const port = Number(getConfig().consolePort) || 3120;
-  return `http://127.0.0.1:${port}`;
-}
-function readConsoleToken() {
-  // 每次请求都重新读取，优先 config.json 里的 consoleToken，其次 state/console-token，
-  // 避免 token 变化后 MCP 仍使用启动时缓存的旧值导致一直 401。
-  //
-  // 必须与桥接的校验口径**完全一致**（bridge.js 的 startConsoleServer：长度 16~128、
-  // 只允许 [A-Za-z0-9_-]，不合法就忽略并回退 state/console-token）。否则用户手填一个
-  // 短令牌时桥接会正常运行，而 MCP 拿着这个桥接根本不认的值去请求 —— 每个工具都 401，
-  // 且错误信息里看不出原因是"config.json 里的令牌格式不合法"。
-  try {
-    const c = getConfig();
-    const configured = String(c.consoleToken ?? '').trim();
-    if (/^[A-Za-z0-9_-]{16,128}$/.test(configured)) return configured;
-  } catch {}
-  try {
-    const tokenFile = path.join(ROOT, 'state', 'console-token');
-    return fs.readFileSync(tokenFile, 'utf8').trim();
-  } catch {
-    return '';
-  }
-}
-
-/**
- * 把桥接返回的 `error` 变成可读文本。
- *
- * 为什么必须有：桥接个别分支会回一个**对象**（例如 `{code, message}`），直接
- * `new Error(obj)` 会把它 String 成 "[object Object]" —— 模型和运维都读不到任何信息。
- * r3 的已知未修项里就记着 `qq_wait_for_messages` 出现过 `error: "\"Error: [object Object]\""`。
- */
-function errorText(value, fallback) {
-  if (typeof value === 'string' && value.trim()) return value.trim();
-  if (value && typeof value === 'object') {
-    try {
-      const text = JSON.stringify(value);
-      if (text && text !== '{}') return text.slice(0, 500);
-    } catch {}
-    const message = value.message ?? value.msg ?? value.error;
-    if (typeof message === 'string' && message.trim()) return message.trim().slice(0, 500);
-  }
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  return fallback;
-}
-
-async function agentApi(path, init = {}) {
-  const timeoutMs = init.timeoutMs || 15000;
-  const { timeoutMs: _omit, ...rest } = init;
-  const headers = agentHeaders(rest.headers);
-  const res = await fetch(`${agentApiBase()}${path}`, { ...rest, headers, signal: AbortSignal.timeout(timeoutMs) });
-  let body = null;
-  try { body = await res.json(); } catch { body = null; }
-  if (!res.ok) {
-    throw new Error(errorText(body?.error, `桥接 API HTTP ${res.status}`));
-  }
-  // 桥接的部分端点会用 200 + {ok:false,error} 表达业务失败（例如发送被审计拦截）。
-  // 不检查 body.ok 会把「被拦截」当成「发送成功」上报给模型 —— 模型据此认为消息已发出，
-  // 于是不再重试也不告诉用户，是典型的静默错误。
-  if (body && typeof body === 'object' && body.ok === false) {
-    throw new Error(errorText(body.error, '桥接 API 返回 ok:false（未说明原因）'));
-  }
-  return body;
-}
-
-function readDesktopOwnerToken() {
-  if (RAW_SELF_KEY_ENV || BOUND_AGENT_TOKEN_ENV) return '';
-  try {
-    return fs.readFileSync(path.join(ROOT, 'state', 'desktop-owner-token'), 'utf8').trim();
-  } catch {
-    return '';
-  }
-}
-
-function desktopOwnerHeaders() {
-  const desktopToken = readDesktopOwnerToken();
-  return desktopToken ? { 'x-desktop-token': desktopToken } : {};
-}
-
-/**
- * 桥接 API 请求头（含控制台令牌、x-agent-call 与调用方附加头）。
- * 拆出来是为了长轮询通道复用同一套鉴权，避免两条通路口径漂移。
- * 注意：绝不在此通用函数里自动注入 `x-desktop-token`，仅在三个 `desktop_hakimi_memory_*`
- * 桌面专属工具中通过 `desktopOwnerHeaders()` 显式传递，防止普通会话漏传 token 时隐式提权。
- */
-function agentHeaders(extra = {}) {
-  const consoleToken = readConsoleToken();
-  const extraObj = extra && typeof extra === 'object' ? { ...extra } : {};
-  const explicitAgentTok = String(extraObj['x-agent-token'] ?? '').trim();
-  const effectiveAgentTok = explicitAgentTok || (RAW_SELF_KEY_ENV ? BOUND_AGENT_TOKEN_ENV : '');
-  const headers = {
-    'content-type': 'application/json',
-    ...(consoleToken ? { 'x-console-token': consoleToken } : {}),
-    ...(RAW_SELF_KEY_ENV ? { 'x-agent-self-key': RAW_SELF_KEY_ENV } : {}),
-    ...extraObj,
-    ...(effectiveAgentTok && !explicitAgentTok ? { 'x-agent-token': effectiveAgentTok } : {}),
-  };
-  // 声明「这是一次智能体调用」。桥接据此把「没带会话令牌」判定为**拒绝**，而不是
-  // 退化成「管理端全权」——所以这个头绝不能随 token 一起被省略。历史上 331/355/379/877
-  // 行用 `...(token ? {headers:{...}} : {})` 把整个头省掉了，于是「模型漏传 token」
-  // 不是被拒绝，反而提权成控制台权限（confused deputy）。
-  // 令牌本身仍然只在真有时才发：/api/status 的模式探测（legacyReadToolAllowed）本来就是
-  // 无令牌调用，桥接对它单独放行并按最小对象返回。
-  headers['x-agent-call'] = '1';
-  return headers;
-}
-
-/**
- * 长轮询专用 POST（`node:http`，不经过 undici）。
- *
- * 为什么必须单独一条：Node 的全局 `fetch` 是 undici，自带 300 秒 `headersTimeout`。
- * 而 `qq_wait_for_messages` 的常规用法就是 `timeoutMs=300000` 的沉睡前观察 ——
- * 客户端会在第 301 秒以 `fetch failed / Headers Timeout Error` 断掉，桥接侧的
- * 长轮询却还在跑满自己的预算：AI 拿不到结果只能重试，而 `activeWaits` 仍占着会话
- * （重新等待被 429），于是空转烧 token（见 issue #24）。`node:http` 没有默认响应超时，
- * 超时完全由这里的计时器按调用方预算控制。
- */
-function agentApiLongPoll(path, init = {}) {
-  const timeoutMs = Math.max(1000, Number(init.timeoutMs) || 15000);
-  const url = new URL(`${agentApiBase()}${path}`);
-  const body = init.body == null ? '' : String(init.body);
-  const headers = agentHeaders(init.headers);
-  headers['content-length'] = Buffer.byteLength(body);
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    let req;
-    let res;
-    const finish = (error, value) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (error) reject(error);
-      else resolve(value);
-    };
-    const timer = setTimeout(() => {
-      const error = new Error(`等待超时（${Math.round(timeoutMs / 1000)}s）`);
-      finish(error);
-      req?.destroy(error);
-      res?.destroy();
-    }, timeoutMs);
-    timer.unref?.();
-    try {
-      req = http.request({
-        hostname: url.hostname,
-        port: url.port || 80,
-        path: url.pathname + url.search,
-        method: init.method || (init.body != null ? 'POST' : 'GET'),
-        headers,
-        timeout: 0
-      }, (response) => {
-        res = response;
-        const chunks = [];
-        let size = 0;
-        response.on('data', (chunk) => {
-          if (settled) return;
-          size += chunk.length;
-          // 桥接的 wait 响应本来就是小 JSON；超过 4MB 说明对端异常，别把内存吃光。
-          if (size > 4 * 1024 * 1024) {
-            finish(new Error('等待响应体过大，已中止'));
-            response.destroy();
-            return;
-          }
-          chunks.push(chunk);
-        });
-        response.on('error', (error) => finish(error));
-        response.on('aborted', () => finish(new Error('等待响应中断')));
-        response.on('close', () => { if (!response.complete) finish(new Error('等待响应中断')); });
-        response.on('end', () => {
-          if (settled) return;
-          let parsed = null;
-          try { parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { parsed = null; }
-          const status = response.statusCode || 0;
-          if (status < 200 || status >= 300) {
-            finish(new Error(errorText(parsed?.error, `桥接 API HTTP ${status}`)));
-            return;
-          }
-          if (parsed && typeof parsed === 'object' && parsed.ok === false) {
-            finish(new Error(errorText(parsed.error, '桥接 API 返回 ok:false（未说明原因）')));
-            return;
-          }
-          finish(null, parsed);
-        });
-      });
-      req.on('error', (error) => finish(error));
-      req.end(body);
-    } catch (error) {
-      finish(error);
-      req?.destroy();
-    }
-  });
 }
 
 async function authorizeRead(key) {
@@ -491,7 +192,7 @@ async function legacyReadToolAllowed() {
   return String(status?.mode ?? '') === 'closed-agent';
 }
 
-const server = new McpServer({ name: 'onebot-safe', version: '3.5.0-beta.86' });
+const server = new McpServer({ name: 'onebot-safe', version: '3.5.0-beta.87' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
 //

@@ -128,6 +128,7 @@ import { createAuditAndToolLogManager } from './bridge/audit-and-tool-log.js';
 import { createWakePromptAndScheduler } from './bridge/wake-prompt-and-scheduler.js';
 import { createIncomingCommandAndChatHandler } from './bridge/incoming-command-and-chat-handler.js';
 import { createMuxAndNoticeRuntime } from './bridge/mux-and-notice-runtime.js';
+import { createSessionRegistry } from './bridge/session-registry.js';
 import {
   ADMIN_ONLY_V2_PATHS, TOKENLESS_AGENT_ALLOWED_PREFIXES, createBiliRoamCoverRuntime,
   createConsoleAuthAndTurnGuards, createSemanticAndRolloverRuntime,
@@ -598,6 +599,33 @@ async function main() {
   const factCheckAutoCooldown = new Map();
   const pendingFactCheckPrevCooldown = new Map();
   const pendingFactCheckByKey = new Map();
+  const sessionRegistry = createSessionRegistry({
+    byKeyMaps: [
+      slangWindows, slangExtractionCooldowns, slangSubmitTimes, feedbackTimes, turnNoticeTimes,
+      wakeConfigMissCount, sessionPromises, promptQueues, pendingCarryoverReasons, genericWakeCounter,
+      genericChannelLocks, pendingNcmEventByKey, messageMediaStore, seenForwardIds,
+      { store: sessionTransportMap, isTransport: true },
+      factCheckAutoCooldown, pendingFactCheckPrevCooldown, pendingFactCheckByKey,
+      social.states, social.recentMessages, social.pendingSummaries, social.silentContext,
+    ],
+    byKeySets: [pendingWakeKeys, hostLookupUsedKeys, wakeConfigUpdatedKeys, markReadCalledKeys],
+    bySessionIdMaps: [reverse, collectors, pendingSendToolCalls, v2TurnStartAt, toolCallNames, modelAppliedSessions, social.silentTurns],
+    bySessionIdSets: [sendToolSucceededSessions, turnLeaseNoted, social.exitingSessions],
+    boundedStores: [
+      { name: 'sessionTransportMap', store: sessionTransportMap, maxEntries: 2000 },
+      { name: 'feedbackTimes', store: feedbackTimes, maxEntries: 2000 },
+      { name: 'turnNoticeTimes', store: turnNoticeTimes, maxEntries: 2000 },
+      { name: 'factCheckAutoCooldown', store: factCheckAutoCooldown, maxEntries: 2000 },
+      { name: 'pendingFactCheckPrevCooldown', store: pendingFactCheckPrevCooldown, maxEntries: 1000 },
+      { name: 'pendingFactCheckByKey', store: pendingFactCheckByKey, maxEntries: 1000 },
+      { name: 'slangExtractionCooldowns', store: slangExtractionCooldowns, maxEntries: 2000 },
+      { name: 'slangSubmitTimes', store: slangSubmitTimes, maxEntries: 2000 },
+      { name: 'wakeConfigMissCount', store: wakeConfigMissCount, maxEntries: 2000 },
+      { name: 'modelAppliedSessions', store: modelAppliedSessions, maxEntries: 2000 },
+      { name: 'seenMessageIds', store: seenMessageIds, maxEntries: 8000 },
+    ],
+  });
+  setInterval(() => { sessionRegistry.sweepBoundedStores(); }, 300_000).unref?.();
   function rollbackFactCheckAutoCooldown(key, reason) {
     if (String(reason ?? '').split(':')[0] !== 'fact_check_auto') return;
     if (!pendingFactCheckPrevCooldown.has(key)) return;
@@ -1581,6 +1609,7 @@ async function main() {
   const {
     handleIncoming, handlePokeNotice, recallIncoming,
   } = createIncomingCommandAndChatHandler({
+    sessionRegistry,
     ROOT, MAX_MEDIA_COUNT, MAX_MEDIA_STORE_PER_KEY, DSH_CONTROL_TIMEOUT_MS, SILENT_MARKER,
     DIRECTION_HINT, SPACE_SPLIT_HINT,
     getCfg: () => cfg,

@@ -1,3 +1,4 @@
+import { isExternalChatBackendMode } from '../external-chat-backend.js';
 import { canBudgetHistory } from './simple-question-budget.js';
 import { passesMemoryQueryGate } from '../bm25-search.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -610,7 +611,7 @@ export function createSendChainAndPromptQueue(deps) {
       : Number(fast?.preCacheTimeoutMs) || 250;
     const cap = Number(fast?.wakePrepareTimeoutMs) || Math.max(recall, image);
     const ownerInterop = wakeAccess(key);
-    return { start: Date.now(), deferVision: fast?.asyncVisionBackfill !== false && defer, access: accessKey(ownerInterop), ownerInterop, recallQuery, skipRemoteEmbed,
+    return { start: Date.now(), deferVision: !isExternalChatBackendMode(cfg.agy?.mode) && fast?.asyncVisionBackfill !== false && defer, access: accessKey(ownerInterop), ownerInterop, recallQuery, skipRemoteEmbed,
       recall: Math.max(1, Math.min(cap, recall)), image: Math.max(1, Math.min(cap, image)) };
   }
 

@@ -1,3 +1,4 @@
+import { lookupLocalMessageByIdOrSeq } from './outbound-reply-pipeline.js';
 /**
  * 群成员名片/归属校验与引用回复消息解析器
  * (src/bridge/group-member-reply-resolver.js)
@@ -210,7 +211,16 @@ export function createGroupMemberAndReplyResolver({
       // 共享查询，归属判断仍逐请求执行，不能跨群、跨平台复用。
       const raw = scope
         ? await incomingRead(scope, sKey, `quote:${numericId}`, (bot, opts) => bot.getMessage(numericId, opts))
-        : await joinLookup(messagesInFlight, cacheKey, () => getBotForKey(sKey).getMessage(numericId));
+        : await (() => {
+          let timer;
+          return Promise.race([
+            joinLookup(messagesInFlight, cacheKey, () => getBotForKey(sKey).getMessage(numericId, { timeoutMs: 650 })),
+            new Promise((resolve) => {
+              timer = setTimeout(() => resolve(null), 650);
+              timer.unref?.();
+            }),
+          ]).finally(() => clearTimeout(timer));
+        })();
       if (scope && (!scope.active() || raw?.recalled
         || String(raw?.message_id ?? raw?.messageId ?? messageId) !== String(messageId)
         || (raw?.sender?.user_id != null && raw.user_id != null && String(raw.sender.user_id) !== String(raw.user_id)))) return null;
@@ -293,8 +303,7 @@ export function createGroupMemberAndReplyResolver({
   async function resolveReplyTargetV2(st, kind, convId, ref, platform = '', { idOnly = false } = {}) {
     const refStr = String(ref ?? '').trim();
     if (!refStr) return null;
-    const found = Array.isArray(st?.recentMessages) ? st.recentMessages.find((m) => m && String(m.seq) === refStr) : null;
-    const local = found?.messageId ? found : st?.recentMessages?.findLast(m => m && String(m.messageId) === refStr);
+    const { bySeq: found, local } = lookupLocalMessageByIdOrSeq(st, refStr);
     if (local?.recalled) return null;
     const incoming = incomingRefs.get(local);
     if (incoming) {

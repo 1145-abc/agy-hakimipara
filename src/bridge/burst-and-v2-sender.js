@@ -1,3 +1,4 @@
+import { computeAdaptiveShortBubbleFactor } from './outbound-reply-pipeline.js';
 import { captureTextReceipt } from '../runtime-metrics.js';
 import { text } from '../onebot-client.js';
 import { parsePlatformKey } from '../platform-key.js';
@@ -282,17 +283,38 @@ export function createBurstAndV2Sender({
       const perChar = Number(sendCfg.gapPerCharMs) || 20;
       for (let i = 0; i < messages.length - 1; i++) {
         const chars = Math.max(1, String(messages[i] || '').length);
-        delays.push(clampGapV2(Math.round((base + chars * perChar) * tScale), sendCfg));
+        const shortFactor = sendCfg?.adaptiveShortGap === true
+          ? computeAdaptiveShortBubbleFactor(messages[i + 1])
+          : 1;
+        const rawByLen = Math.round((base + chars * perChar) * tScale * shortFactor);
+        if (shortFactor < 1) {
+          const adaptiveFloor = Math.min(Math.max(180, Number(sendCfg.burstIntervalMinMs) || 300), 220);
+          const maxCap = Math.max(adaptiveFloor, Number(sendCfg.maxGapMs) || 10000);
+          delays.push(Math.min(maxCap, Math.max(adaptiveFloor, rawByLen)));
+        } else {
+          delays.push(clampGapV2(rawByLen, sendCfg));
+        }
       }
     } else {
       const tScale = typeof getTypingScale === 'function' ? (Number(getTypingScale()) || 1) : 1;
       const longProb = Math.min(1, Math.max(0, Number(sendCfg.longGapProbability) || 0));
+      const enableAdaptiveAuto = sendCfg?.adaptiveShortGap === true;
       for (let i = 0; i < messages.length - 1; i++) {
         const useLong = longProb > 0 && Math.random() < longProb;
         const min = useLong ? (Number(sendCfg.longGapMinMs) || 5000) : (Number(sendCfg.burstIntervalMinMs) || 350);
         const max = useLong ? (Number(sendCfg.longGapMaxMs) || 10000) : (Number(sendCfg.burstIntervalMaxMs) || 900);
         const rawSample = randInt(Math.max(100, min), Math.max(100, max));
-        delays.push(clampGapV2(Math.round(rawSample * tScale), sendCfg));
+        const lenFactor = (!useLong && enableAdaptiveAuto)
+          ? computeAdaptiveShortBubbleFactor(messages[i + 1])
+          : 1;
+        if (!useLong && enableAdaptiveAuto && lenFactor < 1) {
+          const adaptiveFloor = Math.min(Math.max(180, min), 220);
+          const scaled = Math.max(adaptiveFloor, Math.round(rawSample * tScale * lenFactor));
+          const maxCap = Math.max(adaptiveFloor, Number(sendCfg.maxGapMs) || 10000);
+          delays.push(Math.min(maxCap, scaled));
+        } else {
+          delays.push(clampGapV2(Math.round(rawSample * tScale * lenFactor), sendCfg));
+        }
       }
     }
     if (gapMode === 'auto' && (gapMs === undefined || Number.isNaN(gapMs))

@@ -43,6 +43,7 @@ async function readBefore(stage, deadline, current, commits, read) {
 }
 
 export function createIncomingCommandAndChatHandler({
+  sessionRegistry = null,
   ROOT,
   MAX_MEDIA_COUNT,
   MAX_MEDIA_STORE_PER_KEY,
@@ -557,6 +558,8 @@ export function createIncomingCommandAndChatHandler({
         forgetAgentToken(key);
         socialV2.conversations.delete(key);
         seenForwardIds.delete(key);
+        sessionRegistry?.cleanupSession?.({ key, sessionId: old, preserveTransport: true });
+        sessionRegistry?.sweepBoundedStores?.();
         saveSocialV2State();
         saveState();
         try { await withTimeout(api.stopSessionWork(old), DSH_CONTROL_TIMEOUT_MS, 'stopSessionWork'); }

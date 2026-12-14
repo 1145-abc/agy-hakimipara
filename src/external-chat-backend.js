@@ -448,7 +448,7 @@ const DEFAULT_CORE_CAT_PERSONA_SYSTEM = [
   '2. 像真人在手机 QQ 上随手打字，短句口语为主，禁止使用 Markdown 标题、列表编号或代码块，不要做群聊总结或客服腔。',
 ].join('\n');
 
-let cachedAgentsMd = { filePath: '', mtimeMs: -1, corePrefix: '' };
+let cachedAgentsMd = { filePath: '', mtimeMs: -1, size: -1, corePrefix: '' };
 
 function loadCorePersonaFromAgentsMd(workspaceDir = '') {
   if (!workspaceDir) return DEFAULT_CORE_CAT_PERSONA_SYSTEM;
@@ -456,14 +456,19 @@ function loadCorePersonaFromAgentsMd(workspaceDir = '') {
   try {
     const st = fs.statSync(fp);
     if (!st.isFile() || st.size <= 0 || st.size > 256 * 1024) return DEFAULT_CORE_CAT_PERSONA_SYSTEM;
-    if (cachedAgentsMd.filePath === fp && cachedAgentsMd.mtimeMs === st.mtimeMs && cachedAgentsMd.corePrefix) {
+    if (
+      cachedAgentsMd.filePath === fp
+      && cachedAgentsMd.mtimeMs === st.mtimeMs
+      && cachedAgentsMd.size === st.size
+      && cachedAgentsMd.corePrefix
+    ) {
       return cachedAgentsMd.corePrefix;
     }
     const raw = fs.readFileSync(fp, 'utf8').replace(/\r\n/g, '\n');
     const sec3Idx = raw.indexOf('\n## 三、');
     const core = (sec3Idx > 80 ? raw.slice(0, sec3Idx) : raw).trim();
     const finalPrefix = core || DEFAULT_CORE_CAT_PERSONA_SYSTEM;
-    cachedAgentsMd = { filePath: fp, mtimeMs: st.mtimeMs, corePrefix: finalPrefix };
+    cachedAgentsMd = { filePath: fp, mtimeMs: st.mtimeMs, size: st.size, corePrefix: finalPrefix };
     return finalPrefix;
   } catch {
     return DEFAULT_CORE_CAT_PERSONA_SYSTEM;
@@ -507,11 +512,24 @@ export function isGroupWakePrompt(promptText, sessionKey = '') {
   return /【目标会话】\s*(?:(?:qq|wechat):)?group:\d+/i.test(String(promptText || ''));
 }
 
+export function buildExternalTurnDynamicAnchor(promptText = '') {
+  if (!isSocialV2WakePrompt(promptText)) return '';
+  const snap = parseSnapshotFromWakePrompt(promptText);
+  const hasSeq = Number.isSafeInteger(Number(snap?.readThroughSeq)) && Number(snap?.readThroughSeq) >= 0;
+  const lookupAlreadyUsed = String(promptText).includes('<lookup-result ');
+  if (!hasSeq && !lookupAlreadyUsed) return '';
+  const parts = [];
+  if (hasSeq) parts.push(`本轮 seq="${snap.readThroughSeq}"`);
+  if (lookupAlreadyUsed) parts.push('本轮已提供 <lookup-result>，严禁再次输出 <lookup/>，请直接用 <cat-reply> 或 <cat-silent/> 收尾');
+  return `\n\n【本轮协议动态锚点】${parts.join('；')}`;
+}
+
 export function buildExternalSystemInstruction({
   promptText = '',
   workspaceDir = '',
   sessionKey = '',
   hasFunctionTools = false,
+  staticPrefix = false,
 } = {}) {
   if (sessionKey === 'slang:learner') {
     return '你是精准的中文群聊语境分析助手，请严格按用户提示词要求的格式输出结果。';
@@ -520,11 +538,11 @@ export function buildExternalSystemInstruction({
   if (!isSocialV2WakePrompt(promptText)) {
     return core;
   }
-  const snap = parseSnapshotFromWakePrompt(promptText);
-  const seqVal = Number.isSafeInteger(Number(snap?.readThroughSeq)) && Number(snap?.readThroughSeq) >= 0
+  const snap = staticPrefix ? null : parseSnapshotFromWakePrompt(promptText);
+  const seqVal = !staticPrefix && Number.isSafeInteger(Number(snap?.readThroughSeq)) && Number(snap?.readThroughSeq) >= 0
     ? String(snap.readThroughSeq)
     : '快照中的readThroughSeq数字';
-  const lookupAlreadyUsed = String(promptText).includes('<lookup-result ');
+  const lookupAlreadyUsed = staticPrefix ? false : String(promptText).includes('<lookup-result ');
 
   const modeNotice = hasFunctionTools
     ? '当前回合发言与标已读走极速 XML 收尾协议（**不可调用** `qq_send_message`、`qq_mark_read`、`qq_wait_for_messages` 等发文字函数；若需查当前时间、联网搜索、搜图发图、查猫的记忆、发表情包或设闹钟提醒，可先发起原生函数调用，获取结果后再用下方 XML 标签完成最终回复，严禁输出伪代码或行动总结）。'
@@ -1485,12 +1503,17 @@ export async function executeExternalChatTurn({
   const hasFunctionTools = activeTools.length > 0 && typeof activeExecutor === 'function';
 
   const historyMessages = conversationStore ? conversationStore.getMessages(activeConvId) : [];
+  const useStaticSystemPrefix = isV2EnvelopeTurn;
   const systemInstruction = buildExternalSystemInstruction({
     promptText,
     workspaceDir,
     sessionKey,
     hasFunctionTools,
+    staticPrefix: useStaticSystemPrefix,
   });
+  const effectiveUserPrompt = useStaticSystemPrefix
+    ? `${promptText}${buildExternalTurnDynamicAnchor(promptText)}`
+    : promptText;
   const images = normCfg.visionEnabled
     ? extractPreCachedImagesFromPrompt(promptText, { stateDir, workspaceDir })
     : [];
@@ -1504,7 +1527,7 @@ export async function executeExternalChatTurn({
     model: resolvedModel,
     systemInstruction,
     historyMessages,
-    promptText,
+    promptText: effectiveUserPrompt,
     images,
     tools: activeTools,
     executeToolCall: activeExecutor,

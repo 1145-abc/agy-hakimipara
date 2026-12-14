@@ -1,3 +1,4 @@
+import { getSoftErrorSnapshot } from '../runtime-error-telemetry.js';
 /**
  * 用量分析（Token / Prompt Audit）、环境体检 Doctor 与系统版本热更新 HTTP 路由模块 (src/routes/usage-and-system.js)
  */
@@ -208,6 +209,7 @@ export function createUsageAndSystemRoutes(ctx) {
       }
       if (req.method === 'GET' && url.pathname === '/api/system/runtime-queue') {
         sendJson({
+        softErrors: getSoftErrorSnapshot(),
           ok: true,
           runtimeQueue: runtimeDb?.getQueueStats?.() || null,
           elasticRollover: elasticRollover?.getPoolStats?.() || null,

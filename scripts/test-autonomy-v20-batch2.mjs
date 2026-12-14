@@ -310,10 +310,11 @@ try {
     assert.ok(status.thoughtOutbox.some((t) => t.status === 'delivered'), 'Outbox 应完整记录 delivered 终态');
 
     // 沉睡记忆拾起兜底测试
+    const daytimeNowTs = Date.parse('2026-06-15T07:00:00Z');
     const dormantEv = classifyOwnerProactiveEvent({
-      nowTs: Date.now(),
-      lastChatTime: Date.now() - 150 * 60_000,
-      lastOwnerAt: Date.now() - 150 * 60_000,
+      nowTs: daytimeNowTs,
+      lastChatTime: daytimeNowTs - 150 * 60_000,
+      lastOwnerAt: daytimeNowTs - 150 * 60_000,
       dormantFact: { id: 9, content: '主人之前买了一台复古胶片相机一直没洗胶卷' },
     });
     assert.ok(dormantEv.category === 'memory_echo' || dormantEv.summary.includes('胶片相机') || dormantEv.category === 'long_absence_miss');

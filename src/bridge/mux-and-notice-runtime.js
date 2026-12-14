@@ -550,8 +550,9 @@ export function createMuxAndNoticeRuntime({
               if (stStream.stepIndex === stepNo && !stStream.poisoned && !stStream.abortedByPerm) {
                 const allowSentenceSplit = cfg.socialV2?.fastPath?.streamSentenceSplit !== false;
                 const liveTurn = wakeTimings.get(frame.sessionId);
+                const isExternalXmlStream = ['openai-compat', 'gemini-api'].includes(String(frame.event.data?.backend || ''));
                 const pref = extractStreamableFastReplyPrefix(stStream.stepText, {
-                  guidedWake: liveTurn?.guidedWake === true && Number.isSafeInteger(liveTurn.turn),
+                  guidedWake: (liveTurn?.guidedWake === true || isExternalXmlStream) && Number.isSafeInteger(liveTurn?.turn),
                   allowClosedShort: Boolean(liveTurn && liveTurn.turn === frame.event.data?.turn
                     && cfg.socialV2?.fastPath?.streamClosedShort !== false),
                   canStreamReply: (id, seq) => canStreamIncomingReply(key, getSocialV2State(key), id, seq),

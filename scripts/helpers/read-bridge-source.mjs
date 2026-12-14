@@ -12,6 +12,8 @@ const CANONICAL_BRIDGE_MODULES = [
   'slang-runtime.js',
   'delivery-cursors.js',
   'companion-and-slow-runtime.js',
+  'session-registry.js',
+  'outbound-reply-pipeline.js',
   'aux-runtime-wiring.js',
   'bili-poll-runtime.js',
   'bili-and-reminder-scheduler.js',

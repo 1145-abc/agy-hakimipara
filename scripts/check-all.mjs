@@ -117,6 +117,30 @@ const syntaxOk = await runPool(syntaxTargets, SYNTAX_CONCURRENCY, async (file) =
 if (!syntaxOk) process.exit(1);
 console.log(`[check-all]    语法检查通过（${syntaxTargets.length} 个文件，耗时 ${Math.round(performance.now() - syntaxT0)}ms）`);
 
+const LINE_BUDGET_RULES = [
+  { rel: 'src/bridge.js', maxExclusive: 2000 },
+  { rel: 'src/extensions-loader.js', maxExclusive: 2000 },
+  { rel: 'src/client-ls-runner.js', maxExclusive: 2850 },
+  { rel: 'src/mcp-onebot-safe.js', maxExclusive: 3350 },
+  { rel: 'src/routes/social-v2-core.js', maxExclusive: 3350 },
+  { rel: 'src/memory-sqlite.js', maxExclusive: 6350 },
+  { rel: 'public/styles/liquid-glass.css', maxInclusive: 9000 },
+];
+
+for (const rule of LINE_BUDGET_RULES) {
+  const full = path.join(ROOT, rule.rel);
+  if (!fs.existsSync(full)) continue;
+  const content = fs.readFileSync(full, 'utf8');
+  const lines = content.endsWith('\n') ? content.split('\n').length - 1 : content.split('\n').length;
+  const limitText = rule.maxInclusive ? `<= ${rule.maxInclusive}` : `< ${rule.maxExclusive}`;
+  const violated = rule.maxInclusive ? (lines > rule.maxInclusive) : (lines >= rule.maxExclusive);
+  if (violated) {
+    console.error(`[check-all] ❌ 架构行数护栏超限: ${rule.rel} 当前 ${lines} 行（要求 ${limitText} 行），请按职责拆分子模块！`);
+    process.exit(1);
+  }
+}
+console.log(`[check-all]    架构行数护栏通过（${LINE_BUDGET_RULES.length} 个核心巨型文件均在预算内）`);
+
 if (syntaxOnly) {
   process.exit(0);
 }

@@ -126,7 +126,7 @@ export function createMediaAndVoiceActions(deps) {
     if ((typeof isOwnerChatSessionKey === 'function' ? isOwnerChatSessionKey : isOwnerQqSessionKey)(key)) {
       onOwnerPrivateSentV2(key, st, [display]);
     }
-    saveSocialV2State();
+    saveSocialV2State({ key });
     if (cfg.socialV2?.memoryV2?.enabled !== false) {
       sqliteMemory.recordEvent({
         scope: key,
@@ -250,7 +250,7 @@ export function createMediaAndVoiceActions(deps) {
         const canAutoFinish = !(isSleepingConfigV2(st.wakeConfig) && preSleepWaitBlockedV2(st, key));
         const markedCount = acknowledgeMessagesV2(st, seqNum);
         if (!canAutoFinish) {
-          saveSocialV2State();
+          saveSocialV2State({ key });
           return { markedRead: false, markedCount };
         }
         if (!st.wakeConfig.infinite && !st.wakeConfig.sleepUntil) st.wakeConfig.infinite = true;
@@ -259,7 +259,7 @@ export function createMediaAndVoiceActions(deps) {
         st.wakeConfig.confirmedBy = 'speak_through_seq';
         cancelReplyCheckV2(key);
         markReadCalledKeys.add(key);
-        saveSocialV2State();
+        saveSocialV2State({ key });
         return { markedRead: true, markedCount };
       } catch {
         return { markedRead: false, markedCount: 0 };
@@ -357,6 +357,18 @@ export function createMediaAndVoiceActions(deps) {
     return Array.isArray(list) && list.includes(idStr);
   }
 
+  const stickerBase64Lru = new Map();
+  const MAX_STICKER_B64_CACHE = 48;
+  let stickerSaveDebounceTimer = null;
+  function scheduleSaveStickerStoreDeferred() {
+    if (stickerSaveDebounceTimer) return;
+    stickerSaveDebounceTimer = setTimeout(() => {
+      stickerSaveDebounceTimer = null;
+      try { saveStickerStoreSafe(); } catch {}
+    }, 350);
+    stickerSaveDebounceTimer.unref?.();
+  }
+
   async function sendStickerV2(key, stickerRef, options = {}) {
     const assertSendAllowed = captureSendGuard(key, { ai: true, explicitAllow: true });
     const entry = await getStickerImageData(stickerRef, key);
@@ -382,16 +394,32 @@ export function createMediaAndVoiceActions(deps) {
       if (!/^\d+$/.test(at)) throw new Error('atUserId 必须是正整数 QQ 号，且不能为 all');
       segments.push({ type: 'at', data: { qq: at } });
     }
-    let image;
-    try {
-      image = await readStickerImageBuffer(entry);
-    } catch (error) {
-      throw new Error(`表情 ${entry.id} 的图片读取失败：${error?.message ?? error}`);
+    const cacheKey = `${entry.id || ''}::${entry.url || ''}::${entry.localPath || ''}`;
+    let encodedFile = stickerBase64Lru.get(cacheKey) || '';
+    if (encodedFile) {
+      stickerBase64Lru.delete(cacheKey);
+      stickerBase64Lru.set(cacheKey, encodedFile);
+    } else {
+      let image;
+      try {
+        image = await readStickerImageBuffer(entry);
+      } catch (error) {
+        throw new Error(`表情 ${entry.id} 的图片读取失败：${error?.message ?? error}`);
+      }
+      encodedFile = 'base64://' + image.buffer.toString('base64');
+      if (encodedFile.length <= 2_800_000) {
+        stickerBase64Lru.set(cacheKey, encodedFile);
+        while (stickerBase64Lru.size > MAX_STICKER_B64_CACHE) {
+          const oldest = stickerBase64Lru.keys().next().value;
+          if (oldest === undefined) break;
+          stickerBase64Lru.delete(oldest);
+        }
+      }
     }
     segments.push({
       type: 'image',
       data: {
-        file: 'base64://' + image.buffer.toString('base64'),
+        file: encodedFile,
         sub_type: 1,
         subType: 1,
         summary: '[动画表情]',
@@ -433,7 +461,7 @@ export function createMediaAndVoiceActions(deps) {
     const updated = markStickerUsed(curEntries, entry.id, 'sticker');
     if (typeof setStickerEntries === 'function') setStickerEntries(updated.entries);
     else stickerEntries = updated.entries;
-    saveStickerStoreSafe();
+    scheduleSaveStickerStoreDeferred();
     rememberSelfSentMessageId(key, data?.message_id);
     return { entry: stickerForScope(updated.entry, key), messageId: data?.message_id ?? null };
   }
@@ -927,7 +955,7 @@ export function createMediaAndVoiceActions(deps) {
       });
       const recentLimit = Number(cfg.socialV2?.context?.recentLimit) || 100;
       if (st.recentMessages.length > recentLimit) st.recentMessages.splice(0, st.recentMessages.length - recentLimit);
-      saveSocialV2State();
+      saveSocialV2State({ key });
       log(`[reserved2] ⚡ 极速标签拍一拍 ${key}${kind === 'group' ? ' -> ' + targetLabel : ''} (${pokeRes.actionUsed})`);
       appendActivity(`${key} [reserved2] 极速拍一拍${kind === 'group' ? ' -> ' + targetLabel : ''}`);
       return { ok: true, targetUserId: resolvedUid, actionUsed: pokeRes.actionUsed };

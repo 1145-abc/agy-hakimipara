@@ -16,6 +16,7 @@ import { normalizeOwnerProactiveState } from '../owner-proactive.js';
 import { sanitizeForwardId } from '../forward.js';
 import { truncateText } from '../md-to-plain.js';
 import { createAsyncAtomicJsonWriter } from '../v2-hybrid-speedup.js';
+import { recordSoftError } from '../runtime-error-telemetry.js';
 
 export function createSocialV2Persistence({
   cfg,
@@ -121,6 +122,10 @@ export function createSocialV2Persistence({
     dirtyKeys.clear();
   }
 
+  function buildJsonOnlySnapshotObject() {
+    return snapshot(socialV2.conversations.keys());
+  }
+
   function buildSocialV2SnapshotObject() {
     clearBatch();
     const obj = snapshot(socialV2.conversations.keys());
@@ -141,11 +146,10 @@ export function createSocialV2Persistence({
     try {
       if (partial && commitSnapshot(snapshot(dirtyKeys), false)) {
         dirtyKeys.clear();
-        // Bound JSON staleness under continuous input. The shutdown hook also
-        // includes this pending export, even if the async writer is idle.
+        // SQLite 已完成增量落盘；周期性 JSON 备份仅导出文件，不重复全表重写 SQLite。
         exportTimer ??= setTimeout(() => {
           exportTimer = null;
-          socialV2AsyncWriter.schedule(buildSocialV2SnapshotObject);
+          socialV2AsyncWriter.schedule(buildJsonOnlySnapshotObject);
         }, 5000);
         exportTimer.unref?.();
         return;
@@ -172,18 +176,26 @@ export function createSocialV2Persistence({
     }
   }
 
-  function saveSocialV2State({ immediate = false, key } = {}) {
-    if (immediate) {
-      flushSocialV2StateNow();
-      return;
-    }
-    if (key && baseline?.has(key) && !socialV2AsyncWriter.isPending()) {
+  function scheduleSaveInternal(key) {
+    if (key && baseline?.has(key)) {
       dirtyKeys.add(key);
       batchTimer ??= setTimeout(persistChanges, 350);
       batchTimer.unref?.();
       return;
     }
     socialV2AsyncWriter.schedule(buildSocialV2SnapshotObject);
+  }
+
+  function saveSocialV2State({ immediate = false, key, defer = false } = {}) {
+    if (immediate) {
+      flushSocialV2StateNow();
+      return;
+    }
+    if (defer) {
+      setImmediate(() => scheduleSaveInternal(key));
+      return;
+    }
+    scheduleSaveInternal(key);
   }
 
   globalThis.__qqCatFlushSocialV2State = () => {
@@ -375,11 +387,17 @@ export function createSocialV2Persistence({
         })();
         if (fileStamp !== null && nowStamp !== null && fileStamp !== nowStamp) {
           log('⚠️ state/social-v2.json 在本次加载期间被其它进程改写，跳过回写以免覆盖更新的状态（是否误开了第二个桥接实例？）');
+        } else if (hasRuntimeSnap && !jsonEditedOffline) {
+          socialV2AsyncWriter.schedule(buildJsonOnlySnapshotObject);
         } else {
           saveSocialV2State();
         }
       }
+      if (!baseline && runtimeDb?.upsertSessionStatesBatch) {
+        baseline = new Map(socialV2.conversations);
+      }
     } catch (error) {
+      recordSoftError('social-v2-persistence.load', error);
       log('读取 socialV2 状态失败:', error?.message ?? error);
     }
   }
