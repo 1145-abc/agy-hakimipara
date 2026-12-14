@@ -4,6 +4,38 @@
   "assetsBase": "",
   "modules": [
     {
+      "id": "fluidsynth-composer",
+      "name": "FluidSynth · AI 编曲工坊",
+      "version": "1.2.0",
+      "description": "零控制台改码自包含编曲引擎：支持监听猫猫回复中的 [HAKIMI_SCORE] 乐谱自动编译 MIDI、调用本机 FluidSynth/FFmpeg 渲染，并经用户显式授权通过 OneBot HTTP 发回 QQ；同时提供 /编曲、/发曲 指令与可选桌面端 MCP 引导。",
+      "module": "daily",
+      "capsuleId": "fluidsynth-composer",
+      "capsuleLabel": "AI 编曲工坊",
+      "tags": [
+        "编曲",
+        "音乐",
+        "MIDI",
+        "FluidSynth",
+        "OneBot"
+      ],
+      "author": "HAKIMI☆PARA Community",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "3.2.0",
+      "requires": [],
+      "capabilities": [
+        "process",
+        "filesystem",
+        "network",
+        "onebot"
+      ],
+      "path": "packages/fluidsynth-composer-v1.2.0.zip",
+      "sha256": "1098fa14be48ae00be97ad5857f0e4a2758397858bdd5e4685637253c0442ba9",
+      "sizeBytes": 39007,
+      "publishedAt": "2026-12-13"
+    },
+    {
       "id": "live-keyword-watch",
       "name": "日常围观 · 关键词哨兵",
       "version": "1.0.0",
