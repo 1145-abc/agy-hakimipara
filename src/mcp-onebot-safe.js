@@ -193,7 +193,7 @@ async function legacyReadToolAllowed() {
   return String(status?.mode ?? '') === 'closed-agent';
 }
 
-const server = new McpServer({ name: 'onebot-safe', version: '4.1.1-beta.2' });
+const server = new McpServer({ name: 'onebot-safe', version: '4.1.1-beta.3' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
 //
@@ -459,6 +459,8 @@ const GROUP_ACTION_TOOL_CATEGORY = new Map([
   ['qq_recall_message', 'reactionOrRecall'],
   ['qq_schedule_adjust', 'scheduleAdjust'],
   ['qq_qzone', 'qzone'],
+  ['qq_roll_dice', 'trpgDice'],
+  ['qq_trpg_sheet', 'trpgDice'],
 ]);
 
 const CLIENT_LS_SLIM_REDUNDANT_TOOLS = new Set([
@@ -538,6 +540,8 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
   desktop_hakimi_memory_delete: '【仅限IDE编程窗口·聊天会话禁调】按id删除跨端共享记忆。',
   qq_remote_task: '【/agy 远程任务专用】凭 taskToken 向管理员手机发起秒级拍板(ask_owner)、跨会话查消息或通知。',
   qq_group_admin: '执行受限群管动作（mute=禁言/unmute=解禁/kick=踢人/set_card=改群名片，受三维权限矩阵与主人保护硬门控）。',
+  qq_roll_dice: '调用跑团真随机掷骰引擎（1d100/3d6+2/b1/p1），支持 CoC7 成功等级判定、暗骰(hidden)与公屏广播(announce)。',
+  qq_trpg_sheet: '管理当前群聊跑团人物卡、战斗先攻顺位推进(init_next)与海豹牌堆抽取(draw_deck)。',
 });
 
 const CLIENT_LS_SLIM_HIDDEN_OPTIONAL_FIELDS = Object.freeze({
@@ -1575,22 +1579,26 @@ if (cfg.socialV2?.tools?.trpgDice !== false && cfg.socialV2?.trpg?.allowAiTools 
 
   server.tool(
     'qq_trpg_sheet',
-    '读取或更新当前群聊玩家的跑团人物卡与战斗先攻表（在当 KP/DM 扣除玩家 HP/SAN/MP、查看技能数值或查看先攻顺位时调用）。',
+    '读取或更新当前群聊玩家的跑团人物卡、推进战斗先攻顺位或从海豹牌堆抽牌（在当 KP/DM 扣除玩家 HP/SAN/MP、查看技能数值、推进先攻回合或抽取线索/遭遇牌时调用）。',
     {
       key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
-      action: z.enum(['get', 'list', 'set', 'adjust', 'init_list', 'init_clear']).describe('操作类型：get 查单人卡 / list 列全群卡 / set 设属性 / adjust 增减属性(如 hp 减 -1d6) / init_list 查先攻 / init_clear 清先攻'),
+      action: z.enum(['get', 'list', 'set', 'adjust', 'init_list', 'init_next', 'init_clear', 'draw_deck']).describe('操作类型：get 查单人卡 / list 列全群卡 / set 设属性 / adjust 增减属性(如 hp 减 -1d6) / init_list 查先攻 / init_next 推进下一位先攻回合 / init_clear 清先攻 / draw_deck 抽海豹牌堆'),
       userId: z.string().optional().describe('玩家 QQ/数字 ID（get/set/adjust 必填）'),
-      playerName: z.string().optional().describe('可选：玩家昵称'),
+      playerName: z.string().optional().describe('可选：玩家或抽牌人名称'),
       attr: z.string().optional().describe('adjust 模式下的属性名（如 hp, san, mp, 侦查）'),
       delta: z.string().optional().describe('adjust 模式下的增减表达式（如 -2、+3、-1d6）'),
       attrs: z.record(z.string(), z.number()).optional().describe('set 模式下的属性键值对象（如 { hp: 12, san: 60 }）'),
+      deckName: z.string().optional().describe('draw_deck 模式下的海豹牌堆名（如 调查线索 / 塔罗牌，留空则返回可用公开牌组列表）'),
+      count: z.number().int().min(1).max(10).optional().describe('draw_deck 抽取次数（1~10，默认 1）'),
+      announce: z.boolean().optional().describe('可选：为 true 时将抽牌、先攻推进或属性变更播报至群公屏并记入跑团日志'),
+      hidden: z.boolean().optional().describe('可选：draw_deck 是否为 KP 暗抽（true 时仅返回给模型，不发公屏）'),
     },
-    async ({ key, token, action, userId, playerName, attr, delta, attrs }) => {
+    async ({ key, token, action, userId, playerName, attr, delta, attrs, deckName, count, announce, hidden }) => {
       try {
         const data = await agentApi('/api/socialV2/trpg/sheet', {
           method: 'POST',
-          body: JSON.stringify({ key, token, action, userId, playerName, attr, delta, attrs }),
+          body: JSON.stringify({ key, token, action, userId, playerName, attr, delta, attrs, deckName, count, announce, hidden }),
           headers: { 'x-agent-token': token },
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };

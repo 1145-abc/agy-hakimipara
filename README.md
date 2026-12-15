@@ -1,8 +1,8 @@
-# 🐾 AGY哈基米控制台 · HAKIMI☆PARA (`agy-hakimipara`) ![Version](https://img.shields.io/badge/version-v4.1.1--beta.2-blue)
+# 🐾 AGY哈基米控制台 · HAKIMI☆PARA (`agy-hakimipara`) ![Version](https://img.shields.io/badge/version-v4.1.1--beta.3-blue)
 
 <p align="left">
   <img src="assets/author-avatar.jpg" width="76" height="76" alt="Bilibili 陆嘉静" style="border-radius:16px;vertical-align:middle;margin-right:12px" />
-  <b>作者：Bilibili 陆嘉静 · 当前版本：v4.1.1-beta.2</b>
+  <b>作者：Bilibili 陆嘉静 · 当前版本：v4.1.1-beta.3</b>
 </p>
 
 > **在 Google Antigravity 客户端里开一座哈基米乐园（HAKIMI☆PARA）**  
@@ -12,6 +12,7 @@
 
 ## ✨ 项目亮点
 
+- **🎲 海豹兼容 0-Token 跑团骰娘底座 & 短局群聊桌游状态机（v4.1.1-beta.3）**：内置零模型消耗真随机骰点核心，完整兼容海豹 JSON/YAML `.draw` 权重牌堆、`.pc` 跨群多角色卡与 `.st export` 导卡串、`.sn` 自动群名片、`.rav` 双人对抗与 `@代骰`、`.init next` 先攻推进及 `.log` 跑团日志多格式导出（TXT / 海豹染色 JSON / HTML）；同时基于「入座玩家分流 + 15 分钟自动散桌 + 跨重启快照恢复」架构内置 **海龟汤（50 汤双模裁判）、谁是卧底（120 组词对 0-Token 状态机）与数字炸弹**，未入座群友水群 100% 零打扰。
 - **🧩 原生 Antigravity 客户端插件（免装 CLI 开箱即用）**：安装后直接在 Antigravity 右侧辅助面板（Sidecar Aux Pane）打开完整可视化控制台，**直接调用客户端内置 Language Server 引擎推理，无需额外安装外部 `agy` CLI**；同时保留 `auto / client-ls / agy-cli` 双引擎自由切换，客户端关闭时也可挂后台 CLI 独立运行。
 - **🔌 标准 OneBot v11 全协议适配**：纯 Node.js 原生实现 RFC 6455 正向 WebSocket、反向 WebSocket（推荐，零端口配置）与 HTTP API 混合通道，支持在线测试连通性与一键免重启热切换。
 - **🧭 三步可视化接入向导**：内置 NapCatQQ、OpenQQ、SnowLuma、LLOneBot、Lagrange.OneBot 预设卡片、本机配置文件一键导入令牌、反向 WS 地址一键复制、连通性实时诊断，以及**一键拉取群列表/好友列表勾选白名单与主人 QQ**，告别手改 `config.json`。

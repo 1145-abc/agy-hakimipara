@@ -1071,6 +1071,7 @@
     { sectionId: "section-social-v2", saveBtnIds: ["v2ConfigSaveTop", "v2ConfigSave", "cgSaveBtn"] },
     { sectionId: "section-v2-factcheck", saveBtnIds: ["v2FcSaveBtn"] },
     { sectionId: "section-v2-trpg", saveBtnIds: ["v2TrpgSaveBtn"] },
+    { sectionId: "section-v2-tabletop", saveBtnIds: ["v2TabletopSaveBtn"] },
     { sectionId: "section-v2-qzone", saveBtnIds: ["qzSaveConfigBtn"] },
     { sectionId: "section-slang", saveBtnIds: ["slangConfigSave"], allowIds: ["slangEnabled", "slangAutoExtract", "slangAutoResearch", "slangAutoConfirm"] },
     { sectionId: "section-remote-task", saveBtnIds: ["rtSaveBtn"], denyIds: ["rtEnabled"] },

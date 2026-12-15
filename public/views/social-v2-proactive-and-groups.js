@@ -899,6 +899,7 @@ function setV2MainTab(targetTab, { animate = true } = {}) {
   const v2Sec = document.getElementById('section-social-v2');
   const factSec = document.getElementById('section-v2-factcheck');
   const trpgSec = document.getElementById('section-v2-trpg');
+  const tabletopSec = document.getElementById('section-v2-tabletop');
   const qzoneSec = document.getElementById('section-v2-qzone');
   const prevPanels = [];
   document.querySelectorAll('#section-social-v2 [data-v2-panel]').forEach((p) => {
@@ -906,6 +907,7 @@ function setV2MainTab(targetTab, { animate = true } = {}) {
   });
   if (factSec && !factSec.hidden) prevPanels.push(factSec);
   if (trpgSec && !trpgSec.hidden) prevPanels.push(trpgSec);
+  if (tabletopSec && !tabletopSec.hidden) prevPanels.push(tabletopSec);
   if (qzoneSec && !qzoneSec.hidden) prevPanels.push(qzoneSec);
 
   let shownPanel = null;
@@ -923,6 +925,7 @@ function setV2MainTab(targetTab, { animate = true } = {}) {
     });
     if (factSec) factSec.hidden = !showAddons;
     if (trpgSec) trpgSec.hidden = !showAddons;
+    if (tabletopSec) tabletopSec.hidden = !showAddons;
     if (qzoneSec) qzoneSec.hidden = !showAddons;
     if (nextTab === 'features') {
       const hubBody = document.getElementById('v2HubBody');
@@ -944,7 +947,7 @@ function setV2MainTab(targetTab, { animate = true } = {}) {
   if (shouldAnim) {
     window.transitionSubTabPanels({
       prevEls: prevPanels,
-      nextEls: () => (showAddons ? [factSec, qzoneSec, trpgSec].filter(Boolean) : [shownPanel].filter(Boolean)),
+      nextEls: () => (showAddons ? [factSec, qzoneSec, trpgSec, tabletopSec].filter(Boolean) : [shownPanel].filter(Boolean)),
       dir: motion.dir,
       span: motion.span,
       hostCard: null,
@@ -1715,7 +1718,7 @@ window.revealSectionInSubTabs = function (page, sectionOrTargetId) {
     return;
   }
   if (page === 'social-v2') {
-    if (sectionOrTargetId === 'section-v2-factcheck' || sectionOrTargetId === 'section-v2-trpg' || sectionOrTargetId === 'section-v2-qzone') {
+    if (sectionOrTargetId === 'section-v2-factcheck' || sectionOrTargetId === 'section-v2-trpg' || sectionOrTargetId === 'section-v2-tabletop' || sectionOrTargetId === 'section-v2-qzone') {
       setV2MainTab('addons', { animate: false });
     }
     return;

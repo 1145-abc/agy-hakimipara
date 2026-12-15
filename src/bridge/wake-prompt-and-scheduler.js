@@ -1600,7 +1600,7 @@ export function createWakePromptAndScheduler(deps) {
     reminder: 110,
     private: 100,
     fact_check: 95,
-    trpg_crit: 95,
+    trpg_crit: 95, tabletop_host: 95,
     atMention: 90,
     fact_check_auto: 90,
     question: 80,
@@ -1629,7 +1629,7 @@ export function createWakePromptAndScheduler(deps) {
 
   const TIMER_WAKE_REASONS = new Set(['timeout', 'replyCheck', 'proactiveCheck', 'ownerEventAlarm', 'ownerMorningAlarm', 'ncmSoloOpen', 'ncm_solo_open', 'ncmTrackChange', 'ncm_track_change', 'ncmInviteAuto', 'ncm_invite_auto', 'bootstrap', 'admin']);
   function isDirectedWakeReason(reason) {
-    return ['private', 'atMention', 'nameMention', 'poke', 'fact_check', 'fact_check_auto', 'trpg_crit'].includes(String(reason ?? '').split(':')[0]);
+    return ['private', 'atMention', 'nameMention', 'poke', 'fact_check', 'fact_check_auto', 'trpg_crit', 'tabletop_host'].includes(String(reason ?? '').split(':')[0]);
   }
 
   function isTimerWakeReason(reason) {

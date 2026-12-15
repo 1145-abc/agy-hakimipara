@@ -24,6 +24,7 @@ import { buildAssistantStickerRecord, prepareOutboundV2Messages, raceAutoVoiceWi
 import path from 'node:path';
 import { normalizeAffectionConfig } from '../affection-system.js';
 import { normalizeTrpgConfig } from '../trpg-dice.js';
+import { normalizeTabletopConfig } from '../tabletop-games.js';
 import { normalizeFactCheckConfig } from '../fact-check.js';
 import { normalizeMaxConcurrentTurns } from '../agy-client.js';
 import { resolveCodexBinary } from '../codex-imagegen.js';
@@ -180,6 +181,9 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
       }
       if (isPlainObj(body.trpg)) {
         merged.trpg = normalizeTrpgConfig(body.trpg, current.trpg);
+      }
+      if (isPlainObj(body.tabletop)) {
+        merged.tabletop = normalizeTabletopConfig(body.tabletop, current.tabletop);
       }
       if (isPlainObj(body.affection)) {
         merged.affection = normalizeAffectionConfig(body.affection, current.affection);

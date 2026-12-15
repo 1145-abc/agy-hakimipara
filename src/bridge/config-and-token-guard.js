@@ -48,6 +48,7 @@ import { normalizeRemoteTaskConfig } from '../remote-task-runner.js';
 import { normalizeJoinRequestsConfig } from '../join-requests.js';
 import { normalizeUpdaterConfig } from '../self-updater.js';
 import { normalizeTrpgConfig } from '../trpg-dice.js';
+import { normalizeTabletopConfig } from '../tabletop-games.js';
 import { normalizeFactCheckConfig } from '../fact-check.js';
 import { normalizeSemanticAuxConfig } from '../semantic-backend.js';
 import { normalizeDesktopPetConfig } from '../desktop-pet.js';
@@ -627,6 +628,7 @@ export function createConfigAndTokenGuard({
     };
     cfg.socialV2.music = normalizeMusicConfig(cfg.socialV2?.music ?? DEFAULT_MUSIC_CONFIG);
     cfg.socialV2.trpg = normalizeTrpgConfig(cfg.socialV2?.trpg ?? {});
+    cfg.socialV2.tabletop = normalizeTabletopConfig(cfg.socialV2?.tabletop ?? {});
     cfg.socialV2.factCheck = normalizeFactCheckConfig(cfg.socialV2?.factCheck ?? {});
     cfg.socialV2.smartChime = normalizeSmartChimeConfig(cfg.socialV2?.smartChime ?? DEFAULT_SMART_CHIME_CONFIG);
     const isPlainCfgObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);

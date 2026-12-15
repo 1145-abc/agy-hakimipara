@@ -20,6 +20,7 @@ export function createSnapshotAndNoticesRuntime({
   companionState,
   extensionManager,
   factCheckStore,
+  trpgStore = null,
   pendingFactCheckByKey,
   groupWelcomeTracker,
   parsePlatformKey,
@@ -174,7 +175,7 @@ export function createSnapshotAndNoticesRuntime({
     return before - st.unread.length;
   }
 
-  function recordSentMessagesV2(key, messages) {
+  function recordSentMessagesV2(key, messages, opts = {}) {
     const cfg = getCfg();
     const st = getSocialV2State(key);
     const now = Date.now();
@@ -195,6 +196,20 @@ export function createSnapshotAndNoticesRuntime({
         isSelf: true,
         time: now + i * 1000,
       });
+    }
+    if (!opts?.skipTrpgLog && list.length > 0 && trpgStore?.logs?.isRecording?.(key)) {
+      const botName = (typeof getSelfDisplayName === 'function' && getSelfDisplayName()) || 'KP';
+      const botUid = (typeof getSelfUserId === 'function' && getSelfUserId()) || 'bot';
+      for (let i = 0; i < list.length; i++) {
+        trpgStore.logs.recordLine(key, {
+          sender: botName,
+          userId: botUid,
+          text: redactKnownTokensOnly(String(list[i] ?? '')),
+          isDice: false,
+          isBot: true,
+          nowMs: now + i,
+        });
+      }
     }
     if (st.recentMessages.length > recentLimit) st.recentMessages.splice(0, st.recentMessages.length - recentLimit);
     st.preSleepWaitSatisfiedAt = 0;
@@ -226,6 +241,9 @@ export function createSnapshotAndNoticesRuntime({
         reply: joinedSent,
       });
       pendingFactCheckByKey.delete(key);
+    }
+    if (joinedSent.includes('【汤底揭晓】') && trpgStore?.tabletop?.settleSolvedSoup) {
+      trpgStore.tabletop.settleSolvedSoup(key);
     }
     saveSocialV2State({ key });
     if (cfg.socialV2?.memoryV2?.enabled !== false) {

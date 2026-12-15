@@ -13,6 +13,7 @@ import { createSoulMarketRoutes } from './soul-market-routes.js';
 import { createSocialV2CoreRoutes } from './social-v2-core.js';
 import { createSocialV2MediaRoutes } from './social-v2-media.js';
 import { createTrpgRoutes } from './trpg.js';
+import { createTabletopRoutes } from './tabletop.js';
 import { createFactCheckRoutes } from './fact-check.js';
 import { createReminderRoutes } from './reminders.js';
 import { createMusicRoutes } from './music.js';
@@ -50,6 +51,7 @@ export function createBridgeRouter(ctx) {
           createSocialV2CoreRoutes(ctx),
           createSocialV2MediaRoutes(ctx),
           createTrpgRoutes(ctx),
+          createTabletopRoutes(ctx),
           createFactCheckRoutes(ctx),
           createReminderRoutes(ctx),
         ]

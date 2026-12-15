@@ -1,16 +1,21 @@
 /**
- * TRPG 跑团骰娘引擎 & 人物卡持久化 (src/trpg-dice.js)
+ * TRPG 跑团骰娘引擎 & 海豹核心（SealDice）兼容底座 (src/trpg-dice.js)
  *
- * - 零 Token 加密真随机指令（.r/.rb/.rp/.rh/.ra/.rc/.rah/.rab/.rap/.sc/.st/.coc/.dnd/.ri/.ti/.li/.en/.setcoc/.nn/.jrrp/.trpg）
- * - 全指令支持无空格连写（如 .ra力量60、.r1d6+2伤害、.sc1/1d6、.st力量60hp12）
- * - 使用 node:crypto.randomInt 保证真随机，严禁 Math.random
- * - 支持按 (sessionKey, userId) 隔离持久化人物卡、自定义角色名、战斗先攻表与分群房规
- * - 支持大成功 / 大失败导出 critEvent，触发 AI 人设吐槽联动
+ * - 零 Token 加密真随机指令：
+ *   • 基础与检定：.r/.rb/.rp/.rh/.ra/.rc/.rah/.rab/.rap/.rav/.rcv/.sc/.ti/.li/.en/.ri/.init/.coc/.dnd/.ds/.d20/.jrrp
+ *   • 海豹角色卡与名片：.st/.nn/.pc (new/tag/load/save/list/show/del/unbind) / .sn (coc/dnd/auto/off/自定义模板)
+ *   • 海豹牌堆与日志：.draw (JSON/YAML 权重与不放回牌堆) / .log (new/on/off/end/stat/list/get/del)
+ *   • 房规与分群开关：.set (coc/dnd) / .setcoc (0~4) / .bot (on/off/status)
+ * - 支持 `@群友` 代骰与 `.rav / .rcv` 双人对抗检定
+ * - 使用 node:crypto randomInt 保证真随机，严禁 Math.random
  */
 
-import crypto from 'node:crypto';
+import { createHash, randomInt } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createTrpgDeckManager } from './trpg-deck.js';
+import { createTrpgLogManager } from './trpg-log.js';
+import { createTabletopGameManager } from './tabletop-games.js';
 
 export const TRPG_RULE_SETS = ['coc7', 'coc7-strict', 'coc7-0', 'coc7-1', 'coc7-2', 'coc7-3', 'coc7-4', 'dnd5e'];
 
@@ -24,17 +29,26 @@ export const DEFAULT_TRPG_CONFIG = Object.freeze({
 
 const ATTR_ALIASES = new Map([
   ['hp', 'hp'], ['生命', 'hp'], ['体力', 'hp'], ['生命值', 'hp'],
+  ['maxhp', 'maxhp'], ['生命上限', 'maxhp'], ['最大生命', 'maxhp'], ['最大体力', 'maxhp'],
   ['mp', 'mp'], ['魔法', 'mp'], ['魔法值', 'mp'], ['魔力', 'mp'],
+  ['maxmp', 'maxmp'], ['魔法上限', 'maxmp'],
   ['san', 'san'], ['理智', 'san'], ['理智值', 'san'], ['san值', 'san'],
+  ['maxsan', 'maxsan'], ['理智上限', 'maxsan'],
   ['luck', 'luck'], ['lck', 'luck'], ['幸运', 'luck'], ['运气', 'luck'],
   ['str', 'str'], ['力量', 'str'],
   ['con', 'con'], ['体质', 'con'],
   ['siz', 'siz'], ['体型', 'siz'],
   ['dex', 'dex'], ['敏捷', 'dex'],
-  ['app', 'app'], ['外貌', 'app'], ['魅力', 'app'],
+  ['app', 'app'], ['外貌', 'app'],
   ['int', 'int'], ['智力', 'int'], ['灵感', 'int'],
   ['pow', 'pow'], ['意志', 'pow'],
+  ['wis', 'wis'], ['感知', 'wis'],
+  ['cha', 'cha'], ['魅力', 'cha'],
   ['edu', 'edu'], ['教育', 'edu'],
+  ['ac', 'ac'], ['护甲', 'ac'], ['护甲等级', 'ac'],
+  ['dc', 'dc'], ['法术豁免', 'dc'], ['难度等级', 'dc'],
+  ['pp', 'pp'], ['被动察觉', 'pp'], ['被动感知', 'pp'],
+  ['prof', 'prof'], ['熟练', 'prof'], ['熟练加值', 'prof'],
   ['db', 'db'], ['体格', 'build'], ['build', 'build'],
   ['mov', 'mov'], ['移动', 'mov'], ['移动力', 'mov'],
   ['cm', '克苏鲁神话'], ['克苏鲁神话', '克苏鲁神话'], ['克苏鲁', '克苏鲁神话'],
@@ -47,12 +61,27 @@ const ATTR_ALIASES = new Map([
   ['信用', '信用评级'], ['信誉', '信用评级'], ['信用评级', '信用评级'],
   ['计算机', '计算机使用'], ['电脑', '计算机使用'], ['计算机使用', '计算机使用'],
   ['机械维修', '机械维修'], ['电器维修', '电器维修'], ['汽车驾驶', '驾驶'], ['驾驶', '驾驶'],
-  ['开锁', '锁匠'], ['撬锁', '锁匠'], ['锁匠', '锁匠'], ['妙手', '妙手'],
+  ['开锁', '锁匠'], ['撬锁', '锁匠'], ['锁匠', '锁匠'], ['妙手', '妙手'], ['巧手', '巧手'],
   ['乔装', '乔装'], ['导航', '导航'], ['博物学', '博物学'], ['神秘学', '神秘学'],
   ['追踪', '追踪'], ['投掷', '投掷'], ['攀爬', '攀爬'], ['跳跃', '跳跃'], ['游泳', '游泳'],
   ['估价', '估价'], ['会计', '会计'], ['历史', '历史'], ['法律', '法律'],
   ['考古学', '考古学'], ['人类学', '人类学'], ['生存', '生存'], ['领航', '导航'],
+  // D&D 5e 常用技能
+  ['运动', '运动'], ['体操', '体操'], ['特技', '体操'], ['隐匿', '隐匿'],
+  ['奥秘', '奥秘'], ['调查', '调查'], ['自然', '自然'], ['宗教', '宗教'],
+  ['驯兽', '驯兽'], ['洞悉', '洞悉'], ['医药', '医药'], ['察觉', '察觉'],
+  ['求生', '求生'], ['欺瞒', '欺瞒'], ['威吓', '威吓'], ['表演', '表演'], ['游说', '游说'],
 ]);
+
+const DND_ABILITY_KEYS = new Set(['str', 'dex', 'con', 'int', 'wis', 'cha', 'pow', 'app']);
+
+const DND_SKILL_TO_ABILITY = Object.freeze({
+  运动: 'str',
+  体操: 'dex', 隐匿: 'dex', 潜行: 'dex', 巧手: 'dex', 妙手: 'dex',
+  奥秘: 'int', 历史: 'int', 调查: 'int', 自然: 'int', 宗教: 'int',
+  驯兽: 'wis', 洞悉: 'wis', 心理学: 'wis', 医药: 'wis', 医学: 'wis', 察觉: 'wis', 侦查: 'wis', 求生: 'wis', 生存: 'wis',
+  欺瞒: 'cha', 话术: 'cha', 威吓: 'cha', 恐吓: 'cha', 表演: 'cha', 游说: 'cha', 说服: 'cha',
+});
 
 const COC7_HOUSE_RULES = Object.freeze({
   '0': {
@@ -80,6 +109,15 @@ const COC7_HOUSE_RULES = Object.freeze({
     name: '4 - 极严村规',
     desc: '仅出目 1 为大成功；96~100 均判定为大失败',
   },
+});
+
+const COC_TIER_RANK = Object.freeze({
+  crit_success: 5,
+  extreme: 4,
+  hard: 3,
+  regular: 2,
+  fail: 0,
+  fumble: -1,
 });
 
 const TI_SYMPTOMS = Object.freeze([
@@ -162,7 +200,7 @@ export function isTrpgSessionAllowed(sessionKey, config = DEFAULT_TRPG_CONFIG) {
 }
 
 function rollSingleDie(sides) {
-  return crypto.randomInt(1, sides + 1);
+  return randomInt(1, sides + 1);
 }
 
 /**
@@ -170,10 +208,10 @@ function rollSingleDie(sides) {
  */
 function rollBonusOrPenaltyDie(kind, count = 1) {
   const cnt = Math.max(1, Math.min(5, Math.round(Number(count) || 1)));
-  const units = crypto.randomInt(0, 10);
+  const units = randomInt(0, 10);
   const tensRolls = [];
   for (let i = 0; i < cnt + 1; i += 1) {
-    tensRolls.push(crypto.randomInt(0, 10) * 10);
+    tensRolls.push(randomInt(0, 10) * 10);
   }
   const candidates = tensRolls.map((t) => (t === 0 && units === 0 ? 100 : t + units));
   const total = kind === 'b' ? Math.min(...candidates) : Math.max(...candidates);
@@ -193,7 +231,6 @@ function rollOnceExpression(singleExpr) {
   if (!clean) throw new Error('骰子表达式不能为空');
   if (clean === 'd') clean = '1d100';
 
-  // CoC 7 奖惩骰快捷写法：b / b1 / b2 / p / p1 / p2
   const bpMatch = /^([bp])(\d*)$/.exec(clean);
   if (bpMatch) {
     const kind = bpMatch[1];
@@ -209,7 +246,6 @@ function rollOnceExpression(singleExpr) {
     };
   }
 
-  // 多段加减词法切分：+ / - 开头保持符号
   const norm = /^[+-]/.test(clean) ? clean : `+${clean}`;
   const tokens = norm.match(/[+-][^+-]+/g);
   if (!tokens || tokens.join('') !== norm) {
@@ -322,12 +358,13 @@ export function rollDiceExpression(rawExpr = '1d100') {
 }
 
 /**
- * 归一化房规 ID（支持 0~4 / strict / coc7）。
+ * 归一化房规 ID（支持 0~4 / strict / coc7 / dnd5e）。
  */
 export function resolveCoc7RuleId(ruleSet = 'coc7') {
   const raw = String(ruleSet || 'coc7').trim().toLowerCase();
+  if (raw === 'dnd' || raw === 'dnd5e' || raw === '20' || raw === 'd20') return 'dnd5e';
   if (raw === '0' || raw === 'strict' || raw === 'coc7-0' || raw === 'coc7-strict') return 'coc7-strict';
-  if (raw === '1' || raw === 'coc7-1' || raw === 'coc7' || raw === 'default') return 'coc7';
+  if (raw === '1' || raw === 'coc7-1' || raw === 'coc7' || raw === 'coc' || raw === '100' || raw === 'default') return 'coc7';
   if (raw === '2' || raw === 'coc7-2') return 'coc7-2';
   if (raw === '3' || raw === 'coc7-3') return 'coc7-3';
   if (raw === '4' || raw === 'coc7-4') return 'coc7-4';
@@ -427,12 +464,30 @@ function formatDndArray() {
   return { values: arr, sum: arr.reduce((a, b) => a + b, 0) };
 }
 
+export function extractQqGroupIdFromSessionKey(sessionKey = '') {
+  const m = /^(?:qq:)?group:(\d{4,20})$/i.exec(String(sessionKey || '').trim());
+  return m ? m[1] : '';
+}
+
+function cleanCardName(raw = '') {
+  return String(raw || '').trim().replace(/\s+/g, ' ').slice(0, 32);
+}
+
 /**
- * 持久化 TRPG 人物卡、先攻表与分群房规（<stateDir>/trpg-state.json）。
+ * 持久化 TRPG 人物卡、跨群 .pc 角色卡、.sn 自动群名片、先攻表、房规、海豹牌堆与跑团日志。
  */
 export function createTrpgStore(stateDir) {
   const file = path.join(stateDir, 'trpg-state.json');
-  let data = { sheets: {}, initiatives: {}, roomRules: {} };
+  let data = {
+    sheets: {},
+    initiatives: {},
+    initiativeCursors: {},
+    roomRules: {},
+    pcCards: {}, // userId -> { [cardName]: { name, attrs, updatedAt } }
+    pcBindings: {}, // "sessionKey::userId" -> cardName
+    snModes: {}, // "sessionKey::userId" -> { mode: 'coc'|'dnd'|'custom', template: '' }
+    botMutedSessions: {}, // sessionKey -> true
+  };
 
   const load = () => {
     if (!fs.existsSync(file)) return;
@@ -442,7 +497,12 @@ export function createTrpgStore(stateDir) {
         data = {
           sheets: parsed.sheets && typeof parsed.sheets === 'object' ? parsed.sheets : {},
           initiatives: parsed.initiatives && typeof parsed.initiatives === 'object' ? parsed.initiatives : {},
+          initiativeCursors: parsed.initiativeCursors && typeof parsed.initiativeCursors === 'object' ? parsed.initiativeCursors : {},
           roomRules: parsed.roomRules && typeof parsed.roomRules === 'object' ? parsed.roomRules : {},
+          pcCards: parsed.pcCards && typeof parsed.pcCards === 'object' ? parsed.pcCards : {},
+          pcBindings: parsed.pcBindings && typeof parsed.pcBindings === 'object' ? parsed.pcBindings : {},
+          snModes: parsed.snModes && typeof parsed.snModes === 'object' ? parsed.snModes : {},
+          botMutedSessions: parsed.botMutedSessions && typeof parsed.botMutedSessions === 'object' ? parsed.botMutedSessions : {},
         };
       }
     } catch {}
@@ -451,55 +511,102 @@ export function createTrpgStore(stateDir) {
 
   const save = () => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    const tmp = `${file}.tmp`;
+    const tmp = `${file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
     fs.renameSync(tmp, file);
   };
 
   const sheetKey = (sessionKey, userId) => `${String(sessionKey || '').trim()}::${String(userId || '').trim()}`;
 
+  function resolveBoundPcRecord(sessionKey, userId) {
+    const uid = String(userId || '').trim();
+    const sk = sheetKey(sessionKey, uid);
+    const boundName = data.pcBindings?.[sk];
+    if (!boundName) return null;
+    const bucket = data.pcCards?.[uid];
+    const card = bucket && bucket[boundName];
+    if (!card) {
+      delete data.pcBindings[sk];
+      return null;
+    }
+    return { boundName, card };
+  }
+
+  function getBoundPcName(sessionKey, userId) {
+    return resolveBoundPcRecord(sessionKey, userId)?.boundName || '';
+  }
+
   function getSheet(sessionKey, userId) {
-    const sk = sheetKey(sessionKey, userId);
+    const uid = String(userId || '').trim();
+    const sk = sheetKey(sessionKey, uid);
+    const bound = resolveBoundPcRecord(sessionKey, uid);
+    if (bound) {
+      return {
+        sessionKey: String(sessionKey),
+        userId: uid,
+        name: bound.card.name,
+        customName: bound.card.name,
+        boundPcName: bound.boundName,
+        attrs: { ...(bound.card.attrs || {}) },
+        updatedAt: bound.card.updatedAt || 0,
+      };
+    }
     const s = data.sheets[sk];
     return s ? { ...s, attrs: { ...(s.attrs || {}) } } : null;
   }
 
   function setSheetName(sessionKey, userId, customName = '') {
-    const sk = sheetKey(sessionKey, userId);
+    const uid = String(userId || '').trim();
+    const sk = sheetKey(sessionKey, uid);
+    const clean = cleanCardName(customName);
     const prev = data.sheets[sk] || {
       sessionKey: String(sessionKey),
-      userId: String(userId),
-      name: String(userId),
+      userId: uid,
+      name: uid,
       attrs: {},
       updatedAt: Date.now(),
     };
-    const clean = String(customName || '').trim().slice(0, 32);
     data.sheets[sk] = {
       ...prev,
       customName: clean,
-      name: clean || prev.name || String(userId),
+      name: clean || prev.name || uid,
       updatedAt: Date.now(),
     };
     save();
-    return { ...data.sheets[sk], attrs: { ...(data.sheets[sk].attrs || {}) } };
+    return getSheet(sessionKey, uid);
   }
 
   function setAttrs(sessionKey, userId, attrsObj, { name = '' } = {}) {
-    const sk = sheetKey(sessionKey, userId);
+    const uid = String(userId || '').trim();
+    const sk = sheetKey(sessionKey, uid);
+    const bound = resolveBoundPcRecord(sessionKey, uid);
+
+    const applyToAttrs = (prevAttrs) => {
+      const nextAttrs = { ...(prevAttrs || {}) };
+      for (const [k, v] of Object.entries(attrsObj || {})) {
+        const norm = normalizeAttrName(k);
+        const n = Number(v);
+        if (!norm || !Number.isFinite(n)) continue;
+        nextAttrs[norm] = Math.round(n);
+      }
+      return nextAttrs;
+    };
+
+    if (bound) {
+      bound.card.attrs = applyToAttrs(bound.card.attrs);
+      bound.card.updatedAt = Date.now();
+      save();
+      return getSheet(sessionKey, uid);
+    }
+
     const prev = data.sheets[sk] || {
       sessionKey: String(sessionKey),
-      userId: String(userId),
-      name: String(name || userId),
+      userId: uid,
+      name: String(name || uid),
       attrs: {},
       updatedAt: Date.now(),
     };
-    const nextAttrs = { ...(prev.attrs || {}) };
-    for (const [k, v] of Object.entries(attrsObj || {})) {
-      const norm = normalizeAttrName(k);
-      const n = Number(v);
-      if (!norm || !Number.isFinite(n)) continue;
-      nextAttrs[norm] = Math.round(n);
-    }
+    const nextAttrs = applyToAttrs(prev.attrs);
     data.sheets[sk] = {
       ...prev,
       name: prev.customName ? prev.customName : (name ? String(name) : prev.name),
@@ -513,7 +620,16 @@ export function createTrpgStore(stateDir) {
   function deleteAttr(sessionKey, userId, attrRaw) {
     const attr = normalizeAttrName(attrRaw);
     if (!attr) return false;
-    const sk = sheetKey(sessionKey, userId);
+    const uid = String(userId || '').trim();
+    const bound = resolveBoundPcRecord(sessionKey, uid);
+    if (bound) {
+      if (!bound.card.attrs || !Object.prototype.hasOwnProperty.call(bound.card.attrs, attr)) return false;
+      delete bound.card.attrs[attr];
+      bound.card.updatedAt = Date.now();
+      save();
+      return true;
+    }
+    const sk = sheetKey(sessionKey, uid);
     const cur = data.sheets[sk];
     if (!cur || !cur.attrs || !Object.prototype.hasOwnProperty.call(cur.attrs, attr)) {
       return false;
@@ -545,20 +661,235 @@ export function createTrpgStore(stateDir) {
   }
 
   function deleteSheet(sessionKey, userId) {
-    const sk = sheetKey(sessionKey, userId);
-    const existed = Boolean(data.sheets[sk]);
+    const uid = String(userId || '').trim();
+    const sk = sheetKey(sessionKey, uid);
+    let existed = Boolean(data.sheets[sk]);
     delete data.sheets[sk];
+    if (data.pcBindings?.[sk]) {
+      delete data.pcBindings[sk];
+      existed = true;
+    }
     if (existed) save();
     return existed;
   }
 
   function listSheets(sessionKey = '') {
-    const prefix = sessionKey ? `${String(sessionKey).trim()}::` : '';
-    return Object.values(data.sheets)
-      .filter((s) => !prefix || `${s.sessionKey}::${s.userId}`.startsWith(prefix))
-      .map((s) => ({ ...s, attrs: { ...(s.attrs || {}) } }))
-      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    const targetSession = String(sessionKey || '').trim();
+    const prefix = targetSession ? `${targetSession}::` : '';
+    const outMap = new Map();
+
+    for (const [sk, s] of Object.entries(data.sheets)) {
+      if (prefix && !sk.startsWith(prefix)) continue;
+      outMap.set(sk, { ...s, attrs: { ...(s.attrs || {}) } });
+    }
+    for (const [sk, cardName] of Object.entries(data.pcBindings || {})) {
+      if (prefix && !sk.startsWith(prefix)) continue;
+      const sepIdx = sk.lastIndexOf('::');
+      if (sepIdx <= 0) continue;
+      const sess = sk.slice(0, sepIdx);
+      const uid = sk.slice(sepIdx + 2);
+      const card = data.pcCards?.[uid]?.[cardName];
+      if (!card) continue;
+      outMap.set(sk, {
+        sessionKey: sess,
+        userId: uid,
+        name: card.name,
+        customName: card.name,
+        boundPcName: card.name,
+        attrs: { ...(card.attrs || {}) },
+        updatedAt: card.updatedAt || 0,
+      });
+    }
+    return [...outMap.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   }
+
+  // ── 海豹 .pc 跨群个人多角色卡管理 ──────────────────────────────────────────
+
+  function createOrUpdatePcCard(userId, rawCardName, attrsObj = {}, { bindSessionKey = '', replaceAttrs = false } = {}) {
+    const uid = String(userId || '').trim();
+    const cardName = cleanCardName(rawCardName);
+    if (!uid || !cardName) throw new Error('角色卡名称不能为空');
+    if (!data.pcCards[uid] || typeof data.pcCards[uid] !== 'object') {
+      data.pcCards[uid] = {};
+    }
+    const existing = data.pcCards[uid][cardName];
+    const nextAttrs = replaceAttrs ? {} : { ...(existing?.attrs || {}) };
+    for (const [k, v] of Object.entries(attrsObj || {})) {
+      const norm = normalizeAttrName(k);
+      const n = Number(v);
+      if (norm && Number.isFinite(n)) nextAttrs[norm] = Math.round(n);
+    }
+    data.pcCards[uid][cardName] = {
+      userId: uid,
+      name: cardName,
+      attrs: nextAttrs,
+      updatedAt: Date.now(),
+    };
+    if (bindSessionKey) {
+      data.pcBindings[sheetKey(bindSessionKey, uid)] = cardName;
+    }
+    save();
+    return { ...data.pcCards[uid][cardName], attrs: { ...nextAttrs } };
+  }
+
+  function getPcCard(userId, rawCardName) {
+    const uid = String(userId || '').trim();
+    const cardName = cleanCardName(rawCardName);
+    const bucket = data.pcCards?.[uid];
+    if (!bucket) return null;
+    if (bucket[cardName]) {
+      return { ...bucket[cardName], attrs: { ...(bucket[cardName].attrs || {}) } };
+    }
+    const low = cardName.toLowerCase();
+    const hit = Object.values(bucket).find((c) => c?.name?.toLowerCase() === low);
+    return hit ? { ...hit, attrs: { ...(hit.attrs || {}) } } : null;
+  }
+
+  function bindPcCard(sessionKey, userId, rawCardName) {
+    const uid = String(userId || '').trim();
+    const card = getPcCard(uid, rawCardName);
+    if (!card) return null;
+    data.pcBindings[sheetKey(sessionKey, uid)] = card.name;
+    save();
+    return card;
+  }
+
+  function unbindPcCard(sessionKey, userId) {
+    const sk = sheetKey(sessionKey, userId);
+    const prev = data.pcBindings?.[sk] || '';
+    if (prev) {
+      delete data.pcBindings[sk];
+      save();
+    }
+    return prev;
+  }
+
+  function listPcCards(userId = '', sessionKey = '') {
+    const uidFilter = String(userId || '').trim();
+    const boundHere = uidFilter && sessionKey ? getBoundPcName(sessionKey, uidFilter) : '';
+    const out = [];
+    for (const [uid, bucket] of Object.entries(data.pcCards || {})) {
+      if (uidFilter && uid !== uidFilter) continue;
+      for (const card of Object.values(bucket || {})) {
+        if (!card || !card.name) continue;
+        const boundSessions = Object.entries(data.pcBindings || {})
+          .filter(([sk, cname]) => sk.endsWith(`::${uid}`) && cname === card.name)
+          .map(([sk]) => sk.slice(0, sk.lastIndexOf('::')));
+        out.push({
+          userId: uid,
+          name: card.name,
+          attrs: { ...(card.attrs || {}) },
+          updatedAt: card.updatedAt || 0,
+          isBoundCurrent: boundHere === card.name,
+          boundSessions,
+        });
+      }
+    }
+    return out.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  }
+
+  function deletePcCard(userId, rawCardName) {
+    const uid = String(userId || '').trim();
+    const card = getPcCard(uid, rawCardName);
+    if (!card) return false;
+    delete data.pcCards[uid][card.name];
+    if (Object.keys(data.pcCards[uid]).length === 0) delete data.pcCards[uid];
+    for (const [sk, cname] of Object.entries(data.pcBindings || {})) {
+      if (sk.endsWith(`::${uid}`) && cname === card.name) {
+        delete data.pcBindings[sk];
+      }
+    }
+    save();
+    return true;
+  }
+
+  // ── 海豹 .sn 自动群名片模板与构建 ──────────────────────────────────────────
+
+  function setSnMode(sessionKey, userId, modeInput = 'coc') {
+    const sk = sheetKey(sessionKey, userId);
+    const raw = String(modeInput || '').trim();
+    const low = raw.toLowerCase();
+    if (!raw || low === 'none' || low === 'off' || low === 'clr' || low === 'clear') {
+      const had = Boolean(data.snModes?.[sk]);
+      if (had) {
+        delete data.snModes[sk];
+        save();
+      }
+      return { mode: 'none', template: '', cleared: had };
+    }
+    let rec;
+    if (low === 'coc' || low === 'coc7' || low === 'cocl') {
+      rec = { mode: 'coc', lower: low === 'cocl', template: '' };
+    } else if (low === 'dnd' || low === 'dnd5e') {
+      rec = { mode: 'dnd', lower: false, template: '' };
+    } else {
+      rec = { mode: 'custom', lower: false, template: raw.slice(0, 60) };
+    }
+    data.snModes[sk] = rec;
+    save();
+    return { ...rec };
+  }
+
+  function getSnMode(sessionKey, userId) {
+    const sk = sheetKey(sessionKey, userId);
+    return data.snModes?.[sk] ? { ...data.snModes[sk] } : null;
+  }
+
+  function formatSnCard(sessionKey, userId, fallbackName = '') {
+    const sn = getSnMode(sessionKey, userId);
+    if (!sn || sn.mode === 'none') return '';
+    const sheet = getSheet(sessionKey, userId);
+    const attrs = sheet?.attrs || {};
+    const charName = cleanCardName(sheet?.customName || sheet?.name || fallbackName || userId || '调查员');
+
+    if (sn.mode === 'coc') {
+      const parts = [charName];
+      if (attrs.hp !== undefined) {
+        const hpTag = sn.lower ? 'hp' : 'HP';
+        parts.push(attrs.maxhp !== undefined ? `${hpTag}${attrs.hp}/${attrs.maxhp}` : `${hpTag}${attrs.hp}`);
+      }
+      if (attrs.san !== undefined) {
+        parts.push(`${sn.lower ? 'san' : 'SAN'}${attrs.san}`);
+      }
+      if (attrs.dex !== undefined) {
+        parts.push(`${sn.lower ? 'dex' : 'DEX'}${attrs.dex}`);
+      }
+      return parts.join(' ').slice(0, 60);
+    }
+
+    if (sn.mode === 'dnd') {
+      const parts = [charName];
+      if (attrs.hp !== undefined) {
+        parts.push(attrs.maxhp !== undefined ? `HP${attrs.hp}/${attrs.maxhp}` : `HP${attrs.hp}`);
+      }
+      if (attrs.ac !== undefined) parts.push(`AC${attrs.ac}`);
+      if (attrs.dc !== undefined) parts.push(`DC${attrs.dc}`);
+      if (attrs.pp !== undefined) parts.push(`PP${attrs.pp}`);
+      return parts.join(' ').slice(0, 60);
+    }
+
+    // 自定义模板，如 `{name} HP{hp} SAN{san}`
+    const tpl = String(sn.template || '{name} HP{hp} SAN{san}');
+    const rendered = tpl.replace(/\{([^{}\r\n]{1,32})\}/g, (_m, tokenRaw) => {
+      const tok = String(tokenRaw || '').trim();
+      if (/^(?:name|nick|\$t角色名|\$t玩家)$/i.test(tok)) return charName;
+      const norm = normalizeAttrName(tok);
+      if (attrs[norm] !== undefined) return String(attrs[norm]);
+      if (attrs[tok] !== undefined) return String(attrs[tok]);
+      return '';
+    }).replace(/\s{2,}/g, ' ').trim();
+    return (rendered || charName).slice(0, 60);
+  }
+
+  function buildGroupCardUpdate(sessionKey, userId, fallbackName = '') {
+    const groupId = extractQqGroupIdFromSessionKey(sessionKey);
+    if (!groupId || !/^\d{4,20}$/.test(String(userId || '').trim())) return null;
+    const card = formatSnCard(sessionKey, userId, fallbackName);
+    if (!card) return null;
+    return { groupId, userId: String(userId).trim(), card };
+  }
+
+  // ── 先攻、房规与分群 .bot on/off ───────────────────────────────────────────
 
   function setInitiative(sessionKey, actorName, score) {
     const sk = String(sessionKey || '').trim();
@@ -576,9 +907,57 @@ export function createTrpgStore(stateDir) {
     return [...(data.initiatives[sk] || [])].sort((a, b) => b.score - a.score);
   }
 
+  function getInitiativeCursor(sessionKey) {
+    const sk = String(sessionKey || '').trim();
+    const list = listInitiative(sk);
+    if (!list.length) return null;
+    const raw = data.initiativeCursors?.[sk];
+    if (!raw || typeof raw !== 'object') return null;
+    const idx = Math.max(0, Math.min(list.length - 1, Number(raw.index) || 0));
+    const round = Math.max(1, Number(raw.round) || 1);
+    return {
+      index: idx,
+      round,
+      current: list[idx],
+      next: list.length > 1 ? list[(idx + 1) % list.length] : null,
+      total: list.length,
+    };
+  }
+
+  function advanceInitiative(sessionKey) {
+    const sk = String(sessionKey || '').trim();
+    const list = listInitiative(sk);
+    if (!list.length) return null;
+    if (!data.initiativeCursors || typeof data.initiativeCursors !== 'object') {
+      data.initiativeCursors = {};
+    }
+    const prev = data.initiativeCursors[sk];
+    let nextIdx = 0;
+    let round = 1;
+    if (prev && typeof prev === 'object') {
+      const curIdx = Number(prev.index) || 0;
+      round = Math.max(1, Number(prev.round) || 1);
+      nextIdx = curIdx + 1;
+      if (nextIdx >= list.length) {
+        nextIdx = 0;
+        round += 1;
+      }
+    }
+    data.initiativeCursors[sk] = { index: nextIdx, round };
+    save();
+    return {
+      index: nextIdx,
+      round,
+      current: list[nextIdx],
+      next: list.length > 1 ? list[(nextIdx + 1) % list.length] : null,
+      initiatives: list,
+    };
+  }
+
   function clearInitiative(sessionKey) {
     const sk = String(sessionKey || '').trim();
     delete data.initiatives[sk];
+    if (data.initiativeCursors) delete data.initiativeCursors[sk];
     save();
     return [];
   }
@@ -601,7 +980,31 @@ export function createTrpgStore(stateDir) {
     return getRoomRule(sk);
   }
 
+  function isSessionBotMuted(sessionKey) {
+    const sk = String(sessionKey || '').trim();
+    return Boolean(sk && data.botMutedSessions?.[sk]);
+  }
+
+  function setSessionBotMuted(sessionKey, muted = false) {
+    const sk = String(sessionKey || '').trim();
+    if (!sk) return false;
+    if (!data.botMutedSessions || typeof data.botMutedSessions !== 'object') {
+      data.botMutedSessions = {};
+    }
+    if (muted) data.botMutedSessions[sk] = true;
+    else delete data.botMutedSessions[sk];
+    save();
+    return isSessionBotMuted(sk);
+  }
+
+  const decks = createTrpgDeckManager(stateDir, { rollDiceExpression });
+  const logs = createTrpgLogManager(stateDir);
+  const tabletop = createTabletopGameManager(stateDir);
+
   return {
+    decks,
+    logs,
+    tabletop,
     getSheet,
     setSheetName,
     setAttrs,
@@ -609,11 +1012,26 @@ export function createTrpgStore(stateDir) {
     adjustAttr,
     deleteSheet,
     listSheets,
+    getBoundPcName,
+    createOrUpdatePcCard,
+    getPcCard,
+    bindPcCard,
+    unbindPcCard,
+    listPcCards,
+    deletePcCard,
+    setSnMode,
+    getSnMode,
+    formatSnCard,
+    buildGroupCardUpdate,
     setInitiative,
     listInitiative,
+    getInitiativeCursor,
+    advanceInitiative,
     clearInitiative,
     getRoomRule,
     setRoomRule,
+    isSessionBotMuted,
+    setSessionBotMuted,
   };
 }
 
@@ -638,15 +1056,15 @@ function parseStAssignments(body) {
 
 // 指令列表按长度降序排列，用于无空格连写时的最长前缀切分
 const KNOWN_TRPG_COMMANDS = [
-  'setcoc', 'trpg', 'dice', 'help', 'jrrp', 'init', 'coc7', 'name',
-  'coc', 'dnd', 'rah', 'rch', 'rab', 'rap', 'rcb', 'rcp',
-  'ra', 'rc', 'rb', 'rp', 'rh', 'rd', 'sc', 'st', 'ti', 'li', 'en', 'ri', 'nn', 'r',
+  'setcoc', 'trpg', 'dice', 'help', 'jrrp', 'init', 'coc7', 'name', 'draw',
+  'coc', 'dnd', 'd20', 'rav', 'rcv', 'rah', 'rch', 'rab', 'rap', 'rcb', 'rcp', 'log', 'bot', 'set',
+  'ra', 'rc', 'rb', 'rp', 'rh', 'rd', 'sc', 'st', 'ti', 'li', 'en', 'ri', 'nn', 'pc', 'sn', 'ds', 'r',
 ];
 
-const ASCII_SKILL_PREFIX_RE = /^(?:str|con|siz|dex|app|int|pow|edu|luck|lck|hp|mp|san|db|build|mov|cm)(?=$|[^a-zA-Z])/i;
+const ASCII_SKILL_PREFIX_RE = /^(?:str|con|siz|dex|app|int|pow|wis|cha|edu|luck|lck|hp|mp|san|ac|dc|pp|db|build|mov|cm)(?=$|[^a-zA-Z])/i;
 
 /**
- * 词法切分跑团指令与参数，支持无空格连写并防止误伤普通英文单词（如 .com / .readme）。
+ * 词法切分跑团指令与参数，支持无空格连写并防止误伤普通英文单词（如 .com / .readme / .login / .drawing）。
  */
 function parseTrpgCommandPrefix(body) {
   const lower = body.toLowerCase();
@@ -656,7 +1074,6 @@ function parseTrpgCommandPrefix(body) {
     if (after === '' || /^\s/.test(after)) {
       return { cmd: c === 'rd' ? 'r' : c, rest: after.trim() };
     }
-    // 非空白紧跟参数：做边界判定防止误触常规英文单词
     if (c === 'rd') {
       if (/^(?:\d|#|[^\x00-\x7f])/.test(after)) {
         return { cmd: 'r', rest: `d${after}`.trim() };
@@ -675,11 +1092,23 @@ function parseTrpgCommandPrefix(body) {
       }
       continue;
     }
-    if (['ra', 'rc', 'rah', 'rch', 'rab', 'rap', 'rcb', 'rcp', 'en', 'st'].includes(c)) {
+    if (['ra', 'rc', 'rav', 'rcv', 'rah', 'rch', 'rab', 'rap', 'rcb', 'rcp', 'en', 'st', 'd20'].includes(c)) {
       if (/^(?:[^\x00-\x7f]|\d|[+-:]|#)/.test(after) || ASCII_SKILL_PREFIX_RE.test(after)) {
         return { cmd: c, rest: after.trim() };
       }
-      // 兼容 `.ra b2侦查` 等无空格写法时已走 rab；再兜底 `.en show`（空白分支已处理）
+      continue;
+    }
+    if (c === 'draw') {
+      if (/^(?:\d+#|[^\x00-\x7f])/.test(after)) {
+        return { cmd: 'draw', rest: after.trim() };
+      }
+      continue;
+    }
+    if (['log', 'bot', 'set', 'pc', 'sn', 'ds'].includes(c)) {
+      // 严禁在后接 ASCII 字母时误触 .login / .botnet / .settings / .pchar / .snap / .dstore
+      if (/^[^\x00-\x7f]/.test(after)) {
+        return { cmd: c, rest: after.trim() };
+      }
       continue;
     }
     if (c === 'sc') {
@@ -708,8 +1137,52 @@ function parseTrpgCommandPrefix(body) {
 }
 
 /**
- * 切分 `.r` 表达式与后续原因（支持无空格 `.r1d6+2伤害` 或空格 `.r 3d6 攻击`）。
+ * 从命令参数文本与事件 mentions 中提取目标玩家列表，并从参数串中安全剥离 `@昵称` / `[CQ:at,qq=...]` / `@QQ号`。
  */
+function extractMentionsFromRest(restRaw = '', externalMentions = []) {
+  let clean = String(restRaw || '');
+  const targets = [];
+  const pushTarget = (userId, name = '') => {
+    const uid = String(userId || '').trim();
+    if (!uid || uid.toLowerCase() === 'all') return;
+    targets.push({ userId: uid, name: String(name || '').trim() });
+  };
+
+  // 1. 提取文本内联的 CQ:at 段
+  clean = clean.replace(/\[CQ:at,qq=(\d+)(?:,name=([^\],]+))?[^\]]*\]/gi, (_m, qq, nm) => {
+    pushTarget(qq, nm || '');
+    return ' ';
+  });
+
+  // 2. 合并来自 OneBot 消息段的 mentions，并按出现顺序剥离对应的 @名字 或 @QQ号 文本片段
+  if (Array.isArray(externalMentions) && externalMentions.length > 0) {
+    for (const em of externalMentions) {
+      const uid = String(em?.userId ?? em?.qq ?? '').trim();
+      const nm = String(em?.name ?? '').trim();
+      if (!uid) continue;
+      if (!targets.some((t) => t.userId === uid && targets.length > externalMentions.length)) {
+        pushTarget(uid, nm);
+      }
+      if (nm) {
+        const escaped = nm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        clean = clean.replace(new RegExp(`@${escaped}(?=\\s|$)`, 'i'), ' ');
+      }
+      clean = clean.replace(new RegExp(`@${uid}(?=\\s|$)`), ' ');
+    }
+  }
+
+  // 3. 纯文本直写 `@123456`（测试或手动输入代骰）
+  clean = clean.replace(/@(\d{4,20})(?=\s|$)/g, (_m, qq) => {
+    if (!targets.some((t) => t.userId === qq)) pushTarget(qq, '');
+    return ' ';
+  });
+
+  return {
+    cleanedRest: clean.replace(/\s{2,}/g, ' ').trim(),
+    targets,
+  };
+}
+
 function splitRollExprAndReason(rest) {
   const s = String(rest || '').trim();
   if (!s) return { expr: '1d100', reason: '' };
@@ -725,14 +1198,11 @@ function splitRollExprAndReason(rest) {
   return { expr: '1d100', reason: s };
 }
 
-/**
- * 解析 `.ra` / `.rc` 及衍生命令参数（支持无空格、多重#、奖惩骰、难度前缀、临时加减、显式目标与原因）。
- */
 function parseRaCommandArgs(cmd, rest) {
   let s = String(rest || '').trim();
   if (!s) return null;
 
-  let isHidden = cmd === 'rah' || cmd === 'rch';
+  const isHidden = cmd === 'rah' || cmd === 'rch';
   let bpKind = '';
   let bpCount = 0;
   if (cmd === 'rab' || cmd === 'rcb') bpKind = 'b';
@@ -748,7 +1218,6 @@ function parseRaCommandArgs(cmd, rest) {
     s = repM[2].trim();
   }
 
-  // 解析内置在指令或参数前缀里的奖惩骰数量（如 .rab2侦查 或 .ra b2 侦查）
   if (bpKind) {
     const bpNum = /^(\d+)\s*(.+)$/s.exec(s);
     if (bpNum) {
@@ -766,6 +1235,14 @@ function parseRaCommandArgs(cmd, rest) {
     }
   }
 
+  // 支持海豹后置 `,b2` / `,p` 奖惩骰写法（如 `潜行,b2`）
+  const commaBpM = /^([^,\s]+),([bp])(\d*)(\s+.*|$)/is.exec(s);
+  if (commaBpM && !bpKind) {
+    bpKind = commaBpM[2].toLowerCase();
+    bpCount = commaBpM[3] ? Number(commaBpM[3]) : 1;
+    s = `${commaBpM[1]}${commaBpM[4] || ''}`.trim();
+  }
+
   if (bpKind && (!Number.isInteger(bpCount) || bpCount < 1 || bpCount > 5)) {
     return { error: '奖惩骰数量需在 1~5 之间' };
   }
@@ -777,8 +1254,7 @@ function parseRaCommandArgs(cmd, rest) {
     s = diffM[2].trim();
   }
 
-  // 技能名：支持中英文属性/技能，遇到数字、空格、正负号或等号停止
-  const skillM = /^([^\d\s+=-]+)(?:\s*([+-]\d+))?(?:\s*(\d+))?(?:\s*(.+))?$/s.exec(s);
+  const skillM = /^([^\d\s+=,-]+)(?:\s*([+-]\d+))?(?:\s*(\d+))?(?:\s*(.+))?$/s.exec(s);
   if (!skillM) return null;
 
   return {
@@ -808,22 +1284,225 @@ function formatEffectiveJudge(rolled, rawTarget, difficulty, ruleSet) {
   return { j, effectiveTarget, targetLabel };
 }
 
+/**
+ * 解析海豹 `.rav / .rcv` 单个对抗技能词元（支持 `困难侦查+10,b2` 或 `斗殴65`）。
+ */
+function parseSingleOpposedSkillSpec(tokenRaw) {
+  let s = String(tokenRaw || '').trim();
+  if (!s) return null;
+  let bpKind = '';
+  let bpCount = 0;
+
+  const commaBp = /,([bp])(\d*)$/i.exec(s);
+  if (commaBp) {
+    bpKind = commaBp[1].toLowerCase();
+    bpCount = commaBp[2] ? Number(commaBp[2]) : 1;
+    s = s.slice(0, commaBp.index).trim();
+  } else {
+    const leadBp = /^([bp])(\d*)(?=\d|[^\x00-\x7f])/i.exec(s);
+    if (leadBp) {
+      bpKind = leadBp[1].toLowerCase();
+      bpCount = leadBp[2] ? Number(leadBp[2]) : 1;
+      s = s.slice(leadBp[0].length).trim();
+    }
+  }
+  if (bpKind && (!Number.isInteger(bpCount) || bpCount < 1 || bpCount > 5)) {
+    return { error: '对抗检定奖惩骰数量需在 1~5 之间' };
+  }
+
+  let difficulty = '';
+  const diffM = /^(困难|极难|常规|普通)(.+)$/.exec(s);
+  if (diffM) {
+    difficulty = diffM[1];
+    s = diffM[2].trim();
+  }
+
+  const m = /^([^\d\s+=,-]+)(?:([+-]\d+))?(?:(\d+))?$/.exec(s);
+  if (!m) return null;
+  return {
+    skillRaw: m[1].trim(),
+    modDelta: m[2] ? Number(m[2]) : 0,
+    explicitTarget: m[3] !== undefined ? Number(m[3]) : null,
+    difficulty,
+    bpKind,
+    bpCount,
+  };
+}
+
+function rollOneOpposedSide({ actor, spec, sessionKey, store, ruleSet }) {
+  const sheet = actor.userId ? store?.getSheet?.(sessionKey, actor.userId) : null;
+  const displayName = String(sheet?.customName || sheet?.name || actor.name || actor.userId || '调查员').trim();
+  const normSkill = normalizeAttrName(spec.skillRaw);
+  const baseVal = spec.explicitTarget !== null
+    ? spec.explicitTarget
+    : Number(sheet?.attrs?.[normSkill] ?? sheet?.attrs?.[spec.skillRaw]);
+  if (!Number.isFinite(baseVal) || baseVal <= 0) {
+    return {
+      error: `未找到「${displayName}」的「${spec.skillRaw}」数值（可先录卡或写如 ${spec.skillRaw}60）`,
+    };
+  }
+  const rawTarget = Math.max(1, baseVal + spec.modDelta);
+  let rolled;
+  let bpText = '';
+  if (spec.bpKind) {
+    const bp = rollBonusOrPenaltyDie(spec.bpKind, spec.bpCount);
+    rolled = bp.total;
+    bpText = `[${bp.detail}] `;
+  } else {
+    rolled = rollSingleDie(100);
+  }
+  const { j, effectiveTarget, targetLabel } = formatEffectiveJudge(rolled, rawTarget, spec.difficulty, ruleSet);
+  const modDesc = spec.modDelta ? `(${baseVal}${spec.modDelta > 0 ? `+${spec.modDelta}` : spec.modDelta})` : '';
+  return {
+    displayName,
+    skillRaw: spec.skillRaw,
+    rolled,
+    bpText,
+    rawTarget,
+    effectiveTarget,
+    targetLabel,
+    modDesc,
+    j,
+    rank: COC_TIER_RANK[j.tier] ?? 0,
+  };
+}
+
+export function resolveOpposedOutcome(sideA, sideB) {
+  if (sideA.rank <= 0 && sideB.rank <= 0) {
+    if (sideA.rank !== sideB.rank) {
+      const worse = sideA.rank < sideB.rank ? sideA.displayName : sideB.displayName;
+      return { winner: null, summary: `双方均未成功（${worse} 触发大失败）！` };
+    }
+    return { winner: null, summary: '双方均未成功（平局）！' };
+  }
+  if (sideA.rank !== sideB.rank) {
+    const win = sideA.rank > sideB.rank ? sideA : sideB;
+    return { winner: win, summary: `🏆 ${win.displayName} 胜出！（成功等级更高）` };
+  }
+  // 同一成功等级：按 CoC 7 对抗规则比较基础技能值高低，再比较出目高低
+  if (sideA.rawTarget !== sideB.rawTarget) {
+    const win = sideA.rawTarget > sideB.rawTarget ? sideA : sideB;
+    return { winner: win, summary: `🏆 ${win.displayName} 胜出！（同等级下技能值 ${win.rawTarget} 更高）` };
+  }
+  if (sideA.rolled !== sideB.rolled) {
+    const win = sideA.rolled < sideB.rolled ? sideA : sideB;
+    return { winner: win, summary: `🏆 ${win.displayName} 险胜！（同等级同技能下出目更优）` };
+  }
+  return { winner: null, summary: '🤝 旗鼓相当，完全平局！' };
+}
+
+/**
+ * D&D 5e d20 检定处理（支持 `.set dnd` 下的 `.rc / .ra` 与任意模式下的 `.d20`）。
+ */
+function handleDnd5eSkillCheck({ rest, who, sheet, isHidden = false }) {
+  let s = String(rest || '').trim();
+  if (!s) {
+    return { handled: true, publicReply: '⚠️ 用法：.rc [优势|劣势] <属性或技能>[+-修正] [DC目标]，例如 .rc 力量、.rc 优势 运动+2 DC15', critEvent: null };
+  }
+  let repeat = 1;
+  const repM = /^(\d+)\s*#\s*(.+)$/s.exec(s);
+  if (repM) {
+    repeat = Number(repM[1]);
+    if (!Number.isInteger(repeat) || repeat < 1 || repeat > 10) {
+      return { handled: true, publicReply: '⚠️ 重复检定次数需在 1~10 之间', critEvent: null };
+    }
+    s = repM[2].trim();
+  }
+
+  let advMode = '';
+  const advM = /^(优势|劣势|adv|dis)(?:\s+|(?=[^\x00-\x7f]))(.+)$/is.exec(s);
+  if (advM) {
+    const tok = advM[1].toLowerCase();
+    advMode = (tok === '优势' || tok === 'adv') ? 'adv' : 'dis';
+    s = advM[2].trim();
+  }
+
+  let dcTarget = null;
+  const dcM = /\s+(?:dc\s*)?(\d+)$/i.exec(s);
+  if (dcM) {
+    dcTarget = Number(dcM[1]);
+    s = s.slice(0, dcM.index).trim();
+  }
+
+  const exprM = /^([^\d\s+=-]+)?\s*([+-]\d+)?$/s.exec(s);
+  if (!exprM || (!exprM[1] && !exprM[2])) {
+    return { handled: true, publicReply: '⚠️ 无法解析 D&D 5e 检定参数，示例：.rc 敏捷、.rc 优势 察觉+3 DC15', critEvent: null };
+  }
+
+  const skillRaw = (exprM[1] || 'd20').trim();
+  const extraMod = exprM[2] ? Number(exprM[2]) : 0;
+  const normSkill = normalizeAttrName(skillRaw);
+  const attrs = sheet?.attrs || {};
+
+  let sheetBonus = 0;
+  let bonusNote = '';
+  if (attrs[normSkill] !== undefined) {
+    const rawVal = Number(attrs[normSkill]);
+    if (DND_ABILITY_KEYS.has(normSkill) && rawVal >= 1 && rawVal <= 30) {
+      sheetBonus = Math.floor((rawVal - 10) / 2);
+      bonusNote = `(属性${rawVal}调整${sheetBonus >= 0 ? `+${sheetBonus}` : sheetBonus})`;
+    } else {
+      sheetBonus = rawVal;
+    }
+  } else if (DND_SKILL_TO_ABILITY[normSkill] && attrs[DND_SKILL_TO_ABILITY[normSkill]] !== undefined) {
+    const abKey = DND_SKILL_TO_ABILITY[normSkill];
+    const abVal = Number(attrs[abKey]);
+    sheetBonus = Math.floor((abVal - 10) / 2);
+    bonusNote = `(${abKey.toUpperCase()}${abVal}调整)`;
+  }
+
+  const totalMod = sheetBonus + extraMod;
+  const modStr = totalMod === 0 ? '' : (totalMod > 0 ? ` + ${totalMod}` : ` - ${Math.abs(totalMod)}`);
+
+  const lines = [];
+  let critEvent = null;
+  for (let i = 0; i < repeat; i += 1) {
+    const d1 = rollSingleDie(20);
+    const d2 = advMode ? rollSingleDie(20) : d1;
+    const nat = advMode === 'adv' ? Math.max(d1, d2) : (advMode === 'dis' ? Math.min(d1, d2) : d1);
+    const finalTotal = nat + totalMod;
+    const diceDesc = advMode
+      ? `2d20${advMode === 'adv' ? '优势' : '劣势'}[${d1},${d2}]→${nat}`
+      : `1d20(${nat})`;
+    const natTag = nat === 20 ? ' 🌟自然20！' : (nat === 1 ? ' 💀自然1！' : '');
+    const dcTag = dcTarget !== null
+      ? ` / DC${dcTarget} → ${(nat === 20 || (nat !== 1 && finalTotal >= dcTarget)) ? '✅成功' : '❌失败'}`
+      : '';
+    lines.push(`${diceDesc}${modStr}${bonusNote} = ${finalTotal}${natTag}${dcTag}`);
+    if ((nat === 20 || nat === 1) && !critEvent) {
+      critEvent = { type: 'dnd_check', skill: skillRaw, roll: nat, total: finalTotal, label: nat === 20 ? '🌟 自然20' : '💀 自然1', who };
+    }
+  }
+
+  const body = repeat === 1 ? lines[0] : '\n' + lines.map((l, i) => `#${i + 1}: ${l}`).join('\n');
+  if (isHidden) {
+    return {
+      handled: true,
+      publicReply: `🤫 ${who} 进行了 D&D「${skillRaw}」暗检定，结果已私聊发送。`,
+      privateReply: `🤫 ${who} 的 D&D「${skillRaw}」暗检定：${body}`,
+      critEvent: null,
+    };
+  }
+  return {
+    handled: true,
+    publicReply: `⚔️ ${who} 进行 D&D「${skillRaw}」检定：${body}`,
+    critEvent,
+  };
+}
+
 function buildTrpgHelpText() {
   return [
-    '🎲 跑团骰娘指令速查（零 Token 真随机，支持无空格连写）：',
-    '• .r [表达式][原因]：掷骰（如 .r1d100、.r1d6+2伤害、.r3#1d100、.r4d6k3、.rd100）',
-    '• .rb[n] / .rp[n]：CoC 7 奖励骰 / 惩罚骰（如 .rb2）',
-    '• .rh [表达式][原因]：暗骰（私聊发送真实点数）',
-    '• .ra/.rc [N#][b/p[n]][困难/极难]<技能>[+-修正][目标][原因]：技能检定（如 .ra力量60、.rab侦查、.ra困难侦查、.rah力量）',
-    '• .sc <成功>/<失败> [当前SAN]：理智检定并自动扣 SAN（如 .sc1/1d6）',
-    '• .ti / .li：CoC 7 即时疯狂 / 总结性疯狂症状表',
-    '• .en <技能> [当前值]：技能成长检定并自动加点（如 .en侦查）',
-    '• .st <属性数值...> | show | del <属性> | clr：人物卡管理（如 .st力量60hp12）',
-    '• .nn [角色名|clr]：设置当前会话调查员名称',
-    '• .coc[N] / .dnd[N]：快速车卡（含 DB / 体格 / MOV）',
-    '• .setcoc [0~4|details]：查看或切换本群 CoC 7 房规',
-    '• .ri [+-加值][名字] / .init [clr]：先攻投掷与顺位表',
-    '• .jrrp：今日人品值（1~100）',
+    '🎲 海豹兼容跑团骰娘指令速查（0-Token 真随机，支持无空格连写）：',
+    '• .r [表达式][原因] / .rb[n] / .rp[n] / .rh：掷骰、奖惩骰与暗骰（如 .r1d100、.r4d6k3、.rb2）',
+    '• .ra/.rc [N#][b/p][困难/极难]<技能>[+-修正][目标] [@代骰目标]：技能检定（支持 @群友 代骰）',
+    '• .rav/.rcv <技能1> [技能2] @对手 [@对手2]：CoC 7 双人对抗检定（如 .rav 斗殴 @阿良、.rav 潜行,b 侦查 @阿良）',
+    '• .sc <成功>/<失败> [SAN] / .ti / .li / .en <技能>：理智检定、疯狂症状与技能成长',
+    '• .st <属性数值...> | show | del | clr：当前卡录卡与加减血量理智（如 .st 侦查70 hp12 或 .st hp-3）',
+    '• .pc new/tag/save/list/show/del/unbind：跨群个人多角色卡管理（绑定后多群属性实时同步）',
+    '• .sn coc | dnd | off | <模板>：属性变动时自动更新 QQ 群名片（如 调查员 HP12 SAN60 DEX70）',
+    '• .draw <牌组名> | keys | list：抽取海豹格式 JSON/YAML 牌堆（内置塔罗牌、今日运势、今天吃什么、调查线索）',
+    '• .log new/on/off/end/stat/list/get/del：跑团日志录制（自动过滤括号场外话，控制台一键导出 TXT/海豹染色JSON/HTML）',
+    '• .set coc | dnd / .setcoc 0~4 / .ds / .ri / .init / .coc / .dnd / .jrrp / .bot on|off：规则切换、死亡豁免与分群开关',
   ].join('\n');
 }
 
@@ -837,6 +1516,8 @@ export function handleTrpgCommand({
   senderName = '',
   store,
   config = DEFAULT_TRPG_CONFIG,
+  mentions = [],
+  isOwner = false,
   now = new Date(),
 }) {
   const raw = String(text || '').trim();
@@ -844,10 +1525,9 @@ export function handleTrpgCommand({
     return { handled: false };
   }
   const body = raw.slice(1).trim();
-  if (!body) return { handled: false };
-
-  // 避免把省略号 "..." 当成指令
-  if (body[0] === '.' || body[0] === '。') return { handled: false };
+  if (!body || body[0] === '.' || body[0] === '。') {
+    return { handled: false };
+  }
 
   const cfg = normalizeTrpgConfig(config);
   if (!isTrpgSessionAllowed(sessionKey, cfg)) {
@@ -857,33 +1537,348 @@ export function handleTrpgCommand({
   const parsedCmd = parseTrpgCommandPrefix(body);
   if (!parsedCmd) return { handled: false };
   const cmd = parsedCmd.cmd;
-  const rest = parsedCmd.rest;
+  const rawRest = parsedCmd.rest;
   const uid = String(userId || senderName || '调查员').trim();
-  const sheetForWho = store?.getSheet?.(sessionKey, uid);
-  const who = String(sheetForWho?.customName || senderName || userId || '调查员').trim();
   const activeRuleSet = store?.getRoomRule?.(sessionKey) || cfg.ruleSet || 'coc7';
+
+  // .bot on / off / status 始终优先响应（用于分群唤醒被 .bot off 静默的骰子）
+  if (cmd === 'bot') {
+    const low = rawRest.toLowerCase();
+    if (low === 'off' || low === 'bye' || low === 'mute') {
+      store?.setSessionBotMuted?.(sessionKey, true);
+      return {
+        handled: true,
+        publicReply: '⏸ 已在本会话静默骰娘指令（其他群不受影响；发送 .bot on 重新开启）。',
+        critEvent: null,
+      };
+    }
+    if (low === 'on' || low === 'start') {
+      store?.setSessionBotMuted?.(sessionKey, false);
+      return {
+        handled: true,
+        publicReply: `🟢 已在本会话启用骰娘指令（当前规则：${activeRuleSet}）。`,
+        critEvent: null,
+      };
+    }
+    const muted = Boolean(store?.isSessionBotMuted?.(sessionKey));
+    const deckCount = store?.decks?.listDecks?.()?.length ?? 0;
+    const activeLog = store?.logs?.getActiveLog?.(sessionKey);
+    return {
+      handled: true,
+      publicReply: `🎲 HAKIMI 海豹兼容骰点核心 [${muted ? '本群已静默 (.bot on 开启)' : '运行中'}]\n• 当前规则：${activeRuleSet} | 已装载牌堆：${deckCount} 个 | 跑团日志：${activeLog ? `录制中（${activeLog.name}，${activeLog.lineCount} 行）` : '未录制'}`,
+      critEvent: null,
+    };
+  }
+
+  if (store?.isSessionBotMuted?.(sessionKey)) {
+    return { handled: false };
+  }
+
+  const sheetForSender = store?.getSheet?.(sessionKey, uid);
+  const who = String(sheetForSender?.customName || senderName || userId || '调查员').trim();
 
   if (cmd === 'dice' || cmd === 'trpg' || cmd === 'help') {
     return { handled: true, publicReply: buildTrpgHelpText(), critEvent: null };
   }
 
+  // ── 海豹 .draw 牌堆抽取 ────────────────────────────────────────────────────
+  if (cmd === 'draw') {
+    if (!store?.decks) {
+      return { handled: true, publicReply: '⚠️ 牌堆管理器尚未初始化。', critEvent: null };
+    }
+    const drawRes = store.decks.handleDrawCommand(rawRest, { playerName: who, isOwner });
+    return { ...drawRes, critEvent: null };
+  }
+
+  // ── 海豹 .log 跑团日志录制 ──────────────────────────────────────────────────
+  if (cmd === 'log') {
+    if (!store?.logs) {
+      return { handled: true, publicReply: '⚠️ 跑团日志管理器尚未初始化。', critEvent: null };
+    }
+    const logRes = store.logs.handleLogCommand(rawRest, { sessionKey, nowMs: now.getTime() });
+    return { ...logRes, critEvent: null };
+  }
+
+  // ── 海豹 .set 规则体系切换（coc / dnd） ────────────────────────────────────
+  if (cmd === 'set') {
+    const low = rawRest.toLowerCase();
+    if (low === 'dnd' || low === 'dnd5e' || low === '20' || low === 'd20') {
+      store?.setRoomRule?.(sessionKey, 'dnd5e');
+      return {
+        handled: true,
+        publicReply: '⚔️ 已将当前会话默认跑团规则切换为：D&D 5e（默认 20 面骰，.rc / .ra 将按 d20 + 属性调整值与优劣势检定）。',
+        critEvent: null,
+      };
+    }
+    if (low === 'coc' || low === 'coc7' || low === '100' || low === 'd100') {
+      store?.setRoomRule?.(sessionKey, 'coc7');
+      return {
+        handled: true,
+        publicReply: '🐙 已将当前会话默认跑团规则切换为：CoC 7 版（默认百分骰 d100，可用 .setcoc 0~4 微调大成功村规）。',
+        critEvent: null,
+      };
+    }
+    return {
+      handled: true,
+      publicReply: `⚖️ 当前会话生效规则：${activeRuleSet}\n用法：发送 .set coc 切换克苏鲁 7 版，发送 .set dnd 切换龙与地下城 5E，发送 .setcoc 0~4 切换 CoC 房规。`,
+      critEvent: null,
+    };
+  }
+
+  // ── 海豹 .pc 跨群个人多角色卡管理 ──────────────────────────────────────────
+  if (cmd === 'pc') {
+    const [subRaw, ...tailParts] = rawRest.split(/\s+/);
+    const sub = String(subRaw || '').toLowerCase();
+    const argStr = tailParts.join(' ').trim();
+
+    if (!sub || sub === 'help') {
+      const curBound = store?.getBoundPcName?.(sessionKey, uid);
+      return {
+        handled: true,
+        publicReply: [
+          `📇 跨群角色卡管理（当前会话绑定：${curBound ? `「${curBound}」` : '独立本群卡'}）：`,
+          '• .pc new <角色名> [属性数值...]：新建跨群角色卡并绑定到本群（如 .pc new 林默 侦查75 hp12 san65）',
+          '• .pc tag <角色名>（或 .pc load <角色名>）：将已有角色卡绑定到本群（多群实时同步血量/SAN）',
+          '• .pc unbind（或 .pc tag clr）：解除本群角色卡绑定，切回本群独立卡',
+          '• .pc save [角色名]：将本群当前独立卡保存为跨群个人角色卡并绑定',
+          '• .pc list / .pc show [角色名] / .pc del <角色名>：列出、查看或删除跨群角色卡',
+        ].join('\n'),
+        critEvent: null,
+      };
+    }
+
+    if (sub === 'list') {
+      const cards = store?.listPcCards?.(uid, sessionKey) || [];
+      if (!cards.length) {
+        return { handled: true, publicReply: '📇 你还没有保存任何跨群角色卡，发送 .pc new <角色名> 或 .pc save <角色名> 即可创建。', critEvent: null };
+      }
+      const rows = cards.map((c, i) => {
+        const tag = c.isBoundCurrent ? ' 👉[当前绑定]' : (c.boundSessions.length ? ` (已绑 ${c.boundSessions.length} 群)` : '');
+        const a = c.attrs || {};
+        const vitals = [
+          a.hp !== undefined ? `HP:${a.hp}` : '',
+          a.san !== undefined ? `SAN:${a.san}` : '',
+          a.ac !== undefined ? `AC:${a.ac}` : '',
+        ].filter(Boolean).join(' ');
+        return `${i + 1}. 「${c.name}」${vitals ? ` [${vitals}]` : ''}${tag}`;
+      });
+      return {
+        handled: true,
+        publicReply: `📇 你保存的跨群角色卡（共 ${cards.length} 张）：\n${rows.join('\n')}`,
+        critEvent: null,
+      };
+    }
+
+    if (sub === 'new') {
+      if (!argStr) {
+        return { handled: true, publicReply: '⚠️ 用法：.pc new <角色名> [属性...]，例如 .pc new 调查员林默 侦查75 hp12 san60', critEvent: null };
+      }
+      const [nameTok, ...attrTokens] = argStr.split(/\s+/);
+      const inlineAttrBody = attrTokens.join(' ').trim();
+      const { attrs } = inlineAttrBody ? parseStAssignments(inlineAttrBody) : { attrs: {} };
+      const card = store?.createOrUpdatePcCard?.(uid, nameTok, attrs, { bindSessionKey: sessionKey, replaceAttrs: true });
+      const groupCardUpdate = store?.buildGroupCardUpdate?.(sessionKey, uid, card?.name);
+      const attrNote = Object.keys(attrs).length ? `（已录入 ${Object.keys(attrs).length} 项属性）` : '（可用 .st 录入属性）';
+      return {
+        handled: true,
+        publicReply: `📇 已新建跨群角色卡「${card?.name}」并绑定至当前会话${attrNote}！`,
+        critEvent: null,
+        groupCardUpdate,
+      };
+    }
+
+    if (sub === 'save') {
+      const curSheet = store?.getSheet?.(sessionKey, uid);
+      const targetName = cleanCardName(argStr || curSheet?.customName || curSheet?.name || senderName || '');
+      if (!targetName) {
+        return { handled: true, publicReply: '⚠️ 用法：.pc save <角色名>（将当前会话属性保存为跨群角色卡）', critEvent: null };
+      }
+      const saved = store?.createOrUpdatePcCard?.(uid, targetName, curSheet?.attrs || {}, { bindSessionKey: sessionKey, replaceAttrs: true });
+      const groupCardUpdate = store?.buildGroupCardUpdate?.(sessionKey, uid, saved?.name);
+      return {
+        handled: true,
+        publicReply: `📇 已将当前人物卡保存为跨群角色卡「${saved?.name}」并绑定到本会话（共 ${Object.keys(saved?.attrs || {}).length} 项属性）。`,
+        critEvent: null,
+        groupCardUpdate,
+      };
+    }
+
+    if (sub === 'unbind') {
+      const prev = store?.unbindPcCard?.(sessionKey, uid);
+      return {
+        handled: true,
+        publicReply: prev ? `🔓 已解除本会话与跨群角色卡「${prev}」的绑定，切回本群独立卡。` : 'ℹ️ 当前会话未绑定跨群角色卡。',
+        critEvent: null,
+      };
+    }
+
+    if (sub === 'tag' || sub === 'load' || sub === 'bind') {
+      if (!argStr || /^(?:clr|clear|none|off)$/i.test(argStr)) {
+        const prev = store?.unbindPcCard?.(sessionKey, uid);
+        return {
+          handled: true,
+          publicReply: prev ? `🔓 已解除本会话与跨群角色卡「${prev}」的绑定。` : 'ℹ️ 当前会话未绑定跨群角色卡（发送 .pc tag <角色名> 即可绑定）。',
+          critEvent: null,
+        };
+      }
+      const card = store?.bindPcCard?.(sessionKey, uid, argStr);
+      if (!card) {
+        return { handled: true, publicReply: `⚠️ 未找到跨群角色卡「${argStr}」，发送 .pc list 查看已有角色卡。`, critEvent: null };
+      }
+      const groupCardUpdate = store?.buildGroupCardUpdate?.(sessionKey, uid, card.name);
+      return {
+        handled: true,
+        publicReply: `📇 已在本会话切换绑定角色卡：「${card.name}」（与其他绑定群实时同步属性）！`,
+        critEvent: null,
+        groupCardUpdate,
+      };
+    }
+
+    if (sub === 'show') {
+      const targetName = argStr || store?.getBoundPcName?.(sessionKey, uid);
+      if (!targetName) {
+        return { handled: true, publicReply: '⚠️ 请指定要查看的角色名（.pc show <角色名>），或先绑定一张卡。', critEvent: null };
+      }
+      const card = store?.getPcCard?.(uid, targetName);
+      if (!card) {
+        return { handled: true, publicReply: `⚠️ 未找到角色卡「${targetName}」。`, critEvent: null };
+      }
+      const pairs = Object.entries(card.attrs || {}).map(([k, v]) => `${k}:${v}`);
+      return {
+        handled: true,
+        publicReply: `📇 跨群角色卡「${card.name}」：\n${pairs.join('  ') || '（尚未录入属性）'}`,
+        critEvent: null,
+      };
+    }
+
+    if (sub === 'del' || sub === 'rm' || sub === 'delete') {
+      if (!argStr) {
+        return { handled: true, publicReply: '⚠️ 用法：.pc del <角色名>', critEvent: null };
+      }
+      const ok = store?.deletePcCard?.(uid, argStr);
+      return {
+        handled: true,
+        publicReply: ok ? `🗑️ 已删除跨群角色卡「${argStr}」。` : `⚠️ 未找到角色卡「${argStr}」。`,
+        critEvent: null,
+      };
+    }
+
+    return { handled: true, publicReply: '⚠️ 未知 .pc 子命令，发送 .pc help 查看用法。', critEvent: null };
+  }
+
+  // ── 海豹 .sn 自动群名片同步 ────────────────────────────────────────────────
+  if (cmd === 'sn') {
+    const arg = rawRest.trim();
+    if (!arg || arg.toLowerCase() === 'help') {
+      const curSn = store?.getSnMode?.(sessionKey, uid);
+      return {
+        handled: true,
+        publicReply: [
+          `🏷️ 自动群名片同步（当前状态：${curSn ? curSn.mode : '未开启'}）：`,
+          '• .sn coc（或 .sn auto）：按克苏鲁格式自动同步名片（角色名 HP12 SAN60 DEX70）',
+          '• .sn dnd：按 D&D 5e 格式自动同步名片（角色名 HP28 AC16 DC14 PP13）',
+          '• .sn <自定义模板>：支持 {name} 与任意 {属性}（如 .sn {name} [HP:{hp} SAN:{san}]）',
+          '• .sn off（或 .sn none）：关闭当前会话自动改名片',
+        ].join('\n'),
+        critEvent: null,
+      };
+    }
+    const effModeArg = arg.toLowerCase() === 'auto'
+      ? (activeRuleSet === 'dnd5e' ? 'dnd' : 'coc')
+      : arg;
+    const snState = store?.setSnMode?.(sessionKey, uid, effModeArg);
+    if (!snState || snState.mode === 'none') {
+      return {
+        handled: true,
+        publicReply: '🏷️ 已关闭你在本群的自动群名片更新。',
+        critEvent: null,
+      };
+    }
+    const preview = store?.formatSnCard?.(sessionKey, uid, who) || who;
+    const groupCardUpdate = store?.buildGroupCardUpdate?.(sessionKey, uid, who);
+    return {
+      handled: true,
+      publicReply: `🏷️ 已开启自动群名片同步（模式：${snState.mode}）→ 预览：「${preview}」\n（后续通过 .st / .sc / .pc / AI 扣血扣理智时将自动刷新群名片）`,
+      critEvent: null,
+      groupCardUpdate,
+    };
+  }
+
+  // ── D&D 5e .ds 死亡豁免检定 ───────────────────────────────────────────────
+  if (cmd === 'ds') {
+    const low = rawRest.toLowerCase();
+    if (low === 'clr' || low === 'clear' || low === 'reset') {
+      store?.deleteAttr?.(sessionKey, uid, 'ds_succ');
+      store?.deleteAttr?.(sessionKey, uid, 'ds_fail');
+      return { handled: true, publicReply: `⚕️ 已重置 ${who} 的死亡豁免计数。`, critEvent: null };
+    }
+    const sheet = store?.getSheet?.(sessionKey, uid);
+    let succ = Number(sheet?.attrs?.ds_succ || 0);
+    let fail = Number(sheet?.attrs?.ds_fail || 0);
+    const d20 = rollSingleDie(20);
+    let note = '';
+    let groupCardUpdate = null;
+
+    if (d20 === 20) {
+      succ = 0;
+      fail = 0;
+      const nextHp = Math.max(1, Number(sheet?.attrs?.hp || 0) + 1);
+      store?.setAttrs?.(sessionKey, uid, { hp: nextHp }, { name: who });
+      store?.deleteAttr?.(sessionKey, uid, 'ds_succ');
+      store?.deleteAttr?.(sessionKey, uid, 'ds_fail');
+      groupCardUpdate = store?.buildGroupCardUpdate?.(sessionKey, uid, who);
+      note = `🌟 自然 20！${who} 奇迹般苏醒，恢复 1 点生命（HP → ${nextHp}），死亡豁免清零！`;
+    } else {
+      if (d20 === 1) {
+        fail += 2;
+        note = '💀 自然 1（计 2 次失败）';
+      } else if (d20 >= 10) {
+        succ += 1;
+        note = '✅ 豁免成功';
+      } else {
+        fail += 1;
+        note = '❌ 豁免失败';
+      }
+      if (succ >= 3) {
+        store?.deleteAttr?.(sessionKey, uid, 'ds_succ');
+        store?.deleteAttr?.(sessionKey, uid, 'ds_fail');
+        note += ` → ⚕️ 累计 ${succ} 次成功，${who} 伤势已稳定！`;
+      } else if (fail >= 3) {
+        store?.deleteAttr?.(sessionKey, uid, 'ds_succ');
+        store?.deleteAttr?.(sessionKey, uid, 'ds_fail');
+        note += ` → 🪦 累计 ${fail} 次失败，${who} 不幸陨落…`;
+      } else {
+        store?.setAttrs?.(sessionKey, uid, { ds_succ: succ, ds_fail: fail }, { name: who });
+        note += `（当前进度：成功 ${succ}/3 · 失败 ${fail}/3）`;
+      }
+    }
+    return {
+      handled: true,
+      publicReply: `⚕️ ${who} 死亡豁免：1d20 = ${d20} → ${note}`,
+      critEvent: (d20 === 20 || d20 === 1) ? { type: 'death_save', roll: d20, who } : null,
+      groupCardUpdate,
+    };
+  }
+
   if (cmd === 'nn' || cmd === 'name') {
-    if (!rest || rest.toLowerCase() === 'show') {
-      const curName = sheetForWho?.customName || who;
+    if (!rawRest || rawRest.toLowerCase() === 'show') {
+      const curName = sheetForSender?.customName || who;
       return { handled: true, publicReply: `🎭 当前调查员名称为：${curName}`, critEvent: null };
     }
-    if (rest.toLowerCase() === 'clr' || rest.toLowerCase() === 'clear') {
+    if (rawRest.toLowerCase() === 'clr' || rawRest.toLowerCase() === 'clear') {
       store?.setSheetName?.(sessionKey, uid, '');
       const fallback = String(senderName || userId || '调查员').trim();
-      return { handled: true, publicReply: `🎭 已清除自定义角色名，恢复默认称呼：${fallback}`, critEvent: null };
+      const groupCardUpdate = store?.buildGroupCardUpdate?.(sessionKey, uid, fallback);
+      return { handled: true, publicReply: `🎭 已清除自定义角色名，恢复默认称呼：${fallback}`, critEvent: null, groupCardUpdate };
     }
-    const newName = rest.slice(0, 32);
+    const newName = rawRest.slice(0, 32);
     store?.setSheetName?.(sessionKey, uid, newName);
-    return { handled: true, publicReply: `🎭 已将当前调查员名称设为：${newName}`, critEvent: null };
+    const groupCardUpdate = store?.buildGroupCardUpdate?.(sessionKey, uid, newName);
+    return { handled: true, publicReply: `🎭 已将当前调查员名称设为：${newName}`, critEvent: null, groupCardUpdate };
   }
 
   if (cmd === 'setcoc') {
-    const low = rest.toLowerCase();
+    const low = rawRest.toLowerCase();
     if (!low || low === 'details' || low === 'detail' || low === 'list') {
       const curId = resolveCoc7RuleId(activeRuleSet);
       const rows = Object.values(COC7_HOUSE_RULES).map((r) => `${r.id === curId ? '👉 ' : '• '}${r.name}：${r.desc}`);
@@ -907,16 +1902,89 @@ export function handleTrpgCommand({
     };
   }
 
+  // ── 海豹 .rav / .rcv 双人对抗检定 ──────────────────────────────────────────
+  if (cmd === 'rav' || cmd === 'rcv') {
+    const { cleanedRest, targets } = extractMentionsFromRest(rawRest, mentions);
+    const tokens = cleanedRest.split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) {
+      return {
+        handled: true,
+        publicReply: '⚠️ 用法：.rav <技能1> [技能2] @对手（或 @玩家A @玩家B），例如 .rav 斗殴 @阿良、.rav 潜行,b 侦查 @阿良',
+        critEvent: null,
+      };
+    }
+    const spec1 = parseSingleOpposedSkillSpec(tokens[0]);
+    const spec2 = tokens[1] ? parseSingleOpposedSkillSpec(tokens[1]) : null;
+    if (!spec1 || spec1.error || (tokens[1] && (!spec2 || spec2.error))) {
+      const errMsg = spec1?.error || spec2?.error || '无法解析对抗技能表达式（示例：.rav 侦查+10 @对手 或 .rav 潜行,b 侦查 @对手）';
+      return { handled: true, publicReply: `⚠️ ${errMsg}`, critEvent: null };
+    }
+
+    let actorA;
+    let actorB;
+    if (targets.length >= 2) {
+      actorA = targets[0];
+      actorB = targets[1];
+    } else if (targets.length === 1) {
+      actorA = { userId: uid, name: who };
+      actorB = targets[0];
+    } else if (spec2 && spec2.explicitTarget !== null) {
+      actorA = { userId: uid, name: who };
+      actorB = { userId: '', name: '对手' };
+    } else {
+      return {
+        handled: true,
+        publicReply: '⚠️ 对抗检定请 @ 一位对手（如 .rav 斗殴 @阿良），或直接写出双方数值（如 .rav 斗殴65 闪避50）。',
+        critEvent: null,
+      };
+    }
+
+    const ruleForOpposed = cmd === 'rcv' ? 'coc7-strict' : (activeRuleSet === 'dnd5e' ? 'coc7' : activeRuleSet);
+    const sideA = rollOneOpposedSide({ actor: actorA, spec: spec1, sessionKey, store, ruleSet: ruleForOpposed });
+    if (sideA.error) return { handled: true, publicReply: `⚠️ ${sideA.error}`, critEvent: null };
+    const sideB = rollOneOpposedSide({ actor: actorB, spec: spec2 || spec1, sessionKey, store, ruleSet: ruleForOpposed });
+    if (sideB.error) return { handled: true, publicReply: `⚠️ ${sideB.error}`, critEvent: null };
+
+    const outcome = resolveOpposedOutcome(sideA, sideB);
+    let critEvent = null;
+    if (sideA.j.isCrit) {
+      critEvent = { type: 'coc_opposed', skill: sideA.skillRaw, roll: sideA.rolled, target: sideA.rawTarget, label: sideA.j.label, who: sideA.displayName };
+    } else if (sideB.j.isCrit) {
+      critEvent = { type: 'coc_opposed', skill: sideB.skillRaw, roll: sideB.rolled, target: sideB.rawTarget, label: sideB.j.label, who: sideB.displayName };
+    }
+
+    return {
+      handled: true,
+      publicReply: [
+        `⚔️ 对抗检定（${cmd === 'rcv' ? '规则书严格' : resolveCoc7RuleId(ruleForOpposed)}）：`,
+        `• ${sideA.displayName}「${sideA.skillRaw}」：${sideA.bpText}1d100=${sideA.rolled} / ${sideA.targetLabel}${sideA.modDesc} → ${sideA.j.label}`,
+        `• ${sideB.displayName}「${sideB.skillRaw}」：${sideB.bpText}1d100=${sideB.rolled} / ${sideB.targetLabel}${sideB.modDesc} → ${sideB.j.label}`,
+        `👉 ${outcome.summary}`,
+      ].join('\n'),
+      critEvent,
+    };
+  }
+
+  // 解析单目标 `@群友` 代骰上下文（供 .ra / .rc / .sc / .st / .en 共享）
+  const { cleanedRest: rest, targets: mentionTargets } = extractMentionsFromRest(rawRest, mentions);
+  const proxyTarget = mentionTargets.length === 1 && mentionTargets[0].userId !== uid ? mentionTargets[0] : null;
+  const effUid = proxyTarget ? proxyTarget.userId : uid;
+  const sheetForWho = store?.getSheet?.(sessionKey, effUid);
+  const effWho = proxyTarget
+    ? String(sheetForWho?.customName || sheetForWho?.name || proxyTarget.name || proxyTarget.userId).trim()
+    : who;
+  const proxyTag = proxyTarget ? `[由 ${who} 代骰] ` : '';
+
   if (cmd === 'ti' || cmd === 'li') {
     const table = cmd === 'ti' ? TI_SYMPTOMS : LI_SYMPTOMS;
-    const rollIdx = crypto.randomInt(0, table.length);
+    const rollIdx = randomInt(0, table.length);
     const dur = rollSingleDie(10);
     const title = cmd === 'ti' ? '🌀 即时疯狂发作 (TI)' : '🌀 总结性疯狂症状 (LI)';
     const unit = cmd === 'ti' ? '轮' : '小时';
     const symptom = table[rollIdx].replace('1d10', `${dur}`);
     return {
       handled: true,
-      publicReply: `${title} [${who}]（条目 #${rollIdx + 1}，随机持续 ${dur} ${unit}）：\n${symptom}`,
+      publicReply: `${title} [${effWho}]（条目 #${rollIdx + 1}，随机持续 ${dur} ${unit}）：\n${symptom}`,
       critEvent: null,
     };
   }
@@ -939,27 +2007,30 @@ export function handleTrpgCommand({
     if (!succeeded) {
       return {
         handled: true,
-        publicReply: `📘 ${who} 进行「${skillRaw}」成长检定：1d100=${rolled} / 当前 ${curVal} → ❌ 未能成功成长（需 > ${curVal} 或 ≥ 96）`,
+        publicReply: `📘 ${proxyTag}${effWho} 进行「${skillRaw}」成长检定：1d100=${rolled} / 当前 ${curVal} → ❌ 未能成功成长（需 > ${curVal} 或 ≥ 96）`,
         critEvent: null,
       };
     }
     const gain = rollSingleDie(10);
     const nextVal = curVal + gain;
     let persistedNote = '';
+    let groupCardUpdate = null;
     if (store?.setAttrs && sheetForWho) {
-      store.setAttrs(sessionKey, uid, { [normSkill]: nextVal }, { name: who });
+      store.setAttrs(sessionKey, effUid, { [normSkill]: nextVal }, { name: effWho });
       persistedNote = '（已自动写入人物卡）';
+      groupCardUpdate = store?.buildGroupCardUpdate?.(sessionKey, effUid, effWho);
     }
     return {
       handled: true,
-      publicReply: `📘 ${who} 进行「${skillRaw}」成长检定：1d100=${rolled} / 当前 ${curVal} → 🌟 成长成功！+1d10(${gain})，${curVal} → ${nextVal}${persistedNote}`,
+      publicReply: `📘 ${proxyTag}${effWho} 进行「${skillRaw}」成长检定：1d100=${rolled} / 当前 ${curVal} → 🌟 成长成功！+1d10(${gain})，${curVal} → ${nextVal}${persistedNote}`,
       critEvent: null,
+      groupCardUpdate,
     };
   }
 
   if (cmd === 'jrrp') {
     const dayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-    const digest = crypto.createHash('sha256').update(`${dayStr}:${uid}`).digest();
+    const digest = createHash('sha256').update(`${dayStr}:${uid}`).digest();
     const score = (digest.readUInt32BE(0) % 100) + 1;
     const comment = score >= 95 ? '天选大成功体质！'
       : (score >= 80 ? '运势很旺，适合大胆过检定～'
@@ -997,30 +2068,45 @@ export function handleTrpgCommand({
 
   if (cmd === 'st') {
     if (!rest || rest.toLowerCase() === 'show') {
-      const sheet = store?.getSheet?.(sessionKey, uid);
+      const sheet = store?.getSheet?.(sessionKey, effUid);
       if (!sheet || !Object.keys(sheet.attrs || {}).length) {
-        return { handled: true, publicReply: `📇 ${who} 还没有录入人物卡，发送示例：.st 侦查70 力量55 hp12 san60`, critEvent: null };
+        return { handled: true, publicReply: `📇 ${effWho} 还没有录入人物卡，发送示例：.st 侦查70 力量55 hp12 san60`, critEvent: null };
       }
+      const boundBadge = sheet.boundPcName ? ` [跨群卡:${sheet.boundPcName}]` : '';
       const pairs = Object.entries(sheet.attrs).map(([k, v]) => `${k}:${v}`);
-      return { handled: true, publicReply: `📇 ${sheet.name || who} 的人物卡：\n${pairs.join('  ')}`, critEvent: null };
+      return { handled: true, publicReply: `📇 ${sheet.name || effWho}${boundBadge} 的人物卡：\n${pairs.join('  ')}`, critEvent: null };
+    }
+    if (/^(?:export|exp|导出)$/i.test(rest)) {
+      const sheet = store?.getSheet?.(sessionKey, effUid);
+      if (!sheet || !Object.keys(sheet.attrs || {}).length) {
+        return { handled: true, publicReply: `📇 ${effWho} 还没有录入人物卡，无法导出备份串。`, critEvent: null };
+      }
+      const tokens = Object.entries(sheet.attrs).map(([k, v]) => `${k}${v}`);
+      return {
+        handled: true,
+        publicReply: `📤 ${sheet.name || effWho} 的海豹兼容导卡备份串（可直接复制跨群/跨骰录入）：\n.st ${tokens.join(' ')}`,
+        critEvent: null,
+      };
     }
     if (rest.toLowerCase() === 'clr' || rest.toLowerCase() === 'clear') {
-      store?.deleteSheet?.(sessionKey, uid);
-      return { handled: true, publicReply: `🗑️ 已清空 ${who} 在当前会话的人物卡。`, critEvent: null };
+      store?.deleteSheet?.(sessionKey, effUid);
+      return { handled: true, publicReply: `🗑️ 已清空 ${effWho} 在当前会话的人物卡。`, critEvent: null };
     }
     const delMatch = /^(?:del|rm|delete)\s+(.+)$/i.exec(rest);
     if (delMatch) {
       const targets = delMatch[1].split(/[\s,，、]+/).filter(Boolean);
       const removed = [];
       for (const t of targets) {
-        if (store?.deleteAttr?.(sessionKey, uid, t)) removed.push(normalizeAttrName(t));
+        if (store?.deleteAttr?.(sessionKey, effUid, t)) removed.push(normalizeAttrName(t));
       }
+      const groupCardUpdate = removed.length ? store?.buildGroupCardUpdate?.(sessionKey, effUid, effWho) : null;
       return {
         handled: true,
         publicReply: removed.length
-          ? `🗑️ 已从 ${who} 的人物卡移除属性：${removed.join('、')}`
-          : `⚠️ 未在 ${who} 的人物卡中找到待删除的属性。`,
+          ? `🗑️ 已从 ${effWho} 的人物卡移除属性：${removed.join('、')}`
+          : `⚠️ 未在 ${effWho} 的人物卡中找到待删除的属性。`,
         critEvent: null,
+        groupCardUpdate,
       };
     }
     let attrs = {};
@@ -1035,18 +2121,24 @@ export function handleTrpgCommand({
     }
     const msgs = [];
     if (Object.keys(attrs).length) {
-      store?.setAttrs?.(sessionKey, uid, attrs, { name: who });
+      store?.setAttrs?.(sessionKey, effUid, attrs, { name: effWho });
       msgs.push(`录入 ${Object.entries(attrs).map(([k, v]) => `${k}=${v}`).join(' ')}`);
     }
     for (const op of deltaOps) {
       try {
-        const adj = store?.adjustAttr?.(sessionKey, uid, op.name, op.expr, { name: who });
+        const adj = store?.adjustAttr?.(sessionKey, effUid, op.name, op.expr, { name: effWho });
         if (adj) msgs.push(`${adj.attr} ${adj.before} → ${adj.after}`);
       } catch (err) {
         return { handled: true, publicReply: `⚠️ 调整属性 ${op.name} 失败：${err?.message ?? String(err)}`, critEvent: null };
       }
     }
-    return { handled: true, publicReply: `📇 ${who} 人物卡更新：${msgs.join('；')}`, critEvent: null };
+    const groupCardUpdate = store?.buildGroupCardUpdate?.(sessionKey, effUid, effWho);
+    return {
+      handled: true,
+      publicReply: `📇 ${proxyTag}${effWho} 人物卡更新：${msgs.join('；')}`,
+      critEvent: null,
+      groupCardUpdate,
+    };
   }
 
   if (cmd === 'ri' || cmd === 'init') {
@@ -1054,15 +2146,31 @@ export function handleTrpgCommand({
       store?.clearInitiative?.(sessionKey);
       return { handled: true, publicReply: '⚔️ 已清空当前先攻顺序表。', critEvent: null };
     }
+    if (/^(?:next|n|ed|end|下一位|结束回合)$/i.test(rest)) {
+      const adv = store?.advanceInitiative?.(sessionKey);
+      if (!adv) {
+        return { handled: true, publicReply: '⚔️ 当前先攻表为空，请先使用 .ri [加值] 投掷先攻。', critEvent: null };
+      }
+      const nextHint = adv.next ? `（下一顺位：${adv.next.name}）` : '';
+      return {
+        handled: true,
+        publicReply: `⚔️【战斗轮推进 · 第 ${adv.round} 轮】当前轮到 👉 ${adv.current.name} (先攻 ${adv.current.score}) 行动！${nextHint}`,
+        critEvent: null,
+      };
+    }
     if (cmd === 'init' && !rest) {
       const list = store?.listInitiative?.(sessionKey) || [];
       if (!list.length) return { handled: true, publicReply: '⚔️ 当前先攻表为空，使用 .ri [加值] 加入。', critEvent: null };
-      const rows = list.map((it, idx) => `${idx + 1}. ${it.name} (${it.score})`);
-      return { handled: true, publicReply: `⚔️ 当前先攻顺序：\n${rows.join('\n')}`, critEvent: null };
+      const cursor = store?.getInitiativeCursor?.(sessionKey);
+      const rows = list.map((it, idx) => {
+        const activeMark = cursor && cursor.index === idx ? `👉 ` : '   ';
+        const suffix = cursor && cursor.index === idx ? ` [当前行动 · 第 ${cursor.round} 轮]` : '';
+        return `${activeMark}${idx + 1}. ${it.name} (${it.score})${suffix}`;
+      });
+      return { handled: true, publicReply: `⚔️ 当前先攻顺序（发 .init next 推进回合）：\n${rows.join('\n')}`, critEvent: null };
     }
-    // 支持 .ri+2哥布林、.ri +2 哥布林、.ri 3
     let mod = 0;
-    let actor = who;
+    let actor = effWho;
     const riMatch = /^([+-]?\d+)\s*(.+)?$/.exec(rest);
     if (riMatch) {
       mod = Number(riMatch[1]) || 0;
@@ -1081,10 +2189,20 @@ export function handleTrpgCommand({
     };
   }
 
+  if (cmd === 'd20' || (activeRuleSet === 'dnd5e' && ['ra', 'rc', 'rah', 'rch'].includes(cmd))) {
+    const res = handleDnd5eSkillCheck({
+      rest,
+      who: `${proxyTag}${effWho}`,
+      sheet: sheetForWho,
+      isHidden: cmd === 'rah' || cmd === 'rch',
+    });
+    return res;
+  }
+
   if (['ra', 'rc', 'rah', 'rch', 'rab', 'rap', 'rcb', 'rcp'].includes(cmd)) {
     const parsedRa = parseRaCommandArgs(cmd, rest);
     if (!parsedRa) {
-      return { handled: true, publicReply: '⚠️ 用法：.ra <技能名>[目标数值]，例如 .ra力量60、.ra侦查、.rab侦查、.ra困难侦查', critEvent: null };
+      return { handled: true, publicReply: '⚠️ 用法：.ra <技能名>[目标数值] [@代骰目标]，例如 .ra力量60、.ra侦查、.rab侦查、.ra侦查 @群友', critEvent: null };
     }
     if (parsedRa.error) {
       return { handled: true, publicReply: `⚠️ ${parsedRa.error}`, critEvent: null };
@@ -1095,11 +2213,14 @@ export function handleTrpgCommand({
       ? explicitTarget
       : Number(sheetForWho?.attrs?.[normSkill] ?? sheetForWho?.attrs?.[skillRaw]);
     if (!Number.isFinite(baseTarget) || baseTarget <= 0) {
-      return { handled: true, publicReply: `⚠️ 未找到「${skillRaw}」的数值，请先用 .st ${skillRaw}60 录卡，或直接写 .ra${skillRaw}60`, critEvent: null };
+      return { handled: true, publicReply: `⚠️ 未找到${proxyTarget ? `「${effWho}」的` : ''}「${skillRaw}」的数值，请先用 .st ${skillRaw}60 录卡，或直接写 .ra${skillRaw}60`, critEvent: null };
     }
     const finalRawTarget = Math.max(1, baseTarget + modDelta);
     const modDesc = modDelta ? `(${baseTarget}${modDelta > 0 ? `+${modDelta}` : modDelta})` : '';
     const reasonText = reason ? `（${reason}）` : '';
+    const ruleForCheck = (cmd === 'rc' || cmd === 'rch' || cmd === 'rcb' || cmd === 'rcp')
+      ? (activeRuleSet === 'coc7' ? 'coc7' : activeRuleSet)
+      : activeRuleSet;
 
     const rollResults = [];
     let firstCritEvent = null;
@@ -1113,10 +2234,10 @@ export function handleTrpgCommand({
       } else {
         rolled = rollSingleDie(100);
       }
-      const { j, targetLabel } = formatEffectiveJudge(rolled, finalRawTarget, difficulty, activeRuleSet);
+      const { j, targetLabel } = formatEffectiveJudge(rolled, finalRawTarget, difficulty, ruleForCheck);
       rollResults.push({ rolled, bpText, j, targetLabel });
       if (j.isCrit && !firstCritEvent) {
-        firstCritEvent = { type: 'coc_check', skill: skillRaw, roll: rolled, target: finalRawTarget, label: j.label, who };
+        firstCritEvent = { type: 'coc_check', skill: skillRaw, roll: rolled, target: finalRawTarget, label: j.label, who: effWho };
       }
     }
 
@@ -1127,15 +2248,15 @@ export function handleTrpgCommand({
     if (isHidden) {
       return {
         handled: true,
-        publicReply: `🤫 ${who} 进行了「${skillRaw}」暗检定${reasonText}，结果已私聊发送。`,
-        privateReply: `🤫 ${who} 的「${skillRaw}」暗检定结果${reasonText}：${detailBody}`,
+        publicReply: `🤫 ${proxyTag}${effWho} 进行了「${skillRaw}」暗检定${reasonText}，结果已私聊发送。`,
+        privateReply: `🤫 ${effWho} 的「${skillRaw}」暗检定结果${reasonText}：${detailBody}`,
         critEvent: null,
       };
     }
 
     return {
       handled: true,
-      publicReply: `🎲 ${who} 进行「${skillRaw}」检定${reasonText}：${detailBody}`,
+      publicReply: `🎲 ${proxyTag}${effWho} 进行「${skillRaw}」检定${reasonText}：${detailBody}`,
       critEvent: firstCritEvent,
     };
   }
@@ -1143,7 +2264,7 @@ export function handleTrpgCommand({
   if (cmd === 'sc') {
     const scMatch = /^([^\s/]+)\/([^\s]+)(?:\s+(\d+))?(?:\s+(.+))?$/.exec(rest);
     if (!scMatch) {
-      return { handled: true, publicReply: '⚠️ 用法：.sc <成功扣>/<失败扣> [当前理智]，例如 .sc1/1d6', critEvent: null };
+      return { handled: true, publicReply: '⚠️ 用法：.sc <成功扣>/<失败扣> [当前理智] [@代骰目标]，例如 .sc1/1d6', critEvent: null };
     }
     const succExpr = scMatch[1];
     const failExpr = scMatch[2];
@@ -1152,15 +2273,14 @@ export function handleTrpgCommand({
     }
     const curSan = scMatch[3] !== undefined ? Number(scMatch[3]) : Number(sheetForWho?.attrs?.san);
     if (!Number.isFinite(curSan) || curSan < 0) {
-      return { handled: true, publicReply: '⚠️ 未找到当前 SAN 值，请先 .st san60 或写 .sc 1/1d6 60', critEvent: null };
+      return { handled: true, publicReply: `⚠️ 未找到${proxyTarget ? `「${effWho}」的` : ''}当前 SAN 值，请先 .st san60 或写 .sc 1/1d6 60`, critEvent: null };
     }
     const rolled = rollSingleDie(100);
-    const j = judgeCoc7(rolled, curSan, activeRuleSet);
+    const j = judgeCoc7(rolled, curSan, activeRuleSet === 'dnd5e' ? 'coc7' : activeRuleSet);
     const lossExpr = j.success ? succExpr : failExpr;
     let lossVal = 0;
     let extraNote = '';
 
-    // 大失败直接取失败表达式最大可能损失（支持 XdY[+-Z]）
     const fumbleDice = /^(\d*)d(\d+)([+-]\d+)?$/i.exec(failExpr);
     if (j.tier === 'fumble' && fumbleDice) {
       lossVal = Math.max(0, (Number(fumbleDice[1] || 1) * Number(fumbleDice[2])) + Number(fumbleDice[3] || 0));
@@ -1178,8 +2298,9 @@ export function handleTrpgCommand({
 
     const nextSan = Math.max(0, curSan - lossVal);
     if (store?.setAttrs) {
-      store.setAttrs(sessionKey, uid, { san: nextSan }, { name: who });
+      store.setAttrs(sessionKey, effUid, { san: nextSan }, { name: effWho });
     }
+    const groupCardUpdate = store?.buildGroupCardUpdate?.(sessionKey, effUid, effWho);
     if (lossVal >= 5 && nextSan > 0) {
       extraNote += ' ⚠️ 单次损失 ≥ 5，触发临时疯狂检定（可用 .ti 查看症状）！';
     } else if (nextSan === 0) {
@@ -1188,8 +2309,9 @@ export function handleTrpgCommand({
 
     return {
       handled: true,
-      publicReply: `🧠 ${who} 理智检定：1d100=${rolled} / ${curSan} → ${j.label}；损失 ${lossVal} 点，SAN：${curSan} → ${nextSan}${extraNote}`,
-      critEvent: j.isCrit ? { type: 'san_check', roll: rolled, target: curSan, loss: lossVal, nextSan, label: j.label, who } : null,
+      publicReply: `🧠 ${proxyTag}${effWho} 理智检定：1d100=${rolled} / ${curSan} → ${j.label}；损失 ${lossVal} 点，SAN：${curSan} → ${nextSan}${extraNote}`,
+      critEvent: j.isCrit ? { type: 'san_check', roll: rolled, target: curSan, loss: lossVal, nextSan, label: j.label, who: effWho } : null,
+      groupCardUpdate,
     };
   }
 
@@ -1213,7 +2335,9 @@ export function handleTrpgCommand({
 
   if (cmd === 'r' || cmd === 'rh') {
     const isHidden = cmd === 'rh';
-    const { expr: exprPart, reason } = splitRollExprAndReason(rest);
+    const defaultExpr = activeRuleSet === 'dnd5e' ? '1d20' : '1d100';
+    const { expr: parsedExpr, reason } = splitRollExprAndReason(rest);
+    const exprPart = !rest.trim() ? defaultExpr : parsedExpr;
     try {
       const res = rollDiceExpression(exprPart);
       const resultText = res.repeat === 1

@@ -224,7 +224,7 @@ document.getElementById('v2MusicTestBtn')?.addEventListener('click', async (ev) 
   }
 });
 
-// ── TRPG 跑团骰娘 & AI KP 配置管理 ──────────────────────────────────────────
+// ── TRPG 跑团骰娘 & 海豹核心（牌堆 / 跨群角色卡 / 跑团日志）管理 ────────────────
 function fillTrpgConfigForm(cfg = {}) {
   if (typeof window !== 'undefined') window.__trpgHydratingForm = true;
   try {
@@ -239,7 +239,7 @@ function fillTrpgConfigForm(cfg = {}) {
     if (groupsEl) groupsEl.value = Array.isArray(cfg.allowGroups) ? cfg.allowGroups.join(', ') : '';
     const pill = document.getElementById('v2TrpgStatusPill');
     if (pill) {
-      pill.textContent = enabled ? '🟢 已启用' : '⏸ 未启用';
+      pill.textContent = enabled ? '已启用' : '未启用';
       pill.className = enabled ? 'pill g' : 'pill';
     }
   } finally {
@@ -260,22 +260,49 @@ async function refreshTrpgSheets() {
   try {
     const r = await api('/api/trpg/sheets');
     const items = Array.isArray(r?.items) ? r.items : [];
-    if (!items.length) {
-      box.innerHTML = '<span class="meta">暂无已录入的人物卡（群友发送 <code>.st 侦查70 hp12 san60</code> 即可录入）。</span>';
+    const pcCards = Array.isArray(r?.pcCards) ? r.pcCards : [];
+    if (!items.length && !pcCards.length) {
+      box.innerHTML = '<span class="meta">暂无已录入的人物卡（群友发送 <code>.st 侦查70 hp12 san60</code> 或 <code>.pc new 角色名</code> 即可录入）。</span>';
       return;
     }
     box.replaceChildren();
+    for (const c of pcCards) {
+      const row = document.createElement('div');
+      row.className = 'wake-monitor-item';
+      const top = document.createElement('div');
+      top.className = 'wake-monitor-top';
+      const title = document.createElement('strong');
+      const bindNote = Array.isArray(c.boundSessions) && c.boundSessions.length
+        ? ` · 已绑 ${c.boundSessions.length} 群`
+        : '';
+      title.textContent = `[跨群卡] ${c.name} (QQ ${c.userId}${bindNote})`;
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'small is-subtle-danger';
+      delBtn.textContent = '删除跨群卡';
+      delBtn.addEventListener('click', async () => {
+        await api('/api/trpg/pcs/delete', 'POST', { userId: c.userId, name: c.name });
+        void refreshTrpgSheets();
+      });
+      top.append(title, delBtn);
+      const attrs = document.createElement('div');
+      attrs.className = 'meta';
+      attrs.textContent = Object.entries(c.attrs || {}).map(([k, v]) => `${k}:${v}`).join(' · ') || '（空卡）';
+      row.append(top, attrs);
+      box.appendChild(row);
+    }
     for (const s of items) {
       const row = document.createElement('div');
       row.className = 'wake-monitor-item';
       const top = document.createElement('div');
       top.className = 'wake-monitor-top';
       const title = document.createElement('strong');
-      title.textContent = `${s.name || s.userId} (${s.sessionKey})`;
+      const boundLabel = s.boundPcName ? ` [绑定跨群卡:${s.boundPcName}]` : '';
+      title.textContent = `${s.name || s.userId}${boundLabel} (${s.sessionKey})`;
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'small is-subtle-danger';
-      delBtn.textContent = '删除';
+      delBtn.textContent = s.boundPcName ? '解绑本群' : '删除';
       delBtn.addEventListener('click', async () => {
         await api('/api/trpg/sheets/delete', 'POST', { sessionKey: s.sessionKey, userId: s.userId });
         void refreshTrpgSheets();
@@ -290,10 +317,143 @@ async function refreshTrpgSheets() {
   } catch {}
 }
 
+function renderTrpgDecksState(data = {}) {
+  const decks = Array.isArray(data.decks) ? data.decks : [];
+  const publicKeys = Array.isArray(data.publicKeys) ? data.publicKeys : [];
+  const sel = document.getElementById('v2TrpgDeckKeySelect');
+  if (sel && publicKeys.length) {
+    const prev = sel.value;
+    sel.replaceChildren();
+    for (const k of publicKeys) {
+      const opt = document.createElement('option');
+      opt.value = k;
+      opt.textContent = k;
+      sel.appendChild(opt);
+    }
+    if (prev && publicKeys.includes(prev)) sel.value = prev;
+  }
+  const box = document.getElementById('v2TrpgDecksList');
+  if (!box) return;
+  if (!decks.length) {
+    box.innerHTML = '<span class="meta">暂无已装载牌堆。</span>';
+    return;
+  }
+  box.replaceChildren();
+  for (const d of decks) {
+    const row = document.createElement('div');
+    row.className = 'wake-monitor-item';
+    const top = document.createElement('div');
+    top.className = 'wake-monitor-top';
+    const title = document.createElement('strong');
+    title.textContent = `${d.title || d.fileName} (${d.fileName}${d.builtin ? ' · 内置底座' : ''})`;
+    top.appendChild(title);
+    if (!d.builtin) {
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'small is-subtle-danger';
+      delBtn.textContent = '移除牌堆';
+      delBtn.addEventListener('click', async () => {
+        const r = await api('/api/trpg/decks/delete', 'POST', { id: d.id });
+        if (r?.ok) renderTrpgDecksState(r);
+      });
+      top.appendChild(delBtn);
+    }
+    const desc = document.createElement('div');
+    desc.className = 'meta';
+    const keysPreview = (d.publicKeys || []).slice(0, 12).join('、');
+    const more = (d.publicKeys?.length || 0) > 12 ? ` 等 ${d.publicKeys.length} 组` : '';
+    desc.textContent = `公开可抽牌组：${keysPreview || '无'}${more}${d.hiddenKeyCount ? `（含 ${d.hiddenKeyCount} 个内部引用子牌组）` : ''}`;
+    row.append(top, desc);
+    box.appendChild(row);
+  }
+}
+
+async function refreshTrpgDecks() {
+  try {
+    const r = await api('/api/trpg/decks');
+    if (r?.ok) renderTrpgDecksState(r);
+  } catch {}
+}
+
+async function downloadTrpgLogFile(logId, format) {
+  const includeOoc = document.getElementById('v2TrpgLogIncludeOoc')?.checked ? '1' : '0';
+  const r = await api(`/api/trpg/logs/export?id=${encodeURIComponent(logId)}&format=${encodeURIComponent(format)}&includeOoc=${includeOoc}`);
+  if (!r?.ok || typeof r.content !== 'string') {
+    showConsoleToast('导出失败：' + (r?.error || '未知错误'));
+    return;
+  }
+  const blob = new Blob([r.content], { type: r.mimeType || 'text/plain;charset=utf-8' });
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objUrl;
+  a.download = r.fileName || `${logId}.${format}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(objUrl), 1500);
+}
+
+async function refreshTrpgLogs() {
+  const box = document.getElementById('v2TrpgLogsList');
+  if (!box) return;
+  try {
+    const r = await api('/api/trpg/logs');
+    const items = Array.isArray(r?.items) ? r.items : [];
+    if (!items.length) {
+      box.innerHTML = '<span class="meta">暂无跑团日志记录（群内发送 <code>.log new</code> 即可开启录制）。</span>';
+      return;
+    }
+    box.replaceChildren();
+    for (const item of items) {
+      const row = document.createElement('div');
+      row.className = 'wake-monitor-item';
+      const top = document.createElement('div');
+      top.className = 'wake-monitor-top';
+      const title = document.createElement('strong');
+      const stLabel = item.status === 'recording' ? '录制中' : (item.status === 'paused' ? '已暂停' : '已完结');
+      title.textContent = `[${stLabel}] ${item.name} (${item.sessionKey})`;
+      const btnBar = document.createElement('div');
+      btnBar.style.display = 'inline-flex';
+      btnBar.style.gap = '6px';
+      btnBar.style.flexWrap = 'wrap';
+      for (const [fmt, label] of [['txt', '导出 TXT'], ['json', '海豹染色 JSON'], ['html', '染色 HTML']]) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'small';
+        b.textContent = label;
+        b.addEventListener('click', () => void downloadTrpgLogFile(item.id, fmt));
+        btnBar.appendChild(b);
+      }
+      if (item.status !== 'recording') {
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'small is-subtle-danger';
+        delBtn.textContent = '删除';
+        delBtn.addEventListener('click', async () => {
+          const delRes = await api('/api/trpg/logs/delete', 'POST', { id: item.id, sessionKey: item.sessionKey });
+          if (!delRes?.ok) {
+            showConsoleToast('删除失败：' + (delRes?.error || '未知错误'));
+            return;
+          }
+          void refreshTrpgLogs();
+        });
+        btnBar.appendChild(delBtn);
+      }
+      top.append(title, btnBar);
+      const info = document.createElement('div');
+      info.className = 'meta';
+      const actors = Array.isArray(item.participants) && item.participants.length ? item.participants.join('、') : '暂无';
+      info.textContent = `共 ${item.lineCount || 0} 行（掷骰 ${item.diceCount || 0} 次 · 场外括号 ${item.oocCount || 0} 行）· 参与者：${actors}`;
+      row.append(top, info);
+      box.appendChild(row);
+    }
+  } catch {}
+}
+
 document.getElementById('v2TrpgEnabled')?.addEventListener('change', function () {
   const pill = document.getElementById('v2TrpgStatusPill');
   if (pill) {
-    pill.textContent = this.checked ? '🟢 已启用' : '⏸ 未启用';
+    pill.textContent = this.checked ? '已启用' : '未启用';
     pill.className = this.checked ? 'pill g' : 'pill';
   }
 });
@@ -315,16 +475,16 @@ async function saveTrpgConfigFromUi({ silentToast = false } = {}) {
     if (r?.ok && r.config) {
       fillTrpgConfigForm(r.config);
       if (typeof renderV2FeatureHub === 'function') renderV2FeatureHub();
-      if (msgEl) { msgEl.textContent = '✅ 跑团骰娘设置已自动保存并热生效'; msgEl.className = 'meta ok'; }
+      if (msgEl) { msgEl.textContent = '已自动保存并热生效'; msgEl.className = 'meta ok'; }
       if (typeof window !== 'undefined' && window.__lgAppleMotion?.showAutoSaveWhisper) {
         window.__lgAppleMotion.showAutoSaveWhisper('section-v2-trpg');
       }
-      if (!silentToast) showConsoleToast('✅ 跑团骰娘设置已保存');
+      if (!silentToast) showConsoleToast('跑团骰娘设置已保存');
     } else {
-      if (msgEl) { msgEl.textContent = '❌ ' + (r?.error || '保存失败'); msgEl.className = 'meta err'; }
+      if (msgEl) { msgEl.textContent = r?.error || '保存失败'; msgEl.className = 'meta err'; }
     }
   } catch (err) {
-    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
+    if (msgEl) { msgEl.textContent = String(err?.message ?? err); msgEl.className = 'meta err'; }
   } finally {
     if (saveBtn) saveBtn.disabled = false;
   }
@@ -354,18 +514,72 @@ document.getElementById('v2TrpgTestBtn')?.addEventListener('click', async functi
       const detail = r.repeat === 1
         ? `${r.results?.[0]?.detail || ''} = ${r.total}`
         : (r.results || []).map((x, i) => `#${i + 1}: ${x.total}`).join(' | ');
-      if (msgEl) { msgEl.textContent = `🎲 ${expr} → ${detail}`; msgEl.className = 'meta ok'; }
+      if (msgEl) { msgEl.textContent = `${expr} -> ${detail}`; msgEl.className = 'meta ok'; }
     } else {
-      if (msgEl) { msgEl.textContent = '❌ ' + (r?.error || '试掷失败'); msgEl.className = 'meta err'; }
+      if (msgEl) { msgEl.textContent = r?.error || '试掷失败'; msgEl.className = 'meta err'; }
     }
   } catch (err) {
-    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
+    if (msgEl) { msgEl.textContent = String(err?.message ?? err); msgEl.className = 'meta err'; }
   }
 });
 
-document.getElementById('v2TrpgRefreshSheetsBtn')?.addEventListener('click', () => void refreshTrpgSheets());
+document.getElementById('v2TrpgDeckPickBtn')?.addEventListener('click', () => {
+  document.getElementById('v2TrpgDeckFileInput')?.click();
+});
+document.getElementById('v2TrpgDeckFileInput')?.addEventListener('change', async (ev) => {
+  const file = ev.target?.files?.[0];
+  if (!file) return;
+  const msgEl = document.getElementById('v2TrpgDeckMsg');
+  try {
+    const content = await file.text();
+    const r = await api('/api/trpg/decks/upload', 'POST', { fileName: file.name, content });
+    if (!r?.ok) throw new Error(r?.error || '导入牌堆失败');
+    renderTrpgDecksState(r);
+    if (msgEl) { msgEl.textContent = `已导入牌堆 ${r.deck?.title || file.name}（公开牌组 ${r.deck?.publicKeys?.length || 0} 个）`; msgEl.className = 'meta ok'; }
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = String(err?.message ?? err); msgEl.className = 'meta err'; }
+  } finally {
+    ev.target.value = '';
+  }
+});
+document.getElementById('v2TrpgDeckPasteSaveBtn')?.addEventListener('click', async () => {
+  const fileName = document.getElementById('v2TrpgDeckNameInput')?.value?.trim() || 'custom-deck.json';
+  const content = document.getElementById('v2TrpgDeckContentInput')?.value || '';
+  const msgEl = document.getElementById('v2TrpgDeckMsg');
+  try {
+    const r = await api('/api/trpg/decks/upload', 'POST', { fileName, content });
+    if (!r?.ok) throw new Error(r?.error || '保存牌堆失败');
+    renderTrpgDecksState(r);
+    const contentEl = document.getElementById('v2TrpgDeckContentInput');
+    if (contentEl) contentEl.value = '';
+    if (msgEl) { msgEl.textContent = `已保存牌堆 ${r.deck?.fileName}`; msgEl.className = 'meta ok'; }
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = String(err?.message ?? err); msgEl.className = 'meta err'; }
+  }
+});
+document.getElementById('v2TrpgDeckDrawBtn')?.addEventListener('click', async () => {
+  const key = document.getElementById('v2TrpgDeckKeySelect')?.value || '今日运势';
+  const msgEl = document.getElementById('v2TrpgDeckMsg');
+  try {
+    const r = await api('/api/trpg/decks/test-draw', 'POST', { key, count: 1, playerName: '测试调查员' });
+    if (!r?.ok) throw new Error(r?.error || '试抽失败');
+    if (msgEl) { msgEl.textContent = `[${r.key}] ${r.results?.[0] || ''}`; msgEl.className = 'meta ok'; }
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = String(err?.message ?? err); msgEl.className = 'meta err'; }
+  }
+});
+
+document.getElementById('v2TrpgRefreshDecksBtn')?.addEventListener('click', () => void refreshTrpgDecks());
+document.getElementById('v2TrpgRefreshLogsBtn')?.addEventListener('click', () => void refreshTrpgLogs());
+document.getElementById('v2TrpgRefreshSheetsBtn')?.addEventListener('click', () => {
+  void refreshTrpgSheets();
+  void refreshTrpgDecks();
+  void refreshTrpgLogs();
+});
 void loadTrpgConfig();
 void refreshTrpgSheets();
+void refreshTrpgDecks();
+void refreshTrpgLogs();
 
 // ── 🔍 基米求真（群聊辟谣检测）配置与记录管理 ─────────────────────────────
 function fillFactCheckConfigForm(cfg = {}) {
@@ -691,3 +905,222 @@ document.getElementById('qzAutoPostNowBtn')?.addEventListener('click', async fun
     this.disabled = false;
   }
 });
+
+// ── 短局桌游（海龟汤 & 谁是卧底）状态机与本地题库管理 ─────────────────────────
+function fillTabletopConfigForm(cfg = {}) {
+  if (typeof window !== 'undefined') window.__tabletopHydratingForm = true;
+  try {
+    const enabled = cfg.enabled === true;
+    const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+    setChk('v2TabletopEnabled', enabled);
+    setChk('v2TabletopAiHost', cfg.aiHost !== false);
+    const idleEl = document.getElementById('v2TabletopIdleMin');
+    if (idleEl) idleEl.value = String(cfg.idleTimeoutMinutes ?? 15);
+    const groupsEl = document.getElementById('v2TabletopAllowGroups');
+    if (groupsEl) groupsEl.value = Array.isArray(cfg.allowGroups) ? cfg.allowGroups.join(', ') : '';
+    const pill = document.getElementById('v2TabletopStatusPill');
+    if (pill) {
+      pill.textContent = enabled ? '已启用' : '未启用';
+      pill.className = enabled ? 'pill g' : 'pill';
+    }
+  } finally {
+    if (typeof window !== 'undefined') window.__tabletopHydratingForm = false;
+  }
+}
+
+async function loadTabletopConfig() {
+  try {
+    const r = await api('/api/tabletop/config');
+    if (r?.ok && r.config) fillTabletopConfigForm(r.config);
+  } catch {}
+}
+
+function renderTabletopStatus(data = {}) {
+  const tables = Array.isArray(data.activeTables) ? data.activeTables : [];
+  const packs = Array.isArray(data.packs) ? data.packs : [];
+  const totals = data.totals || {};
+
+  const packMsg = document.getElementById('v2TabletopPackMsg');
+  if (packMsg && (totals.turtleSoups || totals.undercoverPairs)) {
+    packMsg.textContent = `当前题库共 ${totals.turtleSoups || 0} 碗海龟汤 · ${totals.undercoverPairs || 0} 组谁是卧底词对`;
+  }
+
+  const tablesBox = document.getElementById('v2TabletopActiveTablesList');
+  if (tablesBox) {
+    if (!tables.length) {
+      tablesBox.innerHTML = '<span class="meta">当前暂无进行中的桌游桌局（群内发送 <code>.海龟汤</code> 或 <code>.谁是卧底</code> 即可开桌）。</span>';
+    } else {
+      tablesBox.replaceChildren();
+      for (const t of tables) {
+        const row = document.createElement('div');
+        row.className = 'wake-monitor-item';
+        const top = document.createElement('div');
+        top.className = 'wake-monitor-top';
+        const title = document.createElement('strong');
+        const gameLabel = t.game === 'turtle_soup' ? '海龟汤' : '谁是卧底';
+        const remainMin = Math.max(1, Math.ceil(Math.max(0, (Number(t.expiresAt) || 0) - Date.now()) / 60000));
+        title.textContent = `[${gameLabel}] ${t.sessionKey} · 入座 ${t.playerCount || 0} 人 · 距自动散桌约 ${remainMin} 分钟`;
+        const disbandBtn = document.createElement('button');
+        disbandBtn.type = 'button';
+        disbandBtn.className = 'small is-subtle-danger';
+        disbandBtn.textContent = '强制散桌';
+        disbandBtn.addEventListener('click', async () => {
+          const r = await api('/api/tabletop/tables/disband', 'POST', { sessionKey: t.sessionKey });
+          if (r?.ok) void refreshTabletopStatus();
+        });
+        top.append(title, disbandBtn);
+        const desc = document.createElement('div');
+        desc.className = 'meta';
+        const names = Array.isArray(t.players) ? t.players.map((p) => `${p.seatNo}号 ${p.name}`).join('、') : '';
+        const detail = t.game === 'turtle_soup'
+          ? `题目：《${t.puzzleTitle || '-'}》 · 已提问 ${t.questionCount || 0} 次 · 线索 ${t.hintsUsed || 0}/3`
+          : `阶段：${t.phase === 'lobby' ? '等待入座' : (t.phase === 'describe' ? `第 ${t.round} 轮发言` : `第 ${t.round} 轮投票`)}`;
+        desc.textContent = `${detail}${names ? ` · 座位：${names}` : ''}`;
+        row.append(top, desc);
+        tablesBox.appendChild(row);
+      }
+    }
+  }
+
+  const packsBox = document.getElementById('v2TabletopPacksList');
+  if (packsBox) {
+    if (!packs.length) {
+      packsBox.innerHTML = '<span class="meta">暂无已装载题包。</span>';
+    } else {
+      packsBox.replaceChildren();
+      for (const p of packs) {
+        const row = document.createElement('div');
+        row.className = 'wake-monitor-item';
+        const top = document.createElement('div');
+        top.className = 'wake-monitor-top';
+        const title = document.createElement('strong');
+        title.textContent = `${p.name || p.fileName} (${p.fileName}${p.builtin ? ' · 内置题库' : ''})`;
+        top.appendChild(title);
+        if (!p.builtin) {
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'small is-subtle-danger';
+          delBtn.textContent = '移除题包';
+          delBtn.addEventListener('click', async () => {
+            const r = await api('/api/tabletop/packs/delete', 'POST', { id: p.id });
+            if (r?.ok) renderTabletopStatus(r);
+          });
+          top.appendChild(delBtn);
+        }
+        const desc = document.createElement('div');
+        desc.className = 'meta';
+        desc.textContent = `海龟汤 ${p.soupCount || 0} 题 · 谁是卧底词对 ${p.undercoverCount || 0} 组`;
+        row.append(top, desc);
+        packsBox.appendChild(row);
+      }
+    }
+  }
+}
+
+async function refreshTabletopStatus() {
+  try {
+    const r = await api('/api/tabletop/status');
+    if (r?.ok) renderTabletopStatus(r);
+  } catch {}
+}
+
+document.getElementById('v2TabletopEnabled')?.addEventListener('change', function () {
+  const pill = document.getElementById('v2TabletopStatusPill');
+  if (pill) {
+    pill.textContent = this.checked ? '已启用' : '未启用';
+    pill.className = this.checked ? 'pill g' : 'pill';
+  }
+});
+
+let __tabletopAutoSaveTimer = null;
+async function saveTabletopConfigFromUi({ silentToast = false } = {}) {
+  const saveBtn = document.getElementById('v2TabletopSaveBtn');
+  if (saveBtn) saveBtn.disabled = true;
+  const msgEl = document.getElementById('v2TabletopMsg');
+  try {
+    const payload = {
+      enabled: Boolean(document.getElementById('v2TabletopEnabled')?.checked),
+      aiHost: Boolean(document.getElementById('v2TabletopAiHost')?.checked),
+      idleTimeoutMinutes: Number(document.getElementById('v2TabletopIdleMin')?.value) || 15,
+      allowGroups: document.getElementById('v2TabletopAllowGroups')?.value || '',
+    };
+    const r = await api('/api/tabletop/config', 'POST', { config: payload });
+    if (r?.ok && r.config) {
+      fillTabletopConfigForm(r.config);
+      if (typeof renderV2FeatureHub === 'function') renderV2FeatureHub();
+      if (msgEl) { msgEl.textContent = '已自动保存并热生效'; msgEl.className = 'meta ok'; }
+      if (typeof window !== 'undefined' && window.__lgAppleMotion?.showAutoSaveWhisper) {
+        window.__lgAppleMotion.showAutoSaveWhisper('section-v2-tabletop');
+      }
+      if (!silentToast) showConsoleToast('短局桌游设置已保存');
+    } else if (msgEl) {
+      msgEl.textContent = r?.error || '保存失败';
+      msgEl.className = 'meta err';
+    }
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = String(err?.message ?? err); msgEl.className = 'meta err'; }
+  } finally {
+    if (saveBtn) saveBtn.disabled = false;
+  }
+}
+
+document.getElementById('v2TabletopSaveBtn')?.addEventListener('click', function () {
+  if (__tabletopAutoSaveTimer) { clearTimeout(__tabletopAutoSaveTimer); __tabletopAutoSaveTimer = null; }
+  void saveTabletopConfigFromUi({ silentToast: false });
+});
+for (const id of ['v2TabletopEnabled', 'v2TabletopAiHost', 'v2TabletopIdleMin', 'v2TabletopAllowGroups']) {
+  document.getElementById(id)?.addEventListener('change', (ev) => {
+    if (ev) ev.__v2AutoSaveHandled = true;
+    if (typeof window !== 'undefined' && (window.__tabletopHydratingForm || window.__v2HydratingForm)) return;
+    if (__tabletopAutoSaveTimer) clearTimeout(__tabletopAutoSaveTimer);
+    __tabletopAutoSaveTimer = setTimeout(() => {
+      __tabletopAutoSaveTimer = null;
+      void saveTabletopConfigFromUi({ silentToast: true });
+    }, 280);
+  });
+}
+
+document.getElementById('v2TabletopPackPickBtn')?.addEventListener('click', () => {
+  document.getElementById('v2TabletopPackFileInput')?.click();
+});
+document.getElementById('v2TabletopPackFileInput')?.addEventListener('change', async (ev) => {
+  const file = ev.target?.files?.[0];
+  if (!file) return;
+  const msgEl = document.getElementById('v2TabletopPackMsg');
+  try {
+    const content = await file.text();
+    const r = await api('/api/tabletop/packs/upload', 'POST', { fileName: file.name, content });
+    if (!r?.ok) throw new Error(r?.error || '导入题包失败');
+    renderTabletopStatus(r);
+    if (msgEl) {
+      msgEl.textContent = `已导入题包 ${r.pack?.name || file.name}（海龟汤 ${r.pack?.soupCount || 0} · 卧底词 ${r.pack?.undercoverCount || 0}）`;
+      msgEl.className = 'meta ok';
+    }
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = String(err?.message ?? err); msgEl.className = 'meta err'; }
+  } finally {
+    ev.target.value = '';
+  }
+});
+document.getElementById('v2TabletopPackPasteSaveBtn')?.addEventListener('click', async () => {
+  const fileName = document.getElementById('v2TabletopPackNameInput')?.value?.trim() || 'custom-tabletop.json';
+  const content = document.getElementById('v2TabletopPackContentInput')?.value || '';
+  const msgEl = document.getElementById('v2TabletopPackMsg');
+  try {
+    const r = await api('/api/tabletop/packs/upload', 'POST', { fileName, content });
+    if (!r?.ok) throw new Error(r?.error || '保存题包失败');
+    renderTabletopStatus(r);
+    const contentEl = document.getElementById('v2TabletopPackContentInput');
+    if (contentEl) contentEl.value = '';
+    if (msgEl) { msgEl.textContent = `已保存题包 ${r.pack?.fileName}`; msgEl.className = 'meta ok'; }
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = String(err?.message ?? err); msgEl.className = 'meta err'; }
+  }
+});
+document.getElementById('v2TabletopRefreshBtn')?.addEventListener('click', () => {
+  void loadTabletopConfig();
+  void refreshTabletopStatus();
+});
+
+void loadTabletopConfig();
+void refreshTabletopStatus();

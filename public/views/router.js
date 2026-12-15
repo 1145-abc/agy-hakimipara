@@ -579,9 +579,11 @@ function resolveActivePanelsForSubTabTrack(track) {
     const fact = document.getElementById('section-v2-factcheck');
     const qzone = document.getElementById('section-v2-qzone');
     const trpg = document.getElementById('section-v2-trpg');
+    const tabletop = document.getElementById('section-v2-tabletop');
     if (isSubTabElVisible(fact)) inner.push(fact);
     if (isSubTabElVisible(qzone)) inner.push(qzone);
     if (isSubTabElVisible(trpg)) inner.push(trpg);
+    if (isSubTabElVisible(tabletop)) inner.push(tabletop);
     return inner;
   }
   if (id === 'slangMainTabs') {
@@ -1441,7 +1443,7 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     window.syncOnboardingSectionVisibility();
   }
   if (page === 'social-v2' && typeof setV2MainTab === 'function') {
-    if (target === 'section-v2-factcheck' || target === 'section-v2-trpg' || target === 'section-v2-qzone') {
+    if (target === 'section-v2-factcheck' || target === 'section-v2-trpg' || target === 'section-v2-tabletop' || target === 'section-v2-qzone') {
       setV2MainTab('addons', { animate: false });
     } else {
       setV2MainTab(typeof currentV2MainTab === 'string' ? currentV2MainTab : 'wake', { animate: false });
@@ -1449,9 +1451,11 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   } else {
     const factSec = document.getElementById('section-v2-factcheck');
     const trpgSec = document.getElementById('section-v2-trpg');
+    const tabletopSec = document.getElementById('section-v2-tabletop');
     const qzoneSec = document.getElementById('section-v2-qzone');
     if (factSec) factSec.hidden = true;
     if (trpgSec) trpgSec.hidden = true;
+    if (tabletopSec) tabletopSec.hidden = true;
     if (qzoneSec) qzoneSec.hidden = true;
   }
   if (page === 'persona' && typeof setPersonaMainTab === 'function') {
@@ -2692,7 +2696,7 @@ searchInput.addEventListener('input', () => {
       const v2Panel = entry.target.closest('[data-v2-panel]');
       if (v2Panel && typeof setV2MainTab === 'function') {
         setV2MainTab(v2Panel.dataset.v2Panel);
-      } else if ((hostSec?.id === 'section-v2-factcheck' || hostSec?.id === 'section-v2-trpg' || hostSec?.id === 'section-v2-qzone') && typeof setV2MainTab === 'function') {
+      } else if ((hostSec?.id === 'section-v2-factcheck' || hostSec?.id === 'section-v2-trpg' || hostSec?.id === 'section-v2-tabletop' || hostSec?.id === 'section-v2-qzone') && typeof setV2MainTab === 'function') {
         setV2MainTab('addons');
       }
       if (hostSec && typeof window.revealSectionInSubTabs === 'function') {

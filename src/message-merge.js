@@ -130,7 +130,7 @@ export function classifySmartMergeWaitMs(text = '', {
 }
 
 /** 系统/定时/即时类唤醒原因不参与对话合并防抖等待 */
-const IMMEDIATE_WAKE_REASON_RE = /^(?:bootstrap|admin|reminder|proactiveCheck|ownerMorningAlarm|ownerEventAlarm|timeout|replyCheck|fact_check(?:_auto)?|trpg_crit|group_increase|ncm_track_change|ncm_solo_open|ncm_invite_auto|ncmTrackChange|ncmSoloOpen|ncmInviteAuto)\b/i;
+const IMMEDIATE_WAKE_REASON_RE = /^(?:bootstrap|admin|reminder|proactiveCheck|ownerMorningAlarm|ownerEventAlarm|timeout|replyCheck|fact_check(?:_auto)?|trpg_crit|tabletop_host|group_increase|ncm_track_change|ncm_solo_open|ncm_invite_auto|ncmTrackChange|ncmSoloOpen|ncmInviteAuto)\b/i;
 
 /**
  * 判断消息是否以明确的完句终结标点（？ / ? / ！ / ! / 。 / ～ / ~）收束，且非省略号、非单字符“？”试探、非半截话。

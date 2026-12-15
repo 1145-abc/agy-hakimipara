@@ -538,6 +538,9 @@ async function loadV2Config(options = {}) {
   if (typeof fillTrpgConfigForm === 'function' && c.trpg) {
     fillTrpgConfigForm(c.trpg);
   }
+  if (typeof fillTabletopConfigForm === 'function' && c.tabletop) {
+    fillTabletopConfigForm(c.tabletop);
+  }
   if (typeof fillFactCheckConfigForm === 'function' && c.factCheck) {
     fillFactCheckConfigForm(c.factCheck);
   }
@@ -1165,6 +1168,7 @@ const V2_HUB_FEATURES = [
   { id: 'music', cat: 'media', name: '网易云 / QQ 音乐听歌与点歌', cost: 'low', short: '原生听歌识旋律歌词，也能搜歌发音乐卡片', desc: '解析网易云音乐与 QQ 音乐长短链/分享卡片，截取精华音轨供猫猫原生多模态收听旋律唱腔（附双语歌词与热评），同时支持猫猫主动搜歌发音乐卡片。点右侧齿轮配置试听参数与可选 VIP Cookie。', el: 'v2MusicEnabled', body: (on) => ({ tools: { music: on } }) },
   { id: 'factCheck', cat: 'media', name: '基米求真（辟谣检测）', cost: 'low', short: '联网核验消息/图片真伪', desc: '引用消息/图片/合并转发说「基米求真」自动联网核验辟谣，支持可选自动嗅探与 24h 零 Token 缓存。', el: 'v2FcEnabled', body: (on) => ({ factCheck: { enabled: on } }) },
   { id: 'trpgDice', cat: 'media', name: 'TRPG 跑团骰娘 & AI KP', cost: 'low', short: '支持骰点指令与 AI 带团', desc: '零 Token 真随机指令（.r/.ra/.sc/.st/.coc/.dnd/.jrrp）+ 大成功/大失败人设吐槽 + AI 带团工具。', el: 'v2TrpgEnabled', body: (on) => ({ trpg: { enabled: on } }) },
+  { id: 'tabletopGames', cat: 'media', name: '海龟汤 & 谁是卧底桌游', cost: 'zero', short: '入座分流零打扰 · 15分钟自动散桌', desc: '群聊短局海龟汤与谁是卧底状态机：未入座群友正常水群零打扰，支持 15 分钟自动散桌与 JSON/YAML 本地题包导入。', el: 'v2TabletopEnabled', body: (on) => ({ tabletop: { enabled: on } }) },
   { id: 'stickerPrompt', cat: 'media', name: '表情摘要注入提示词', cost: 'mid', short: '附带常用表情摘要提高命中率', desc: '每次唤醒附带常用表情摘要，发表情更准但会增加提示词体积。', el: 'v2StickerIncludePrompt', body: (on) => ({ sticker: { includeInPrompt: on } }) },
   { id: 'stickerCollect', cat: 'media', name: 'AI 收藏表情', cost: 'low', short: '自动收藏群友常用表情', desc: '猫猫偶尔收藏群友发的表情并写简短备注。', el: 'v2StickerCollectEnabled', body: (on) => ({ sticker: { collect: { enabled: on } } }) },
 ];

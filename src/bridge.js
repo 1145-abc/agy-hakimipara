@@ -1251,7 +1251,7 @@ async function main() {
     getBot: () => bot,
     getBotForKey: (k) => getBotForKey(k),
     getJoinRequestManager: () => joinRequestManager,
-    wechatHealth, sqliteMemory, semanticAux, companionState, extensionManager, factCheckStore,
+    wechatHealth, sqliteMemory, semanticAux, companionState, extensionManager, factCheckStore, trpgStore,
     pendingFactCheckByKey, groupWelcomeTracker, parsePlatformKey, isGroupSessionKey, convKey,
     canonicalV2Key, allowed, modeAllowed, shouldBlockSilentReply, getSocialV2State, recordSlangUsedOnSendV2,
     saveSocialV2State, isOwnerQqSessionKey, isOwnerChatSessionKey, onOwnerPrivateIncomingV2, onOwnerPrivateSentV2,
