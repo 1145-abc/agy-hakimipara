@@ -952,7 +952,11 @@ button.ms-model-card.is-selected {
 .ms-effort-row > .ms-step-title { flex: 0 0 auto; }
 .ms-effort-row > .ms-effort-track { flex: 0 1 400px; margin-bottom: 0; }
 .ms-effort-row > .ms-effort-hint { margin-left: auto; white-space: nowrap; }
-#dshEffortNote { display: none; }
+.ms-effort-hint { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.ms-effort-hint > .ms-route-id-meta { font-size: 11px; opacity: 0.62; padding: 0; background: none; }
+.ms-effort-hint > .ms-route-id-meta::before { content: "·"; margin-right: 8px; font-family: inherit; }
+#dshEffortMsg:not(.err) { display: none; }
+#dshEffortNote, #section-engine .ms-save-row { display: none !important; }
 .ms-lg-thumb {
   position: absolute;
   top: 0;
@@ -1270,7 +1274,9 @@ input[type="checkbox"].sticker-select-check:checked::after { opacity: 1; transfo
 }
 .settings-group > summary::-webkit-details-marker { display: none; }
 html:not(.spring-reduced-motion) .settings-group > summary:hover { background: var(--surface-hover); color: var(--text-strong); padding-left: 22px; }
-html:not(.spring-reduced-motion) .settings-group > summary:active { transform: scale(0.992); }
+.settings-group > summary { border-radius: inherit; outline: none; }
+.settings-group[open] > summary { border-bottom-left-radius: 0 !important; border-bottom-right-radius: 0 !important; }
+.settings-group > summary:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
 .settings-group > summary::after { transition: transform 0.26s var(--apple-bezier-snappy), border-color 0.20s ease !important; }
 .settings-group[open]:not(.is-closing) > summary { color: var(--text-strong); font-weight: 600; }
 .settings-group[open]:not(.is-closing) > summary::after { transform: rotate(-135deg); border-color: var(--accent); }

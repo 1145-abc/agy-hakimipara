@@ -440,7 +440,11 @@
           <div class="ms-effort-row">
             <div class="ms-step-title"><span class="ms-step-num">2</span><span>思考强度</span></div>
             <div id="msEffortTrack" class="ms-effort-track" role="radiogroup" aria-label="选择思考程度"></div>
-            <span class="meta u-m-0 ms-effort-hint" id="msEffortSupportHint">随模型自动适配</span>
+            <div class="meta u-m-0 ms-effort-hint">
+              <span class="meta u-m-0" id="dshEffortMsg"></span>
+              <span id="msEffortSupportHint">随模型自动适配</span>
+              <code id="msResolvedIdPreview" class="ms-route-id-meta" title="路由 ID">—</code>
+            </div>
           </div>
 
           <!-- 隐藏输入保持底层精确合成 ID 与原保存事件 100% 兼容 -->
@@ -450,10 +454,8 @@
           <div class="ms-save-row">
             <div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0;flex:1 1 auto">
               <button id="dshEffortSave" type="button" class="primary" hidden>应用全局模型与思考程度</button>
-              <span class="meta u-m-0" id="dshEffortMsg"></span>
               <span class="meta u-m-0" id="dshEffortNote" style="font-size:11px;opacity:0.82"></span>
             </div>
-            <div class="meta u-m-0 ms-route-id-meta" style="font-size:11px">路由 ID：<code id="msResolvedIdPreview">—</code></div>
           </div>
           <div class="meta" id="dshEffortSideEffect" style="margin-top:2px;font-size:11px"></div>
 
