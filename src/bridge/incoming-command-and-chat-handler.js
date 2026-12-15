@@ -108,6 +108,7 @@ export function createIncomingCommandAndChatHandler({
   allowed,
   ignoredSender,
   isOwnerUser = null,
+  handleAdminModelCommand = null,
   isSessionAllowedInCurrentMode,
   resolveGroupMemberName,
   resolveReplyInfo,
@@ -673,6 +674,15 @@ export function createIncomingCommandAndChatHandler({
         const snap = agyDailySchedule.getCurrentSlot();
         const curTxt = snap.current ? `${snap.current.start}-${snap.current.end} ${snap.current.activity}` : '暂无';
         await sendToQQ(key, `📅 本会话 AGY 每日日程：${on ? '已开启' : '已关闭'}\n当前安排：${curTxt}\n可用 /life on 或 /life off 切换`);
+      }
+      return true;
+    }
+    if (/^\/model(?:\s|$)/i.test(plainContent) && typeof handleAdminModelCommand === 'function') {
+      try {
+        const reply = await handleAdminModelCommand(plainContent);
+        if (reply) await sendToQQ(key, reply);
+      } catch (error) {
+        await sendToQQ(key, `模型指令执行失败：${error?.message ?? error}`);
       }
       return true;
     }

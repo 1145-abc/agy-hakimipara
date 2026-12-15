@@ -193,7 +193,7 @@ async function legacyReadToolAllowed() {
   return String(status?.mode ?? '') === 'closed-agent';
 }
 
-const server = new McpServer({ name: 'onebot-safe', version: '4.0.0' });
+const server = new McpServer({ name: 'onebot-safe', version: '4.0.1' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
 //
@@ -1846,12 +1846,12 @@ if (cfg.socialV2?.tools?.music !== false) {
 
   server.tool(
     'music_listen',
-    '收听并解析网易云音乐或 QQ 音乐歌曲（只读）。支持传入网易云/QQ音乐长链、短链、消息里的 [音乐分享 | ...] 卡片文本、163:歌曲ID、qq:songmid 或歌名关键词。返回歌名、歌手、专辑、双语时间轴歌词、热门评论、专辑封面图，以及经 FFmpeg 截取压缩的受控试听 MP3 路径 audio.filePath；当 audio.available 为 true 时，务必紧接着调用内置 read_file(Path=audio.filePath) 原生收听旋律、乐器编曲、节奏与歌手唱腔情绪！',
+    '收听并解析网易云音乐或 QQ 音乐歌曲（只读）。支持传入网易云/QQ音乐长链、短链、消息里的 [音乐分享 | ...] 卡片文本、163:歌曲ID、qq:songmid 或歌名关键词。返回歌名、歌手、专辑、双语时间轴歌词、热门评论、专辑封面图，以及经 FFmpeg 转码压缩的受控完整或指定时长 MP3 路径 audio.filePath；当 audio.available 为 true 时，务必紧接着调用内置 read_file(Path=audio.filePath) 原生收听旋律、乐器编曲、节奏与歌手唱腔情绪！',
     {
       target: z.string().min(1).max(600).describe('网易云音乐或 QQ 音乐链接、短链、音乐分享卡片文本、163:歌曲ID、qq:songmid，或“歌名 歌手”关键词'),
       audioUrl: z.string().max(500).optional().describe('可选：若消息卡片中带有「音源直链: ...」，原样传入可直接拉取签名音频流'),
-      startSec: z.number().min(0).max(3600).optional().describe('可选：指定从第几秒开始截取试听（不填则自动切入人声/副歌黄金段；想听前奏传 0）'),
-      clipSec: z.number().int().min(15).max(120).optional().describe('可选：截取试听时长秒数（默认 60 秒）'),
+      startSec: z.number().min(0).max(3600).optional().describe('可选：指定从第几秒开始收听（整首不设限模式下默认从 0 秒前奏听起；截取模式下不填则自动切入人声/副歌段）'),
+      clipSec: z.number().int().min(0).max(1800).optional().describe('可选：收听时长秒数（传 0 表示不设限完整收听整首歌，或传 15~1800 秒按需截取；不传则按控制台默认配置收听）'),
       includeCover: z.boolean().optional().describe('是否附带专辑封面图片块，默认 true'),
       token: z.string().optional().describe('当前会话令牌'),
     },

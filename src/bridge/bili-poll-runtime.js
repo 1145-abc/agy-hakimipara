@@ -89,7 +89,10 @@ export function createBiliPollRuntime({
       biliRuntime.lastPollAt = new Date().toISOString();
       biliRuntime.lastError = '';
 
-      if (bCfg.roamEnabled && Date.now() - biliRuntime.lastRoamCheckAt >= 15 * 60_000) {
+      const roamCheckIntervalMs = (bCfg.roamDailyMax === 0 || bCfg.roamDailyMax > 6)
+        ? 5 * 60_000
+        : 15 * 60_000;
+      if (bCfg.roamEnabled && Date.now() - biliRuntime.lastRoamCheckAt >= roamCheckIntervalMs) {
         biliRuntime.lastRoamCheckAt = Date.now();
         void triggerBiliRoamShare(bCfg, { force: false });
       }

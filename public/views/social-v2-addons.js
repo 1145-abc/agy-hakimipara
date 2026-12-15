@@ -23,7 +23,7 @@ function renderMusicConfigStatus(data) {
   const platEl = document.getElementById('v2MusicPreferPlatform');
   const covEl = document.getElementById('v2MusicIncludeCover');
   const cmEl = document.getElementById('v2MusicIncludeComments');
-  if (clipEl) clipEl.value = String(cfg.defaultClipSec ?? 60);
+  if (clipEl) clipEl.value = String(cfg.defaultClipSec ?? 0);
   if (platEl) platEl.value = cfg.preferPlatform || 'auto';
   if (covEl) covEl.checked = cfg.includeCover !== false;
   if (cmEl) cmEl.checked = cfg.includeComments !== false;
@@ -109,7 +109,11 @@ async function saveMusicConfigFromUi({ silentToast = false } = {}) {
   const msg = document.getElementById('v2MusicSaveMsg');
   if (msg) msg.textContent = silentToast ? '自动保存中…' : '保存中…';
   try {
-    const clipVal = Math.min(120, Math.max(15, Math.round(Number(document.getElementById('v2MusicClipSec')?.value) || 60)));
+    const rawClipStr = String(document.getElementById('v2MusicClipSec')?.value ?? '').trim();
+    const parsedClip = rawClipStr === '' ? 0 : Math.round(Number(rawClipStr));
+    const clipVal = (!Number.isFinite(parsedClip) || parsedClip <= 0)
+      ? 0
+      : Math.min(1800, Math.max(15, parsedClip));
     const r = await api('/api/music/config', 'POST', {
       config: {
         defaultClipSec: clipVal,
@@ -208,7 +212,7 @@ document.getElementById('v2MusicTestBtn')?.addEventListener('click', async (ev) 
     const lines = [
       `🎵 [${s.platformName || s.platform}] 《${s.title}》 - ${s.artists}${s.album ? `（专辑：${s.album}）` : ''} [${s.durationFormatted || '--'}]${s.isVip ? ' [VIP曲目]' : ' [免费曲目]'}`,
       `🔗 链接：${s.shareUrl || '--'}`,
-      `🎧 音轨状态：${a.available ? `✅ 已生成原生试听 MP3（${Math.round((a.bytes || 0) / 1024)}KB，从 ${a.startSec || 0}s 截取 ${a.clipSec || 0}s${a.isTrialClip ? ' · 官方试听段' : ''}）` : `⚠️ 无可播音轨（${a.status}）`}`,
+      `🎧 音轨状态：${a.available ? `✅ 已生成原生收听 MP3（${Math.round((a.bytes || 0) / 1024)}KB，${a.fullTrack ? '整首完整音轨' : `从 ${a.startSec || 0}s 截取 ${a.clipSec || 0}s`}${a.isTrialClip ? ' · 官方试听段' : ''}）` : `⚠️ 无可播音轨（${a.status}）`}`,
       `📝 双语歌词：${r.lyricsPreview?.length ? `已获取（含翻译：${r.hasTranslation ? '是' : '否'}）` : '纯音乐或暂无歌词'} ｜ 热评：${r.hotCommentsCount || 0} 条`,
       ...(r.lyricsPreview?.length ? ['--- 歌词前几行预览 ---', ...r.lyricsPreview] : []),
     ];

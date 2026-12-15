@@ -59,7 +59,7 @@ export const DEFAULT_BILI_CONFIG = Object.freeze({
   dailyCommentLimit: 10,
   roamEnabled: false,
   roamWindow: '20:00-23:30',
-  roamDailyMax: 1,
+  roamDailyMax: 5,
   roamKeywords: ['哈基米', '猫咪', '鬼畜'],
   roamBlacklist: ['带货', '擦边', '标题党', '纯搬运'],
   roamShareTarget: '',
@@ -160,13 +160,18 @@ export function normalizeBiliConfig(raw = {}) {
   const pollIntervalSec = Number.isFinite(pollSecRaw)
     ? Math.min(600, Math.max(10, Math.round(pollSecRaw)))
     : DEFAULT_BILI_CONFIG.pollIntervalSec;
-  const dailyRaw = Number(src.dailyCommentLimit);
+  const dailyRaw = (src.dailyCommentLimit === '' || src.dailyCommentLimit === null || src.dailyCommentLimit === undefined)
+    ? NaN
+    : Number(src.dailyCommentLimit);
   const dailyCommentLimit = Number.isFinite(dailyRaw)
-    ? Math.min(50, Math.max(0, Math.round(dailyRaw)))
+    ? Math.min(500, Math.max(0, Math.round(dailyRaw)))
     : DEFAULT_BILI_CONFIG.dailyCommentLimit;
-  const roamMaxRaw = Number(src.roamDailyMax);
+  const roamMaxRaw = (src.roamDailyMax === '' || src.roamDailyMax === null || src.roamDailyMax === undefined)
+    ? NaN
+    : Number(src.roamDailyMax);
+  // 0 表示不设每日逛片次数上限，1..999 为指定上限
   const roamDailyMax = Number.isFinite(roamMaxRaw)
-    ? Math.min(5, Math.max(0, Math.round(roamMaxRaw)))
+    ? Math.min(999, Math.max(0, Math.round(roamMaxRaw)))
     : DEFAULT_BILI_CONFIG.roamDailyMax;
   const roamWinRaw = String(src.roamWindow ?? DEFAULT_BILI_CONFIG.roamWindow).trim();
   const roamWindow = /^\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2}$/.test(roamWinRaw)
@@ -2058,9 +2063,6 @@ export function createBiliClient({
     if (!force && !cfg.roamEnabled) {
       return { triggered: false, reason: 'roam_disabled' };
     }
-    if (!force && cfg.roamDailyMax <= 0) {
-      return { triggered: false, reason: 'daily_max_zero' };
-    }
     const nowDate = new Date(now());
     const todayStr = nowDate.toLocaleDateString('sv-SE');
     if (!force && !isTimeInWindow(cfg.roamWindow, nowDate)) {
@@ -2073,25 +2075,38 @@ export function createBiliClient({
       seenBvids: [],
     };
     const usedToday = store.date === todayStr ? (Number(store.count) || 0) : 0;
-    if (!force && usedToday >= cfg.roamDailyMax) {
+    if (!force && cfg.roamDailyMax > 0 && usedToday >= cfg.roamDailyMax) {
       return { triggered: false, reason: 'daily_quota_reached' };
     }
     if (banState.until > now()) {
       return { triggered: false, reason: 'ban_cooldown' };
     }
 
-    const keywords = cfg.roamKeywords.length > 0 ? cfg.roamKeywords : ['哈基米'];
-    const pickedKw = keywords[Math.floor(Math.random() * keywords.length)];
-    const searchRes = await searchVideos(pickedKw, { page: 1, limit: 15 });
+    const keywords = cfg.roamKeywords.length > 0 ? [...cfg.roamKeywords] : ['哈基米'];
+    for (let i = keywords.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [keywords[i], keywords[j]] = [keywords[j], keywords[i]];
+    }
     const seenSet = new Set(Array.isArray(store.seenBvids) ? store.seenBvids : []);
     const blackLower = cfg.roamBlacklist.map((w) => w.toLowerCase());
-
-    const candidates = (searchRes.items || []).filter((item) => {
-      if (!item.bvid || seenSet.has(item.bvid)) return false;
-      const hay = `${item.title} ${item.description || ''}`.toLowerCase();
-      if (blackLower.some((bw) => bw && hay.includes(bw))) return false;
-      return true;
-    });
+    let pickedKw = keywords[0];
+    let candidates = [];
+    const kwTryList = keywords.slice(0, Math.min(2, keywords.length));
+    for (const kw of kwTryList) {
+      pickedKw = kw;
+      for (let page = 1; page <= 3; page += 1) {
+        const searchRes = await searchVideos(kw, { page, limit: 25 });
+        const items = Array.isArray(searchRes?.items) ? searchRes.items : [];
+        candidates = items.filter((item) => {
+          if (!item.bvid || seenSet.has(item.bvid)) return false;
+          const hay = `${item.title} ${item.description || ''}`.toLowerCase();
+          if (blackLower.some((bw) => bw && hay.includes(bw))) return false;
+          return true;
+        });
+        if (candidates.length > 0 || items.length < 15) break;
+      }
+      if (candidates.length > 0) break;
+    }
 
     if (candidates.length === 0) {
       return { triggered: false, reason: 'no_fresh_candidates', keyword: pickedKw };
@@ -2104,7 +2119,7 @@ export function createBiliClient({
       maxComments: 8,
     });
 
-    const nextSeen = [...seenSet, chosen.bvid].slice(-300);
+    const nextSeen = [...seenSet, chosen.bvid].slice(-600);
     atomicWriteSecretJson(roamFile(), {
       date: todayStr,
       count: usedToday + 1,

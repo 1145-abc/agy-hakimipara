@@ -48,21 +48,35 @@ const QQ_GTIMG_ORIGIN = `${HTTPS}${QQ_GTIMG_HOST}`;
 const QQ_STREAM_ORIGIN = `${HTTPS}${QQ_STREAM_HOST}`;
 
 const DEFAULT_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-const MAX_RAW_AUDIO_BYTES = 14 * 1024 * 1024;
-const MAX_NATIVE_CLIP_BYTES = 2.5 * 1024 * 1024;
+const MAX_RAW_AUDIO_BYTES = 48 * 1024 * 1024;
+const MAX_NATIVE_CLIP_BYTES = 16 * 1024 * 1024;
 const MAX_COVER_BYTES = 512 * 1024;
 
 export const DEFAULT_MUSIC_CONFIG = Object.freeze({
-  defaultClipSec: 60,
+  defaultClipSec: 0,
   preferPlatform: 'auto',
   includeCover: true,
   includeComments: true,
 });
 
+/**
+ * 规范化音乐收听时长秒数：
+ * - 0（或 <= 0）表示「不设限，完整收听整首歌」；
+ * - 正数允许 15 ~ 1800 秒（最长 30 分钟）；
+ * - 空串 / 非数字回退到 fallback。
+ */
+export function normalizeMusicClipSec(rawVal, fallback = DEFAULT_MUSIC_CONFIG.defaultClipSec) {
+  if (rawVal === '' || rawVal === null || rawVal === undefined) return fallback;
+  const n = Number(rawVal);
+  if (!Number.isFinite(n)) return fallback;
+  const rounded = Math.round(n);
+  if (rounded <= 0) return 0;
+  return Math.min(1800, Math.max(15, rounded));
+}
+
 export function normalizeMusicConfig(raw = {}) {
   const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
-  const clip = Number(src.defaultClipSec);
-  const defaultClipSec = Number.isFinite(clip) ? Math.min(120, Math.max(15, Math.round(clip))) : 60;
+  const defaultClipSec = normalizeMusicClipSec(src.defaultClipSec, DEFAULT_MUSIC_CONFIG.defaultClipSec);
   const plat = String(src.preferPlatform || 'auto').trim().toLowerCase();
   const preferPlatform = ['auto', 'netease', 'qq'].includes(plat) ? plat : 'auto';
   return {
@@ -958,10 +972,10 @@ export function createMusicClient({
   async function listenMusic(targetInput, {
     audioUrl = '',
     startSec = undefined,
-    clipSec = 60,
+    clipSec = 0,
     includeCover = true,
     includeComments = true,
-    maxLyricLines = 120,
+    maxLyricLines = 300,
     preferPlatform = 'auto',
   } = {}) {
     let effectiveTarget = String(targetInput ?? '').trim();
@@ -1036,23 +1050,26 @@ export function createMusicClient({
       if (downloaded) audioSourceKind = apiStream.isTrialClip ? 'platform_trial_clip' : 'platform_stream';
     }
 
-    const cleanClipSec = Math.min(120, Math.max(15, Math.round(Number(clipSec) || 60)));
+    const cleanClipSec = normalizeMusicClipSec(clipSec, 0);
+    const isUnlimitedTrack = cleanClipSec === 0;
     const hasExplicitStart = startSec !== undefined && startSec !== null && startSec !== '' && Number.isFinite(Number(startSec));
     const desiredStartSec = hasExplicitStart
       ? Math.max(0, Number(startSec))
-      : (audioSourceKind === 'platform_trial_clip' ? 0 : (lyrics?.suggestedStartSec || 0));
+      : ((isUnlimitedTrack || audioSourceKind === 'platform_trial_clip') ? 0 : (lyrics?.suggestedStartSec || 0));
 
     let audioPayload = {
       available: false,
       status: song.isVip ? 'vip_locked_lyrics_only' : 'unavailable_lyrics_only',
       sourceKind: 'none',
       isTrialClip: false,
+      fullTrack: false,
       trialInfo: null,
       filePath: '',
       mimeType: '',
       bytes: 0,
       startSec: 0,
       clipSec: 0,
+      requestedClipSec: cleanClipSec,
       streamUrl: cardAudioUrl || apiStream.url || '',
       note: song.isVip
         ? '该曲目受平台 VIP / 版权保护且当前未获取到可播放音轨（可在控制台配置对应平台 Cookie 解锁）。请仅依据完整歌词、封面与热评自然交流，不要假装听到了编曲或歌手唱腔细节。'
@@ -1069,19 +1086,29 @@ export function createMusicClient({
       });
       if (prep.ok && prep.filePath) {
         const appliedStart = prep.startSecApplied ?? desiredStartSec;
+        const isTrial = audioSourceKind === 'platform_trial_clip';
+        const fullTrack = isUnlimitedTrack && !isTrial;
+        const effectiveClipSec = isUnlimitedTrack
+          ? (isTrial ? 30 : Math.max(0, (Number(song.durationSec) || 0) - Math.round(appliedStart)))
+          : cleanClipSec;
+        const durationDesc = fullTrack
+          ? `从 ${formatDurationMmSs(appliedStart)} 起完整收听整首原声音轨${song.durationFormatted ? `（全曲 ${song.durationFormatted}）` : ''}`
+          : `从 ${formatDurationMmSs(appliedStart)} 起截取约 ${effectiveClipSec} 秒${isTrial ? '官方高潮试听片段' : '音轨'}`;
         audioPayload = {
           available: true,
-          status: audioSourceKind === 'platform_trial_clip' ? 'ready_trial_clip' : 'ready_audio',
+          status: isTrial ? 'ready_trial_clip' : 'ready_audio',
           sourceKind: audioSourceKind,
-          isTrialClip: audioSourceKind === 'platform_trial_clip',
+          isTrialClip: isTrial,
+          fullTrack,
           trialInfo: apiStream.trialInfo,
           filePath: prep.filePath,
           mimeType: prep.mimeType || 'audio/mpeg',
           bytes: prep.bytes || 0,
           startSec: appliedStart,
-          clipSec: cleanClipSec,
+          clipSec: effectiveClipSec,
+          requestedClipSec: cleanClipSec,
           streamUrl: downloaded.finalUrl || cardAudioUrl || apiStream.url || '',
-          note: `原声音轨已截取并准备就绪（从 ${formatDurationMmSs(appliedStart)} 起截取约 ${cleanClipSec} 秒${audioSourceKind === 'platform_trial_clip' ? '官方高潮试听片段' : '精华音轨'}）。请立即调用内置 read_file(Path="${prep.filePath}") 原生收听旋律、乐器编曲、节奏与人声情绪！`,
+          note: `原声音轨已准备就绪（${durationDesc}）。请立即调用内置 read_file(Path="${prep.filePath}") 原生收听旋律、乐器编曲、节奏与人声情绪！`,
         };
       } else {
         log(`[music] ${song.platform}:${song.id} 音频转码失败: ${prep.error}`);

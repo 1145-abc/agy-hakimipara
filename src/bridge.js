@@ -127,6 +127,7 @@ import { createSnapshotAndNoticesRuntime } from './bridge/social-v2-snapshot-and
 import { createAuditAndToolLogManager } from './bridge/audit-and-tool-log.js';
 import { createWakePromptAndScheduler } from './bridge/wake-prompt-and-scheduler.js';
 import { createIncomingCommandAndChatHandler } from './bridge/incoming-command-and-chat-handler.js';
+import { createAdminModelCommandHandler } from './admin-model-command.js';
 import { createMuxAndNoticeRuntime } from './bridge/mux-and-notice-runtime.js';
 import { createSessionRegistry } from './bridge/session-registry.js';
 import { syncV1SocialLoopForMode } from './bridge/domain-context-facade.js';
@@ -1615,6 +1616,20 @@ async function main() {
     log,
   });
 
+  const handleAdminModelCommand = createAdminModelCommandHandler({
+    ROOT,
+    getCfg: () => cfg,
+    getState: () => state,
+    getApi: () => api,
+    getIsAgyBackend: () => isAgyBackend,
+    readConfigObject,
+    atomicWriteJson,
+    agyEffortOptions,
+    normalizeReasoningEffort,
+    bumpModelSelectionEpoch: () => { modelSelectionEpoch += 1; },
+    log,
+  });
+
   // ── 入站消息处理、事件多路复用与 OneBot 双通道启动 ─────────────────────────
   const {
     handleIncoming, handlePokeNotice, recallIncoming,
@@ -1661,6 +1676,7 @@ async function main() {
     scheduleWakeV2,
     warmIncomingMediaForWake,
     isOwnerUser,
+    handleAdminModelCommand,
     isPokeBlockedByOverride: (a, b) => resolveSessionWakeOverrideV2(b || a)?.preset === 'at_only',
     appendActivity, log,
   });

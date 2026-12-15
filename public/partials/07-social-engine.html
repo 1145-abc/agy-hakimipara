@@ -922,13 +922,13 @@
 
           <div class="v2-op-panel">
             <div class="v2-op-panel-head">
-              <strong>试听截取与点歌偏好</strong>
-              <span class="meta">默认自动定位人声/副歌黄金段并压为轻量单声道 MP3</span>
+              <strong>收听时长与点歌偏好</strong>
+              <span class="meta">填 0 表示不设限收听整首完整歌曲；填 15 ~ 1800 秒则按需截取并压为轻量单声道 MP3</span>
             </div>
             <div class="v2-op-mech-grid">
               <label class="v2-op-field">
-                <span>默认试听截取秒数（15 ~ 120）</span>
-                <input type="number" id="v2MusicClipSec" min="15" max="120" step="5" value="60">
+                <span>默认收听时长秒数（0 = 不设限整首，或 15 ~ 1800）</span>
+                <input type="number" id="v2MusicClipSec" min="0" max="1800" step="15" value="0">
               </label>
               <label class="v2-op-field">
                 <span>搜歌与点歌优先平台</span>
