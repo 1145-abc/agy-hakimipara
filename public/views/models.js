@@ -96,11 +96,11 @@ function applyBackendBranding(status) {
 }
 
 const MS_EFFORT_DEFS = [
-  { id: 'low',    paths: ['M13 2 4 14h7l-1 8 9-12h-7l1-8z'], title: '低 · Low',    badge: '',     desc: '直觉秒回 · 高频水群闲聊' },
-  { id: 'medium', paths: ['M4 7h16', 'M4 17h16', 'M9 4v6', 'M15 14v6'], title: '中 · Medium', badge: '',     desc: '均衡推荐 · 兼顾网感与速度' },
-  { id: 'high',   paths: ['M9.5 3a3.5 3.5 0 0 0-3.3 4.7A3.5 3.5 0 0 0 5 14.3 3.5 3.5 0 0 0 9.5 21h.5V3h-.5Z', 'M14.5 3a3.5 3.5 0 0 1 3.3 4.7 3.5 3.5 0 0 1 1.2 6.6A3.5 3.5 0 0 1 14.5 21H14V3h.5Z'], title: '高 · High',   badge: '慢速', desc: '深度思考 · 群聊较慢（适合复杂查证）' },
-  { id: 'xhigh',  paths: ['m12 2.5 2.1 5.4 5.4 2.1-5.4 2.1-2.1 5.4-2.1-5.4-5.4-2.1 5.4-2.1 2.1-5.4Z', 'M19 16v4', 'M17 18h4'], title: '极高 · XHigh', badge: '慢速', desc: '超深推演 · 群聊很慢（旗舰高难预算）' },
-  { id: 'max',    paths: ['M12 2.5c2.2 3.4 5.5 5.6 5.5 10.2a5.5 5.5 0 1 1-11 0c0-2.6 1.3-4.8 2.8-6.4.4 1.8 1.5 2.7 2.7 2.7.5-2.1.4-4.3 0-6.5Z'], title: '最大 · Max',   badge: '',     desc: '满血极限思考预算' },
+  { id: 'low',    paths: ['M13 2 4 14h7l-1 8 9-12h-7l1-8z'], title: '低',    badge: '',     desc: '秒回，适合日常闲聊' },
+  { id: 'medium', paths: ['M4 7h16', 'M4 17h16', 'M9 4v6', 'M15 14v6'], title: '中', badge: '',     desc: '均衡，推荐默认' },
+  { id: 'high',   paths: ['M9.5 3a3.5 3.5 0 0 0-3.3 4.7A3.5 3.5 0 0 0 5 14.3 3.5 3.5 0 0 0 9.5 21h.5V3h-.5Z', 'M14.5 3a3.5 3.5 0 0 1 3.3 4.7 3.5 3.5 0 0 1 1.2 6.6A3.5 3.5 0 0 1 14.5 21H14V3h.5Z'], title: '高',   badge: '慢速', desc: '深度思考，群聊较慢' },
+  { id: 'xhigh',  paths: ['m12 2.5 2.1 5.4 5.4 2.1-5.4 2.1-2.1 5.4-2.1-5.4-5.4-2.1 5.4-2.1 2.1-5.4Z', 'M19 16v4', 'M17 18h4'], title: '极高', badge: '慢速', desc: '最深推演，群聊很慢' },
+  { id: 'max',    paths: ['M12 2.5c2.2 3.4 5.5 5.6 5.5 10.2a5.5 5.5 0 1 1-11 0c0-2.6 1.3-4.8 2.8-6.4.4 1.8 1.5 2.7 2.7 2.7.5-2.1.4-4.3 0-6.5Z'], title: '最大',   badge: '',     desc: '极限思考预算' },
 ];
 
 function buildEffortSfGlyph(paths) {
@@ -430,8 +430,8 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
     const extMode = getEffectiveEngineMode();
     const nextHint = curFam
       ? (isExternalEngineActive()
-        ? `「${curFam.cleanName}」当前走 ${extMode === 'gemini-api' ? 'Google Gemini 官方 API' : 'OpenAI 兼容 API'} 直连（思考预算由模型服务端决定，可在「机器人接入」页填写任意模型 ID）`
-        : `「${curFam.cleanName}」支持独立切换 ${activeSupportedKeys.map((k) => k.toUpperCase()).join(' / ')} 思考档位`)
+        ? `${extMode === 'gemini-api' ? 'Gemini API' : 'OpenAI 兼容 API'} 直连 · 由服务端决定`
+        : `${curFam.cleanName} · ${activeSupportedKeys.length} 档可用`)
       : '';
     if (hint.textContent !== nextHint) {
       hint.textContent = nextHint;
@@ -460,8 +460,7 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
       pill.classList.toggle('is-selected', selected);
       pill.disabled = !supported;
       pill.setAttribute('aria-checked', String(selected));
-      const sm = pill.querySelector('small');
-      if (sm) sm.textContent = supported ? def.desc : '当前模型未开放';
+      pill.title = supported ? def.desc : '当前模型未开放';
     });
   } else {
     track.replaceChildren();
@@ -495,9 +494,10 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
         headWrap.appendChild(badgeSpan);
       }
       st.appendChild(headWrap);
-      const sm = document.createElement('small');
-      sm.textContent = supported ? def.desc : '当前模型未开放';
-      pill.append(st, sm);
+      // Apple 分段控件：仅保留短标签，说明收进悬停提示与无障碍标签
+      pill.title = supported ? def.desc : '当前模型未开放';
+      pill.setAttribute('aria-label', `${def.title}：${def.desc}`);
+      pill.append(st);
       pill.addEventListener('click', () => {
         if (track.__suppressNextClick) {
           track.__suppressNextClick = false;
