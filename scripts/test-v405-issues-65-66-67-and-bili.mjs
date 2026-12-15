@@ -384,28 +384,25 @@ describe('Bilibili Read-Only Decoupling & bvid/url/query Parameter Aliases', () 
     const composeSniff = sniffExternalToolIntents('猫猫帮我编一首八音盒旋律吧', { hasBridgeSessionAuth: true });
     assert.ok(composeSniff.matchedTools.has('qq_compose_music'));
 
-    const seenPaths = [];
-    const server = http.createServer((req, res) => {
-      seenPaths.push(req.url);
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, echoedUrl: req.url }));
+    const seenUrls = [];
+    const toolset = buildDefaultExternalChatToolset({
+      bridgeControlUrl: 'http://127.0.0.1:38199',
+      sessionKey: 'group:123456',
+      boundToken: 'tok-ext',
+      intentFilter: biliSniff.matchedTools,
+      fetchImpl: async (input) => {
+        const u = String(input);
+        seenUrls.push(u);
+        return new Response(JSON.stringify({ ok: true, echoedUrl: u }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
     });
-    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const port = server.address().port;
-    try {
-      const toolset = buildDefaultExternalChatToolset({
-        bridgeControlUrl: `http://127.0.0.1:${port}`,
-        sessionKey: 'group:123456',
-        boundToken: 'tok-ext',
-        intentFilter: biliSniff.matchedTools,
-      });
-      assert.ok(toolset.tools.some((t) => t.name === 'bili_read_video'));
-      const res = await toolset.executeToolCall('bili_read_video', { bvid: 'BV1xx411c7mD' });
-      assert.equal(res.ok, true);
-      assert.ok(seenPaths.some((u) => u.startsWith('/api/bili/agent/video?') && u.includes('target=BV1xx411c7mD')));
-    } finally {
-      await new Promise((resolve) => server.close(resolve));
-    }
+    assert.ok(toolset.tools.some((t) => t.name === 'bili_read_video'));
+    const res = await toolset.executeToolCall('bili_read_video', { bvid: 'BV1xx411c7mD' });
+    assert.equal(res.ok, true);
+    assert.ok(seenUrls.some((u) => u.includes('/api/bili/agent/video?') && u.includes('target=BV1xx411c7mD')));
   });
 });
 
@@ -632,8 +629,21 @@ describe('Issue #66: fluidsynth-composer v1.3.0 turn-bound auth, controlled qq_c
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: 9001 } }));
     });
-    await new Promise((resolve) => onebotServer.listen(0, '127.0.0.1', resolve));
-    const onebotPort = onebotServer.address().port;
+    let onebotPort = 3000;
+    let loopbackListenAllowed = true;
+    try {
+      await new Promise((resolve, reject) => {
+        onebotServer.once('error', reject);
+        onebotServer.listen(0, '127.0.0.1', () => {
+          onebotServer.removeListener('error', reject);
+          resolve();
+        });
+      });
+      onebotPort = onebotServer.address().port;
+    } catch (err) {
+      if (err && err.code === 'EPERM') loopbackListenAllowed = false;
+      else throw err;
+    }
 
     const mgr = createExtensionManager({
       extensionsDir: extRoot,
@@ -737,7 +747,7 @@ describe('Issue #66: fluidsynth-composer v1.3.0 turn-bound auth, controlled qq_c
       assert.equal(noEngineRes.payload?.code, 'engine_not_ready');
 
       // 5) On POSIX, provision a mock FluidSynth executable + SoundFont and verify full render + OneBot delivery!
-      if (process.platform !== 'win32') {
+      if (process.platform !== 'win32' && loopbackListenAllowed) {
         const binDir = path.join(runtimeDir, 'bin', 'fluidsynth');
         const sfDir = path.join(runtimeDir, 'soundfonts');
         fs.mkdirSync(binDir, { recursive: true });
@@ -789,7 +799,7 @@ fs.writeFileSync(outWav, buf);
       }
     } finally {
       await mgr.close();
-      await new Promise((resolve) => onebotServer.close(resolve));
+      if (onebotServer.listening) await new Promise((resolve) => onebotServer.close(resolve));
       cleanupDirSafe(tmpRoot);
     }
   });
