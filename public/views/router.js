@@ -1242,14 +1242,11 @@ function ensurePageBootLoaded(page) {
   } else if (page === 'ncm') {
     if (typeof refreshNcmAdmin === 'function') void refreshNcmAdmin({ fillForm: true });
   } else if (page === 'sessions') {
-    if (typeof refreshWhitelist === 'function') void refreshWhitelist();
     if (typeof refreshSessions === 'function') void refreshSessions();
-    if (document.getElementById('pendingList') && typeof refreshPending === 'function') void refreshPending();
   } else if (page === 'social-v2') {
     if (typeof loadV2Config === 'function') void loadV2Config();
     if (typeof refreshV2Activity === 'function') void refreshV2Activity();
     if (typeof loadV2ToolLog === 'function') void loadV2ToolLog();
-    if (typeof loadV2SessionOptions === 'function') void loadV2SessionOptions();
   } else if (page === 'social-v1') {
     if (typeof loadSocialForm === 'function') void loadSocialForm();
   } else if (page === 'slang') {
@@ -2230,8 +2227,6 @@ function updateOverview(status, modeLabel) {
   const isAgy = currentBackend === 'agy-cli';
   applyBackendBranding(status);
   const connection = document.getElementById('statusText');
-  const metricDsh = document.getElementById('metricDsh');
-  const metricDshHint = document.getElementById('metricDshHint');
   const ready = status.dshReady !== undefined ? Boolean(status.dshReady) : Boolean(status.dshConnected);
   if (isAgy) {
     const agy = status.agy || {};
@@ -2270,21 +2265,9 @@ function updateOverview(status, modeLabel) {
           ? 'Gemini API 未配置'
           : (useClientLs ? '客户端引擎未连接' : 'AGY CLI 未就绪'));
       connection.className = 'status-badge offline';
-      if (metricDsh) { metricDsh.textContent = '未就绪'; metricDsh.className = 'err'; }
-      if (metricDshHint) {
-        metricDshHint.textContent = isOpenAi
-          ? '请在「机器人接入」页填写 OpenAI 兼容 Base URL、API Key 与默认模型'
-          : (isGeminiApi
-            ? '请在「机器人接入」页填写 Google Gemini API Key 与默认模型'
-            : (useClientLs
-              ? '请保持 Google Antigravity 客户端窗口开启，或在接入页切换外部 API'
-              : '未检测到 agy CLI，可在「机器人接入」页切换内置引擎或外部 API'));
-      }
     } else if (activeTurns > 0) {
       connection.textContent = `${activeEngineShort} 思考中 (${activeTurns})`;
       connection.className = 'status-badge online';
-      if (metricDsh) { metricDsh.textContent = `${quotaFallback ? '兜底思考' : '思考中'} (${activeTurns})`; metricDsh.className = 'ok'; }
-      if (metricDshHint) metricDshHint.textContent = `${activeModelDisplay} · ${activeTurns} 个活跃回合`;
     } else {
       connection.textContent = isOpenAi
         ? 'OpenAI 兼容 API 就绪'
@@ -2294,32 +2277,11 @@ function updateOverview(status, modeLabel) {
             ? '额度兜底 API 接管中'
             : (useClientLs ? '客户端引擎就绪' : 'AGY CLI (Ultra) 就绪')));
       connection.className = 'status-badge online';
-      if (metricDsh) {
-        metricDsh.textContent = isOpenAi
-          ? 'OpenAI API 就绪'
-          : (isGeminiApi
-            ? 'Gemini API 就绪'
-            : (quotaFallback
-              ? 'API 兜底运行中'
-              : (useClientLs ? '内置引擎就绪' : 'AGY CLI 就绪')));
-        metricDsh.className = 'ok';
-      }
-      if (metricDshHint) {
-        metricDshHint.textContent = isOpenAi
-          ? `${activeModelDisplay} · OpenAI 兼容直连`
-          : (isGeminiApi
-            ? `${activeModelDisplay} · Google 官方直连`
-            : (quotaFallback
-              ? 'AGY 429 冷却中 · 已自动切换外部 API 接管'
-              : `${activeModelDisplay} · ${useClientLs ? '免 CLI 直连' : '随时响应'}`));
-      }
     }
     if (currentConsolePage === 'live' && !document.hidden && typeof ensureLiveStream === 'function') ensureLiveStream();
   } else {
     connection.textContent = ready ? '推理引擎已连接' : '推理引擎未连接';
     connection.className = 'status-badge ' + (ready ? 'online' : 'offline');
-    if (metricDsh) { metricDsh.textContent = ready ? '已连接' : '未连接'; metricDsh.className = ready ? 'ok' : 'err'; }
-    if (metricDshHint) metricDshHint.textContent = ready ? '桥接状态已同步' : '请检查客户端推理引擎状态';
   }
   if (typeof syncLiveInjectWhitelist === 'function') {
     syncLiveInjectWhitelist(status.allowGroups || [], status.allowPrivate || []);
@@ -2398,10 +2360,6 @@ function updateOverview(status, modeLabel) {
 }
 function setConnectionError(error) {
   document.getElementById('statusText').className = 'status-badge offline';
-  const mDsh = document.getElementById('metricDsh');
-  const mDshHint = document.getElementById('metricDshHint');
-  if (mDsh) { mDsh.textContent = '连接中断'; mDsh.className = 'err'; }
-  if (mDshHint) mDshHint.textContent = '当前状态可能已过期';
   // 上游健康与首屏静态占位文字同步降级，避免通道异常时界面仍停留在「读取中 / 检测中」
   const isMcpChannelErr = Boolean(window.__CAT_MCP_APP__ && (error?.isMcpChannelError || /内嵌|MCP|握手超时/i.test(String(error?.message || ''))));
   document.getElementById('metricOnebot').textContent = '未知';
@@ -2452,7 +2410,7 @@ document.getElementById('refreshConsole').addEventListener('click', async functi
       if (typeof window.triggerPageCardCascade === 'function') {
         window.triggerPageCardCascade(currentConsolePage);
       }
-      const tasks = [refresh(), refreshSessions(), refreshPending(), refreshSocialStatus(), refreshV2Activity(), refreshDshModel(false), refreshOverviewCostMetric({ force: true })];
+      const tasks = [refresh(), refreshSessions(), refreshSocialStatus(), refreshV2Activity(), refreshDshModel(false), refreshOverviewCostMetric({ force: true })];
       if (currentConsolePage === 'persona') {
         tasks.push(refreshRoles({ force: true }));
         if (typeof refreshSharedMemory === 'function') tasks.push(refreshSharedMemory({ fillForm: false }));
@@ -2493,7 +2451,7 @@ document.querySelectorAll('input,select,textarea').forEach(input => {
     }
     input.setAttribute('aria-label', label.textContent.trim() + (siblings.length > 1 ? (siblings.indexOf(input) === 0 ? '（下限）' : '（上限）') : ''));
   } else {
-    const names = { consoleTokenInput: '新的控制台访问令牌', closedPreset: '封闭 Agent 预设', tsKind: '测试消息目标类型', sStateKey: '一代仿真会话', v2SessionSelect: '发言模式白名单会话', slangLimitCand: '候选词显示数量', slangLimitConfirmed: '已确认词显示数量', slangLimitRejected: '已拒绝词显示数量', dshModelSelect: '模型选择', dshEffortSelect: '思考强度', liveSessionFilter: '实时围观会话筛选', liveInjectSelect: '插话目标会话选择', liveInjectKey: '插话目标会话 key', liveInjectText: '管理员插话指令' };
+    const names = { consoleTokenInput: '新的控制台访问令牌', closedPreset: '封闭 Agent 预设', tsKind: '测试消息目标类型', sStateKey: '一代仿真会话', slangLimitCand: '候选词显示数量', slangLimitConfirmed: '已确认词显示数量', slangLimitRejected: '已拒绝词显示数量', dshModelSelect: '模型选择', dshEffortSelect: '思考强度', liveSessionFilter: '实时围观会话筛选', liveInjectSelect: '插话目标会话选择', liveInjectKey: '插话目标会话 key', liveInjectText: '管理员插话指令' };
     input.setAttribute('aria-label', names[input.id] || input.placeholder || input.closest('section')?.querySelector('h2')?.textContent || '设置');
   }
 });

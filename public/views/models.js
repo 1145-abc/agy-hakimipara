@@ -61,8 +61,6 @@ function applyBackendBranding(status) {
   const quotaFallback = Boolean(isAgy && effStatus?.agy?.quotaFallbackActive);
   const useClientLs = isAgy && agyMode === 'client-ls';
   const brandSub = document.getElementById('brandSubtitle');
-  const bottomSub = document.getElementById('sidebarBottomSub');
-  const metricLabel = document.getElementById('metricDshLabel');
   const dshTitle = document.getElementById('engineSectionTitle');
   if (brandSub) {
     brandSub.textContent = isOpenAi
@@ -72,25 +70,6 @@ function applyBackendBranding(status) {
         : (quotaFallback
           ? 'By Bilibili 陆嘉静 · API 兜底中'
           : (useClientLs ? 'By Bilibili 陆嘉静 · 内置引擎' : 'By Bilibili 陆嘉静 · AGY 引擎')));
-  }
-  if (bottomSub) {
-    const linkLabel = isOpenAi
-      ? 'QQ ↔ OpenAI 兼容 API'
-      : (isGeminiApi
-        ? 'QQ ↔ Gemini 官方 API'
-        : (quotaFallback
-          ? 'QQ ↔ 外部 API 额度兜底'
-          : (useClientLs ? 'QQ ↔ 客户端内置引擎' : 'QQ ↔ AGY 独立引擎')));
-    bottomSub.innerHTML = '<span class="local-dot"></span>' + linkLabel;
-  }
-  if (metricLabel) {
-    metricLabel.textContent = isOpenAi
-      ? 'OpenAI 兼容引擎'
-      : (isGeminiApi
-        ? 'Google Gemini API'
-        : (quotaFallback
-          ? 'AGY 引擎 (API 兜底)'
-          : (useClientLs ? 'Antigravity 内置引擎' : 'AGY 推理引擎')));
   }
   if (dshTitle) dshTitle.textContent = (isOpenAi || isGeminiApi) ? '主聊天模型选择' : '模型与思考强度';
 }

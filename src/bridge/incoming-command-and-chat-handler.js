@@ -625,7 +625,7 @@ export function createIncomingCommandAndChatHandler({
         saveSocialV2State();
         saveState();
         try { await withTimeout(api.stopSessionWork(old), DSH_CONTROL_TIMEOUT_MS, 'stopSessionWork'); }
-        catch (error) { log(`⚠️ 停止旧会话失败 ${key}：${error?.message ?? error}；请在 DSH 检查旧任务`); }
+        catch (error) { log(`⚠️ 停止旧会话失败 ${key}：${error?.message ?? error}；请在推理引擎检查旧任务`); }
         try { await withTimeout(api.workspace.archiveSession({ sessionId: old }), DSH_CONTROL_TIMEOUT_MS, 'archiveSession'); } catch {}
         await sendToQQ(key, '已重置会话，下次消息将开新上下文');
       }
@@ -805,7 +805,7 @@ export function createIncomingCommandAndChatHandler({
     const result = await deliverPrompt(key, promptText, { media: mediaList });
     if (result?.queued) {
       await sendQueueHintOnce(key);
-      log(`DSH 不可用，消息入队 (${key})`);
+      log(`推理引擎不可用，消息入队 (${key})`);
       return;
     }
     if (result?.retried) return;

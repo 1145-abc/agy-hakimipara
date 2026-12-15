@@ -240,10 +240,14 @@ export function resolvePrivateFastMergeWaitMs({
   isBurstContinuation = false,
   cadenceStyle = 'unknown',
 } = {}) {
-  const baseWait = Math.max(200, Math.round(Number(mergeWaitMs) || DEFAULT_MESSAGE_MERGE_WAIT_MS));
   const rawPriv = privateWaitMs !== undefined ? privateWaitMs : privateMergeWaitMs;
   const privNum = Number(rawPriv);
-  const clampedPriv = Math.min(baseWait, Math.min(30000, Math.max(150, Math.round(Number.isFinite(privNum) && privNum > 0 ? privNum : 600))));
+  // 私聊防抢话优先级独立于群聊对话合并：绝不受群聊 mergeWaitMs 下限封顶压制
+  const clampedPriv = Math.min(30000, Math.max(150, Math.round(Number.isFinite(privNum) && privNum > 0 ? privNum : 600)));
+  // 当用户显式将私聊防抢话等待调高至 > 1000ms（如 1.5s~30s）时，优先完整保障防抢话窗口，不被完句 220ms / 50ms 提前截断
+  if (clampedPriv > 1000) {
+    return clampedPriv;
+  }
   if (smartMerge) {
     const smartMs = classifySmartMergeWaitMs(lastMessageText, {
       hasMedia,
@@ -251,7 +255,7 @@ export function resolvePrivateFastMergeWaitMs({
       cadenceStyle,
       baseWaitMs: clampedPriv,
     });
-    if (smartMs !== null) return Math.min(baseWait, smartMs);
+    if (smartMs !== null) return Math.min(clampedPriv, smartMs);
   }
   if (Number(punctFastMs) > 0 && (hasTerminalSentencePunctuation(lastMessageText) || (adaptiveQuestions && isCompleteQuestion(lastMessageText)))) {
     const sprintWait = Math.max(50, Math.round(Number(punctFastMs)));

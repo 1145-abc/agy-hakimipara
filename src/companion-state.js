@@ -572,16 +572,50 @@ export function createCompanionStateManager({
     return getSnapshot(nowMs);
   }
 
-  function recordChatInteraction({ scope = '', userText = '', isConflict = false, nowMs = now() } = {}) {
-    state.social = evolveSocialEnergy({
-      prevSocial: state.social,
-      lastUpdatedAt: state.socialUpdatedAt || nowMs,
-      nowTs: nowMs,
-      isSleeping: false,
-      onTurn: true,
-      isConflict: Boolean(isConflict),
-    });
-    state.socialUpdatedAt = nowMs;
+  const GROUP_SOCIAL_ENERGY_FLOOR = 0.25;
+  const GROUP_SOCIAL_TURN_THROTTLE_MS = 20_000;
+  let lastGroupSocialTurnAt = 0;
+
+  function recordChatInteraction({
+    scope = '',
+    userText = '',
+    isConflict = false,
+    consumeEnergy = true,
+    isGroup = false,
+    nowMs = now(),
+  } = {}) {
+    const scKey = String(scope || '').trim();
+    const effectiveIsGroup = Boolean(isGroup) || /^(?:(?:qq|wechat):)?group:/i.test(scKey);
+
+    if (consumeEnergy === false) {
+      // 被动接收/群聊潜水观察：不扣减社交精力、不重置回血计时器，保证群聊再热闹也能正常安静回血
+      applyMoodDecay(nowMs);
+    } else if (effectiveIsGroup) {
+      // 群聊真实开口插话：先结算此前安静回血，再按 20s 回合节流轻量扣减，且群聊最低保留 25% 保底精力（绝不跌破 14% 主动找主人门禁）
+      applyMoodDecay(nowMs);
+      if (nowMs - lastGroupSocialTurnAt >= GROUP_SOCIAL_TURN_THROTTLE_MS) {
+        lastGroupSocialTurnAt = nowMs;
+        if (state.social > GROUP_SOCIAL_ENERGY_FLOOR) {
+          const step = isConflict ? 0.025 : 0.012;
+          const nextSoc = Math.round(Math.max(GROUP_SOCIAL_ENERGY_FLOOR, state.social - step) * 1000) / 1000;
+          if (nextSoc < state.social) {
+            state.social = nextSoc;
+            state.socialUpdatedAt = nowMs;
+          }
+        }
+      }
+    } else {
+      state.social = evolveSocialEnergy({
+        prevSocial: state.social,
+        lastUpdatedAt: state.socialUpdatedAt || nowMs,
+        nowTs: nowMs,
+        isSleeping: false,
+        onTurn: true,
+        isConflict: Boolean(isConflict),
+      });
+      state.socialUpdatedAt = nowMs;
+    }
+
     if (!state.transientUserStates || typeof state.transientUserStates !== 'object') {
       state.transientUserStates = {};
     }
@@ -589,8 +623,7 @@ export function createCompanionStateManager({
       if (!getActiveTransientUserState(item, nowMs)) delete state.transientUserStates[k];
     }
     let extracted = null;
-    const scKey = String(scope || '').trim();
-    if (scKey && userText) {
+    if (scKey && userText && !effectiveIsGroup) {
       extracted = extractTransientUserState(userText, nowMs);
       if (extracted) {
         state.transientUserStates[scKey] = extracted;

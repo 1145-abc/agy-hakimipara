@@ -2,6 +2,18 @@
   /* Apple SF Pro / SF Mono / PingFang SC 统一光学字体栈 */
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Apple Color Emoji", sans-serif;
   --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, "PingFang SC", Consolas, "Liberation Mono", monospace;
+  /* 跨主题共享布局密度与层级令牌（Issue #62 结构层与视觉主题层解耦） */
+  --layout-card-pad: 20px 24px;
+  --layout-card-pad-sm: 16px 18px;
+  --layout-card-pad-compact: 13px 18px;
+  --layout-grid-gap: 16px;
+  --layout-seg-pill-min-h: 28px;
+  --layout-seg-pill-pad: 4px 11px;
+  --layout-dock-tab-min-h: 33px;
+  --layout-dock-tab-pad: 6.5px 12px;
+  --z-seg-thumb: 0;
+  --z-seg-item: 2;
+  --z-bottom-dock: 45;
   /* 基础面 */
   --bg:#f7f8fb;
   --surface:#fff;
@@ -737,9 +749,6 @@ h1 {
   float:right;
   color:var(--accent)
 }
-#metricMode {
-  font-size:22px
-}
 #metricOnebot {
   font-size:19px
 }
@@ -1133,7 +1142,7 @@ tr:last-child td {
   background:var(--pill-red-bg);
   color:var(--pill-red-fg)
 }
-#sessionList,#pendingList {
+#sessionList {
   overflow:auto
 }
 .tool-log-table,.slang-scroll {
@@ -1524,9 +1533,6 @@ tr:last-child td {
   .metric strong {
     font-size:23px
   }
-  #metricMode {
-    font-size:18px
-  }
   #metricOnebot {
     font-size:16px
   }
@@ -1687,9 +1693,6 @@ tr:last-child td {
     font-size:24px;
     margin:5px 0 2px
   }
-  #metricMode {
-    font-size:20px
-  }
   #metricOnebot {
     font-size:17px
   }
@@ -1784,9 +1787,6 @@ tr:last-child td {
   }
   #sessionList table {
     min-width:540px
-  }
-  #pendingList table {
-    min-width:420px
   }
   .slang-tabs {
     gap:0

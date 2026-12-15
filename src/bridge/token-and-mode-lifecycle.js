@@ -429,7 +429,7 @@ export function createTokenAndModeLifecycle({
     const api = getApi();
     void (async () => {
       try { await withTimeout(stopSessionWorkFn(sessionId), DSH_CONTROL_TIMEOUT_MS, 'stopSessionWork'); }
-      catch (error) { log(`⚠️ 停止旧会话失败 ${key}：${error?.message ?? error}；本地映射已撤销，请在 DSH 检查旧任务`); }
+      catch (error) { log(`⚠️ 停止旧会话失败 ${key}：${error?.message ?? error}；本地映射已撤销，请在推理引擎检查旧任务`); }
       try { await withTimeout(api.workspace.archiveSession({ sessionId }), DSH_CONTROL_TIMEOUT_MS, 'archiveSession'); }
       catch (error) { log(`归档失效会话失败 ${key}: ${error?.message ?? error}`); }
     })();

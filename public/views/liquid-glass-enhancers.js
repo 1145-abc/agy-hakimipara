@@ -1042,7 +1042,7 @@
         }
       }
     }
-    var searchInp = document.getElementById("consoleSearch") || document.getElementById("consoleSearchInput");
+    var searchInp = document.getElementById("consoleSearch");
     if (searchInp && typeof searchInp.placeholder === "string") {
       searchInp.placeholder = isMac
         ? searchInp.placeholder.replace(/Ctrl\s*\+?\s*K/gi, "⌘K")

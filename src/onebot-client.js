@@ -1551,7 +1551,6 @@ export class OneBotClient extends EventEmitter {
                 err._notSentOverWs = true;
                 rej(err);
               }, 1200);
-              fastTimer.unref?.();
             }),
           ]).finally(() => clearTimeout(fastTimer));
         } else {

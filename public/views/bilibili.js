@@ -772,7 +772,7 @@ window.addEventListener('beforeunload', () => {
         toneBtns[j].setAttribute('aria-pressed', String(toneOn));
       }
     }
-    var lgPanel = document.getElementById('lgTunerPop') || document.getElementById('lgTunerPanel');
+    var lgPanel = document.getElementById('lgTunerPop');
     if ((simple || frosted) && lgPanel && !lgPanel.hidden) {
       if (window.__lgPopover && typeof window.__lgPopover.close === 'function') {
         window.__lgPopover.close(lgPanel, document.getElementById('lgTunerBtn'));

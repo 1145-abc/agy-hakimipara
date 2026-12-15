@@ -1295,7 +1295,7 @@ async function main() {
     STATE_DIR, TURN_BUSY_LEASE_MS, MAX_SEEN_MESSAGE_IDS, cfg, socialV2, sqliteMemory, runtimeDb, observeIncomingSlangReactionV2,
     sharedMemory, refImageStore, companionState, agyDailySchedule, groupStyleManager,
     ncmTogether, semanticAux, extensionManager, ownerProactiveScheduler, seenMessageIds,
-    selfRefShownSessions, activeTurnReadOnlyLeases, hostLookupUsedKeys, pendingFactCheckByKey, sessionRegistry,
+    selfRefShownSessions, activeTurnReadOnlyLeases, hostLookupUsedKeys, activeWaits, ACTIVE_WAIT_LEASE_MS, pendingFactCheckByKey, sessionRegistry,
     pendingNcmEventByKey, pendingWakeKeys, wakeConfigUpdatedKeys, markReadCalledKeys,
     wakeConfigMissCount, messageMediaStore, promptQueues, v2TurnStartAt, collectors,
     turnLeaseNoted,

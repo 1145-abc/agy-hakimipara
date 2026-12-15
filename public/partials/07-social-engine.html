@@ -651,11 +651,14 @@
         <input type="checkbox" id="v2MusicEnabled" hidden>
         <input type="checkbox" id="v2MessageMergeEnabled" hidden>
         <div id="v2MessageMergeExtraWrap" hidden style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px">
-          <label style="display:inline-flex;align-items:center;gap:4px;margin:0">等待(秒)
-            <input type="number" id="v2MessageMergeWaitSec" min="0.5" max="30" step="0.5" value="2" style="width:68px" aria-label="对话合并等待秒数">
+          <label style="display:inline-flex;align-items:center;gap:4px;margin:0">群聊等待(秒)
+            <input type="number" id="v2MessageMergeWaitSec" min="0.5" max="30" step="0.5" value="2" style="width:64px" aria-label="群聊对话合并等待秒数">
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:4px;margin:0" title="私聊防抢话优先级高于群聊对话合并，调至 >1s 时完整保障防抢话窗口">私聊防抢话(秒)
+            <input type="number" id="v2PrivateMergeWaitCardSec" min="0.2" max="30" step="0.1" value="0.6" style="width:64px" aria-label="私聊防抢话等待秒数">
           </label>
           <label style="display:inline-flex;align-items:center;gap:4px;margin:0">最长等(秒)
-            <input type="number" id="v2MessageMergeMaxWaitSec" min="1" max="60" step="1" value="10" style="width:68px" aria-label="对话合并最长等待秒数">
+            <input type="number" id="v2MessageMergeMaxWaitSec" min="1" max="60" step="1" value="10" style="width:64px" aria-label="对话合并最长等待秒数">
           </label>
         </div>
         <div id="v2PreSleepExtraWrap" hidden style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px">
@@ -1044,7 +1047,7 @@
             </div>
             <div class="row">
               <label class="u-flex-1">首条发出即返回（后台保序发尾句/表情，省 4~12s 回合占用）</label><input class="u-w-auto" type="checkbox" id="v2FastReturnAfterFirst" checked>
-              <label class="u-flex-1">私聊快速合并等待（秒）</label><input class="u-w-80" type="number" id="v2PrivateMergeWaitSec" min="0.2" max="30" step="0.1">
+              <label class="u-flex-1">私聊防抢话等待（秒，&gt;1s 时优先防抢话，不受群聊合并封顶）</label><input class="u-w-80" type="number" id="v2PrivateMergeWaitSec" min="0.2" max="30" step="0.1">
             </div>
             <div class="row">
               <label class="u-flex-1">条间间隔（毫秒）</label>

@@ -4108,8 +4108,289 @@ button:active:not(:disabled) {
     display: none !important;
   }
 
-
-
-
-
-
+/* ── Issue #62: 跨主题统一结构与布局基础层（液态玻璃 / 省电 / 清透磨砂共享，零主题否定选择器） ── */
+.has-lg-thumb {
+  position: relative;
+  isolation: isolate;
+}
+.has-lg-thumb > :not(.lg-seg-thumb):not(.ms-lg-thumb):not(.lg-droplet-lens) {
+  position: relative;
+  z-index: var(--z-seg-item, 2);
+}
+.has-lg-thumb > :is(.lg-seg-thumb, .ms-lg-thumb) {
+  z-index: var(--z-seg-thumb, 0);
+  pointer-events: none;
+}
+:is(.lg-tag-seg, .lg-seg-pills, .wp-kind-tabs).has-lg-thumb {
+  position: relative;
+  overflow: visible;
+}
+#mainNav.has-lg-nav-thumb {
+  position: relative;
+}
+#mainNav.has-lg-nav-thumb .nav-item,
+#mainNav.has-lg-nav-thumb .nav-group-label {
+  position: relative;
+  z-index: 1;
+}
+.ms-scope-name {
+  display: block;
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ms-scope-name > .lg-sf-ico {
+  width: 13.5px;
+  height: 13.5px;
+  display: inline-block;
+  vertical-align: -2px;
+  margin-right: 5px;
+}
+.toast {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.toast[hidden] {
+  display: none !important;
+}
+main.grid,
+.grid {
+  gap: var(--layout-grid-gap, 16px);
+}
+.overview-summary {
+  gap: var(--layout-grid-gap, 16px);
+  margin-bottom: 16px;
+}
+section.card {
+  padding: var(--layout-card-pad, 20px 24px);
+}
+@media (max-width: 640px) {
+  section.card {
+    padding: var(--layout-card-pad-sm, 16px 18px);
+  }
+}
+section#section-engine.card,
+section#section-observability.card {
+  padding: var(--layout-card-pad-compact, 13px 18px);
+}
+#section-observability .ov-live-list {
+  gap: 14px;
+  margin: 7px 0 6px;
+}
+#section-observability .ov-live-item {
+  padding: 10px 13px;
+  gap: 4px;
+  min-height: 0;
+  border-radius: 14px;
+}
+#section-observability #ovPresetTile .ov-flag-row {
+  gap: 4px;
+}
+#section-observability #ovPresetTile .ov-flag {
+  padding: 0.5px 5.5px;
+  font-size: 11px;
+}
+#section-observability #ovPresetTile .ov-quota-row {
+  margin-top: 2px;
+  gap: 6px;
+}
+#section-observability #ovMemoryTile .ov-flag-row {
+  gap: 0;
+  align-items: center;
+}
+#section-observability .ov-ch-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+#section-engine .ms-step-num {
+  display: none;
+}
+#section-engine .ms-step-head {
+  margin: 6px 0 8px;
+}
+div.bili-switch-item > label:first-child {
+  flex-direction: row-reverse !important;
+  justify-content: space-between;
+  width: 100%;
+}
+:is(label.bili-switch-item, div.bili-switch-item > label:first-child) > span {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+details.settings-group > .settings-content > .row {
+  padding-bottom: 9px;
+  align-items: center;
+}
+:is(.lg-inset-row, .setting-row, .setting-row-ctrl) > .aq-select {
+  width: auto;
+  min-width: 176px;
+  max-width: min(360px, 100%);
+  flex: 0 1 auto;
+}
+.lg-inset-row > .aq-select.u-flex-1-min180 {
+  flex: 1 1 200px;
+  max-width: 380px;
+}
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.lg-capsule-group {
+  box-sizing: border-box;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 999px;
+}
+.lg-capsule-group > :is(.icon-button, .update-pill-btn, button) {
+  box-sizing: border-box;
+  margin: 0;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+.wake-slider-bar {
+  gap: 14px 18px;
+  padding: 14px 18px;
+}
+.wake-monitor-item .wake-group-tune-row {
+  gap: 10px;
+}
+#section-onboarding-step2 .ob-preset-grid {
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.lg-inset-box {
+  padding: 10px 14px;
+}
+:is(.tool-log-table, .slang-scroll) > table {
+  margin: 0;
+}
+:is(.lg-media-capsule, .lg-seg-pills) > button {
+  padding: var(--layout-seg-pill-pad, 4px 11px);
+  min-height: var(--layout-seg-pill-min-h, 28px);
+  font-size: 12px;
+}
+.lg-tag-seg > button.tag {
+  padding: 3px 11px;
+  margin: 0;
+  font-size: 12px;
+}
+#section-live .live-tools-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.live-inject-bar.lg-imessage-composer #liveInjectSelect,
+.live-inject-bar.lg-imessage-composer > .aq-select {
+  width: auto;
+  min-width: 150px;
+  max-width: 220px;
+  flex: 0 0 auto;
+}
+.live-inject-bar.lg-imessage-composer #liveInjectKey {
+  width: 190px;
+  flex: 0 0 auto;
+}
+.slang-toolbar {
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.slang-selectall-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  width: auto;
+}
+.slang-count-meta {
+  white-space: nowrap;
+  margin-left: auto;
+}
+#dySocialDetails > summary {
+  position: relative;
+  padding-right: 24px;
+}
+.rt-task-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+}
+#personaSubNavWrap.is-dock-emptied,
+#lgBottomDockHost[hidden] {
+  display: none !important;
+}
+#lgBottomDockHost {
+  position: fixed;
+  left: 292px;
+  right: 0;
+  bottom: 0;
+  z-index: var(--z-bottom-dock, 45);
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  padding: 10px 24px calc(16px + env(safe-area-inset-bottom, 0px));
+}
+@media (max-width: 1180px) {
+  #lgBottomDockHost {
+    left: 264px;
+    padding-left: 18px;
+    padding-right: 18px;
+  }
+}
+@media (max-width: 880px) {
+  #lgBottomDockHost {
+    left: 0;
+    padding: 10px 12px calc(14px + env(safe-area-inset-bottom, 0px));
+  }
+}
+.lg-bottom-dock.v2-main-tabs::-webkit-scrollbar {
+  display: none;
+}
+.lg-bottom-dock :is(.v2-main-tab, .mem-top-tab, .slang-tab) {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  border-radius: 999px;
+}
+:is(#personaMainTabs, #memMainTabs).lg-bottom-dock :is(.v2-main-tab, .mem-top-tab, .slang-tab) {
+  padding: var(--layout-dock-tab-pad, 6.5px 12px);
+  min-height: var(--layout-dock-tab-min-h, 33px);
+  font-size: 12.5px;
+}
+#memoryJumpNav .v2-main-tab {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  border-radius: 999px;
+  padding: 6px 13px;
+}
+.mem-shell > .mem-topbar > .mem-top-metrics {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+.mem-shell > .mem-topbar > .mem-top-metrics > :is(#memV2FlushBtn, #memV2SleepNowBtn, #memV2RefreshBtn) {
+  height: 32px;
+  min-height: 32px;
+  margin-top: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.mem-shell > .mem-topbar > .mem-top-metrics > :is(#memV2SleepNowBtn, #memV2FlushBtn) svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+.mem-shell > .mem-sleep-strip {
+  padding: 0 2px;
+  margin-top: -2px;
+}

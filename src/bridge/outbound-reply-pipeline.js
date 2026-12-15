@@ -178,7 +178,6 @@ export async function raceAutoVoiceWithTimeout(speakFn, timeoutMs = 2200) {
       Promise.resolve().then(() => speakFn()),
       new Promise((_, rej) => {
         ttsTimer = setTimeout(() => rej(new Error(`TTS 合成响应超过 ${(capMs / 1000).toFixed(1)}s 极速阈值`)), capMs);
-        ttsTimer.unref?.();
       }),
     ]);
   } finally {

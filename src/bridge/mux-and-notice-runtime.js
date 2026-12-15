@@ -1766,7 +1766,7 @@ export function createMuxAndNoticeRuntime({
           if (capacity) await capacity;
         }
         await dispatcher.flushAll();
-        log(`DSH 事件流已结束（本次收到 ${framesThisStream} 帧）`);
+        log(`推理引擎事件流已结束（本次收到 ${framesThisStream} 帧）`);
       } catch (error) {
         log('事件流中断:', error?.message ?? error);
         await dispatcher.flushAll();

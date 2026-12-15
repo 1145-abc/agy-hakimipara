@@ -152,10 +152,18 @@ export function createWaitAndInspectRoutes(ctx) {
       // 同时给 quietMs 加上限，避免被模型/群友诱导导致 HTTP handler 长时间挂起。
       const maxQuietMs = Math.max(minQuietAfterNewMs, Math.min(120000, Number(waitCfg.maxMs) || 600000));
       const quietMs = Math.min(maxQuietMs, Math.max(minQuietAfterNewMs, Math.round(rawQuietMs) || 0));
-      if (st.pendingWakeTimer) {
-        clearTimeout(st.pendingWakeTimer);
-        st.pendingWakeTimer = null;
-      }
+      const clearPendingMergeState = () => {
+        if (st.pendingWakeTimer) {
+          clearTimeout(st.pendingWakeTimer);
+          st.pendingWakeTimer = null;
+        }
+        st.pendingWakeFirstAt = 0;
+        st.pendingWakeDeadlineAt = 0;
+        st.pendingWakeImmediateDeadlineAt = 0;
+        st.pendingWakeReason = null;
+        st.pendingDirectSender = '';
+      };
+      clearPendingMergeState();
       ctx.cancelReplyCheckV2(key); // AI 正在主动等待，取消回复检查定时器避免重复唤醒
       // A reply wait must also include messages received while the model
       // was reading/thinking after its snapshot, before this HTTP request.
@@ -286,6 +294,7 @@ export function createWaitAndInspectRoutes(ctx) {
       const lastNew = newMessages.length ? newMessages[newMessages.length - 1]
         : replyWait ? [...st.recentMessages].reverse().find((m) => m && !m.isSelf) : null;
       const lastMessageUnfinished = lastNew ? looksLikeUnfinished(String(lastNew.tail || lastNew.plain || lastNew.text || '')) : false;
+      clearPendingMergeState();
       finishWait();
       sendJson({
         ok: true,
@@ -319,7 +328,11 @@ export function createWaitAndInspectRoutes(ctx) {
           hint: preSleepBlocked
             ? `还不能收尾：还需约 ${Math.ceil(preSleepRemainingMs / 1000)} 秒没有新消息。要完成沉睡前观察，请用 qq_wait_for_messages(timeoutMs=${preSleepWaitMs}) 一次等满——更短的 timeoutMs 不算观察，满足不了闸门（本次 ${Math.round(timeoutMs)}ms ${preSleepCountsAsObservation ? '达标' : '不达标'}）。`
             : '现在可以直接收尾：qq_mark_read(throughSeq=已读水位) 或 qq_set_wake_config(throughSeq=已读水位, config=…)。不用再等一轮。'
-        } : {}),
+        } : {
+          hint: newMessages.length > 0
+            ? `等待期间收到 ${newMessages.length} 条补充消息，最新已读水位已推进至 readThroughSeq=${readThroughSeq}；回复或标已读收尾时请务必使用最新 seq=${readThroughSeq}（勿沿用旧快照 seq）。`
+            : `防抢话短静默等待已完成且无新补充消息，请直接处理消息并用 readThroughSeq=${readThroughSeq} 收尾，不要重复调用 qq_wait_for_messages。`,
+        }),
         newMessages,
         readThroughSeq,
         unreadCount: st.unread.length

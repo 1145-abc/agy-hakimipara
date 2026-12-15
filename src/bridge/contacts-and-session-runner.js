@@ -844,7 +844,7 @@ export function createContactsAndSessionRunner({
       } else {
         const applied = await ensureChatModel(existing, key);
         if (applied === 'not-found') {
-          log(`会话 ${key} 在 DSH 侧已不存在，退役本地映射并在本次调用中重建`);
+          log(`会话 ${key} 在推理引擎侧已不存在，退役本地映射并在本次调用中重建`);
           retireSession(key);
         } else {
           if (epoch !== getSessionEpoch() || !isCurrentSession(key, existing)) throw new Error('会话创建期间已重置或权限已变化');

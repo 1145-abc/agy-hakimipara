@@ -1,20 +1,3 @@
-async function refreshWhitelist() {
-  const wlGroups = document.getElementById('wlGroups');
-  if (!wlGroups) return;
-  try {
-    const w = await api('/api/whitelist');
-    wlGroups.value = (w.allow.groups || []).join(', ');
-    const wlPrivate = document.getElementById('wlPrivate');
-    const ownerQQ = document.getElementById('ownerQQ');
-    const dnGroups = document.getElementById('dnGroups');
-    const dnPrivate = document.getElementById('dnPrivate');
-    if (wlPrivate) wlPrivate.value = (w.allow.private || []).join(', ');
-    if (ownerQQ) ownerQQ.value = w.ownerQQ != null ? String(w.ownerQQ) : '';
-    if (dnGroups) dnGroups.value = (w.deny.groups || []).join(', ');
-    if (dnPrivate) dnPrivate.value = (w.deny.private || []).join(', ');
-  } catch {}
-}
-
 function fmtCtxTokens(n) {
   const v = Number(n) || 0;
   if (v <= 0) return '0 (新会话)';
@@ -1563,28 +1546,6 @@ document.getElementById('sdInitPromptClear')?.addEventListener('click', async fu
     this.disabled = false;
   }
 });
-
-async function refreshPending() {
-  const box = document.getElementById('pendingList');
-  if (!box) return;
-  try {
-    const p = await api('/api/pending');
-    const metricEl = document.getElementById('metricPending');
-    const countEl = document.getElementById('pendingCount');
-    if (metricEl) metricEl.textContent = p.pending.length;
-    if (countEl) countEl.textContent = p.pending.length;
-    if (!p.pending.length) { box.innerHTML = '<div class="empty-state"><strong>暂时没有待处理请求</strong><p>AI 的提问或工具审批会出现在这里，请前往对应 QQ 会话回复。</p></div>'; return; }
-    let html = '<table><tr><th>会话</th><th>类型</th><th>详情</th></tr>';
-    for (const x of p.pending) {
-      const kind = x.kind === 'approval' ? '<span class="pill r">审批</span>' : '<span class="pill b">提问</span>';
-      let detail = '';
-      if (x.kind === 'approval') detail = `${esc(x.toolName)}${x.reason ? '：' + esc(x.reason) : ''}`;
-      else if (x.questions) detail = x.questions.map(q => esc(q.question)).join(' / ');
-      html += `<tr><td>${esc(x.key)}</td><td>${kind}</td><td>${detail}</td></tr>`;
-    }
-    box.innerHTML = html + '</table>';
-  } catch {}
-}
 
 document.querySelectorAll('#modeRow button').forEach(b => b.addEventListener('click', async () => {
   if (b.disabled) return;

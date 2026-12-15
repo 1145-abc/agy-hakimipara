@@ -202,8 +202,11 @@ export function createSnapshotAndNoticesRuntime({
     if (isGroupSessionKey(key) && list.length > 0) {
       recordSmartChimeReply(st, { count: list.length, now });
     }
-    if ((typeof isOwnerChatSessionKey === 'function' ? isOwnerChatSessionKey : isOwnerQqSessionKey)(key) && list.length > 0) {
+    const isOwnerSession = (typeof isOwnerChatSessionKey === 'function' ? isOwnerChatSessionKey : isOwnerQqSessionKey)(key);
+    if (isOwnerSession && list.length > 0) {
       onOwnerPrivateSentV2(key, st, list);
+    } else if (!isOwnerSession && list.length > 0) {
+      try { companionState?.recordChatInteraction?.({ scope: key, consumeEnergy: true, isGroup: isGroupSessionKey(key), nowMs: now }); } catch {}
     }
     if (list.length > 0 && typeof recordSlangUsedOnSendV2 === 'function') {
       try { recordSlangUsedOnSendV2(key, st, list); } catch {}

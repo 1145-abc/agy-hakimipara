@@ -1181,8 +1181,6 @@ async function saveWhitelistChanges() {
 
   const splitIds = (v) => String(v || '').split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
   const ownerRaw = String(document.getElementById('obOwnerQQ')?.value || '').trim();
-  const dnGroupsEl = document.getElementById('dnGroups');
-  const dnPrivateEl = document.getElementById('dnPrivate');
   const groupsList = splitIds(document.getElementById('obAllowGroups')?.value);
   const privateList = splitIds(document.getElementById('obAllowPrivate')?.value);
   const payload = {
@@ -1191,12 +1189,6 @@ async function saveWhitelistChanges() {
       groups: groupsList,
       private: privateList,
     },
-    ...(dnGroupsEl && dnPrivateEl ? {
-      deny: {
-        groups: splitIds(dnGroupsEl.value),
-        private: splitIds(dnPrivateEl.value),
-      },
-    } : {}),
   };
 
   try {
@@ -1229,7 +1221,6 @@ async function saveWhitelistChanges() {
         }, 1600);
       }
       showConsoleToast('✅ 白名单与管理员已保存');
-      await refreshWhitelist();
       await refresh();
       if (typeof loadOnboardingConfig === 'function') void loadOnboardingConfig();
       if (typeof renderUnifiedSessionsTable === 'function') renderUnifiedSessionsTable();
@@ -2065,9 +2056,6 @@ async function runPeriodicConsolePoll() {
     }
     if (currentConsolePage === 'overview' || currentConsolePage === 'sessions' || currentConsolePage === 'live') {
       tasks.push(refreshSessions());
-    }
-    if ((currentConsolePage === 'overview' || currentConsolePage === 'sessions') && document.getElementById('pendingList')) {
-      tasks.push(refreshPending());
     }
     if (currentConsolePage === 'slang' && typeof refreshSlang === 'function') {
       tasks.push(refreshSlang());

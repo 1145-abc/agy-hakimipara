@@ -423,8 +423,11 @@ async function loadV2Config(options = {}) {
     if (mmEl) mmEl.checked = w.messageMergeEnabled !== false;
     const mmWaitEl = document.getElementById('v2MessageMergeWaitSec');
     if (mmWaitEl) mmWaitEl.value = String(Math.round(((Number(w.messageMergeWaitMs) || 2000) / 1000) * 10) / 10);
+    const pmSecVal = String(Math.round(((Number.isFinite(Number(w.privateMessageMergeWaitMs)) ? Number(w.privateMessageMergeWaitMs) : 600) / 1000) * 10) / 10);
     const pmWaitEl = document.getElementById('v2PrivateMergeWaitSec');
-    if (pmWaitEl) pmWaitEl.value = String(Math.round(((Number.isFinite(Number(w.privateMessageMergeWaitMs)) ? Number(w.privateMessageMergeWaitMs) : 600) / 1000) * 10) / 10);
+    if (pmWaitEl) pmWaitEl.value = pmSecVal;
+    const pmCardEl = document.getElementById('v2PrivateMergeWaitCardSec');
+    if (pmCardEl) pmCardEl.value = pmSecVal;
     const mmMaxEl = document.getElementById('v2MessageMergeMaxWaitSec');
     if (mmMaxEl) mmMaxEl.value = String(Math.round(((Number(w.messageMergeMaxWaitMs) || 10000) / 1000) * 10) / 10);
     const probSlider = document.getElementById('v2ProbSlider');
@@ -754,14 +757,6 @@ async function saveV2Config(options = {}) {
   return Boolean(r && r.ok);
 }
 
-async function viewV2State() {
-  const key = document.getElementById('v2StateKey')?.value.trim() || '';
-  if (!key) { uiAlert('请输入会话 key'); return; }
-  const r = await api('/api/socialV2/state?key=' + encodeURIComponent(key));
-  const out = document.getElementById('v2StateOutput');
-  if (out) out.textContent = JSON.stringify(r, null, 2);
-}
-
 function v2ToolLogStatus(entry) {
   if (entry.type === 'result') {
     const ok = entry.ok !== false;
@@ -929,179 +924,6 @@ function formatWakeStatus(r) {
   lines.push(`<div><b>未读：</b>${Number(r.unreadCount) || 0} 条</div>`);
   return '<div style="padding:8px">' + lines.join('') + '</div>';
 }
-let v2WakeStatusReqSeq = 0;
-let v2InitPromptReqSeq = 0;
-
-function loadV2WakeStatus() {
-  const keyEl = document.getElementById('v2WakeKey');
-  const msg = document.getElementById('v2WakeStatusMsg');
-  const out = document.getElementById('v2WakeStatusOutput');
-  if (!keyEl || !msg || !out) return;
-  const key = keyEl.value.trim();
-  if (!key) { msg.textContent = '请输入会话 key'; msg.className = 'meta err'; return; }
-  const seq = ++v2WakeStatusReqSeq;
-  msg.textContent = '加载中…';
-  msg.className = 'meta';
-  return api('/api/socialV2/state?key=' + encodeURIComponent(key))
-    .then(r => {
-      if (seq !== v2WakeStatusReqSeq || keyEl.value.trim() !== key) return;
-      out.innerHTML = formatWakeStatus(r);
-      msg.textContent = r.ok ? '✅ 已加载' : ('❌ ' + (r.error || '失败'));
-      msg.className = r.ok ? 'meta ok' : 'meta err';
-    })
-    .catch(e => {
-      if (seq !== v2WakeStatusReqSeq || keyEl.value.trim() !== key) return;
-      msg.textContent = '❌ ' + (e.message || e);
-      msg.className = 'meta err';
-    });
-}
-document.getElementById('v2WakeStatusLoad')?.addEventListener('click', loadV2WakeStatus);
-
-// ── 初始提示词（每个会话一份，只在 AI 首次唤醒时注入一次；单群编辑已集成至详情抽屉） ────────────────────
-const v2InitPromptTextEl = document.getElementById('v2InitPromptText');
-function v2InitPromptKeyValue() { return document.getElementById('v2InitPromptKey')?.value.trim() || ''; }
-function setV2InitPromptMsg(text, kind) {
-  const msg = document.getElementById('v2InitPromptMsg');
-  if (!msg) return;
-  msg.textContent = text;
-  msg.className = 'meta' + (kind ? ' ' + kind : '');
-}
-function updateV2InitPromptCount() {
-  const cnt = document.getElementById('v2InitPromptCount');
-  if (cnt && v2InitPromptTextEl) cnt.textContent = String(v2InitPromptTextEl.value.length);
-}
-function applyV2InitPromptMax(maxChars) {
-  const max = Math.round(Number(maxChars));
-  if (!Number.isFinite(max) || max <= 0) return;
-  const maxEl = document.getElementById('v2InitPromptMax');
-  if (maxEl) maxEl.textContent = String(max);
-  if (v2InitPromptTextEl) v2InitPromptTextEl.maxLength = max;
-}
-function renderV2InitPromptEntries(entries) {
-  const box = document.getElementById('v2InitPromptList');
-  if (!box) return;
-  if (!Array.isArray(entries) || !entries.length) { box.textContent = '（还没有任何会话设置初始提示词）'; return; }
-  box.innerHTML = entries.map((e) => {
-    const when = Number(e.updatedAt) > 0 ? new Date(Number(e.updatedAt)).toLocaleString() : '未知时间';
-    return `<div style="margin:3px 0"><code>${esc(e.key)}</code> · ${Number(e.chars) || 0} 字符 · ${esc(when)} <button class="small" data-init-prompt-key="${esc(e.key)}">编辑</button></div>`;
-  }).join('');
-}
-async function loadV2InitialPrompt() {
-  if (!v2InitPromptTextEl) return;
-  const key = v2InitPromptKeyValue();
-  const seq = ++v2InitPromptReqSeq;
-  setV2InitPromptMsg('加载中…');
-  try {
-    const r = await api('/api/socialV2/initial-prompt' + (key ? '?key=' + encodeURIComponent(key) : ''));
-    if (seq !== v2InitPromptReqSeq || v2InitPromptKeyValue() !== key) return;
-    if (!r.ok) { setV2InitPromptMsg('❌ ' + (r.error || '失败'), 'err'); return; }
-    applyV2InitPromptMax(r.maxChars);
-    const readOnly = r.writable === false;
-    if (!key) {
-      renderV2InitPromptEntries(r.entries);
-      setV2InitPromptMsg(readOnly ? '⚠️ 文件不可写（只读降级），只显示已有内容' : `✅ 共 ${(r.entries || []).length} 条`, readOnly ? 'err' : 'ok');
-      return;
-    }
-    v2InitPromptTextEl.value = r.text || '';
-    updateV2InitPromptCount();
-    const listEl = document.getElementById('v2InitPromptList');
-    if (listEl) {
-      listEl.textContent = r.exists
-        ? '该会话已设置初始提示词；再点「保存」会覆盖。'
-        : '该会话还没有设置初始提示词；填写后点「保存」新建。';
-    }
-    if (readOnly) setV2InitPromptMsg('⚠️ 文件不可写（只读降级）：能看不能存', 'err');
-    else setV2InitPromptMsg(r.exists ? '✅ 已加载' : '（空）', r.exists ? 'ok' : '');
-  } catch (e) {
-    if (seq !== v2InitPromptReqSeq || v2InitPromptKeyValue() !== key) return;
-    setV2InitPromptMsg('❌ ' + (e.message || e), 'err');
-  }
-}
-async function saveV2InitialPrompt() {
-  if (!v2InitPromptTextEl) return;
-  const key = v2InitPromptKeyValue();
-  if (!key) { setV2InitPromptMsg('请输入会话 key（group:群号 或 private:QQ号）', 'err'); return; }
-  setV2InitPromptMsg('保存中…');
-  try {
-    const r = await api('/api/socialV2/initial-prompt', 'POST', { key, text: v2InitPromptTextEl.value });
-    if (!r.ok) { setV2InitPromptMsg('❌ ' + (r.error || '失败'), 'err'); return; }
-    applyV2InitPromptMax(r.maxChars);
-    if (r.deleted) {
-      v2InitPromptTextEl.value = '';
-      updateV2InitPromptCount();
-      setV2InitPromptMsg('✅ 内容为空，已删除该会话的初始提示词', 'ok');
-    } else {
-      setV2InitPromptMsg(`✅ 已保存（${r.chars} 字符），该会话下一次首次唤醒时注入`, 'ok');
-    }
-  } catch (e) {
-    setV2InitPromptMsg('❌ ' + (e.message || e), 'err');
-  }
-}
-document.getElementById('v2InitPromptLoad')?.addEventListener('click', loadV2InitialPrompt);
-document.getElementById('v2InitPromptSave')?.addEventListener('click', saveV2InitialPrompt);
-document.getElementById('v2InitPromptClear')?.addEventListener('click', async () => {
-  const key = v2InitPromptKeyValue();
-  if (!key) { setV2InitPromptMsg('请输入会话 key', 'err'); return; }
-  if (!(await uiConfirm(`确定删除 ${key} 的初始提示词？`))) return;
-  try {
-    const r = await api('/api/socialV2/initial-prompt', 'POST', { key, delete: true });
-    if (!r.ok) { setV2InitPromptMsg('❌ ' + (r.error || '失败'), 'err'); return; }
-    if (v2InitPromptTextEl) v2InitPromptTextEl.value = '';
-    updateV2InitPromptCount();
-    setV2InitPromptMsg('✅ 已删除', 'ok');
-  } catch (e) {
-    setV2InitPromptMsg('❌ ' + (e.message || e), 'err');
-  }
-});
-v2InitPromptTextEl?.addEventListener('input', updateV2InitPromptCount);
-document.getElementById('v2InitPromptList')?.addEventListener('click', (ev) => {
-  const btn = ev.target.closest('button[data-init-prompt-key]');
-  if (!btn) return;
-  const kEl = document.getElementById('v2InitPromptKey');
-  if (kEl) kEl.value = btn.dataset.initPromptKey || '';
-  loadV2InitialPrompt();
-});
-
-async function loadV2SessionOptions() {
-  const sel = document.getElementById('v2SessionSelect');
-  if (!sel) return;
-  const prev = sel.value;
-  try {
-    const r = await api('/api/status');
-    const groups = Array.isArray(r.allowGroups) ? r.allowGroups : [];
-    const privates = Array.isArray(r.allowPrivate) ? r.allowPrivate : [];
-    const options = [{ value: '', label: '选择白名单群/私聊…' }];
-    const getName = (k) => (typeof getLiveSessionDisplayName === 'function' ? getLiveSessionDisplayName(k) : '');
-    for (const g of groups) {
-      const k = 'group:' + g;
-      const dn = getName(k);
-      options.push({ value: k, label: dn ? `群 ${dn} (${g})` : `群 ${g}` });
-    }
-    for (const p of privates) {
-      const k = 'private:' + p;
-      const dn = getName(k);
-      options.push({ value: k, label: dn ? `私聊 ${dn} (${p})` : `私聊 ${p}` });
-    }
-    sel.innerHTML = options.map((o) => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('');
-    if (prev && options.some((o) => o.value === prev)) sel.value = prev;
-  } catch (e) {
-    sel.innerHTML = '<option value="">无法加载白名单</option>';
-  }
-}
-document.getElementById('v2SessionRefresh')?.addEventListener('click', loadV2SessionOptions);
-document.getElementById('v2SessionSelect')?.addEventListener('change', (ev) => {
-  const key = ev.target.value;
-  if (!key) return;
-  const stEl = document.getElementById('v2StateKey');
-  if (stEl) stEl.value = key;
-  const v2MemKeyEl = document.getElementById('v2MemoryKey');
-  if (v2MemKeyEl) v2MemKeyEl.value = key;
-  const wkEl = document.getElementById('v2WakeKey');
-  if (wkEl) wkEl.value = key;
-  const ipEl = document.getElementById('v2InitPromptKey');
-  if (ipEl) ipEl.value = key;
-});
-
 // 发言模式保存栏：仅在 data-v2-config-scope 范围内有未保存修改时浮出
 function animateSaveBarFlag(bar, cls, on) {
   if (!bar || !bar.classList) return;
@@ -1142,6 +964,7 @@ const V2_SELF_SAVING_CONTROL_IDS = new Set([
   'v2PreSleepWaitCardMin',
   'v2PreSleepWaitMin',
   'v2MessageMergeWaitSec',
+  'v2PrivateMergeWaitCardSec',
   'v2MessageMergeMaxWaitSec',
   'v2GroupWelcomeMode',
   'v2GroupWelcomeTemplate',
@@ -1284,28 +1107,6 @@ document.getElementById('v2ResetBtn')?.addEventListener('click', async () => {
   if (typeof showConsoleToast === 'function') showConsoleToast(txt);
   refreshV2Activity();
   if (typeof refreshSessions === 'function') void refreshSessions();
-  const allOut = document.getElementById('v2AllStatesOutput');
-  if (allOut) allOut.textContent = '（全部会话状态：空）';
-  const stOut = document.getElementById('v2StateOutput');
-  if (stOut) stOut.textContent = '（空）';
-});
-document.getElementById('v2StateView')?.addEventListener('click', viewV2State);
-document.getElementById('v2ForceWake')?.addEventListener('click', async () => {
-  const key = document.getElementById('v2StateKey')?.value.trim() || '';
-  if (!key) { uiAlert('请输入会话 key'); return; }
-  const r = await api('/api/socialV2/wake', 'POST', { key, reason: 'admin' });
-  const msg = document.getElementById('v2ConfigMsg');
-  const txt = r.ok ? '✅ 已发送唤醒' : ('❌ ' + (r.error || '失败'));
-  if (msg) {
-    msg.textContent = txt;
-    msg.className = r.ok ? 'meta ok' : 'meta err';
-  }
-  if (typeof showConsoleToast === 'function') showConsoleToast(txt);
-});
-document.getElementById('v2StatesList')?.addEventListener('click', async () => {
-  const r = await api('/api/socialV2/states');
-  const allOut = document.getElementById('v2AllStatesOutput');
-  if (allOut) allOut.textContent = JSON.stringify(r.conversations || [], null, 2);
 });
 document.getElementById('v2FeedbackLoad').addEventListener('click', async () => {
   const r = await api('/api/socialV2/feedback');

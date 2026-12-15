@@ -799,31 +799,40 @@ for (const id of ['v2GroupWelcomeMode', 'v2GroupWelcomeTemplate']) {
     }
   });
 }
-// 对话合并等待期与最长等待秒数：边界修正后单独即时保存。
-for (const id of ['v2MessageMergeWaitSec', 'v2MessageMergeMaxWaitSec']) {
-  document.getElementById(id)?.addEventListener('change', async () => {
+// 对话合并等待期、独立私聊防抢话等待期与最长等待秒数：边界修正后单独即时保存，卡片框与高级设置框双向联动。
+for (const id of ['v2MessageMergeWaitSec', 'v2PrivateMergeWaitCardSec', 'v2PrivateMergeWaitSec', 'v2MessageMergeMaxWaitSec']) {
+  document.getElementById(id)?.addEventListener('change', async (ev) => {
     if (typeof window !== 'undefined' && window.__v2HydratingForm) return;
     const waitEl = document.getElementById('v2MessageMergeWaitSec');
+    const privCardEl = document.getElementById('v2PrivateMergeWaitCardSec');
+    const privAdvEl = document.getElementById('v2PrivateMergeWaitSec');
     const maxEl = document.getElementById('v2MessageMergeMaxWaitSec');
     if (!waitEl || !maxEl) return;
     let waitSec = Number(waitEl.value);
     if (!Number.isFinite(waitSec)) waitSec = 2;
     waitSec = Math.min(30, Math.max(0.5, Math.round(waitSec * 10) / 10));
+    const privSrcEl = ev?.target?.id === 'v2PrivateMergeWaitSec' ? privAdvEl : (privCardEl || privAdvEl);
+    let privSec = Number(privSrcEl?.value);
+    if (!Number.isFinite(privSec) || privSec <= 0) privSec = 0.6;
+    privSec = Math.min(30, Math.max(0.2, Math.round(privSec * 10) / 10));
     let maxSec = Number(maxEl.value);
     if (!Number.isFinite(maxSec)) maxSec = 10;
     maxSec = Math.min(60, Math.max(Math.max(waitSec, 1), Math.round(maxSec)));
     waitEl.value = String(waitSec);
+    if (privCardEl) privCardEl.value = String(privSec);
+    if (privAdvEl) privAdvEl.value = String(privSec);
     maxEl.value = String(maxSec);
     try {
       const r = await api('/api/socialV2/config', 'POST', {
         wake: {
           messageMergeWaitMs: Math.round(waitSec * 1000),
+          privateMessageMergeWaitMs: Math.round(privSec * 1000),
           messageMergeMaxWaitMs: Math.round(maxSec * 1000),
         },
         activePreset: '',
       });
       if (r?.ok) markV2ManualPresetState();
-      showConsoleToast(r?.ok ? `✅ 对话合并窗口已自动保存（等待 ${waitSec}s / 最长 ${maxSec}s）` : ('❌ 保存失败：' + (r?.error || '未知错误')));
+      showConsoleToast(r?.ok ? `✅ 合并与防抢话已自动保存（群聊 ${waitSec}s / 私聊 ${privSec}s / 最长 ${maxSec}s）` : ('❌ 保存失败：' + (r?.error || '未知错误')));
     } catch (err) {
       showConsoleToast('❌ 保存失败：' + (err?.message ?? err));
     }

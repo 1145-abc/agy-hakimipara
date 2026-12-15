@@ -1314,6 +1314,11 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
         clearTimeout(st.pendingWakeTimer);
         st.pendingWakeTimer = null;
       }
+      st.pendingWakeFirstAt = 0;
+      st.pendingWakeDeadlineAt = 0;
+      st.pendingWakeImmediateDeadlineAt = 0;
+      st.pendingWakeReason = null;
+      st.pendingDirectSender = '';
       ctx.cancelReplyCheckV2(key); // AI 已主动设置新的唤醒配置，取消回复检查
       ctx.setupSleepTimerV2(key);
       ctx.log(`[reserved2] 更新唤醒配置 ${key}: mode=${next.mode} infinite=${next.infinite} sleepUntil=${next.sleepUntil ?? 'null'}`);
@@ -1510,6 +1515,11 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
         clearTimeout(st.pendingWakeTimer);
         st.pendingWakeTimer = null;
       }
+      st.pendingWakeFirstAt = 0;
+      st.pendingWakeDeadlineAt = 0;
+      st.pendingWakeImmediateDeadlineAt = 0;
+      st.pendingWakeReason = null;
+      st.pendingDirectSender = '';
       // 第一次唤醒必须走 bootstrap：那条 prompt 里带着「二代协议说明 + 操作者为这个会话
       // 预写的初始提示词（群环境/氛围）」。若用手动唤醒的 admin 文案顶掉它，这个会话就
       // 永远拿不到引导 —— 而 bootstrapSent 一旦置真，后续再也不会补发。

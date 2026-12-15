@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { rememberIncomingRef } from './group-member-reply-resolver.js';
 import { resolveEffectiveContextGuard } from '../agy-client.js';
+import { isExternalChatBackendMode } from '../external-chat-backend.js';
 import { resolveCodexBinary } from '../codex-imagegen.js';
 import { buildPrivateCrossGroupMemory } from '../bm25-search.js';
 import { buildOwnerRecentCrossChannelDialog } from '../desktop-pet.js';
@@ -86,6 +87,8 @@ export function createWakePromptAndScheduler(deps) {
     selfRefShownSessions,
     activeTurnReadOnlyLeases,
     hostLookupUsedKeys,
+    activeWaits = null,
+    ACTIVE_WAIT_LEASE_MS = 900_000,
     pendingFactCheckByKey,
     pendingNcmEventByKey,
     pendingWakeKeys,
@@ -225,7 +228,8 @@ export function createWakePromptAndScheduler(deps) {
     if (checkOwnerChat(key)) {
       onOwnerPrivateIncomingV2(key, st, plainContent || textContent);
     } else {
-      try { companionState?.recordChatInteraction?.({ scope: key, userText: plainContent || textContent, nowMs: msg.time }); } catch {}
+      // 被动收到非主人/群聊消息（含全程潜水旁观）绝不消耗社交精力，仅在实际开口回复时结算
+      try { companionState?.recordChatInteraction?.({ scope: key, userText: plainContent || textContent, consumeEnergy: false, nowMs: msg.time }); } catch {}
     }
     if (typeof observeIncomingSlangReactionV2 === 'function') {
       try { observeIncomingSlangReactionV2(key, st, plainContent || textContent); } catch {}
@@ -832,9 +836,6 @@ export function createWakePromptAndScheduler(deps) {
     const lastMsg = [...(Array.isArray(st.recentMessages) ? st.recentMessages : [])].reverse().find((m) => m && !m.isSelf);
     const lastMsgUnfinished = Boolean(lastMsg && looksLikeUnfinished(String(lastMsg.tail || lastMsg.plain || lastMsg.text || '')));
     const replyTiming = replyTimingV2(st);
-    const replyLine = (replyTiming.remainingQuietMs > 2000 && (preSleepEnabled || lastMsgUnfinished))
-      ? `【首回复节奏】对方话似乎没说完，如需等对方补完可调 qq_wait_for_messages(purpose="reply", quietMs=${replyTiming.quietMs})；若意思已清楚请直接处理。\n\n`
-      : '【首回复节奏】无需调用 qq_wait_for_messages 等待，请直接处理消息并一步收尾！\n\n';
     const stickerStepDesc = stickerGate.allowed
       ? '与可选 `stickerId`，1 次调用同步完成「发文字 + 配表情 + 标已读收尾」'
       : '，1 次调用同步完成「发文字 + 标已读收尾」（本轮不附带表情包）';
@@ -848,6 +849,22 @@ export function createWakePromptAndScheduler(deps) {
       scopedReadOnlyMcp: cfg.socialV2?.fastPath?.scopedReadOnlyMcp ?? 'auto',
       intentSniff: { ...intentSniff, needsStickerOp: Boolean(intentSniff.needsStickerOp || unreadImgIds.length > 0) },
     });
+    const waitToolCallable = Boolean(
+      v2ToolEnabled('waitMessages')
+      && !turnRoPolicy.enforceTextReadOnly
+      && (
+        isCliProcessIdentityBound()
+        || isExternalChatBackendMode(cfg.agy?.backendMode || cfg.agy?.mode)
+        || cfg.socialV2?.fastPath?.clientLsSlimMcp === false
+        || cfg.socialV2?.wake?.preSleepWaitEnabled === true
+      ),
+    );
+    const allowReplyWaitNow = Boolean(waitToolCallable && replyTiming.remainingQuietMs > 2000 && (preSleepEnabled || lastMsgUnfinished));
+    const replyLine = allowReplyWaitNow
+      ? `【首回复节奏】对方话似乎没说完，如需等对方补完可调 qq_wait_for_messages(purpose="reply", quietMs=${replyTiming.quietMs})；若意思已清楚请直接处理。\n\n`
+      : (lastMsgUnfinished
+        ? '【首回复节奏】对方上一句可能未完全说完，宿主已完成唤醒前防抢话合并等待；若语意已够请直接回应，若确需对方补充可自然简短追问并一步收尾。\n\n'
+        : '【首回复节奏】无需等待，请直接处理消息并一步收尾！\n\n');
     {
       const canonLeaseKey = canonicalV2Key(key) || key;
       hostLookupUsedKeys.delete(canonLeaseKey);
@@ -861,6 +878,9 @@ export function createWakePromptAndScheduler(deps) {
       ? `${Math.max(1, Math.round(preSleepMs / 1000))} 秒`
       : `${Math.round((preSleepMs / 60000) * 10) / 10} 分钟`;
     const directText = fastTagEnabled && !preSleepEnabled && Number.isSafeInteger(directSeq) && directSeq > 0;
+    const waitForbidClause = allowReplyWaitNow
+      ? '除上方首回复 `purpose="reply"` 短静默防抢话外，严禁在收尾阶段调用 `qq_wait_for_messages` 长等待蹲守'
+      : '**严禁调用 `qq_wait_for_messages` 蹲守**';
     const preSleepLine = directText
       ? '【文字回复】普通对话直接输出一组标签，由宿主代发并标读。需要检索可用 <lookup type="memory|history|wiki|slang" query="关键词"/>。已用工具发送或标读后仅输出「。」。\n\n'
       : preSleepEnabled
@@ -868,8 +888,8 @@ export function createWakePromptAndScheduler(deps) {
       : (fastTagEnabled && turnRoPolicy.enforceTextReadOnly
         ? `【零写工具极速安全协议】本轮为群聊只读安全回合（已按最小权限锁定 qq_send_message 等发消息写工具）：① 发言必须**单轮直出** \`<cat-reply seq="快照readThroughSeq"${fastStickerAttrDesc} reply="可选引用messageId">短句1||短句2</cat-reply>\`（单条直接写正文，多条用 \`||\` 分隔）由宿主代发；② 决定潜水直出 \`<cat-silent seq="快照readThroughSeq"/>\`；③ 若确需翻查过往聊天/记忆/黑话，可单轮输出 \`<lookup type="memory|history|wiki|slang" query="关键词"/>\` 由宿主只读代查（严禁调用 \`qq_wait_for_messages\` 蹲守或输出行动总结）！\n\n`
         : (fastTagEnabled
-          ? `【一步极速省流协议】① 无需看图/查旧账等工具时，强烈优先**零工具单轮直出** \`<cat-reply seq="快照readThroughSeq"${fastStickerAttrDesc} reply="可选引用messageId">短句1||短句2</cat-reply>\`（单条直接写正文，多条用 \`||\` 分隔）或静默潜水 \`<cat-silent seq="快照readThroughSeq"/>\`（需查旧账可输出 \`<lookup type="memory|history" query="关键词"/>\`），省去工具往返秒回！② 若已调用工具或需高级参数，也可在 \`qq_send_message\` 中传入 \`throughSeq\`${stickerStepDesc}，或调 \`qq_mark_read(throughSeq)\` 结束（**严禁调用 \`qq_wait_for_messages\` 蹲守，且调过发送工具后严禁再输出 \`<cat-reply>\` 或行动总结**）！\n\n`
-          : `【一步极速省流协议】① 发言时必须在 \`qq_send_message\` 中直接传入 \`throughSeq\`（取下方快照的 \`readThroughSeq\`）${stickerStepDesc}，严禁发完后再单独调 \`qq_mark_read\`！② 决定不发言潜水时，直接调 1 次 \`qq_mark_read(throughSeq)\` 即可结束回合，**严禁调用 \`qq_wait_for_messages\` 长等待蹲守**！③ 工具收尾完成后立即停止输出，**严禁在普通文本中输出任何行动总结或状态汇报**！\n\n`));
+          ? `【一步极速省流协议】① 无需看图/查旧账等工具时，强烈优先**零工具单轮直出** \`<cat-reply seq="快照readThroughSeq"${fastStickerAttrDesc} reply="可选引用messageId">短句1||短句2</cat-reply>\`（单条直接写正文，多条用 \`||\` 分隔）或静默潜水 \`<cat-silent seq="快照readThroughSeq"/>\`（需查旧账可输出 \`<lookup type="memory|history" query="关键词"/>\`），省去工具往返秒回！② 若已调用工具或需高级参数，也可在 \`qq_send_message\` 中传入 \`throughSeq\`${stickerStepDesc}，或调 \`qq_mark_read(throughSeq)\` 结束（${waitForbidClause}，且调过发送工具后**严禁再输出 \`<cat-reply>\` 或行动总结**）！\n\n`
+          : `【一步极速省流协议】① 发言时必须在 \`qq_send_message\` 中直接传入 \`throughSeq\`（取下方快照的 \`readThroughSeq\`）${stickerStepDesc}，严禁发完后再单独调 \`qq_mark_read\`！② 决定不发言潜水时，直接调 1 次 \`qq_mark_read(throughSeq)\` 即可结束回合（${waitForbidClause}）！③ 工具收尾完成后立即停止输出，**严禁在普通文本中输出任何行动总结或状态汇报**！\n\n`));
     const lastAiMin = st.lastAiReplyAt ? Math.max(0, Math.round((Date.now() - Number(st.lastAiReplyAt)) / 60000)) : null;
     const statusBits = [`未读 ${(st.unread || []).length} 条`];
     if (lastMsg && !directText) {
@@ -949,7 +969,7 @@ export function createWakePromptAndScheduler(deps) {
             : `【极速续聊】延续本会话上方协议，优先单轮直出 \`<cat-reply seq="快照readThroughSeq"${fastStickerAttrDesc}>...</cat-reply>\` 或 \`<cat-silent seq="快照readThroughSeq"/>\`。\n\n`)
           : preSleepLine));
     const effLazyToolHintLine = useDiet || directText ? '' : lazyToolHintLine;
-    const effReplyLine = !directText && (!useDiet || (replyTiming.remainingQuietMs > 2000 && (preSleepEnabled || lastMsgUnfinished))) ? replyLine : '';
+    const effReplyLine = !directText && (!useDiet || allowReplyWaitNow || lastMsgUnfinished) ? replyLine : '';
     const effWakeLine = useDiet ? '' : wakeLine;
     const effAffectionGuideLine = useDiet ? '' : effectiveAffectionGuideLine;
     const deltaSnapshotActive = Boolean(useDiet && cfg.socialV2?.fastPath?.deltaSnapshot !== false && dietCursor);
@@ -1472,7 +1492,7 @@ export function createWakePromptAndScheduler(deps) {
         restoreFiniteSleep();
         log(`[reserved2] 唤醒${result.skipped ? '已跳过' : '投递被拒'} ${key}: ${result.error || 'skipped'}`);
       } else if (result && result.queued === true) {
-        log(`[reserved2] 唤醒已入队 ${key}（${reason}），等待 DSH 恢复后补投`);
+        log(`[reserved2] 唤醒已入队 ${key}（${reason}），等待推理引擎就绪后补投`);
       } else {
         clearPendingFactCheckCooldown(key, reason);
       }
@@ -1523,7 +1543,21 @@ export function createWakePromptAndScheduler(deps) {
     log(`[reserved2] 已安排回复检查唤醒 ${key}，${Math.round(delay / 1000)}s 后检查`);
   }
 
+  function hasActiveWaitLeaseV2(key) {
+    if (!(activeWaits instanceof Map) || activeWaits.size === 0) return false;
+    const canon = (typeof canonicalV2Key === 'function' ? canonicalV2Key(key) : '') || key;
+    const leaseMs = Number(ACTIVE_WAIT_LEASE_MS) > 0 ? Number(ACTIVE_WAIT_LEASE_MS) : 900_000;
+    const now = Date.now();
+    for (const cand of [canon, key]) {
+      if (!cand || !activeWaits.has(cand)) continue;
+      const stamp = Number(activeWaits.get(cand));
+      if (Number.isFinite(stamp) && stamp > 0 && now - stamp < leaseMs) return true;
+    }
+    return false;
+  }
+
   function busyReasonV2(key, st) {
+    if (hasActiveWaitLeaseV2(key)) return 'activeWait';
     if (st?.pendingWakeTimer) return 'pendingWakeTimer';
     if (pendingWakeKeys.has(key)) return 'pendingWakeKey';
     const q = promptQueues.get(key);
@@ -1539,6 +1573,7 @@ export function createWakePromptAndScheduler(deps) {
   }
 
   function isConversationBusyV2(key, st, ignorePendingTimer = false) {
+    if (hasActiveWaitLeaseV2(key)) return true;
     if (!ignorePendingTimer && st?.pendingWakeTimer) return true;
     if (pendingWakeKeys.has(key)) return true;
     const q = promptQueues.get(key);
@@ -1905,9 +1940,21 @@ export function createWakePromptAndScheduler(deps) {
         cadenceStyle,
       });
     }
-    if (!Number.isFinite(privNum) || privNum <= 0) return mergeCfg.waitMs;
-    const clampedPriv = Math.min(30000, Math.max(200, Math.round(privNum)));
-    return Math.min(mergeCfg.waitMs, clampedPriv);
+    if (!Number.isFinite(privNum) || privNum <= 0) return 600;
+    return Math.min(30000, Math.max(150, Math.round(privNum)));
+  }
+
+  function isPrivateAntiInterruptActiveV2(isPriv, mergeCfg) {
+    if (!isPriv) return mergeCfg.enabled;
+    if (mergeCfg.enabled) return true;
+    const rawPriv = Number(cfg.socialV2?.wake?.privateMessageMergeWaitMs);
+    return Number.isFinite(rawPriv) && rawPriv > 600;
+  }
+
+  function resolveEffectiveMaxWaitMsV2(isPriv, mergeCfg, effectiveWaitMs) {
+    if (!isPriv) return mergeCfg.maxWaitMs;
+    const minPrivCap = effectiveWaitMs > 1000 ? effectiveWaitMs * 2 : effectiveWaitMs;
+    return Math.min(60000, Math.max(mergeCfg.maxWaitMs, minPrivCap));
   }
 
   function mergeTextV2(key, msg) {
@@ -1930,8 +1977,11 @@ export function createWakePromptAndScheduler(deps) {
   function extendPendingMessageMergeV2(key, st) {
     if (!st || !st.pendingWakeTimer || !st.pendingWakeFirstAt) return false;
     if (st.pendingWakeImmediateDeadlineAt > 0) return false;
+    const isPriv = typeof isPrivateSessionKey === 'function'
+      ? isPrivateSessionKey(key)
+      : /^(?:(?:qq|wechat):)?private:/i.test(String(key ?? ''));
     const mergeCfg = normalizeMessageMergeConfig(cfg.socialV2?.wake);
-    if (!mergeCfg.enabled) return false;
+    if (!isPrivateAntiInterruptActiveV2(isPriv, mergeCfg)) return false;
     if (st.pendingWakeReason && !shouldApplyMessageMerge(st.pendingWakeReason)) return false;
     const directBatchMs = boundedTimerDelay(
       Number(st.wakeConfig?.directBatchWindowMs ?? cfg.socialV2?.wake?.directBatchWindowMs) || 500,
@@ -1942,19 +1992,20 @@ export function createWakePromptAndScheduler(deps) {
     const latest = latestIncomingV2(st);
     if (unrelatedGroupReply(st, latest)) return false;
     const effectiveWaitMs = resolveEffectiveMergeWaitMsV2(key, mergeCfg, {
-      reason: st.pendingWakeReason || '',
+      reason: st.pendingWakeReason || (isPriv ? 'private' : ''),
       lastMessageText: mergeTextV2(key, latest),
       directBatchMs,
     });
+    const effectiveMaxWaitMs = resolveEffectiveMaxWaitMsV2(isPriv, mergeCfg, effectiveWaitMs);
     const { delayMs, reset } = computeMessageMergeDelay({
       nowMs: Date.now(),
       firstMessageAt: st.pendingWakeFirstAt,
       waitMs: effectiveWaitMs,
-      maxWaitMs: mergeCfg.maxWaitMs,
+      maxWaitMs: effectiveMaxWaitMs,
     });
     if (!reset) return false;
     const remaining = Math.min(delayMs, Math.max(0, effectiveWaitMs - mergeElapsedV2(latest)));
-    armPendingWakeTimerV2(key, st, remaining, st.pendingWakeReason || 'messageMerge');
+    armPendingWakeTimerV2(key, st, remaining, st.pendingWakeReason || (isPriv ? 'private' : 'messageMerge'));
     log(`[reserved2] 对话合并顺延 ${key}（补充消息），${Math.round(remaining / 100) / 10}s 后一并唤醒`);
     return true;
   }
@@ -2028,7 +2079,9 @@ export function createWakePromptAndScheduler(deps) {
       directBatchMs,
     });
     const chatWake = shouldApplyMessageMerge(reason);
-    const useMerge = mergeCfg.enabled && chatWake;
+    const mergeActive = isPrivateAntiInterruptActiveV2(isPrivWake, mergeCfg);
+    const useMerge = mergeActive && chatWake;
+    const effectiveMaxWaitMs = resolveEffectiveMaxWaitMsV2(isPrivWake, mergeCfg, effectiveWaitMs);
     // 仅抵扣仍有对应未读原文的聊天请求。定时任务、管理操作沿用原窗口。
     const now = Date.now();
     const firstAt = chatWake && caller && !caller.isSelf && replay?.queuedAt > 0 && replay.queuedAt <= now
@@ -2036,7 +2089,7 @@ export function createWakePromptAndScheduler(deps) {
     const queuedMs = now - firstAt;
     const quietMs = useMerge ? mergeElapsedV2(mergeMessage, Boolean(replay)) : 0;
     const targetBatchMs = useMerge
-      ? Math.max(0, Math.min(effectiveWaitMs - quietMs, mergeCfg.maxWaitMs - queuedMs))
+      ? Math.max(0, Math.min(effectiveWaitMs - quietMs, effectiveMaxWaitMs - queuedMs))
       : Math.max(0, (isDirectWake ? Math.min(normalBatchMs, directBatchMs) : normalBatchMs) - queuedMs);
 
     if (st.pendingWakeTimer) {
@@ -2055,9 +2108,9 @@ export function createWakePromptAndScheduler(deps) {
         firstMessageAt: st.pendingWakeFirstAt || 0,
         deadlineAt: st.pendingWakeDeadlineAt || 0,
         immediateDeadlineAt: st.pendingWakeImmediateDeadlineAt || 0,
-        mergeEnabled: mergeCfg.enabled,
+        mergeEnabled: mergeActive,
         waitMs: effectiveWaitMs,
-        maxWaitMs: mergeCfg.maxWaitMs,
+        maxWaitMs: effectiveMaxWaitMs,
         normalTargetMs,
         normalBatchMs,
         curIsDirect: curWasDirect,

@@ -3,11 +3,6 @@
  *
  * 从 `public/views/router.js` 拆出并注册至 `window.HakimiViews`。
  */
-function formatObsMs(ms) {
-  const n = Number(ms);
-  if (!Number.isFinite(n) || n <= 0) return '—';
-  return n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 1 : 2)}s` : `${Math.round(n)}ms`;
-}
 function formatObsUptime(sec) {
   const s = Math.max(0, Math.floor(Number(sec) || 0));
   const h = Math.floor(s / 3600);
@@ -20,67 +15,9 @@ function formatObsUptime(sec) {
 function renderObservabilityCard(obs) {
   if (!obs || typeof obs !== 'object') return;
   const upEl = document.getElementById('obsUptimeText');
-  const ratioEl = document.getElementById('obsReplyRatio');
-  const ratioDetEl = document.getElementById('obsReplyDetail');
-  const latEl = document.getElementById('obsLatencyMain');
-  const latDetEl = document.getElementById('obsLatencyDetail');
-  const memEl = document.getElementById('obsMemoryMain');
-  const memDetEl = document.getElementById('obsMemoryDetail');
-  const modBox = document.getElementById('obsModulesGrid');
-
   if (upEl) upEl.textContent = formatObsUptime(obs.uptimeSec);
   const t = obs.turns || {};
-  const totalTurns = Number(t.totalTurns) || 0;
-  const judgeBlocked = Number(t.judgeBlocked) || 0;
-  if (ratioEl) {
-    if (t.replyRatePct != null) {
-      ratioEl.textContent = `${t.replyRatePct}% / ${t.diveRatePct}%`;
-      ratioEl.classList.remove('is-empty');
-    } else {
-      ratioEl.textContent = '—';
-      ratioEl.classList.add('is-empty');
-    }
-  }
-  if (ratioDetEl) {
-    ratioDetEl.textContent = (totalTurns === 0 && judgeBlocked === 0)
-      ? '重启后还没有完成的回合，跑完一轮就会出数据'
-      : `发言 ${t.replied || 0} · 潜水 ${t.silent || 0} · 判官拦截 ${judgeBlocked}`;
-  }
-
-  const lat = obs.latency || {};
-  if (latEl) {
-    if (lat.sampleCount > 0) {
-      latEl.textContent = `${formatObsMs(lat.p50Ms)} / ${formatObsMs(lat.p95Ms)}`;
-      latEl.classList.remove('is-empty');
-    } else {
-      latEl.textContent = '—';
-      latEl.classList.add('is-empty');
-    }
-  }
-  if (latDetEl) {
-    latDetEl.textContent = lat.sampleCount > 0
-      ? `均值 ${formatObsMs(lat.avgMs)} · 最近 ${lat.sampleCount} 轮`
-      : '暂无延迟样本';
-  }
-
   const mem = obs.memory || {};
-  if (memEl) memEl.textContent = `RSS ${Number(mem.rssMb || 0).toFixed(1)} MB`;
-  if (memDetEl) {
-    memDetEl.textContent = `Heap ${Number(mem.heapUsedMb || 0).toFixed(1)} / ${Number(mem.heapTotalMb || 0).toFixed(1)} MB · SQLite ${mem.sqliteSizeKb || 0} KB`;
-  }
-
-  if (modBox) {
-    modBox.className = 'obs-dots';
-    modBox.removeAttribute('style');
-    const mods = Array.isArray(obs.modules) ? obs.modules : [];
-    if (!mods.length) {
-      modBox.innerHTML = '<span class="meta">暂无模块状态</span>';
-    } else {
-      modBox.innerHTML = mods.map((m) => (
-        `<span class="obs-dot ${m.ok ? '' : 'bad'}" title="${esc(m.state)}（${esc(m.detail || '')}）"><i></i><b>${esc(m.name)}</b>${esc(m.state)}</span>`
-      )).join('');
-    }
-  }
 
   const statMemEl = document.getElementById('ovStatMem');
   if (statMemEl) {
