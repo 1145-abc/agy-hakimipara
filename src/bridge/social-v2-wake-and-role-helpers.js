@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { expandRoleMacros, extractRoleMetadata } from '../role-card.js';
+import { expandRoleMacros, extractRoleMetadata, synthesizeFallbackRoleAnchor } from '../role-card.js';
 
 const WAKE_TRIGGER_KEYS = Object.freeze([
   'atMention',
@@ -594,8 +594,9 @@ export function createWakeAndRoleHelpers({
     const raw = roleRawContent(roleNameOverride);
     if (!raw) return '';
     const { charName, userName, meta } = resolveRoleMacroVars(sessionKey, String(targetRole || ''), raw);
-    if (!meta.anchor) return '';
-    return expandRoleMacros(meta.anchor, { charName, userName });
+    const baseAnchor = meta.anchor || synthesizeFallbackRoleAnchor(raw, String(targetRole || ''));
+    if (!baseAnchor) return '';
+    return expandRoleMacros(baseAnchor, { charName, userName });
   }
 
   function currentRoleHint(key = null) {

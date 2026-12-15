@@ -25,6 +25,7 @@ import {
   markStickerUsed,
 } from '../sticker-lib.js';
 import { shouldAttachSelfRefForMessage } from '../ref-image-lib.js';
+import { extractRoleMetadata } from '../role-card.js';
 import { escapeCqText, sleep } from './bootstrap-fs-and-lock.js';
 
 export function createMediaAndVoiceActions(deps) {
@@ -527,11 +528,42 @@ export function createMediaAndVoiceActions(deps) {
 
   const selfRefShownSessions = new Set();
 
-  function resolveSelfAvatarPath() {
+  function resolveRoleBoundRasterAvatar(roleName) {
+    const rn = String(roleName || '').trim();
+    if (!rn || rn.includes('..') || rn.includes('/') || rn.includes('\\')) return '';
+    try {
+      const roleFp = path.join(ROOT, 'roles', `${rn}.md`);
+      if (!fs.existsSync(roleFp)) return '';
+      const meta = extractRoleMetadata(fs.readFileSync(roleFp, 'utf8'), rn);
+      if (!meta.avatar || !/\.(?:png|jpe?g|webp)$/i.test(meta.avatar)) return '';
+      const baseDir = path.resolve(STATE_DIR, 'role-avatars');
+      const avFp = path.resolve(baseDir, meta.avatar);
+      if (avFp.startsWith(baseDir + path.sep) && fs.existsSync(avFp)) return avFp;
+    } catch {}
+    return '';
+  }
+
+  function resolveSelfAvatarPath(sessionKey = '') {
+    const ck = sessionKey && typeof canonicalV2Key === 'function' ? canonicalV2Key(sessionKey) : String(sessionKey || '').trim();
+    if (ck) {
+      try {
+        const rsRaw = fs.existsSync(path.join(STATE_DIR, 'role.json'))
+          ? JSON.parse(fs.readFileSync(path.join(STATE_DIR, 'role.json'), 'utf8'))
+          : null;
+        const ovRole = rsRaw?.overrides?.[ck];
+        if (ovRole) {
+          const ovAvatar = resolveRoleBoundRasterAvatar(ovRole);
+          if (ovAvatar) return ovAvatar;
+        }
+      } catch {}
+    }
     const customSelf = refImageStore.getSelfEntry();
     if (customSelf?.filePath && fs.existsSync(customSelf.filePath)) {
       return customSelf.filePath;
     }
+    const effRole = typeof resolveSessionRole === 'function' ? resolveSessionRole(ck || '') : '';
+    const roleAvatar = resolveRoleBoundRasterAvatar(effRole);
+    if (roleAvatar) return roleAvatar;
     const candidates = [
       path.join(ROOT, 'assets', 'cat-avatar.png'),
       path.join(ROOT, 'assets', 'cat-avatar.jpg'),

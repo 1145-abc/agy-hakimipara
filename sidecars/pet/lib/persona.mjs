@@ -35,9 +35,32 @@ const ALL_MODE_TAG_RE = /[\[〔（(]\s*(?:一代|1\s*代|v1|reserved|二代|2\s*
 const PROTOCOL_HEADING_RE = /^(?:表情包体系|发送工具|工具调用|工具协议|分条方式|分条规则|已读收尾|唤醒控制|仿真工具)(?:\s|$)/i;
 const PROTOCOL_LINE_RE = /qq_send_message|qq_reply|qq_mark_read|qq_set_wake_config|qq_wait_for_messages|qq_send_sticker|bili_send_dm|\[SILENT\]|空格分隔|用空格分句|会话令牌|readThroughSeq/i;
 
-export function cleanRoleCardForDesktopPet(rawText, maxChars = 1400) {
+function stripPetYamlFrontmatter(rawLines) {
+  if (!Array.isArray(rawLines) || rawLines[0]?.trim() !== '---') return { meta: {}, lines: rawLines };
+  let closeIdx = -1;
+  for (let i = 1; i < Math.min(rawLines.length, 80); i += 1) {
+    if (rawLines[i].trim() === '---') { closeIdx = i; break; }
+  }
+  if (closeIdx <= 0) return { meta: {}, lines: rawLines };
+  const meta = {};
+  let hasKey = false;
+  for (let i = 1; i < closeIdx; i += 1) {
+    const t = rawLines[i].trim();
+    if (!t || t.startsWith('#') || t.startsWith('-')) continue;
+    const m = /^([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.*)$/.exec(t);
+    if (!m) return { meta: {}, lines: rawLines };
+    hasKey = true;
+    meta[m[1]] = m[2].trim().replace(/^["']|["']$/g, '').trim();
+  }
+  return hasKey ? { meta, lines: rawLines.slice(closeIdx + 1) } : { meta: {}, lines: rawLines };
+}
+
+export function cleanRoleCardForDesktopPet(rawText, maxChars = 1400, { charName = '', userName = '主人' } = {}) {
   if (!rawText || typeof rawText !== 'string') return '';
-  const lines = rawText.replace(/\r\n?/g, '\n').split('\n');
+  const rawLines = rawText.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n');
+  const { meta, lines } = stripPetYamlFrontmatter(rawLines);
+  const effChar = String(charName || meta.name || '').trim();
+  const effUser = String(userName || '主人').trim();
   const kept = [];
   let skipSection = false;
   for (const line of lines) {
@@ -61,16 +84,23 @@ export function cleanRoleCardForDesktopPet(rawText, maxChars = 1400) {
     if (PROTOCOL_LINE_RE.test(line)) continue;
     kept.push(line);
   }
-  const joined = kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  let joined = kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
   if (!joined) return '';
+  if (joined.includes('{{')) {
+    if (effChar) joined = joined.replace(/\{\{\s*char\s*\}\}/gi, () => effChar);
+    if (effUser) joined = joined.replace(/\{\{\s*user\s*\}\}/gi, () => effUser);
+  }
   const chars = Array.from(joined);
   return chars.length > maxChars ? `${chars.slice(0, maxChars).join('')}…` : joined;
 }
 
 export function formatBridgePersonaHeader(bridgePersona, lang = 'zhs') {
-  const card = cleanRoleCardForDesktopPet(bridgePersona?.roleCard || '', 1400);
-  if (!card) return '';
   const name = String(bridgePersona?.roleName || bridgePersona?.displayName || '').trim();
+  const card = cleanRoleCardForDesktopPet(bridgePersona?.roleCard || '', 1400, {
+    charName: bridgePersona?.displayName || name,
+    userName: bridgePersona?.ownerName || '主人',
+  });
+  if (!card) return '';
   if (lang === 'zhs') {
     return `${name ? `【当前角色】${name}\n` : ''}【角色设定 —— 以下是你的当前人设，必须按它说话，不要复述设定原文】\n${card}\n【角色设定结束】`;
   }

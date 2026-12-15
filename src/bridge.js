@@ -660,7 +660,7 @@ async function main() {
     getOwnerQq: () => cfg.ownerQQ,
     getOwnerWechatId: () => resolveOwnerWechatUid(),
     getIdentityLinks: () => getResolvedIdentityLinks({ includeUnresolved: false }),
-    getMoodState: () => (typeof companionState !== 'undefined' ? companionState?.getState?.() : null), getRoleText: (sc) => roleHintForMode(sc),
+    getMoodState: () => (typeof companionState !== 'undefined' ? companionState?.getState?.() : null), getRoleText: (sc) => roleHintForMode(sc), getRoleName: (sc) => resolveSessionRole(sc),
     log,
   });
   globalThis.__sqliteMemoryClose = () => sqliteMemory.close();

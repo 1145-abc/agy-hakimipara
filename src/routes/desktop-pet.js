@@ -695,6 +695,11 @@ export function createDesktopPetRoutes(ctx) {
             const c = String(h?.content || '').trim();
             if (c) lines.push(`[猫的记忆·${h.category || '记录'}] ${c.slice(0, 140)}`);
           }
+          if (typeof ctx.sqliteMemory.buildRoleBondPromptLines === 'function') {
+            const petRole = typeof ctx.resolveSessionRole === 'function' ? ctx.resolveSessionRole(DESKTOP_PET_SESSION_KEY) : '';
+            const bondLines = ctx.sqliteMemory.buildRoleBondPromptLines({ roleName: petRole, scope: DESKTOP_PET_SESSION_KEY, isPrivate: true, ownerInterop });
+            for (const bl of bondLines) lines.push(bl.replace(/^-\s*/, ''));
+          }
         }
       } catch {}
       try {
@@ -813,9 +818,14 @@ export function createDesktopPetRoutes(ctx) {
       let replyText = rawReplyText;
       let savedMemories = [];
       if (petCfg.syncMemoryWithChat !== false) {
+        if (typeof ctx.sqliteMemory?.applyRoleBondTagsForSession === 'function') {
+          const petRole = typeof ctx.resolveSessionRole === 'function' ? ctx.resolveSessionRole(DESKTOP_PET_SESSION_KEY) : '';
+          ctx.sqliteMemory.applyRoleBondTagsForSession(DESKTOP_PET_SESSION_KEY, rawReplyText, { roleName: petRole, nowMs: now });
+        }
+        const cleanedRawReply = String(rawReplyText).replace(/\s*[\[【]\s*(?:手账|角色手账|角色日记|羁绊印象|专属称呼|diary|impression)\s*[:：]\s*[^\]】\r\n]{2,280}\s*[\]】]\s*/gi, ' ').trim();
         const memOut = persistPetSharedMemories({
           userText,
-          replyText: rawReplyText,
+          replyText: cleanedRawReply,
           explicitMemories,
           now,
           ownerUidStr,

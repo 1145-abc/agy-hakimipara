@@ -355,6 +355,31 @@ export function initSqliteMemorySchema(db, log = () => {}) {
       updated_at INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS role_persona_bonds (
+      role_name TEXT NOT NULL,
+      peer_key TEXT NOT NULL,
+      peer_name TEXT NOT NULL DEFAULT '',
+      impression TEXT NOT NULL DEFAULT '',
+      shared_nickname TEXT NOT NULL DEFAULT '',
+      turn_count INTEGER NOT NULL DEFAULT 0,
+      last_diary_turn INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (role_name, peer_key)
+    );
+
+    CREATE TABLE IF NOT EXISTS role_persona_diaries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      role_name TEXT NOT NULL,
+      peer_key TEXT NOT NULL,
+      peer_name TEXT NOT NULL DEFAULT '',
+      mood TEXT NOT NULL DEFAULT '',
+      entry TEXT NOT NULL,
+      source TEXT NOT NULL DEFAULT 'chat_tag',
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_role_diary_pair_time
+      ON role_persona_diaries(role_name, peer_key, created_at DESC, id DESC);
+
     CREATE INDEX IF NOT EXISTS idx_facts_active_vis ON memory_facts(archived, scope, visibility, owner_uid);
     CREATE INDEX IF NOT EXISTS idx_facts_recall_date
       ON memory_facts(event_date,scope,owner_uid) WHERE archived=0 AND event_date<>'';

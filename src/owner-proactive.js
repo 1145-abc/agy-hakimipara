@@ -296,7 +296,11 @@ export function containsGoodnightKeyword(text, keywords = DEFAULT_OWNER_PROACTIV
 
 /** 剥离隐藏标记 [SLEEP] / [SKIP]，避免泄露到 QQ 聊天窗口 */
 export function stripHiddenProactiveTags(text) {
-  return String(text ?? '').replace(/\s*\[(?:SLEEP|SKIP)\]\s*/gi, ' ').replace(/\s{2,}/g, ' ').trim();
+  return String(text ?? '')
+    .replace(/\s*\[(?:SLEEP|SKIP)\]\s*/gi, ' ')
+    .replace(/\s*[\[【]\s*(?:手账|角色手账|角色日记|羁绊印象|专属称呼|diary|impression)\s*[:：]\s*[^\]】\r\n]{2,280}\s*[\]】]\s*/gi, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
 }
 
 /** 归一化单个事件催促闹钟 */

@@ -261,6 +261,37 @@
               <div id="roleSnapshotsList" class="meta">选择编辑某个人格后查看历史版本（每次保存前自动留档，最多保留 20 份）。</div>
             </div>
           </details>
+          <details class="settings-group u-mt-10" id="roleBondDiaryDetails">
+            <summary><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20.5s-7-4.4-7-10.2A4.3 4.3 0 0 1 9.3 6c1.4 0 2.7.7 2.7 1.8 0-1.1 1.3-1.8 2.7-1.8A4.3 4.3 0 0 1 19 10.3c0 5.8-7 10.2-7 10.2Z"/></svg>角色专属羁绊印象与第一人称手账（按角色 × 对话伙伴隔离 · 猫的记忆） <span class="meta" id="roleBondDiaryCount"></span></summary>
+            <div class="settings-content">
+              <div class="meta u-mb-8">每张角色卡拥有独立的第一人称「我眼中的 Ta」与手账日记（存入 SQLite 猫的记忆）：切换不同角色卡时互不串味，主人跨 QQ、微信与桌宠自动共享同一份羁绊；对话每满 10 轮还会轻声提醒角色顺手记一笔。</div>
+              <div class="lg-inset-box" style="padding:10px 12px;margin-bottom:10px">
+                <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end">
+                  <div style="width:220px">
+                    <label for="roleBondPeerSelect">对话伙伴作用域</label>
+                    <select id="roleBondPeerSelect" data-no-autosave="1">
+                      <option value="owner" selected>主人（QQ / 微信 / 桌宠互通）</option>
+                    </select>
+                  </div>
+                  <div style="width:160px">
+                    <label for="roleBondNicknameInput">专属称呼（可选）</label>
+                    <input type="text" id="roleBondNicknameInput" data-no-autosave="1" placeholder="如：夜猫子搭档">
+                  </div>
+                  <div style="flex:1;min-width:220px">
+                    <label for="roleBondImpressionInput">我眼中的 Ta（第一人称羁绊印象）</label>
+                    <input type="text" id="roleBondImpressionInput" data-no-autosave="1" placeholder="如：嘴上说不困其实总熬夜赶工，但很守约的人">
+                  </div>
+                  <button type="button" class="small primary" id="roleBondSaveBtn">保存羁绊印象</button>
+                </div>
+                <div class="row u-mt-8" style="gap:8px;flex-wrap:wrap;align-items:center">
+                  <input type="text" id="roleDiaryEntryInput" data-no-autosave="1" placeholder="以当前角色第一人称补记一条专属手账（如：今天陪Ta排查完线上故障，看Ta松了口气我也跟着开心）" style="flex:1;min-width:240px">
+                  <button type="button" class="small" id="roleDiaryAddBtn">记一笔手账</button>
+                  <span class="meta" id="roleBondStatusMsg">选择编辑某个人格后查看专属羁绊手账</span>
+                </div>
+              </div>
+              <div id="roleDiaryList" class="v20-stack-list"><span class="meta">选择编辑某个人格后查看专属第一人称手账。</span></div>
+            </div>
+          </details>
           <details class="settings-group u-mt-10" id="roleLorebookDetails">
             <summary><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/></svg>角色专属世界书（关键词触发 · Sticky 余温 · 平时 0 字） <span class="meta" id="roleLorebookCount"></span></summary>
             <div class="settings-content">

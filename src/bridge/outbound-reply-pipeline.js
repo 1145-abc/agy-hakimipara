@@ -10,6 +10,7 @@
 import { SENSITIVE_RE } from '../sensitive.js';
 import { evaluateReplyGuard } from '../v2-hybrid-speedup.js';
 import { stripHiddenProactiveTags } from '../owner-proactive.js';
+import { extractRoleBondDiaryTags } from '../memory/role-bond-diary.js';
 import {
   DEFAULT_KAOMOJI_CONFIG,
   normalizeKaomojiConfig,
@@ -82,6 +83,7 @@ export function prepareOutboundV2Messages({
   socialV2Cfg = {},
   hasKnownTokenFragment,
   onRawSleepTag = null,
+  onRoleDiaryTags = null,
 }) {
   let messages = Array.isArray(rawMessages)
     ? rawMessages.map((m) => String(m ?? '').trim()).filter(Boolean)
@@ -107,6 +109,10 @@ export function prepareOutboundV2Messages({
   }
   if (messages.some((m) => /\[sleep\]/i.test(String(m || '')))) {
     onRawSleepTag?.();
+  }
+  if (typeof onRoleDiaryTags === 'function') {
+    const diaryTags = messages.flatMap((m) => extractRoleBondDiaryTags(m));
+    if (diaryTags.length > 0) onRoleDiaryTags(diaryTags);
   }
   messages = messages.map((m) => stripHiddenProactiveTags(m)).filter(Boolean);
   const kaomojiCfg = normalizeKaomojiConfig(socialV2Cfg?.kaomoji ?? DEFAULT_KAOMOJI_CONFIG);

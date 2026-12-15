@@ -753,8 +753,13 @@ export function createDesktopPetChatRunner({
         }
         const rawReply = await waitP;
         needStop = false;
+        if (cfg.socialV2?.memoryV2?.enabled !== false && typeof sqliteMemory?.applyRoleBondTagsForSession === 'function') {
+          const activePetRole = resolveSessionRole(DESKTOP_PET_SESSION_KEY) || readRoleState()?.role || '';
+          sqliteMemory.applyRoleBondTagsForSession(DESKTOP_PET_SESSION_KEY, String(rawReply || ''), { roleName: activePetRole });
+        }
         const parsed = parsePetReplyEmotion(String(rawReply || ''), 'confident');
-        const cleanReply = redactKnownTokensOnly(parsed.text || '喵呜～我在呢！').trim();
+        const strippedPetText = String(parsed.text || '').replace(/\s*[\[【]\s*(?:手账|角色手账|角色日记|羁绊印象|专属称呼|diary|impression)\s*[:：]\s*[^\]】\r\n]{2,280}\s*[\]】]\s*/gi, ' ').trim();
+        const cleanReply = redactKnownTokensOnly(strippedPetText || '喵呜～我在呢！').trim();
         const replyTs = Date.now();
         petSt.lastAiReplyAt = replyTs;
         petSt.recentMessages.push({

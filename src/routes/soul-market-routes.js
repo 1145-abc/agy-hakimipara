@@ -159,6 +159,7 @@ export function createSoulMarketRoutes(ctx) {
       && pathname !== '/api/roles/co-create'
       && pathname !== '/api/roles/share-inspect'
       && pathname !== '/api/roles/export-submission-pack'
+      && pathname !== '/api/roles/bond-diary'
     ) {
       return false;
     }
@@ -670,6 +671,85 @@ export function createSoulMarketRoutes(ctx) {
           },
           err?.statusCode || 400,
         );
+      }
+      return true;
+    }
+
+    // 10) 角色×用户组合隔离的第一人称羁绊印象与猫猫手账（猫的记忆 SQLite 驱动）
+    if (req.method === 'GET' && pathname === '/api/roles/bond-diary') {
+      if (!ctx.sqliteMemory || typeof ctx.sqliteMemory.getRoleBond !== 'function') {
+        sendJson({ ok: false, error: '猫的记忆 SQLite 引擎尚未就绪' }, 503);
+        return true;
+      }
+      try {
+        const roleName = ctx.validateRoleName(url.searchParams.get('name') || url.searchParams.get('role'));
+        const peerKey = String(url.searchParams.get('peerKey') || 'owner').trim() || 'owner';
+        const bond = ctx.sqliteMemory.getRoleBond({ roleName, peerKey });
+        const diaries = ctx.sqliteMemory.listRoleDiaries({ roleName, peerKey, limit: 30 });
+        const bonds = ctx.sqliteMemory.listRoleBonds({ roleName, limit: 30 });
+        sendJson({
+          ok: true,
+          role: roleName,
+          peerKey,
+          bond,
+          diaries,
+          bonds,
+        });
+      } catch (err) {
+        sendJson({ ok: false, error: err?.message || String(err) }, 400);
+      }
+      return true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/roles/bond-diary') {
+      if (!ctx.sqliteMemory || typeof ctx.sqliteMemory.upsertRoleBond !== 'function') {
+        sendJson({ ok: false, error: '猫的记忆 SQLite 引擎尚未就绪' }, 503);
+        return true;
+      }
+      const body = await readBody();
+      try {
+        const roleName = ctx.validateRoleName(body?.name || body?.role);
+        const peerKey = String(body?.peerKey || 'owner').trim() || 'owner';
+        const action = String(body?.action || 'save_bond').trim();
+
+        if (action === 'save_bond') {
+          const bond = ctx.sqliteMemory.upsertRoleBond({
+            roleName,
+            peerKey,
+            peerName: body?.peerName !== undefined ? String(body.peerName) : undefined,
+            impression: body?.impression !== undefined ? String(body.impression) : undefined,
+            sharedNickname: body?.sharedNickname !== undefined ? String(body.sharedNickname) : undefined,
+          });
+          sendJson({ ok: true, role: roleName, peerKey, bond });
+          return true;
+        }
+        if (action === 'add_diary') {
+          const entryText = String(body?.entry || '').trim();
+          if (!entryText) {
+            sendJson({ ok: false, error: '请先输入第一人称手账内容' }, 400);
+            return true;
+          }
+          const diary = ctx.sqliteMemory.addRoleDiaryEntry({
+            roleName,
+            peerKey,
+            peerName: String(body?.peerName || ''),
+            mood: String(body?.mood || ''),
+            entry: entryText,
+            source: 'console',
+          });
+          const diaries = ctx.sqliteMemory.listRoleDiaries({ roleName, peerKey, limit: 30 });
+          sendJson({ ok: true, role: roleName, peerKey, diary, diaries });
+          return true;
+        }
+        if (action === 'delete_diary') {
+          const del = ctx.sqliteMemory.deleteRoleDiaryEntry(body?.id, { roleName });
+          const diaries = ctx.sqliteMemory.listRoleDiaries({ roleName, peerKey, limit: 30 });
+          sendJson({ ok: true, role: roleName, peerKey, deleted: del.deleted, diaries });
+          return true;
+        }
+        sendJson({ ok: false, error: `未知操作: ${action}` }, 400);
+      } catch (err) {
+        sendJson({ ok: false, error: err?.message || String(err) }, 400);
       }
       return true;
     }

@@ -1297,6 +1297,7 @@ export function createSendChainAndPromptQueue(deps) {
       const now = Date.now();
       const dedupeMs = Number.isFinite(Number(cfg.role?.injectDedupeWindowMs)) ? Number(cfg.role.injectDedupeWindowMs) : 8000;
       const sameWake = dedupeMs > 0 && rec.lastAt && now - Number(rec.lastAt) < dedupeMs && rec.sig === sig;
+      if (rec.lastAt && now - Number(rec.lastAt) >= Math.max(60_000, Number(cfg.role?.reanchorIdleMs) || 2700_000)) rec.sig = '';
       const freshUnderlying = Boolean(cs && !curConvId);
       const convSwitched = Boolean(rec.convId && curConvId && rec.convId !== curConvId);
       if (forceFull || freshUnderlying || convSwitched || rec.sig !== sig) {

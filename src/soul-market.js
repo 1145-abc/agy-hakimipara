@@ -995,6 +995,11 @@ export function createSoulMarketManager({
       rawMarkdown,
       chars: parsedMeta.body.length,
       estimatedTokens: Number(variant.estimatedTokens) || estimateCardTokens(parsedMeta.body),
+      stats: {
+        likes: Number(card.stats?.likes) || 0,
+        comments: Number(card.stats?.comments) || 0,
+        discussionUrl: String(card.stats?.discussionUrl || ''),
+      },
       adoption: inspectLocalAdoptionState(String(card.id), String(card.version || '')),
     };
   }

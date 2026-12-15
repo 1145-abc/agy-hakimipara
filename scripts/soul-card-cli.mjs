@@ -20,6 +20,7 @@ import { CODE_ROOT, resolveDataDir } from '../src/runtime-paths.js';
 import { createRoleAndPresetFileManager } from '../src/bridge/role-preset-files.js';
 import { createRefImageStore } from '../src/ref-image-lib.js';
 import { createSoulMarketManager } from '../src/soul-market.js';
+import { createSqliteMemoryEngine } from '../src/memory-sqlite.js';
 import {
   ROLE_FRONTMATTER_FIELD_ORDER,
   extractRoleMetadata,
@@ -245,6 +246,7 @@ async function runCli(argv = process.argv.slice(2)) {
         'rollback --name <角色名> --snapshot <snapshotId> [--no-keep-avatar]',
         'share-check --name <角色名> [--auto-redact]',
         'export-pack --name <角色名> [--out <zipPath>] [--lang zh-CN|en|ja] [--author <作者>] [--github <id>] [--license <协议>] [--avatar-credit <署名>] [--auto-redact]',
+        'diary --name <角色名> [--peer owner] [--impression <我眼中的Ta>] [--nickname <专属称呼>] [--add <第一人称手账>] [--mood <心情>] [--delete <id>]',
       ],
     };
     process.stdout.write(JSON.stringify(usage, null, 2) + '\n');
@@ -504,6 +506,55 @@ async function runCli(argv = process.argv.slice(2)) {
       warnings: pack.audit.warnings,
     }, null, 2) + '\n');
     return 0;
+  }
+
+  if (command === 'diary') {
+    const roleName = tk.roleFiles.validateRoleName(flags.name || flags.role);
+    const peerKey = typeof flags.peer === 'string' && flags.peer.trim() ? flags.peer.trim() : 'owner';
+    const mem = createSqliteMemoryEngine({
+      stateDir: tk.stateDir,
+      getOwnerQq: () => tk.cfg?.ownerQQ || '',
+    });
+    try {
+      if (flags.delete !== undefined && flags.delete !== true) {
+        const del = mem.deleteRoleDiaryEntry(Number(flags.delete), { roleName });
+        process.stdout.write(JSON.stringify({
+          ok: true,
+          role: roleName,
+          peerKey,
+          deleted: del.deleted,
+          diaries: mem.listRoleDiaries({ roleName, peerKey, limit: 20 }),
+        }, null, 2) + '\n');
+        return 0;
+      }
+      if (typeof flags.impression === 'string' || typeof flags.nickname === 'string') {
+        mem.upsertRoleBond({
+          roleName,
+          peerKey,
+          ...(typeof flags.impression === 'string' ? { impression: flags.impression } : {}),
+          ...(typeof flags.nickname === 'string' ? { sharedNickname: flags.nickname } : {}),
+        });
+      }
+      if (typeof flags.add === 'string' && flags.add.trim()) {
+        mem.addRoleDiaryEntry({
+          roleName,
+          peerKey,
+          mood: typeof flags.mood === 'string' ? flags.mood : '',
+          entry: flags.add,
+          source: 'cli',
+        });
+      }
+      process.stdout.write(JSON.stringify({
+        ok: true,
+        role: roleName,
+        peerKey,
+        bond: mem.getRoleBond({ roleName, peerKey }),
+        diaries: mem.listRoleDiaries({ roleName, peerKey, limit: 20 }),
+      }, null, 2) + '\n');
+      return 0;
+    } finally {
+      mem.close();
+    }
   }
 
   throw new Error(`未知命令: ${command}（运行 node scripts/soul-card-cli.mjs --help 查看用法）`);

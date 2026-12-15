@@ -110,14 +110,19 @@ export class RendererBridge {
       if (this.sessions.get(s.url) === s) this.sessions.delete(s.url);
     });
     await session.open();
-    session.transport = this;
-    const check = await session.command('Runtime.evaluate', { expression: APP_DOCUMENT, returnByValue: true });
-    if (check.result?.value !== true) { session.close(); return null; }
-    session.origin = new URL(target.url).origin;
-    await session.command('Page.enable');
-    await session.command('Runtime.enable');
-    await this.mount(session);
-    return session;
+    try {
+      session.transport = this;
+      const check = await session.command('Runtime.evaluate', { expression: APP_DOCUMENT, returnByValue: true });
+      if (check.result?.value !== true) { session.close(); return null; }
+      session.origin = new URL(target.url).origin;
+      await session.command('Page.enable');
+      await session.command('Runtime.enable');
+      await this.mount(session);
+      return session;
+    } catch (err) {
+      session.close();
+      throw err;
+    }
   }
 
   // A fresh isolated world per document. The binding delivers her messages to this process.

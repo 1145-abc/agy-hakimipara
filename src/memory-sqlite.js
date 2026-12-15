@@ -4,6 +4,7 @@ import { createAffectionAndProfileMethods } from './memory/affection-and-profile
 import { createSelfPromisesAndHistoryMethods } from './memory/self-promises-and-history.js';
 import { initSqliteMemorySchema } from './memory/schema-and-migrations.js';
 import { createWikiDlqAndRelationMethods } from './memory/wiki-dlq-and-relations.js';
+import { createRoleBondDiaryMethods } from './memory/role-bond-diary.js';
 /**
  * SQLite 分层长期记忆 + 群友立体画像 + 夜间 Sleep 离线整理 (src/memory-sqlite.js)
  *
@@ -118,6 +119,7 @@ export function createSqliteMemoryEngine({
   getIdentityLinks = null,
   getMoodState = null,
   getRoleText = null,
+  getRoleName = null,
   log = () => {},
 } = {}) {
   fs.mkdirSync(stateDir, { recursive: true });
@@ -903,6 +905,17 @@ export function createSqliteMemoryEngine({
     buildOwnerInteropPlan: (...a) => buildOwnerInteropPlan(...a),
   });
 
+  const {
+    resolveRoleBondPeerKey, getRoleBond, listRoleBonds, upsertRoleBond,
+    noteRoleBondTurn, addRoleDiaryEntry, listRoleDiaries, deleteRoleDiaryEntry,
+    applyRoleBondTagsForSession, buildRoleBondPromptLines,
+  } = createRoleBondDiaryMethods({
+    db, isClosed: () => closed, getRoleName,
+    resolveOwnerQq: () => resolveOwnerQq(),
+    resolveOwnerWechatId: () => resolveOwnerWechatId() || String((typeof getOwnerWechatId === 'function' ? getOwnerWechatId() : getOwnerWechatId) || '').trim().replace(/^wechat:(?:private:)?/i, ''),
+    sanitizeDisplayName,
+  });
+
   function recordEvent({
     scope = '',
     groupId = '',
@@ -934,12 +947,16 @@ export function createSqliteMemoryEngine({
       const evRes = stmtInsertEvent.run(sc, profileGid, uid, cleanName, cleanText, isSelf ? 1 : 0, now);
       upsertRawEventSegFts(evRes.lastInsertRowid, cleanName, cleanText);
       if (isSelf) {
+        applyRoleBondTagsForSession(sc, cleanText, { userId: uid, nowMs: now });
         recordSelfFactsFromReply(cleanText, { scope: 'global', nowMs: now });
         const botPromises = extractPromisesFromText(cleanText, { isSelf: true, nowMs: now });
         for (const bp of botPromises) {
           addPromise({ scope: sc, ownerUid: uid, actor: 'bot', content: bp.content, sourceQuote: bp.sourceQuote, dueAt: bp.dueAt, nowMs: now });
         }
       } else {
+        if (isDesktopPet || isPrivateMemoryScope(sc) || isDirectToBot) {
+          noteRoleBondTurn({ scope: sc, userId: String(userId || '').trim() || uid, peerName: cleanName, nowMs: now });
+        }
         if (hasPromiseCompletionCue(cleanText)) {
           const openList = listPromises({ scope: sc, ownerUid: uid, status: 'open', limit: 15 });
           if (openList.length > 0) {
@@ -2532,6 +2549,7 @@ export function createSqliteMemoryEngine({
     recentContext = null,
     suppressRecentRepeats = false,
     delivery = null,
+    roleName = '',
     nowMs = Date.now(),
   } = {}) {
     if (closed) return '';
@@ -2775,6 +2793,9 @@ export function createSqliteMemoryEngine({
           if (metLine) lines.push(`- [相识纪念] ${metLine}`);
         }
       }
+    }
+    for (const bl of buildRoleBondPromptLines({ roleName, scope: sc, userId: isPrivate ? resolvedOwnerUid : cleanSpeaker, isPrivate, ownerInterop })) {
+      lines.push(bl);
     }
     if (!lines.length) return '';
     const header = isPrivate ? '【L1/L2 私聊与跨场景记忆召回】' : '【L1/L2 分层长期记忆召回】';
@@ -3165,6 +3186,9 @@ export function createSqliteMemoryEngine({
     createHotBackup,
     recordEvent,
     recordSelfFactsFromReply,
+    resolveRoleBondPeerKey, getRoleBond, listRoleBonds, upsertRoleBond,
+    noteRoleBondTurn, addRoleDiaryEntry, listRoleDiaries, deleteRoleDiaryEntry,
+    applyRoleBondTagsForSession, buildRoleBondPromptLines,
     listSelfFacts,
     deleteSelfFact,
     addPromise,

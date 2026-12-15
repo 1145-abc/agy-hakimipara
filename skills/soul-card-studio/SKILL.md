@@ -82,3 +82,9 @@ description: 与用户共创、编写、修改、回滚或打包分享 AGY哈基
      --auto-redact \
      --out "./agy-soul-card-rooftop-kuro.zip"
    ```
+
+### 步骤 E：管理角色专属羁绊印象与第一人称手账（猫的记忆隔离层）
+- 查看或写入该角色对主人的第一人称专属印象、称呼与手账日记（按 `角色 × 对话伙伴` 严格物理隔离，切卡不串味）：
+  ```bash
+  node scripts/soul-card-cli.mjs diary --name "屋顶黑猫" --nickname "夜猫子搭档" --impression "总是熬夜改代码但每次都会记得给我留小鱼干的人" --add "今天陪Ta三分钟定位了空指针 bug，收工时风很舒服。"
+  ```

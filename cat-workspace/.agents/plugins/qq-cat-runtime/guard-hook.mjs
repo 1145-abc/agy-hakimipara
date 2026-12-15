@@ -497,6 +497,28 @@ export function decide(payload) {
   };
 }
 
+/**
+ * 防御 Antigravity Go 宿主 PreInvocation/PreToolUse protobuf 反序列化陷阱：
+ * 严禁在 Hook 输出 JSON 顶层或 hookSpecificOutput 中返回字符串类型的 `metadata` 字段。
+ */
+export function sanitizeHookOutputForHost(decisionObj) {
+  if (!decisionObj || typeof decisionObj !== 'object' || Array.isArray(decisionObj)) {
+    return { decision: 'deny', reason: '非法守卫输出结构' };
+  }
+  const clean = { ...decisionObj };
+  if (typeof clean.metadata === 'string' || clean.metadata === null) {
+    delete clean.metadata;
+  }
+  if (clean.hookSpecificOutput && typeof clean.hookSpecificOutput === 'object') {
+    clean.hookSpecificOutput = { ...clean.hookSpecificOutput };
+    if (typeof clean.hookSpecificOutput.metadata === 'string' || clean.hookSpecificOutput.metadata === null) {
+      delete clean.hookSpecificOutput.metadata;
+    }
+  }
+  return clean;
+}
+
+
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isMain) {
@@ -508,7 +530,7 @@ if (isMain) {
   process.stdin.on('end', () => {
     try {
       const payload = raw.trim() ? JSON.parse(raw) : {};
-      const out = decide(payload);
+      const out = sanitizeHookOutputForHost(decide(payload));
       process.stdout.write(JSON.stringify(out));
     } catch (err) {
       process.stdout.write(JSON.stringify({

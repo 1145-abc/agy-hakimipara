@@ -443,6 +443,30 @@ export function expandRoleMacros(text, { charName = '', userName = '', char = ''
 }
 
 /**
+ * 为尚未手写 YAML `anchor` 的旧版纯 Markdown 或导入角色卡自动提炼 <= 96 字的一句话灵魂锚点，
+ * 供 promptDiet 续聊省流轮次常驻注入防声线退化。
+ */
+export function synthesizeFallbackRoleAnchor(rawText, fallbackRoleName = '') {
+  const meta = extractRoleMetadata(rawText, fallbackRoleName);
+  if (meta.anchor) return meta.anchor;
+  const parts = [];
+  if (meta.tagline) parts.push(meta.tagline);
+  const bodyLines = String(meta.body || '').split('\n');
+  for (const rawLine of bodyLines) {
+    const t = rawLine.trim();
+    if (!t || t === '---' || t.startsWith('#') || t.startsWith('```') || t.startsWith('>')) continue;
+    if (/\[SILENT\]|空格分句|qq_send_message|qq_mark_read/i.test(t)) continue;
+    const clean = t.replace(/^[-*+]\s+/, '').replace(/\*\*/g, '').trim();
+    if (clean.length < 6) continue;
+    if (!parts.includes(clean)) parts.push(clean);
+    if (parts.join('；').length >= 78 || parts.length >= 2) break;
+  }
+  const joined = parts.join('；').replace(/\s+/g, ' ').trim();
+  if (!joined) return '';
+  return joined.length <= 96 ? joined : `${joined.slice(0, 95)}…`;
+}
+
+/**
  * 回滚历史快照文本时保留当前角色卡已绑定的头像与头像署名字段（对齐 agy-soul 历史恢复体验）。
  */
 export function mergeSnapshotKeepingCurrentAvatar(snapshotContent, currentContent) {

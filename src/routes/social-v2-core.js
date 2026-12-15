@@ -456,6 +456,7 @@ export function createSocialV2CoreRoutes(ctx) {
         socialV2Cfg: ctx.cfg.socialV2 ?? {},
         hasKnownTokenFragment: ctx.hasKnownTokenFragment,
         onRawSleepTag: () => ctx.onOwnerRawSleepTagV2?.(key),
+        onRoleDiaryTags: (tags) => ctx.sqliteMemory?.applyRoleBondTagsForSession?.(key, tags),
       });
       if (!prepBurst.ok) { sendJson({ ok: false, error: prepBurst.error }, prepBurst.status || 400); return true; }
       if (kind === 'group') {
@@ -582,6 +583,7 @@ export function createSocialV2CoreRoutes(ctx) {
         socialV2Cfg: ctx.cfg.socialV2 ?? {},
         hasKnownTokenFragment: ctx.hasKnownTokenFragment,
         onRawSleepTag: () => ctx.onOwnerRawSleepTagV2?.(key),
+        onRoleDiaryTags: (tags) => ctx.sqliteMemory?.applyRoleBondTagsForSession?.(key, tags),
       });
       if (!prep.ok) {
         sendJson({ ok: false, error: prep.error }, prep.status || 400);

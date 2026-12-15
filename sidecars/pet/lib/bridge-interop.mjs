@@ -54,10 +54,21 @@ export function readLocalBridgePersona(bridgeStateDirs = []) {
     if (!stateDir) continue;
     try {
       const dataRoot = dirname(stateDir);
+      const unifiedRoleFile = join(stateDir, 'role.json');
       const roleStateFile = join(stateDir, 'current-role.json');
       const sessionRolesFile = join(stateDir, 'session-roles.json');
       let roleName = '';
       let stateSig = '';
+      if (existsSync(unifiedRoleFile)) {
+        try {
+          const urStat = statSync(unifiedRoleFile);
+          stateSig += `ur:${urStat.mtimeMs}:${urStat.size}|`;
+          const ur = JSON.parse(stripBom(readFileSync(unifiedRoleFile, 'utf8')));
+          const ovPet = ur?.overrides?.['desktop:pet'];
+          if (typeof ovPet === 'string' && ovPet.trim()) roleName = ovPet.trim();
+          else if (typeof ur?.role === 'string' && ur.role.trim()) roleName = ur.role.trim();
+        } catch {}
+      }
       if (existsSync(sessionRolesFile)) {
         try {
           const srStat = statSync(sessionRolesFile);
@@ -95,7 +106,7 @@ export function readLocalBridgePersona(bridgeStateDirs = []) {
       if (cached && cached.key === cacheKey) return cached.persona;
 
       const rawMd = stripBom(readFileSync(roleFile, 'utf8'));
-      const roleCard = cleanRoleCardForDesktopPet(rawMd, 1400);
+      const roleCard = cleanRoleCardForDesktopPet(rawMd, 1400, { charName: safeStem, userName: '主人' });
       if (!roleCard) continue;
 
       let petName = '';
