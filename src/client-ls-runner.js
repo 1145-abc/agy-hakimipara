@@ -816,8 +816,10 @@ async function _discoverClientLanguageServerUncached({ fetchImpl = fetch, homeDi
     }
   }
 
-  // 2. 回退读取 Sidecar 宿主注入的环境变量
-  if (process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN) {
+  const isRealHost = fetchImpl === fetch && homeDir && path.resolve(homeDir) === path.resolve(os.homedir());
+
+  // 2. 回退读取 Sidecar 宿主注入的环境变量（仅真实本机环境生效，防止隔离测试 homeDir 串入宿主进程）
+  if (isRealHost && process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN) {
     const envAddr = String(process.env.ANTIGRAVITY_LS_ADDRESS).trim();
     if (!seenAddresses.has(envAddr)) {
       seenAddresses.add(envAddr);
@@ -839,7 +841,6 @@ async function _discoverClientLanguageServerUncached({ fetchImpl = fetch, homeDi
   }
 
   // 3. 兼容 --standalone 模式无 hub_*.json 的新版客户端：仅在真实本机环境探测运行中的 language_server 进程
-  const isRealHost = fetchImpl === fetch && homeDir && path.resolve(homeDir) === path.resolve(os.homedir());
   if (isRealHost) {
     const liveCands = await discoverStandaloneLs(seenAddresses);
     for (let i = 0; i < liveCands.length; i += BATCH_SIZE) {

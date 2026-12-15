@@ -25,6 +25,7 @@ import {
   resolveOwnerProactiveSlot,
 } from '../src/owner-proactive.js';
 import { createOwnerProactiveScheduler } from '../src/bridge/owner-proactive-scheduler.js';
+import { compareVersions, formatDisplayVersion } from '../src/self-updater.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -3694,9 +3695,10 @@ test('Liquid Glass v3.5.0-beta.51: 全站 6 类内嵌小按钮豁免与同心中
   const pluginJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'plugin.json'), 'utf8'));
   const consoleHtml = assembleConsoleTemplate(path.join(REPO_ROOT, 'public/console.html'));
 
-  assert.match(pkg.version, /^3\.5\.0-beta\.(?:5[1-9]|[6-9]\d|\d{3,})$/);
+  const displayVer = formatDisplayVersion(pkg.version);
+  assert.ok(compareVersions(pkg.version, '3.5.0-beta.51') >= 0, 'package.json version must be >= 3.5.0-beta.51');
   assert.equal(pluginJson.version, pkg.version);
-  assert.ok(consoleHtml.includes(`id="updateBtnLabel">v${pkg.version}<`));
+  assert.ok(consoleHtml.includes(`id="updateBtnLabel">v${displayVer}<`));
 
   // CSS 花括号严格平衡 + 零 iOS 绿 / 零 dashed 虚线回归护栏
   checkBalancedCssBraces(liquidCss, 'liquid-glass.css');
@@ -3951,14 +3953,15 @@ test('Liquid Glass v3.5.0-beta.53: 全站边角次级危险态降噪、生图/�
   const webSearch = fs.readFileSync(path.join(REPO_ROOT, 'src/web-search.js'), 'utf8');
 
   // 1) 8 处版本号一致对齐 >= 3.5.0-beta.53
-  assert.match(pkg.version, /^3\.5\.0-beta\.(?:5[3-9]|[6-9]\d|\d{3,})$/);
+  const displayVer = formatDisplayVersion(pkg.version);
+  assert.ok(compareVersions(pkg.version, '3.5.0-beta.53') >= 0, 'package.json version must be >= 3.5.0-beta.53');
   assert.equal(pkgLock.version, pkg.version);
   assert.equal(pkgLock.packages[''].version, pkg.version);
   assert.equal(pluginJson.version, pkg.version);
-  assert.ok(readme.includes(`当前版本：v${pkg.version}`));
-  assert.ok(consoleHtml.includes(`id="brandVerBadge">v${pkg.version}<`));
-  assert.ok(consoleHtml.includes(`id="updateBtnLabel">v${pkg.version}<`));
-  assert.ok(consoleHtml.includes(`id="footerVerBadge">v${pkg.version}<`));
+  assert.ok(readme.includes(`当前版本：v${displayVer}`));
+  assert.ok(consoleHtml.includes(`id="brandVerBadge">v${displayVer}<`));
+  assert.ok(consoleHtml.includes(`id="updateBtnLabel">v${displayVer}<`));
+  assert.ok(consoleHtml.includes(`id="footerVerBadge">v${displayVer}<`));
   assert.ok(mcpHost.includes(`version: '${pkg.version}'`));
   assert.ok(mcpSafe.includes(`version: '${pkg.version}'`));
   assert.ok(webSearch.includes(`agy-hakimi-web-search/${pkg.version}`));
@@ -4035,14 +4038,15 @@ test('Liquid Glass v3.5.0-beta.55: 液态玻璃滑块切换零掉帧 6 维性能
   const webSearch = fs.readFileSync(path.join(REPO_ROOT, 'src/web-search.js'), 'utf8');
 
   // 1) 8 处版本号一致对齐 >= 3.5.0-beta.55
-  assert.match(pkg.version, /^3\.5\.0-beta\.(?:5[5-9]|[6-9]\d|\d{3,})$/);
+  const displayVer = formatDisplayVersion(pkg.version);
+  assert.ok(compareVersions(pkg.version, '3.5.0-beta.55') >= 0, 'package.json version must be >= 3.5.0-beta.55');
   assert.equal(pkgLock.version, pkg.version);
   assert.equal(pkgLock.packages[''].version, pkg.version);
   assert.equal(pluginJson.version, pkg.version);
-  assert.ok(readme.includes(`当前版本：v${pkg.version}`));
-  assert.ok(consoleHtml.includes(`id="brandVerBadge">v${pkg.version}<`));
-  assert.ok(consoleHtml.includes(`id="updateBtnLabel">v${pkg.version}<`));
-  assert.ok(consoleHtml.includes(`id="footerVerBadge">v${pkg.version}<`));
+  assert.ok(readme.includes(`当前版本：v${displayVer}`));
+  assert.ok(consoleHtml.includes(`id="brandVerBadge">v${displayVer}<`));
+  assert.ok(consoleHtml.includes(`id="updateBtnLabel">v${displayVer}<`));
+  assert.ok(consoleHtml.includes(`id="footerVerBadge">v${displayVer}<`));
   assert.ok(mcpHost.includes(`version: '${pkg.version}'`));
   assert.ok(mcpSafe.includes(`version: '${pkg.version}'`));
   assert.ok(webSearch.includes(`agy-hakimi-web-search/${pkg.version}`));
@@ -4190,14 +4194,15 @@ test('Liquid Glass v3.5.0-beta.56: 7 项连续拖拽与弹窗开关满帧压榨�
   const webSearch = fs.readFileSync(path.join(REPO_ROOT, 'src/web-search.js'), 'utf8');
 
   // 1) 8 处版本号一致对齐 >= 3.5.0-beta.56
-  assert.match(pkg.version, /^3\.5\.0-beta\.(?:5[6-9]|[6-9]\d|\d{3,})$/);
+  const displayVer = formatDisplayVersion(pkg.version);
+  assert.ok(compareVersions(pkg.version, '3.5.0-beta.56') >= 0, 'package.json version must be >= 3.5.0-beta.56');
   assert.equal(pkgLock.version, pkg.version);
   assert.equal(pkgLock.packages[''].version, pkg.version);
   assert.equal(pluginJson.version, pkg.version);
-  assert.ok(readme.includes(`当前版本：v${pkg.version}`));
-  assert.ok(consoleHtml.includes(`id="brandVerBadge">v${pkg.version}<`));
-  assert.ok(consoleHtml.includes(`id="updateBtnLabel">v${pkg.version}<`));
-  assert.ok(consoleHtml.includes(`id="footerVerBadge">v${pkg.version}<`));
+  assert.ok(readme.includes(`当前版本：v${displayVer}`));
+  assert.ok(consoleHtml.includes(`id="brandVerBadge">v${displayVer}<`));
+  assert.ok(consoleHtml.includes(`id="updateBtnLabel">v${displayVer}<`));
+  assert.ok(consoleHtml.includes(`id="footerVerBadge">v${displayVer}<`));
   assert.ok(mcpHost.includes(`version: '${pkg.version}'`));
   assert.ok(mcpSafe.includes(`version: '${pkg.version}'`));
   assert.ok(webSearch.includes(`agy-hakimi-web-search/${pkg.version}`));
@@ -4359,14 +4364,15 @@ test('Liquid Glass v3.5.0-beta.58: 在线更新与全站模态弹窗零跨屏 51
   const webSearch = fs.readFileSync(path.join(REPO_ROOT, 'src/web-search.js'), 'utf8');
 
   // 1) 8 处版本号一致对齐 >= 3.5.0-beta.58
-  assert.match(pkg.version, /^3\.5\.0-beta\.(?:5[89]|[6-9]\d|\d{3,})$/);
+  const displayVer = formatDisplayVersion(pkg.version);
+  assert.ok(compareVersions(pkg.version, '3.5.0-beta.58') >= 0, 'package.json version must be >= 3.5.0-beta.58');
   assert.equal(pkgLock.version, pkg.version);
   assert.equal(pkgLock.packages[''].version, pkg.version);
   assert.equal(pluginJson.version, pkg.version);
-  assert.ok(readme.includes(`当前版本：v${pkg.version}`));
-  assert.ok(consoleHtml.includes(`id="brandVerBadge">v${pkg.version}<`));
-  assert.ok(consoleHtml.includes(`id="updateBtnLabel">v${pkg.version}<`));
-  assert.ok(consoleHtml.includes(`id="footerVerBadge">v${pkg.version}<`));
+  assert.ok(readme.includes(`当前版本：v${displayVer}`));
+  assert.ok(consoleHtml.includes(`id="brandVerBadge">v${displayVer}<`));
+  assert.ok(consoleHtml.includes(`id="updateBtnLabel">v${displayVer}<`));
+  assert.ok(consoleHtml.includes(`id="footerVerBadge">v${displayVer}<`));
   assert.ok(mcpHost.includes(`version: '${pkg.version}'`));
   assert.ok(mcpSafe.includes(`version: '${pkg.version}'`));
   assert.ok(webSearch.includes(`agy-hakimi-web-search/${pkg.version}`));
@@ -4669,7 +4675,7 @@ test('51. v3.5.0-beta.70: Pure macOS Tahoe Two-Layer Architecture (Option A) —
   const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
 
-  assert.match(pkg.version, /^3\.5\.0-beta\.(?:7\d|[89]\d|\d{3,})$/, 'package.json version must be >= 3.5.0-beta.70');
+  assert.ok(compareVersions(pkg.version, '3.5.0-beta.70') >= 0, 'package.json version must be >= 3.5.0-beta.70');
 
   // 1) Floating navigation layer (.sidebar, .topbar, .lg-bottom-dock) keeps unified 4-preset Liquid Glass ladder + dedicated clipped lens layers
   assert.ok(

@@ -628,6 +628,7 @@ export function registerBiliAndDouyinMcpTools({
   agentApiLongPoll,
   serializeModelData,
   errorText,
+  unquoteJsonString = (v) => v,
 }) {
   // ── Bilibili 联动与看片安全工具集 ────────────────────────────────────────────
   server.tool(

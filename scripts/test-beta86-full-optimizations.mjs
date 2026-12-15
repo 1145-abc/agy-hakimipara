@@ -39,7 +39,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 
 function countFileLines(relPath) {
-  return fs.readFileSync(path.join(ROOT, relPath), 'utf8').split('\n').length;
+  return fs.readFileSync(path.join(ROOT, relPath)).toString('utf8').split('\n').length;
 }
 
 function buildSizedString(str) {

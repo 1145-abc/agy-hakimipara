@@ -2088,7 +2088,22 @@ async function loadMemStarmapTab({ softRefresh = false } = {}) {
       qs.set('groupId', tv);
     }
     const r = await api('/api/memory-v2/starmap?' + qs.toString());
-    if (seq !== memStarmapState.reqSeq || !r?.ok) return;
+    if (seq !== memStarmapState.reqSeq) return;
+    if (!r?.ok) {
+      if (metaEl && !memStarmapState.nodes.length) {
+        metaEl.textContent = '图谱加载失败：' + (r?.error || '服务暂未响应，点击刷新重试');
+      }
+      if (!softRefresh && !memStarmapState.nodes.length && !memStarmapState._autoRetried) {
+        memStarmapState._autoRetried = true;
+        setTimeout(() => {
+          if (typeof currentConsolePage === 'string' && currentConsolePage === 'memory' && typeof memUiState !== 'undefined' && memUiState.topTab === 'starmap' && !memStarmapState.nodes.length) {
+            void loadMemStarmapTab();
+          }
+        }, 1200);
+      }
+      return;
+    }
+    memStarmapState._autoRetried = false;
     const loadedTs = typeof Date !== 'undefined' ? Date.now() : starmapNowMs();
     memStarmapState.lastLoadedAt = loadedTs;
     if (typeof __memTabFetchAt !== 'undefined' && __memTabFetchAt) {
@@ -2323,7 +2338,17 @@ async function loadMemStarmapTab({ softRefresh = false } = {}) {
     renderMemStarmapInspector(selNode || null, { animate: false });
     scheduleMemStarmapSettle(softRefresh ? 12 : 36);
   } catch (err) {
-    if (metaEl) metaEl.textContent = '图谱加载失败：' + (err?.message ?? err);
+    if (metaEl && !memStarmapState.nodes.length) {
+      metaEl.textContent = '图谱加载失败：' + (err?.message ?? err);
+    }
+    if (!softRefresh && !memStarmapState.nodes.length && !memStarmapState._autoRetried) {
+      memStarmapState._autoRetried = true;
+      setTimeout(() => {
+        if (typeof currentConsolePage === 'string' && currentConsolePage === 'memory' && typeof memUiState !== 'undefined' && memUiState.topTab === 'starmap' && !memStarmapState.nodes.length) {
+          void loadMemStarmapTab();
+        }
+      }, 1200);
+    }
   } finally {
     if (seq === memStarmapState.reqSeq) memStarmapState.inFlight = false;
   }

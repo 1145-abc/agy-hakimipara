@@ -1634,97 +1634,149 @@ function syncMemGroupDropdowns(r) {
   }
 }
 
+var __memOverviewInFlightPromise = null;
+var __memOverviewInFlightAt = 0;
+var __memOverviewRetryTimer = 0;
+var __memOverviewRetryCount = 0;
+
+function applySqliteMemoryOverviewData(r, { skipDetailRender = false, loadActiveSubTab = true, isOptimisticWarm = false } = {}) {
+  if (!r || !r.ok) return;
+  if (!isOptimisticWarm || !memUiState.overview) {
+    memUiState.overview = r;
+  }
+  const c = r.counts || {};
+  const rawList = Array.isArray(r.profiles) ? r.profiles : [];
+  const totalVisibleProfiles = rawList.length ? mergeProfilesByUser(rawList).length : (c.l2 || 0);
+  const setBold = (id, label, val) => {
+    const el = document.getElementById(id);
+    if (el) el.innerHTML = `${label} <b>${val}</b>`;
+  };
+  setBold('memV2CountL0', '事件', c.l0 || 0);
+  setBold('memV2CountL1', '事实', c.l1 || 0);
+  setBold('memV2CountL2', '画像', c.l2 || 0);
+  setBold('memV2CountDm', '私聊', c.dmProfiles || 0);
+  setBold('memV2CountArch', '归档', c.archived || 0);
+
+  const navCnt = document.getElementById('navMemoryCount');
+  if (navCnt) navCnt.textContent = String(totalVisibleProfiles);
+  const uCnt = document.getElementById('memTabUsersCnt');
+  const aCnt = document.getElementById('memTabAffectionCnt');
+  const fCnt = document.getElementById('memTabFactsCnt');
+  const cCnt = document.getElementById('memTabConflictsCnt');
+  const eCnt = document.getElementById('memTabEventsCnt');
+  const sCnt = document.getElementById('memTabStarmapCnt');
+  const v20Cnt = document.getElementById('memTabV20Cnt');
+  const wCnt = document.getElementById('memTabWikiCnt');
+  const dCnt = document.getElementById('memTabDlqCnt');
+  if (uCnt) uCnt.textContent = String(totalVisibleProfiles);
+  if (aCnt) aCnt.textContent = String(c.l2 || totalVisibleProfiles);
+  if (fCnt) fCnt.textContent = String(c.l1 || 0);
+  if (cCnt) {
+    cCnt.textContent = String(c.conflicts || 0);
+    cCnt.classList.toggle('is-warn', (c.conflicts || 0) > 0);
+  }
+  if (eCnt) eCnt.textContent = String(c.l0 || 0);
+  if (sCnt) sCnt.textContent = String((totalVisibleProfiles || 0) + (c.l1 || 0));
+  if (v20Cnt) {
+    const totalV20 = c.v20Total ?? ((Number(c.selfFacts) || 0) + (Number(c.openPromises) || 0) + (Number(c.specialDays) || 0));
+    v20Cnt.textContent = String(totalV20);
+  }
+  if (wCnt && c.wikiPages !== undefined) wCnt.textContent = String(c.wikiPages || 0);
+  if (dCnt && c.dlqPending !== undefined) {
+    dCnt.textContent = String(c.dlqPending || 0);
+    dCnt.classList.toggle('is-warn', (c.dlqPending || 0) > 0);
+  }
+
+  const perf = document.getElementById('memRecallPerf');
+  const stats = r.recallPerformance;
+  if (perf && stats) {
+    const rate = stats.embedQueries ? Math.round(100*stats.cacheHits/stats.embedQueries)+'%' : '—';
+    perf.textContent = `异步召回（含向量等待，最近 ${stats.samples} 次）P50 ${stats.p50} ms · P95 ${stats.p95} ms`
+      + ` ｜ 本次启动以来 · 查询缓存命中 ${rate} · 向量超时 ${stats.expired} · 历史候选 ${stats.historical} · 扫描降级 ${stats.scanFallbacks}`
+      + ` · 注入 ${stats.delivered} 条（含原话 ${stats.quoted}）· 重复抑制 ${stats.suppressed} · 日志丢弃 ${stats.traceDrops}`;
+  }
+  const sleepEl = document.getElementById('memV2SleepInfo');
+  if (sleepEl) {
+    const wmTip = c.watermarks ? ` · 增量水位会话 ${c.watermarks}` : '';
+    const supTip = c.superseded ? ` · 已取代旧条 ${c.superseded}` : '';
+    sleepEl.textContent = r.lastSleep
+      ? `上次 Sleep 整理：${new Date(r.lastSleep.ran_at).toLocaleString('zh-CN', { hour12: false })}（合并 ${r.lastSleep.merged_facts} · 清理 ${r.lastSleep.pruned_facts} · 画像 ${r.lastSleep.updated_profiles}${wmTip}${supTip}）`
+      : '尚未运行过夜间整理（默认凌晨 03:30 按水位增量整理并生成日常纪要）';
+  }
+  syncMemGroupDropdowns(r);
+  renderMemMemberList({ skipDetailRender });
+  if (!loadActiveSubTab) return;
+  if (memUiState.topTab === 'affection') void loadMemAffectionTab();
+  if (memUiState.topTab === 'groups') void loadMemGroupTab();
+  if (memUiState.topTab === 'conflicts') void loadMemConflictsTab();
+  if (memUiState.topTab === 'events') void loadRawEventsTimeline();
+  if (memUiState.topTab === 'starmap') {
+    const sinceStarMs = Date.now() - (Number(memStarmapState.lastLoadedAt) || 0);
+    if (!memStarmapState.inFlight && (!memStarmapState.nodes.length || sinceStarMs >= 1800)) {
+      void loadMemStarmapTab({ softRefresh: memStarmapState.nodes.length > 0 });
+    }
+  }
+  if (memUiState.topTab === 'v20' && typeof loadMemV20Tab === 'function') void loadMemV20Tab();
+  if (memUiState.topTab === 'wiki') void loadMemWikiTab();
+  if (memUiState.topTab === 'dlq') void loadMemDlqTab();
+}
+
 async function refreshSqliteMemoryOverview({ skipDetailRender = false } = {}) {
   if (typeof loadSemanticAuxPanel === 'function') void loadSemanticAuxPanel();
   if (typeof loadMemIdentityLinksPanel === 'function') void loadMemIdentityLinksPanel();
   const profList = document.getElementById('memV2ProfileList');
   const factList = document.getElementById('memV2FactList');
   if (!profList && !factList) return;
-  try {
-    const qs = new URLSearchParams();
-    if (memUiState.factsQuery) {
-      qs.set('q', memUiState.factsQuery);
-      if (memUiState.selectedGroupScope) qs.set('scope', memUiState.selectedGroupScope);
-    }
-    const url = '/api/memory-v2/overview' + (qs.toString() ? `?${qs.toString()}` : '');
-    const r = await api(url);
-    if (!r || !r.ok) return;
-    memUiState.overview = r;
-    const c = r.counts || {};
-    const rawList = Array.isArray(r.profiles) ? r.profiles : [];
-    const totalVisibleProfiles = rawList.length ? mergeProfilesByUser(rawList).length : (c.l2 || 0);
-    const setBold = (id, label, val) => {
-      const el = document.getElementById(id);
-      if (el) el.innerHTML = `${label} <b>${val}</b>`;
-    };
-    setBold('memV2CountL0', '事件', c.l0 || 0);
-    setBold('memV2CountL1', '事实', c.l1 || 0);
-    setBold('memV2CountL2', '画像', c.l2 || 0);
-    setBold('memV2CountDm', '私聊', c.dmProfiles || 0);
-    setBold('memV2CountArch', '归档', c.archived || 0);
-
-    const navCnt = document.getElementById('navMemoryCount');
-    if (navCnt) navCnt.textContent = String(totalVisibleProfiles);
-    const uCnt = document.getElementById('memTabUsersCnt');
-    const aCnt = document.getElementById('memTabAffectionCnt');
-    const fCnt = document.getElementById('memTabFactsCnt');
-    const cCnt = document.getElementById('memTabConflictsCnt');
-    const eCnt = document.getElementById('memTabEventsCnt');
-    const sCnt = document.getElementById('memTabStarmapCnt');
-    const v20Cnt = document.getElementById('memTabV20Cnt');
-    const wCnt = document.getElementById('memTabWikiCnt');
-    const dCnt = document.getElementById('memTabDlqCnt');
-    if (uCnt) uCnt.textContent = String(totalVisibleProfiles);
-    if (aCnt) aCnt.textContent = String(c.l2 || totalVisibleProfiles);
-    if (fCnt) fCnt.textContent = String(c.l1 || 0);
-    if (cCnt) {
-      cCnt.textContent = String(c.conflicts || 0);
-      cCnt.classList.toggle('is-warn', (c.conflicts || 0) > 0);
-    }
-    if (eCnt) eCnt.textContent = String(c.l0 || 0);
-    if (sCnt) sCnt.textContent = String((totalVisibleProfiles || 0) + (c.l1 || 0));
-    if (v20Cnt) {
-      const totalV20 = c.v20Total ?? ((Number(c.selfFacts) || 0) + (Number(c.openPromises) || 0) + (Number(c.specialDays) || 0));
-      v20Cnt.textContent = String(totalV20);
-    }
-    if (wCnt && c.wikiPages !== undefined) wCnt.textContent = String(c.wikiPages || 0);
-    if (dCnt && c.dlqPending !== undefined) {
-      dCnt.textContent = String(c.dlqPending || 0);
-      dCnt.classList.toggle('is-warn', (c.dlqPending || 0) > 0);
-    }
-
-    const perf = document.getElementById('memRecallPerf');
-    const stats = r.recallPerformance;
-    if (perf && stats) {
-      const rate = stats.embedQueries ? Math.round(100*stats.cacheHits/stats.embedQueries)+'%' : '—';
-      perf.textContent = `异步召回（含向量等待，最近 ${stats.samples} 次）P50 ${stats.p50} ms · P95 ${stats.p95} ms`
-        + ` ｜ 本次启动以来 · 查询缓存命中 ${rate} · 向量超时 ${stats.expired} · 历史候选 ${stats.historical} · 扫描降级 ${stats.scanFallbacks}`
-        + ` · 注入 ${stats.delivered} 条（含原话 ${stats.quoted}）· 重复抑制 ${stats.suppressed} · 日志丢弃 ${stats.traceDrops}`;
-    }
-    const sleepEl = document.getElementById('memV2SleepInfo');
-    if (sleepEl) {
-      const wmTip = c.watermarks ? ` · 增量水位会话 ${c.watermarks}` : '';
-      const supTip = c.superseded ? ` · 已取代旧条 ${c.superseded}` : '';
-      sleepEl.textContent = r.lastSleep
-        ? `上次 Sleep 整理：${new Date(r.lastSleep.ran_at).toLocaleString('zh-CN', { hour12: false })}（合并 ${r.lastSleep.merged_facts} · 清理 ${r.lastSleep.pruned_facts} · 画像 ${r.lastSleep.updated_profiles}${wmTip}${supTip}）`
-        : '尚未运行过夜间整理（默认凌晨 03:30 按水位增量整理并生成日常纪要）';
-    }
-    syncMemGroupDropdowns(r);
-    renderMemMemberList({ skipDetailRender });
-    if (memUiState.topTab === 'affection') void loadMemAffectionTab();
-    if (memUiState.topTab === 'groups') void loadMemGroupTab();
-    if (memUiState.topTab === 'conflicts') void loadMemConflictsTab();
-    if (memUiState.topTab === 'events') void loadRawEventsTimeline();
-    if (memUiState.topTab === 'starmap') {
-      const sinceStarMs = Date.now() - (Number(memStarmapState.lastLoadedAt) || 0);
-      if (!memStarmapState.inFlight && (!memStarmapState.nodes.length || sinceStarMs >= 1800)) {
-        void loadMemStarmapTab({ softRefresh: memStarmapState.nodes.length > 0 });
+  if (!memUiState.overview && typeof __ovLastMemOverview === 'object' && __ovLastMemOverview?.ok) {
+    try {
+      applySqliteMemoryOverviewData(__ovLastMemOverview, { skipDetailRender: true, loadActiveSubTab: false, isOptimisticWarm: true });
+    } catch {}
+  }
+  if (__memOverviewInFlightPromise && (Date.now() - __memOverviewInFlightAt) < 600) {
+    return __memOverviewInFlightPromise;
+  }
+  if (__memOverviewRetryTimer) {
+    clearTimeout(__memOverviewRetryTimer);
+    __memOverviewRetryTimer = 0;
+  }
+  __memOverviewInFlightAt = Date.now();
+  const task = (async () => {
+    try {
+      const qs = new URLSearchParams();
+      if (memUiState.factsQuery) {
+        qs.set('q', memUiState.factsQuery);
+        if (memUiState.selectedGroupScope) qs.set('scope', memUiState.selectedGroupScope);
+      }
+      const url = '/api/memory-v2/overview' + (qs.toString() ? `?${qs.toString()}` : '');
+      const r = await api(url);
+      if (!r || !r.ok) {
+        if (!memUiState.overview && __memOverviewRetryCount < 1 && typeof currentConsolePage === 'string' && currentConsolePage === 'memory') {
+          __memOverviewRetryCount += 1;
+          __memOverviewRetryTimer = setTimeout(() => {
+            __memOverviewRetryTimer = 0;
+            if (currentConsolePage === 'memory') void refreshSqliteMemoryOverview({ skipDetailRender });
+          }, 1200);
+        }
+        return;
+      }
+      __memOverviewRetryCount = 0;
+      applySqliteMemoryOverviewData(r, { skipDetailRender, loadActiveSubTab: true });
+    } catch {
+      if (!memUiState.overview && __memOverviewRetryCount < 1 && typeof currentConsolePage === 'string' && currentConsolePage === 'memory') {
+        __memOverviewRetryCount += 1;
+        __memOverviewRetryTimer = setTimeout(() => {
+          __memOverviewRetryTimer = 0;
+          if (currentConsolePage === 'memory') void refreshSqliteMemoryOverview({ skipDetailRender });
+        }, 1200);
+      }
+    } finally {
+      if (__memOverviewInFlightPromise === task) {
+        __memOverviewInFlightPromise = null;
       }
     }
-    if (memUiState.topTab === 'v20' && typeof loadMemV20Tab === 'function') void loadMemV20Tab();
-    if (memUiState.topTab === 'wiki') void loadMemWikiTab();
-    if (memUiState.topTab === 'dlq') void loadMemDlqTab();
-  } catch {}
+  })();
+  __memOverviewInFlightPromise = task;
+  return task;
 }
 
 async function loadMemAffectionTab({ fillConfig = false } = {}) {

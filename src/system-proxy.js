@@ -920,7 +920,6 @@ async function sendSingleProxiedHttpRequest(targetUrl, init, proxyUrl) {
             connection: 'keep-alive',
             ...reqHeaders,
           },
-          agent: false,
           createConnection: () => tlsSocket,
         }, (res) => {
           if (settled) {

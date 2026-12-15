@@ -18,6 +18,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CODE_ROOT, ensureRuntimeInitialized, resolveDataDir, resolveNodeRuntimeExecutable } from '../../src/runtime-paths.js';
+import { readConsoleHtmlCached } from '../../src/console-template-assembler.js';
 
 function readBridgePort() {
   try {
@@ -272,7 +273,7 @@ export function createSidecarRequestHandler({
     // 3. 首页静态 HTML 壳：绝不向 HTML 注入明文 consoleToken 或 sidecarToken
     if (req.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
       try {
-        let html = fs.readFileSync(path.join(codeRoot, 'public', 'console.html'), 'utf8');
+        let html = readConsoleHtmlCached(codeRoot);
         const bootPayload = JSON.stringify({
           embedded: true,
           bridgePort,

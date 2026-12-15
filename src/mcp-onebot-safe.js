@@ -193,7 +193,7 @@ async function legacyReadToolAllowed() {
   return String(status?.mode ?? '') === 'closed-agent';
 }
 
-const server = new McpServer({ name: 'onebot-safe', version: '3.5.0-beta.90' });
+const server = new McpServer({ name: 'onebot-safe', version: '4.0.0' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
 //
@@ -1717,7 +1717,7 @@ if (cfg.socialV2?.tools?.sendGeneratedImage !== false) {
 
 registerExtendedMediaTools({ server, cfg, agentApi, agentApiLongPoll, errorText, serializeModelData });
 
-registerBiliAndDouyinMcpTools({ server, agentApi, agentApiLongPoll, serializeModelData, errorText });
+registerBiliAndDouyinMcpTools({ server, agentApi, agentApiLongPoll, serializeModelData, errorText, unquoteJsonString });
 // ── 跨端共享记忆工具集（桌面客户端专属全权限工具 + 猫猫会话受限工具） ──────────
 // 纵深防御：若当前 MCP 进程由聊天沙箱注入了 QQ_BRIDGE_SELF_KEY 或 QQ_BRIDGE_AGENT_TOKEN，物理跳过注册 desktop_* 工具！
 if (!RAW_SELF_KEY_ENV && !BOUND_AGENT_TOKEN_ENV) {
