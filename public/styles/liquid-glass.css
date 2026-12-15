@@ -5995,7 +5995,9 @@ html:not([data-theme-variant^="google-"]) #section-engine .ms-step-title { font-
 html:not([data-theme-variant^="google-"]) #section-engine .ms-provider-meta, html:not([data-theme-variant^="google-"]) #section-engine .ms-route-id-meta { font-size: 11.5px; opacity: 0.66; }
 html:not([data-theme-variant^="google-"]) #dshEffortNote { font-size: 11.5px; opacity: 0.72; margin-top: 6px !important; }
 html:not([data-theme-variant^="google-"]) #section-silent, html:not([data-theme-variant^="google-"]) #section-feedback { padding: 15px 19px; }
-html:not([data-theme-variant^="google-"]) #section-silent { padding: 9px 18px !important; min-height: 0; align-self: start; }
+html:not([data-theme-variant^="google-"]) #section-silent { padding: 8px 18px !important; min-height: 0; align-self: start; border-radius: 16px; }
+#section-silent > .wake-monitor-head { padding: 0 !important; margin: 0 !important; border-bottom: 0 !important; }
+#section-silent .row { margin: 0 !important; gap: 8px; }
 #section-silent .silent-head-info { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 #section-silent h2 { font-size: 14.5px; margin: 0 !important; }
 #section-silent .meta { font-size: 12px; margin: 0 !important; }
