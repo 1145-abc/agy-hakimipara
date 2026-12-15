@@ -3919,9 +3919,17 @@ button:active:not(:disabled) {
     padding: 0 2px;
   }
   #section-engine details.ms-engine-details {
-    margin-top: 8px;
-    border-radius: 12px !important;
+    margin-top: 10px;
+    border-radius: 10px !important;
     overflow: hidden;
+    border: 0 !important;
+    border-top: 0.5px solid var(--border-subtle) !important;
+    background: transparent !important;
+    box-shadow: none !important;
+  }
+  #section-engine details.ms-engine-details[open] {
+    background: var(--surface-subtle) !important;
+    box-shadow: inset 0 0 0 0.5px var(--border-subtle) !important;
   }
   #section-engine details.ms-engine-details > summary {
     border-radius: inherit !important;

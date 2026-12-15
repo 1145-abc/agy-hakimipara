@@ -405,27 +405,35 @@
       </div>
     </section>
 <section id="section-engine" data-page="overview" class="card span-all">
-      <h2 id="engineSectionTitle" data-note="基座模型与思考强度独立配置 · 下一条消息生效">模型与思考强度</h2>
+      <div class="ms-card-head">
+        <h2 id="engineSectionTitle">模型与思考强度</h2>
+        <div class="ms-card-head-right">
+          <span class="meta u-m-0 ms-provider-meta" title="当前推理引擎提供方"><code id="dshProviderText">antigravity</code></span>
+          <button id="dshModelRefresh" type="button" class="ms-icon-btn" title="刷新模型库" aria-label="刷新模型库"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
+        </div>
+      </div>
       <div class="ms-studio-layout">
+        <aside class="ms-scope-sidebar" aria-label="选择模型生效范围">
+          <div class="ms-scope-head">
+            <strong>生效范围</strong>
+            <span class="meta u-m-0" id="msScopeCount">0 个聊天</span>
+          </div>
+          <div id="msScopeTargetList" class="ms-scope-list" role="listbox" aria-label="群聊与私聊列表"></div>
+        </aside>
+
         <div class="ms-studio-main">
           <div class="ms-active-bar">
             <div class="ms-active-left">
-              <span class="ms-chip" id="msScopeActiveBadge" hidden></span>
-              <span>当前生效：</span>
-              <span class="ms-chip accent" id="dshModelText">读取中…</span>
-              <span class="ms-chip" id="msActiveEffortChip">思考：—</span>
-              <span class="meta u-m-0 ms-provider-meta">提供方：<code id="dshProviderText">antigravity</code></span>
+              <span class="ms-editing-label">正在配置</span>
+              <span class="ms-scope-current-name" id="msScopeActiveBadge">全局默认</span>
+              <span id="dshModelText" hidden>读取中…</span>
+              <span id="msActiveEffortChip" hidden>思考：—</span>
             </div>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <div class="ms-active-actions">
               <button id="msScopeResetGlobal" type="button" class="small" hidden>恢复跟随全局</button>
-              <button id="dshModelRefresh" type="button" class="small">刷新模型库</button>
             </div>
           </div>
 
-          <!-- 第 ① 步：纯粹选择基座大模型（完全剥离思考强度后缀） -->
-          <div class="ms-step-head">
-            <div class="ms-step-title"><span class="ms-step-num">1</span><span>基座模型</span></div>
-          </div>
           <div class="ms-model-studio-body">
             <div class="ms-vendor-tabs ms-vendor-sidebar" id="msVendorTabs" hidden>
               <button type="button" data-ms-vendor="all" class="active">全部</button>
@@ -438,12 +446,11 @@
 
           <!-- 第 ② 步：独立选择思考程度 -->
           <div class="ms-effort-row">
-            <div class="ms-step-title"><span class="ms-step-num">2</span><span>思考强度</span></div>
+            <div class="ms-step-title"><span>思考强度</span></div>
             <div id="msEffortTrack" class="ms-effort-track" role="radiogroup" aria-label="选择思考程度"></div>
             <div class="meta u-m-0 ms-effort-hint">
               <span class="meta u-m-0" id="dshEffortMsg"></span>
               <span id="msEffortSupportHint">随模型自动适配</span>
-              <code id="msResolvedIdPreview" class="ms-route-id-meta" title="路由 ID">—</code>
             </div>
           </div>
 
@@ -460,8 +467,9 @@
           <div class="meta" id="dshEffortSideEffect" style="margin-top:2px;font-size:11px"></div>
 
           <details class="settings-group ms-engine-details" id="obAgyEngineDetails">
-            <summary><span style="display:inline-flex;align-items:center;gap:6px"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></svg>AI 推理引擎 · OpenAI / Gemini API 与目录隔离</span></summary>
+            <summary><span style="display:inline-flex;align-items:center;gap:6px"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></svg>高级 · AI 推理引擎与 API</span></summary>
             <div class="settings-content">
+              <div class="meta ms-route-debug-line">当前路由 ID：<code id="msResolvedIdPreview">—</code></div>
               <div class="setting-list">
                 <div class="setting-row ms-engine-row">
                   <div class="setting-row-info">
@@ -578,15 +586,6 @@
             </div>
           </details>
         </div>
-
-        <aside class="ms-scope-sidebar" aria-label="选择模型生效范围">
-          <div class="ms-scope-head">
-            <strong>接入聊天 · 独立模型</strong>
-            <span class="meta u-m-0" id="msScopeCount">0 个聊天</span>
-          </div>
-          <div class="meta ms-scope-tip">点击会话单独指定模型 · 与「发言模式」实时同步</div>
-          <div id="msScopeTargetList" class="ms-scope-list" role="listbox" aria-label="群聊与私聊列表"></div>
-        </aside>
       </div>
     </section>
 <section id="section-security" data-page="access" class="card span-all">

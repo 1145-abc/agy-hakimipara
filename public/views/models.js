@@ -322,19 +322,25 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
   syncResolvedModelInputs();
   const curFam = msFamilies.find((f) => f.baseId === msSelectedBaseId) || null;
 
-  // 全部基座模型合并为统一双排四列网格（不再显示左侧厂商筛选栏或拆成多行）
+  // 按厂商自然分组（Google / Orchestrator / Anthropic / 其他），每组独立排布消除末尾空格
   msVendorFilter = 'all';
-  const vendorOrder = ['gemini', 'claude', 'other'];
+  const groupDefs = [
+    { key: 'google', label: 'Google', match: (f) => f.vendor === 'gemini' && !String(f.baseId || '').toLowerCase().includes('orchestrator') },
+    { key: 'orchestrator', label: 'Orchestrator', match: (f) => String(f.baseId || '').toLowerCase().includes('orchestrator') },
+    { key: 'anthropic', label: 'Anthropic', match: (f) => f.vendor === 'claude' },
+    { key: 'other', label: '其他模型', match: (f) => f.vendor !== 'gemini' && f.vendor !== 'claude' && !String(f.baseId || '').toLowerCase().includes('orchestrator') },
+  ];
   const groupedRows = [];
-  for (const v of vendorOrder) {
-    const items = msFamilies.filter((f) => f.vendor === v);
-    if (items.length > 0) groupedRows.push({ vendor: v, items });
+  for (const gd of groupDefs) {
+    const items = msFamilies.filter(gd.match);
+    if (items.length > 0) groupedRows.push({ key: gd.key, label: gd.label, items });
   }
   const orderedFams = groupedRows.flatMap((g) => g.items);
-  const existingCards = Array.from(grid.querySelectorAll(':scope > button.ms-model-card'));
+  const layoutSig = groupedRows.map((g) => `${g.key}:${g.items.length}`).join('|');
+  const existingCards = Array.from(grid.querySelectorAll('button.ms-model-card'));
   const sameModelLayout =
     orderedFams.length > 0 &&
-    grid.dataset.vendorFilter === msVendorFilter &&
+    grid.dataset.vendorFilter === layoutSig &&
     existingCards.length === orderedFams.length &&
     existingCards.every((el, idx) => el.dataset.baseId === orderedFams[idx].baseId);
 
@@ -342,7 +348,7 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
     delete grid.dataset.vendorFilter;
     grid.innerHTML = window.__msCatalogLoaded
       ? '<div class="meta">该分类下暂无可选模型</div>'
-      : '<div class="meta">⏳ 正在读取可用基座模型库…</div>';
+      : '<div class="meta">正在读取可用基座模型库…</div>';
   } else if (sameModelLayout) {
     existingCards.forEach((btn, idx) => {
       const fam = orderedFams[idx];
@@ -356,65 +362,57 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
     });
   } else {
     grid.replaceChildren();
-    grid.dataset.vendorFilter = msVendorFilter;
-    for (const fam of orderedFams) {
-      const varCount = Object.keys(fam.variants).length;
-      const isSel = fam.baseId === msSelectedBaseId;
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.dataset.baseId = fam.baseId;
-      btn.className = 'ms-model-card' + (isSel ? ' is-selected' : '');
-      btn.setAttribute('role', 'radio');
-      btn.setAttribute('aria-checked', String(isSel));
+    grid.dataset.vendorFilter = layoutSig;
+    for (const grp of groupedRows) {
+      const grpWrap = document.createElement('div');
+      grpWrap.className = 'ms-vendor-group';
 
-      const top = document.createElement('div');
-      top.className = 'ms-card-top';
-      const vTag = document.createElement('span');
-      vTag.className = 'ms-vendor-tag ' + fam.vendor;
-      const logoUrl = fam.vendorIcon ? MS_VENDOR_LOGOS[fam.vendorIcon] : '';
-      if (logoUrl) {
-        const logoImg = document.createElement('img');
-        logoImg.className = 'ms-vendor-logo';
-        logoImg.src = logoUrl;
-        logoImg.alt = '';
-        logoImg.setAttribute('aria-hidden', 'true');
-        const labelSpan = document.createElement('span');
-        labelSpan.textContent = fam.vendorText || fam.vendorLabel;
-        vTag.append(logoImg, labelSpan);
-      } else {
-        vTag.textContent = fam.vendorText || fam.vendorLabel;
+      const grpHead = document.createElement('div');
+      grpHead.className = 'ms-vendor-group-head';
+      grpHead.textContent = grp.label;
+      grpWrap.appendChild(grpHead);
+
+      const grpGrid = document.createElement('div');
+      grpGrid.className = 'ms-vendor-group-grid';
+      grpGrid.dataset.cols = String(grp.items.length <= 2 ? grp.items.length : 3);
+
+      for (const fam of grp.items) {
+        const isSel = fam.baseId === msSelectedBaseId;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.dataset.baseId = fam.baseId;
+        btn.className = 'ms-model-card' + (isSel ? ' is-selected' : '');
+        btn.setAttribute('role', 'radio');
+        btn.setAttribute('aria-checked', String(isSel));
+
+        const top = document.createElement('div');
+        top.className = 'ms-card-top';
+        const mName = document.createElement('div');
+        mName.className = 'ms-model-name';
+        mName.textContent = fam.cleanName;
+        const chk = document.createElement('span');
+        chk.className = 'ms-check-dot';
+        chk.setAttribute('aria-hidden', 'true');
+        chk.textContent = '✓';
+        top.append(mName, chk);
+
+        const mDesc = document.createElement('div');
+        mDesc.className = 'ms-model-desc';
+        mDesc.textContent = fam.desc;
+
+        btn.append(top, mDesc);
+        btn.addEventListener('click', () => {
+          const changedModel = msSelectedBaseId !== fam.baseId;
+          msSelectedBaseId = fam.baseId;
+          renderModelStudioUI({ reason: changedModel ? 'select-model' : 'reselect-model' });
+          if (changedModel && typeof window.autoSaveModelSelection === 'function') {
+            window.autoSaveModelSelection();
+          }
+        });
+        grpGrid.appendChild(btn);
       }
-      const rightWrap = document.createElement('span');
-      rightWrap.className = 'ms-card-top-right';
-      const tHint = document.createElement('span');
-      tHint.className = 'ms-tier-hint';
-      const tierCount = varCount > 0 ? varCount : getStandaloneSupportedEfforts(fam).length;
-      tHint.textContent = isExternalEngineActive() ? 'API 直连' : `${tierCount} 档思考可选`;
-      const chk = document.createElement('span');
-      chk.className = 'ms-check-dot';
-      chk.setAttribute('aria-hidden', 'true');
-      chk.textContent = '✓';
-      rightWrap.append(tHint, chk);
-      top.append(vTag, rightWrap);
-
-      const mName = document.createElement('div');
-      mName.className = 'ms-model-name';
-      mName.textContent = fam.cleanName;
-
-      const mDesc = document.createElement('div');
-      mDesc.className = 'ms-model-desc';
-      mDesc.textContent = fam.desc;
-
-      btn.append(top, mName, mDesc);
-      btn.addEventListener('click', () => {
-        const changedModel = msSelectedBaseId !== fam.baseId;
-        msSelectedBaseId = fam.baseId;
-        renderModelStudioUI({ reason: changedModel ? 'select-model' : 'reselect-model' });
-        if (changedModel && typeof window.autoSaveModelSelection === 'function') {
-          window.autoSaveModelSelection();
-        }
-      });
-      grid.appendChild(btn);
+      grpWrap.appendChild(grpGrid);
+      grid.appendChild(grpWrap);
     }
   }
 
@@ -431,7 +429,7 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
     const nextHint = curFam
       ? (isExternalEngineActive()
         ? `${extMode === 'gemini-api' ? 'Gemini API' : 'OpenAI 兼容 API'} 直连 · 由服务端决定`
-        : `${curFam.cleanName} · ${activeSupportedKeys.length} 档可用`)
+        : `${activeSupportedKeys.length} 档可用`)
       : '';
     if (hint.textContent !== nextHint) {
       hint.textContent = nextHint;
@@ -1091,15 +1089,29 @@ function getModelDisplayParts(fullModelId, rawEffort = '') {
   const effortDef = MS_EFFORT_DEFS.find((d) => d.id === effort);
   const effortTitle = effortDef ? effortDef.title : effort;
   const effortShort = MS_EFFORT_SHORT_LABELS[effort] || effort;
+  const shortName = formatShortModelName(cleanName);
   return {
     rawModel,
     baseId: sp.baseId,
     cleanName,
+    shortName,
     effort,
     effortTitle,
     effortShort,
     summary: `${cleanName} · ${effortShort}`,
+    shortSummary: `${shortName} · ${effortTitle}`,
   };
+}
+
+function formatShortModelName(cleanName) {
+  const s = String(cleanName || '').trim();
+  if (!s) return '未指定';
+  const orch = /^Orchestrator\s*\(([^)]+)\)$/i.exec(s);
+  if (orch) return `Orch · ${orch[1].trim()}`;
+  return s
+    .replace(/^Gemini\s+[\d.]+\s+/i, '')
+    .replace(/^Claude\s+/i, '')
+    .trim() || s;
 }
 
 function findSessionModelOverrideClient(key) {
@@ -1195,13 +1207,13 @@ function renderModelScopeSidebar() {
   const itemsHtml = [];
   itemsHtml.push(
     `<button type="button" class="ms-scope-item${!msSelectedScopeKey ? ' is-active' : ''}" data-ms-scope-key="" role="option" aria-selected="${!msSelectedScopeKey ? 'true' : 'false'}">`
-    + `<div class="ms-scope-item-top"><span class="ms-scope-name"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"/></svg>全局默认</span><span class="ms-scope-badge is-global">默认基线</span></div>`
-    + `<div class="ms-scope-sub"><span class="ms-scope-meta">未单独指定会话</span><span class="ms-scope-model" title="${esc(globalParts.summary)}">${esc(globalParts.summary)}</span></div>`
+    + `<div class="ms-scope-item-top"><span class="ms-scope-name"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"/></svg>全局默认</span></div>`
+    + `<div class="ms-scope-sub"><span class="ms-scope-meta">默认基线</span><span class="ms-scope-model" title="${esc(globalParts.summary)}">${esc(globalParts.shortSummary)}</span></div>`
     + `</button>`
   );
 
   if (!targets.length) {
-    itemsHtml.push(`<div class="meta ms-scope-empty">暂无白名单群聊或私聊，接入机器人并保存白名单后会显示在这里。</div>`);
+    itemsHtml.push(`<div class="meta ms-scope-empty">暂无白名单群聊或私聊</div>`);
   } else {
     for (const t of targets) {
       const info = resolveChatTargetMetaInfo(t);
@@ -1209,12 +1221,16 @@ function renderModelScopeSidebar() {
       const isActive = msSelectedScopeKey === info.key;
       const typeLabel = info.kind === 'group' ? '群聊' : (info.owner ? '主人' : '私聊');
       const platPrefix = info.platform === 'wechat' ? '微信' : '';
-      const scopeTypeText = platPrefix ? `${platPrefix}${typeLabel} · ${info.rawId}` : `${typeLabel} · ${info.rawId}`;
+      const scopeTypeShort = platPrefix ? `${platPrefix}${typeLabel}` : typeLabel;
+      const scopeTypeFull = `${scopeTypeShort} · ${info.rawId}`;
+      const badgeHtml = eff.isCustom
+        ? '<span class="ms-scope-badge is-custom">独立</span>'
+        : '<span class="ms-scope-badge is-follow">跟随</span>';
       itemsHtml.push(
         `<button type="button" class="ms-scope-item${isActive ? ' is-active' : ''}" data-ms-scope-key="${esc(info.key)}" role="option" aria-selected="${isActive ? 'true' : 'false'}">`
-        + `<div class="ms-scope-item-top"><span class="ms-scope-name" title="${esc(info.displayName)}">${esc(info.displayName)}</span>`
-        + `<span class="ms-scope-badge${eff.isCustom ? ' is-custom' : ''}">${eff.isCustom ? '独立模型' : '跟随全局'}</span></div>`
-        + `<div class="ms-scope-sub"><span class="ms-scope-meta" title="${esc(scopeTypeText)}">${esc(scopeTypeText)}</span><span class="ms-scope-model" title="${esc(eff.summary)}">${esc(eff.summary)}</span></div>`
+        + `<div class="ms-scope-item-top"><span class="ms-scope-name" title="${esc(info.displayName)} (${esc(scopeTypeFull)})">${esc(info.displayName)}</span>`
+        + `${badgeHtml}</div>`
+        + `<div class="ms-scope-sub"><span class="ms-scope-meta" title="${esc(scopeTypeFull)}">${esc(scopeTypeShort)}</span><span class="ms-scope-model" title="${esc(eff.summary)}">${esc(eff.shortSummary)}</span></div>`
         + `</button>`
       );
     }
@@ -1249,8 +1265,9 @@ function selectModelStudioScope(scopeKey, { animate = true } = {}) {
     activeEffort = eff.effort || activeEffort;
     if (scopeBadge) {
       const idText = info.kind === 'group' ? `群 ${info.rawId}` : `QQ ${info.rawId}`;
-      scopeBadge.textContent = `${info.hasName ? `${info.displayName} (${idText})` : idText} · ${eff.isCustom ? '独立' : '跟随全局'}`;
-      scopeBadge.className = `ms-chip${eff.isCustom ? ' accent' : ''}`;
+      scopeBadge.textContent = info.hasName ? info.displayName : idText;
+      scopeBadge.title = `${idText} · ${eff.isCustom ? '已独立指定模型' : '当前跟随全局默认，修改后自动独立保存'}`;
+      scopeBadge.className = `ms-scope-current-name${eff.isCustom ? ' is-custom' : ''}`;
       scopeBadge.hidden = false;
     }
     if (resetBtn) resetBtn.hidden = !eff.isCustom;
@@ -1258,7 +1275,8 @@ function selectModelStudioScope(scopeKey, { animate = true } = {}) {
   } else {
     if (scopeBadge) {
       scopeBadge.textContent = '全局默认';
-      scopeBadge.className = 'ms-chip';
+      scopeBadge.title = '未单独指定模型的会话都将使用此配置';
+      scopeBadge.className = 'ms-scope-current-name';
       scopeBadge.hidden = false;
     }
     if (resetBtn) resetBtn.hidden = true;
