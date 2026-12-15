@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { expandRoleMacros, extractRoleMetadata } from '../role-card.js';
 
 const WAKE_TRIGGER_KEYS = Object.freeze([
   'atMention',
@@ -534,7 +535,7 @@ export function createWakeAndRoleHelpers({
       const resolved = path.resolve(roleFile);
       if (!resolved.startsWith(path.resolve(ROLES_DIR) + path.sep)) return '';
       if (!fs.existsSync(resolved)) return '';
-      const stateStat = fs.statSync(ROLE_STATE_FILE);
+      const stateStat = fs.existsSync(ROLE_STATE_FILE) ? fs.statSync(ROLE_STATE_FILE) : { mtimeMs: 0, size: 0 };
       const roleStat = fs.statSync(roleFile);
       const cacheKey = `${safeName}:${stateStat.mtimeMs}:${stateStat.size}:${roleStat.mtimeMs}:${roleStat.size}`;
       if (roleHintCache.key === cacheKey) return roleHintCache.raw;
@@ -546,16 +547,60 @@ export function createWakeAndRoleHelpers({
     }
   }
 
-  function roleHintForMode(mode, roleNameOverride = undefined) {
-    const selected = selectRoleText(roleRawContent(roleNameOverride), mode);
+  function resolveRoleMacroVars(sessionKey = null, targetRole = '', rawContent = '') {
+    const meta = extractRoleMetadata(rawContent, targetRole);
+    const charName = meta.name || targetRole || '猫猫';
+    const cfgObj = typeof getCfg === 'function' ? getCfg() : {};
+    const explicitUser = String(cfgObj?.role?.userName || '').trim();
+    if (explicitUser) return { charName, userName: explicitUser, meta };
+    let userName = '';
+    if (sessionKey) {
+      const st = findSocialV2StateReadOnly(sessionKey);
+      const pool = [
+        ...(Array.isArray(st?.unread) ? st.unread : []),
+        ...(Array.isArray(st?.recentMessages) ? st.recentMessages.slice(-6) : []),
+      ];
+      for (let i = pool.length - 1; i >= 0; i -= 1) {
+        const m = pool[i];
+        if (!m || m.isSelf) continue;
+        const sName = String(m.sender || '').trim();
+        if (sName && !/^\d{4,}$/.test(sName)) {
+          userName = sName;
+          break;
+        }
+      }
+      if (!userName) {
+        userName = String(sessionKey).includes('private:') ? '主人' : '你';
+      }
+    } else {
+      userName = '主人';
+    }
+    return { charName, userName, meta };
+  }
+
+  function roleHintForMode(mode, roleNameOverride = undefined, sessionKey = null) {
+    const targetRole = roleNameOverride !== undefined ? roleNameOverride : readRoleState().role;
+    const raw = roleRawContent(roleNameOverride);
+    if (!raw) return '';
+    const { charName, userName } = resolveRoleMacroVars(sessionKey, String(targetRole || ''), raw);
+    const selected = selectRoleText(raw, mode, { charName, userName });
     if (!selected) return '';
     const maxChars = getRoleInjectMaxChars();
     return selected.length > maxChars ? truncateText(selected, maxChars) : selected;
   }
 
+  function resolveRoleAnchorText(roleNameOverride = undefined, sessionKey = null) {
+    const targetRole = roleNameOverride !== undefined ? roleNameOverride : readRoleState().role;
+    const raw = roleRawContent(roleNameOverride);
+    if (!raw) return '';
+    const { charName, userName, meta } = resolveRoleMacroVars(sessionKey, String(targetRole || ''), raw);
+    if (!meta.anchor) return '';
+    return expandRoleMacros(meta.anchor, { charName, userName });
+  }
+
   function currentRoleHint(key = null) {
     const targetRole = key ? resolveSessionRole(key) : readRoleState().role;
-    return roleHintForMode('v1', targetRole);
+    return roleHintForMode('v1', targetRole, key);
   }
 
   function isCjkLikeChar(ch) {
@@ -705,6 +750,7 @@ export function createWakeAndRoleHelpers({
     formatMemoryV2,
     roleRawContent,
     roleHintForMode,
+    resolveRoleAnchorText,
     currentRoleHint,
     isCjkLikeChar,
     convertExampleSpacesToComma,

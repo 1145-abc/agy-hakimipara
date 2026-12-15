@@ -9,6 +9,7 @@ import { createUsageAndSystemRoutes } from './usage-and-system.js';
 import { createExtensionsAndStickersRoutes } from './extensions-and-stickers.js';
 import { createSessionsAndLiveRoutes } from './sessions-and-live.js';
 import { createConsoleAdminRoutes } from './console-admin.js';
+import { createSoulMarketRoutes } from './soul-market-routes.js';
 import { createSocialV2CoreRoutes } from './social-v2-core.js';
 import { createSocialV2MediaRoutes } from './social-v2-media.js';
 import { createTrpgRoutes } from './trpg.js';
@@ -41,6 +42,7 @@ export function createBridgeRouter(ctx) {
     createDesktopPetRoutes(ctx),
     ...(ctx?.enableFullBridgeRoutes === true
       ? [
+          createSoulMarketRoutes(ctx),
           createConsoleAdminRoutes(ctx),
           createSessionsAndLiveRoutes(ctx),
           createSocialV2CoreRoutes(ctx),

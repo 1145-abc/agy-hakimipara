@@ -873,7 +873,7 @@ async function main() {
     roleCardSignature: (...a) => roleCardSignature(...a),
     roleInjectStore: () => roleInjectStore(),
     saveRoleInjectStore: () => saveRoleInjectStore(),
-    roleHintForMode: (...a) => roleHintForMode(...a),
+    roleHintForMode: (...a) => roleHintForMode(...a), resolveRoleAnchorText: (...a) => resolveRoleAnchorText(...a),
     convertExampleSpacesToComma: (...a) => convertExampleSpacesToComma(...a),
     beforeAiTextSend: (k) => queuePendingRoamCoverIfAny(k),
     scheduleSocialReplyImpl: (...a) => socialV1Engine.scheduleSocialReply(...a),
@@ -1067,7 +1067,7 @@ async function main() {
     normalizeSpeakerIdsV2, pickWakeTriggersV2, resolveSessionWakeOverrideV2,
     defaultWakeConfigV2, refreshDefaultWakeConfigV2, applySessionWakeOverrideNowV2,
     hasExplicitEndV2, isSleepingConfigV2, computeWakeSafetyV2, findSocialV2StateReadOnly: findV2StateReadOnly, getSocialV2State,
-    extractContextQueryV2, formatMemoryV2, roleHintForMode, currentRoleHint,
+    extractContextQueryV2, formatMemoryV2, roleHintForMode, resolveRoleAnchorText, currentRoleHint,
     convertExampleSpacesToComma, findCjkSpaceWarning, findSplitBoundaryWarning,
     roleCardSignature, roleInjectStore, saveRoleInjectStore,
   } = createWakeAndRoleHelpers({

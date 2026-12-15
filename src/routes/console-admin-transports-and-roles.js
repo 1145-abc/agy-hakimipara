@@ -48,6 +48,8 @@ import { resolveNodeRuntimeExecutable } from '../runtime-paths.js';
 import {
   listRoleSnapshots,
   readRoleSnapshot,
+  extractRoleMetadata,
+  mergeSnapshotKeepingCurrentAvatar,
   roleCharStats,
   roleSectionReport,
   saveRoleSnapshot,
@@ -1214,11 +1216,16 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
       try { name = ctx.validateRoleName(url.searchParams.get('name')); } catch (error) { sendJson({ ok: false, error: error.message }, 400); return true; }
       if (!fs.existsSync(ctx.roleFilePath(name))) { sendJson({ ok: false, error: `人格「${name}」不存在` }, 404); return true; }
       const content = ctx.readRoleContent(name);
+      const meta = extractRoleMetadata(content, name);
+      const stateDir = ctx.STATE_DIR || (ctx.ROLE_SNAPSHOTS_DIR ? path.dirname(ctx.ROLE_SNAPSHOTS_DIR) : '');
+      const hasAvatar = Boolean(meta.avatar && stateDir && fs.existsSync(path.join(stateDir, 'role-avatars', meta.avatar)));
       sendJson({
         ok: true,
         name,
         content,
-        chars: content.length,
+        meta: { ...meta, body: undefined, hasAvatar },
+        chars: meta.body.length,
+        rawChars: content.length,
         bytes: Buffer.byteLength(content, 'utf8'),
         warnings: ctx.roleWarnings(content),
         limits: { injectMaxChars: ctx.roleInjectMaxChars },
@@ -1336,22 +1343,26 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
       const snapshotId = String(body.snapshotId ?? '').trim();
       const snap = readRoleSnapshot(ctx.ROLE_SNAPSHOTS_DIR, name, snapshotId);
       if (!snap) { sendJson({ ok: false, error: '找不到指定的人设历史快照' }, 404); return true; }
+      let curr = '';
       if (fs.existsSync(ctx.roleFilePath(name))) {
         try {
-          const curr = ctx.readRoleContent(name);
+          curr = ctx.readRoleContent(name);
           if (curr !== snap.content) {
             saveRoleSnapshot(ctx.ROLE_SNAPSHOTS_DIR, name, curr, { reason: 'before_rollback' });
           }
         } catch {}
       }
-      ctx.writeRoleContent(name, snap.content);
+      const restoredDoc = (curr && body?.keepAvatar !== false)
+        ? mergeSnapshotKeepingCurrentAvatar(snap.content, curr)
+        : snap.content;
+      ctx.writeRoleContent(name, restoredDoc);
       log(`控制台：人设「${name}」已回滚至快照 ${snapshotId}`);
       sendJson({
         ok: true,
         name,
-        content: snap.content,
-        chars: snap.content.length,
-        warnings: ctx.roleWarnings(snap.content),
+        content: restoredDoc,
+        chars: restoredDoc.length,
+        warnings: ctx.roleWarnings(restoredDoc),
         snapshots: listRoleSnapshots(ctx.ROLE_SNAPSHOTS_DIR, name),
       });
       return true;

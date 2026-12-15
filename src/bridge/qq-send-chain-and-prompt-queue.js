@@ -104,7 +104,7 @@ export function createSendChainAndPromptQueue(deps) {
     roleCardSignature,
     roleInjectStore,
     saveRoleInjectStore,
-    roleHintForMode,
+    roleHintForMode, resolveRoleAnchorText = () => '',
     convertExampleSpacesToComma,
     beforeAiTextSend = null,
     appendActivity,
@@ -1321,8 +1321,11 @@ export function createSendChainAndPromptQueue(deps) {
       saveRoleInjectStore();
     }
     if (!full) {
+      const anchor = typeof resolveRoleAnchorText === 'function' ? resolveRoleAnchorText(activeRole, key) : '';
       return {
-        text: `【当前角色】${activeRole}（角色卡已在本会话前面完整给过，继续按它说话；需要回顾请调用 qq_get_prompt(section="role")）`,
+        text: anchor
+          ? `【当前角色】${activeRole}（灵魂锚点：${anchor}；完整角色卡已在本会话前面给过，需要回顾请调用 qq_get_prompt(section="role")）`
+          : `【当前角色】${activeRole}（角色卡已在本会话前面完整给过，继续按它说话；需要回顾请调用 qq_get_prompt(section="role")）`,
         full: false,
       };
     }
@@ -1331,7 +1334,7 @@ export function createSendChainAndPromptQueue(deps) {
 
   function currentRoleHintV2(key = null) {
     const targetRole = key ? resolveSessionRole(key) : readRoleState().role;
-    const raw = roleHintForMode('v2', targetRole);
+    const raw = roleHintForMode('v2', targetRole, key);
     if (!raw) return '';
     const lines = raw.split('\n');
     const kept = [];

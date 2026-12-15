@@ -4789,3 +4789,174 @@ section.card .v2-hub {
   padding-top: 8px;
   margin-top: 8px;
 }
+
+/* ── v4.0.6 人格集市 (agy-soul-cards)、YAML Frontmatter 语法层与角色头像同步 ── */
+.persona-card-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+.persona-avatar-wrap {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border-chip);
+  background: var(--surface);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.persona-avatar-wrap.is-lg {
+  width: 58px;
+  height: 58px;
+  min-width: 58px;
+  border-radius: 16px;
+}
+.persona-avatar-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.persona-avatar-fallback {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent-soft-fg, var(--text-strong));
+  user-select: none;
+}
+.persona-tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+.persona-tag-chip {
+  font-size: 11px;
+  line-height: 1.45;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-chip);
+  background: var(--surface);
+  color: var(--muted);
+}
+.role-hl-frontmatter {
+  color: var(--accent-soft-fg, #2563eb);
+  opacity: 0.78;
+}
+.soul-role-avatar-bar {
+  padding: 9px 12px;
+}
+.soul-market-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.soul-market-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(265px, 100%), 1fr));
+  gap: 10px;
+}
+.soul-market-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-chip);
+  background: var(--surface-subtle);
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+.soul-market-card:hover {
+  border-color: var(--accent-border-hover);
+  background: var(--surface-hover);
+}
+.soul-market-card.is-selected {
+  border-color: var(--accent-border-active);
+  background: var(--accent-soft-bg);
+}
+.soul-market-card-head {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  min-width: 0;
+}
+.soul-market-card-title-box {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.soul-market-card-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.soul-market-card-title-row strong {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--text-strong);
+}
+.soul-market-card-summary {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.soul-market-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+.soul-market-preview {
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.soul-market-md-preview {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 220px;
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-chip);
+  background: var(--surface);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+.soul-market-lang-pills {
+  display: inline-flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.soul-market-conflict-bar {
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  background: var(--warn-bg, rgba(245, 158, 11, 0.1));
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}

@@ -39,10 +39,28 @@ function stripRoleHeadingTagsClient(heading) {
     .trim();
 }
 
+function detectLeadingFrontmatterEndClient(rawLines) {
+  if (!Array.isArray(rawLines) || rawLines.length < 3 || rawLines[0].trim() !== '---') return -1;
+  let hasKey = false;
+  for (let i = 1; i < Math.min(rawLines.length, 65); i += 1) {
+    const t = rawLines[i].trim();
+    if (t === '---') return hasKey ? i : -1;
+    if (!t || t.startsWith('#')) continue;
+    if (/^[A-Za-z_][A-Za-z0-9_-]*\s*:/.test(t)) {
+      hasKey = true;
+      continue;
+    }
+    if (/^-\s+/.test(t) && hasKey) continue;
+    return -1;
+  }
+  return -1;
+}
+
 function inspectRoleV2FilterClient(text, maxChars) {
   const normalized = String(text ?? '').replace(/\r\n?/g, '\n');
   const rawLines = normalized.split('\n');
   const limit = Number.isFinite(Number(maxChars)) && Number(maxChars) > 0 ? Number(maxChars) : Infinity;
+  const fmEndIdx = detectLeadingFrontmatterEndClient(rawLines);
 
   let currentMode = 'all';
   let currentHeading = '(开头部分)';
@@ -62,6 +80,11 @@ function inspectRoleV2FilterClient(text, maxChars) {
     const lineEnd = offset + line.length;
     offset = lineEnd + 1;
     const lineNumber = i + 1;
+
+    if (fmEndIdx >= 0 && i <= fmEndIdx) {
+      lines.push({ lineNumber, line, lineStart, lineEnd, status: 'frontmatter', matches: [], sectionHeading: '(YAML Frontmatter)' });
+      continue;
+    }
 
     const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     if (heading) {
@@ -112,7 +135,7 @@ function inspectRoleV2FilterClient(text, maxChars) {
     lines.push({ lineNumber, line, lineStart, lineEnd, status: 'keep', matches: [], sectionHeading: currentHeading });
   }
 
-  return { lines, filteredLines, gen1DirectiveCount, v1SectionLineCount, overLimitLineCount };
+  return { lines, filteredLines, gen1DirectiveCount, v1SectionLineCount, overLimitLineCount, keptChars };
 }
 
 function highlightRoleLineMatchesHtml(line, cls) {
@@ -154,6 +177,9 @@ function renderRoleEditorBackdrop(report) {
   const bd = document.getElementById('newRoleBackdrop');
   if (!bd) return;
   const html = report.lines.map((item) => {
+    if (item.status === 'frontmatter') {
+      return item.line ? `<span class="role-hl-frontmatter">${esc(item.line)}</span>` : '';
+    }
     if (item.status === 'gen1_directive') {
       return `<span class="role-hl-filtered">${highlightRoleLineMatchesHtml(item.line, 'role-hl-match')}</span>`;
     }
@@ -252,11 +278,17 @@ function renderRoleFilterDetail(report) {
   }
 }
 
-function roleEditorWarnings(text) {
+function roleEditorWarnings(text, report) {
   const value = String(text ?? '');
+  const effectiveReport = report || inspectRoleV2FilterClient(value, Infinity);
+  const bodyLen = effectiveReport.lines
+    .filter((item) => item.status !== 'frontmatter' && item.status !== 'v1_section')
+    .map((item) => item.line)
+    .join('\n')
+    .trim().length;
   const warns = [];
-  if (value.length > roleInjectMax) {
-    warns.push(`超出注入上限：当前 ${value.length} 字符，只有前 ${roleInjectMax} 字符会进入提示词（多余 ${value.length - roleInjectMax} 字符不会生效）`);
+  if (bodyLen > roleInjectMax) {
+    warns.push(`超出注入上限：有效正文 ${bodyLen} 字符，只有前 ${roleInjectMax} 字符会进入提示词（多余 ${bodyLen - roleInjectMax} 字符不会生效）`);
   }
   return warns;
 }
@@ -293,6 +325,7 @@ async function openRoleForEdit(name, { scrollToEditor = false } = {}) {
       el.classList.toggle('editing', el.dataset.roleName === name);
     });
     setRoleMsg(`已载入「${name}」（${res.chars} 字符），修改后点左侧按钮保存`, true);
+    refreshRoleEditorAvatarBar(name);
     void loadRoleSnapshots(name, seq);
     void loadRoleLorebook(name, seq);
     if (scrollToEditor && details) {
@@ -334,6 +367,7 @@ function resetRoleForm() {
   document.querySelectorAll('#roleList .persona-item').forEach((el) => el.classList.remove('editing'));
   renderRoleEditor();
   updateRoleEditorWarnings();
+  refreshRoleEditorAvatarBar('');
   clearRoleSnapshotsView('选择编辑某个人格后查看历史版本（每次保存前自动留档，最多保留 20 份）。');
   clearRoleLorebookView('选择编辑某个人格后查看专属世界书词条。');
   setRoleMsg('已切回新建人格模式');
@@ -590,6 +624,253 @@ document.getElementById('roleLorebookList')?.addEventListener('click', async (ev
   }
 });
 
+const roleAvatarDataUrlCache = new Map();
+const roleAvatarInflightMap = new Map();
+let roleAvatarCacheBust = 0;
+
+function invalidateRoleAvatarCache(roleName = '') {
+  roleAvatarCacheBust += 1;
+  if (!roleName) {
+    roleAvatarDataUrlCache.clear();
+    return;
+  }
+  for (const k of Array.from(roleAvatarDataUrlCache.keys())) {
+    if (k === roleName || k.startsWith(roleName + '::')) {
+      roleAvatarDataUrlCache.delete(k);
+    }
+  }
+}
+
+function buildRoleAvatarSrc(roleName, avatarVer = '') {
+  const sidecarObj = typeof window !== 'undefined' ? (window.__CAT_SIDECAR__ || null) : null;
+  const token = (sidecarObj && sidecarObj.consoleToken)
+    || (typeof safeStorageGet === 'function' ? safeStorageGet('consoleToken') : '')
+    || '';
+  const q = new URLSearchParams({ name: String(roleName || '') });
+  if (avatarVer) q.set('v', String(avatarVer));
+  if (token) q.set('token', token);
+  return '/api/roles/avatar?' + q.toString();
+}
+
+function roleAvatarInitial(label) {
+  const clean = String(label || '').trim();
+  if (!clean) return '卡';
+  const cp = Array.from(clean)[0];
+  return (cp || '卡').toUpperCase();
+}
+
+function bindRoleAvatarImg(imgEl, fallbackEl, roleName, avatarFile = '') {
+  if (!imgEl || !roleName || !avatarFile) {
+    if (imgEl) { imgEl.hidden = true; imgEl.removeAttribute('src'); }
+    if (fallbackEl) { fallbackEl.hidden = false; fallbackEl.textContent = roleAvatarInitial(roleName); }
+    return;
+  }
+  const cacheKey = `${roleName}::${avatarFile}::${roleAvatarCacheBust}`;
+  imgEl.dataset.roleAvatarKey = cacheKey;
+  const showLoaded = (srcUrl) => {
+    if (imgEl.dataset.roleAvatarKey !== cacheKey) return;
+    imgEl.src = srcUrl;
+    imgEl.hidden = false;
+    if (fallbackEl) fallbackEl.hidden = true;
+  };
+  const showFallback = () => {
+    if (imgEl.dataset.roleAvatarKey !== cacheKey) return;
+    imgEl.hidden = true;
+    if (fallbackEl) {
+      fallbackEl.hidden = false;
+      fallbackEl.textContent = roleAvatarInitial(roleName);
+    }
+  };
+  const cached = roleAvatarDataUrlCache.get(cacheKey);
+  if (cached) {
+    showLoaded(cached);
+    return;
+  }
+  const loadViaJsonApi = () => {
+    if (imgEl.dataset.fallbackTried === cacheKey) {
+      showFallback();
+      return;
+    }
+    imgEl.dataset.fallbackTried = cacheKey;
+    const chunkFetcher = (typeof window !== 'undefined' && window.__catFetchChunkedImageDataUrl)
+      || (typeof fetchChunkedImageDataUrl === 'function' ? fetchChunkedImageDataUrl : null);
+    const jsonUrl = `/api/roles/avatar?name=${encodeURIComponent(roleName)}&format=json`;
+    let task = roleAvatarInflightMap.get(cacheKey);
+    if (!task) {
+      task = (chunkFetcher ? chunkFetcher(jsonUrl) : api(jsonUrl))
+        .finally(() => { roleAvatarInflightMap.delete(cacheKey); });
+      roleAvatarInflightMap.set(cacheKey, task);
+    }
+    void task.then((r) => {
+      if (r?.ok && r.dataUrl) {
+        if (roleAvatarDataUrlCache.size >= 80) {
+          const oldest = roleAvatarDataUrlCache.keys().next().value;
+          if (oldest !== undefined) roleAvatarDataUrlCache.delete(oldest);
+        }
+        roleAvatarDataUrlCache.set(cacheKey, r.dataUrl);
+        showLoaded(r.dataUrl);
+      } else {
+        showFallback();
+      }
+    }).catch(() => {
+      showFallback();
+    });
+  };
+
+  if (typeof window !== 'undefined' && window.__CAT_SIDECAR__) {
+    loadViaJsonApi();
+    return;
+  }
+  imgEl.onerror = () => loadViaJsonApi();
+  imgEl.onload = () => {
+    if (imgEl.dataset.roleAvatarKey === cacheKey) {
+      imgEl.hidden = false;
+      if (fallbackEl) fallbackEl.hidden = true;
+    }
+  };
+  imgEl.src = buildRoleAvatarSrc(roleName, `${avatarFile}-${roleAvatarCacheBust}`);
+}
+
+function notifySelfRefSynced() {
+  if (typeof __personaTabFetchAt === 'object' && __personaTabFetchAt) {
+    __personaTabFetchAt.studio = 0;
+  }
+  if (typeof loadRefImages === 'function') {
+    void loadRefImages();
+  }
+}
+
+async function syncRoleAvatarToSelfRefAction(roleName) {
+  if (!roleName) return;
+  try {
+    const r = await api('/api/roles/sync-self-ref', 'POST', { name: roleName });
+    if (!r?.ok) {
+      showConsoleToast(r?.error || '同步角色头像失败');
+      return;
+    }
+    notifySelfRefSynced();
+    const msg = r.reused
+      ? `已将「${roleName}」头像设为生图工作室「本人」主设参考图`
+      : `已同步「${roleName}」头像至生图工作室「本人」主设参考图`;
+    setRoleMsg(msg, true);
+    showConsoleToast(msg);
+  } catch (err) {
+    showConsoleToast('同步失败：' + (err?.message ?? err));
+  }
+}
+
+function refreshRoleEditorAvatarBar(roleName) {
+  const bar = document.getElementById('roleEditorAvatarBar');
+  if (!bar) return;
+  if (!roleName || roleEditorState.mode !== 'edit') {
+    bar.hidden = true;
+    return;
+  }
+  bar.hidden = false;
+  const info = roleCache.find((it) => it.name === roleName) || null;
+  const imgEl = document.getElementById('roleEditorAvatarImg');
+  const fbEl = document.getElementById('roleEditorAvatarFallback');
+  const titleEl = document.getElementById('roleEditorAvatarTitle');
+  const metaEl = document.getElementById('roleEditorAvatarMeta');
+  const syncBtn = document.getElementById('roleSyncSelfRefBtn');
+  const hasAv = Boolean(info?.hasAvatar && info?.avatar);
+  const isSvg = /\.svg$/i.test(String(info?.avatar || ''));
+
+  if (titleEl) {
+    titleEl.textContent = info?.displayName && info.displayName !== roleName
+      ? `${roleName}（${info.displayName}）专属头像`
+      : `「${roleName}」专属头像`;
+  }
+  if (metaEl) {
+    if (hasAv) {
+      const creditPart = info?.avatarCredit ? ` · ${info.avatarCredit}` : '';
+      const syncHint = isSvg ? '（SVG 矢量头像仅用于界面展示，上传位图可同步至生图本人）' : ' · 可一键同步为生图工作室「本人」参考图';
+      metaEl.textContent = `已绑定 ${info.avatar}${creditPart}${syncHint}`;
+    } else {
+      metaEl.textContent = '尚未绑定头像，可上传 PNG / JPG / WebP / SVG 并自动写入 YAML Frontmatter。';
+    }
+  }
+  if (syncBtn) {
+    syncBtn.hidden = !(hasAv && !isSvg);
+  }
+  bindRoleAvatarImg(imgEl, fbEl, roleName, hasAv ? info.avatar : '');
+}
+
+document.getElementById('roleUploadAvatarBtn')?.addEventListener('click', () => {
+  if (roleEditorState.mode !== 'edit' || !roleEditorState.name) {
+    showConsoleToast('请先保存或选择要绑定头像的人格');
+    return;
+  }
+  document.getElementById('roleAvatarUploadInput')?.click();
+});
+
+document.getElementById('roleSyncSelfRefBtn')?.addEventListener('click', () => {
+  if (roleEditorState.mode === 'edit' && roleEditorState.name) {
+    void syncRoleAvatarToSelfRefAction(roleEditorState.name);
+  }
+});
+
+document.getElementById('roleAvatarUploadInput')?.addEventListener('change', async function () {
+  const file = this.files && this.files[0];
+  this.value = '';
+  if (!file || roleEditorState.mode !== 'edit' || !roleEditorState.name) return;
+  if (file.size > 3 * 1024 * 1024) {
+    showConsoleToast('角色头像文件过大（上限 3MB）');
+    return;
+  }
+  const roleName = roleEditorState.name;
+  const uploadBtn = document.getElementById('roleUploadAvatarBtn');
+  if (uploadBtn) uploadBtn.disabled = true;
+  try {
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('读取头像文件失败'));
+      reader.readAsDataURL(file);
+    });
+    const isRaster = !/\.svg$/i.test(file.name) && file.type !== 'image/svg+xml';
+    const r = await api('/api/roles/avatar', 'POST', {
+      name: roleName,
+      fileName: file.name,
+      data: dataUrl,
+      syncSelfRef: isRaster,
+    });
+    if (!r?.ok) {
+      showConsoleToast(r?.error || '上传角色头像失败');
+      return;
+    }
+    invalidateRoleAvatarCache(roleName);
+    if (r.selfRefSync?.synced) notifySelfRefSynced();
+    await refreshRoles({ force: true });
+    await openRoleForEdit(roleName, { scrollToEditor: false });
+    showConsoleToast(
+      r.selfRefSync?.synced
+        ? `已更新「${roleName}」头像并同步为生图工作室「本人」参考图`
+        : `已更新「${roleName}」专属头像`
+    );
+  } catch (err) {
+    showConsoleToast('上传头像失败：' + (err?.message ?? err));
+  } finally {
+    if (uploadBtn) uploadBtn.disabled = false;
+  }
+});
+
+function extractYamlNameFromMarkdownClient(mdText, fallbackStem) {
+  const norm = String(mdText ?? '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const lines = norm.split('\n');
+  const endIdx = detectLeadingFrontmatterEndClient(lines);
+  if (endIdx > 0) {
+    for (let i = 1; i < endIdx; i += 1) {
+      const m = /^name\s*:\s*(.+)$/.exec(lines[i].trim());
+      if (m) {
+        const rawVal = m[1].trim().replace(/^["']|["']$/g, '').trim();
+        if (rawVal) return rawVal;
+      }
+    }
+  }
+  return fallbackStem || '导入角色';
+}
+
 document.getElementById('roleImportCardBtn')?.addEventListener('click', () => {
   document.getElementById('roleImportCardInput')?.click();
 });
@@ -606,6 +887,27 @@ document.getElementById('roleImportCardInput')?.addEventListener('change', async
   if (btn) btn.disabled = true;
   setRoleMsg(`正在解析角色卡「${file.name}」…`);
   try {
+    if (/\.(md|markdown)$/i.test(file.name) || file.type === 'text/markdown') {
+      const text = await file.text();
+      const stem = file.name.replace(/\.(md|markdown)$/i, '').replace(/^card\.[A-Za-z0-9-]+$/i, '');
+      const rawName = extractYamlNameFromMarkdownClient(text, stem);
+      const safeName = String(rawName || '导入角色')
+        .trim()
+        .replace(/[^\p{L}\p{N}_-]+/gu, '-')
+        .replace(/-+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 40) || '导入角色';
+      const r = await api('/api/roles', 'POST', { name: safeName, content: text });
+      if (!r?.ok) {
+        setRoleMsg(r?.error || '导入 Markdown 角色卡失败', false);
+        showConsoleToast(r?.error || '导入 Markdown 角色卡失败');
+        return;
+      }
+      showConsoleToast(`已导入 YAML/Markdown 角色卡「${safeName}」`);
+      await refreshRoles({ force: true });
+      await openRoleForEdit(safeName, { scrollToEditor: true });
+      return;
+    }
     const dataUrl = await new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result || ''));
@@ -618,6 +920,8 @@ document.getElementById('roleImportCardInput')?.addEventListener('change', async
       showConsoleToast(r?.error || '导入角色卡失败');
       return;
     }
+    invalidateRoleAvatarCache(r.role);
+    if (r.selfRefSync?.synced) notifySelfRefSynced();
     const loreTip = r.loreEntriesSaved > 0 ? `（含内嵌世界书 ${r.loreEntriesSaved} 条）` : '';
     showConsoleToast(`已导入角色卡「${r.role}」${loreTip}`);
     await refreshRoles({ force: true });
@@ -653,12 +957,20 @@ async function refreshRoles({ force = false } = {}) {
     roleCache = Array.isArray(r.summaries) && r.summaries.length === names.length
       ? r.summaries
       : names.map((name) => ({ name, chars: 0, bytes: 0, excerpt: '', truncated: false }));
+    if (roleEditorState.mode === 'edit' && roleEditorState.name) {
+      refreshRoleEditorAvatarBar(roleEditorState.name);
+    }
     const nextSig = JSON.stringify({
       current: r.current || '',
       editMode: roleEditorState.mode,
       editName: roleEditorState.name || '',
       injectMax: roleInjectMax,
-      items: roleCache.map((it) => [it.name, it.chars, it.bytes, it.excerpt, it.truncated, it.hasModeTags, it.injectedV1, it.injectedV2]),
+      avatarBust: roleAvatarCacheBust,
+      items: roleCache.map((it) => [
+        it.name, it.chars, it.bytes, it.excerpt, it.truncated, it.hasModeTags,
+        it.injectedV1, it.injectedV2, it.avatar || '', Boolean(it.hasAvatar),
+        it.tagline || '', it.version || '', Array.isArray(it.tags) ? it.tags.join(',') : '',
+      ]),
     });
     const box = document.getElementById('roleList');
     const pillEl = document.getElementById('personaActiveRolePill');
@@ -676,7 +988,7 @@ async function refreshRoles({ force = false } = {}) {
     if (!roleCache.length) {
       const empty = document.createElement('div');
       empty.className = 'empty-state';
-      empty.innerHTML = '<strong>还没有人格</strong><p>在「编辑 / 新建人格提示词」里填名称与内容，点「新建人格」创建第一个。</p>';
+      empty.innerHTML = '<strong>还没有人格</strong><p>可打开「人格集市 (agy-soul)」一键领养官方/社区角色卡，或在下方新建人格。</p>';
       box.appendChild(empty);
     }
     for (const role of roleCache) {
@@ -685,6 +997,26 @@ async function refreshRoles({ force = false } = {}) {
       const item = document.createElement('div');
       item.className = 'persona-item' + (isCurrent ? ' active' : '') + (isEditing ? ' editing' : '');
       item.dataset.roleName = role.name;
+
+      const topRow = document.createElement('div');
+      topRow.className = 'persona-card-top';
+      const avWrap = document.createElement('div');
+      avWrap.className = 'persona-avatar-wrap';
+      const avImg = document.createElement('img');
+      avImg.className = 'persona-avatar-thumb';
+      avImg.alt = `${role.name} 头像`;
+      avImg.hidden = true;
+      const avFallback = document.createElement('span');
+      avFallback.className = 'persona-avatar-fallback';
+      avFallback.textContent = roleAvatarInitial(role.displayName || role.name);
+      avWrap.append(avImg, avFallback);
+      if (role.hasAvatar && role.avatar) {
+        bindRoleAvatarImg(avImg, avFallback, role.name, role.avatar);
+      }
+
+      const headWrap = document.createElement('div');
+      headWrap.style.minWidth = '0';
+      headWrap.style.flex = '1';
       const head = document.createElement('span');
       head.className = 'persona-item-head';
       const title = document.createElement('strong');
@@ -696,6 +1028,13 @@ async function refreshRoles({ force = false } = {}) {
         badge.textContent = '✓ 当前启用中';
         head.appendChild(badge);
       }
+      if (role.version) {
+        const vBadge = document.createElement('span');
+        vBadge.className = 'pill';
+        vBadge.style.fontSize = '11px';
+        vBadge.textContent = `v${role.version}`;
+        head.appendChild(vBadge);
+      }
       if (role.truncated) {
         const badge = document.createElement('span');
         badge.className = 'persona-badge warn';
@@ -703,9 +1042,24 @@ async function refreshRoles({ force = false } = {}) {
         badge.title = `有效内容 ${role.charsV2 ?? role.chars} 字符，超出上限 ${roleInjectMax}`;
         head.appendChild(badge);
       }
+      headWrap.appendChild(head);
+      if (Array.isArray(role.tags) && role.tags.length > 0) {
+        const tagRow = document.createElement('div');
+        tagRow.className = 'persona-tag-row';
+        for (const t of role.tags.slice(0, 4)) {
+          const chip = document.createElement('span');
+          chip.className = 'persona-tag-chip';
+          chip.textContent = t;
+          tagRow.appendChild(chip);
+        }
+        headWrap.appendChild(tagRow);
+      }
+      topRow.append(avWrap, headWrap);
+
       const meta = document.createElement('small');
       const injection = `注入 ${role.injectedV2 ?? role.chars} 字符`;
-      meta.textContent = `共 ${role.chars} 字符 · ${injection}${role.excerpt ? ' · ' + role.excerpt : ''}`;
+      const descLine = role.tagline || role.excerpt || '';
+      meta.textContent = `共 ${role.chars} 字符 · ${injection}${descLine ? ' · ' + descLine : ''}`;
 
       const actions = document.createElement('div');
       actions.className = 'persona-item-actions';
@@ -728,7 +1082,20 @@ async function refreshRoles({ force = false } = {}) {
       });
 
       actions.append(applyBtn, editBtn);
-      item.append(head, meta, actions);
+      if (role.hasAvatar && role.avatar && !/\.svg$/i.test(String(role.avatar))) {
+        const syncSelfBtn = document.createElement('button');
+        syncSelfBtn.type = 'button';
+        syncSelfBtn.className = 'small';
+        syncSelfBtn.title = '将此角色卡绑定的头像一键设为 AGY 生图工作室「本人」主设参考图';
+        syncSelfBtn.textContent = '同步生图本人';
+        syncSelfBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          void syncRoleAvatarToSelfRefAction(role.name);
+        });
+        actions.appendChild(syncSelfBtn);
+      }
+
+      item.append(topRow, meta, actions);
       item.addEventListener('click', () => openRoleForEdit(role.name, { scrollToEditor: true }));
       box.appendChild(item);
     }
@@ -750,6 +1117,442 @@ async function refreshRoles({ force = false } = {}) {
     document.getElementById('roleList').textContent = '加载失败：' + (error?.message ?? error);
   }
 }
+
+// ── 人格集市 (Soul Market · 兼容 SparkBubble/agy-soul-cards 与 GitHub 角色卡) ──
+const SOUL_LANG_LABELS = {
+  'zh-CN': '简体中文',
+  en: 'English',
+  ja: '日本語',
+};
+
+let soulMarketLoadedOnce = false;
+let soulMarketReqSeq = 0;
+let soulMarketCardsCache = [];
+let soulMarketCurrentPreview = null;
+let soulMarketImeComposing = false;
+let soulMarketSearchTimer = 0;
+
+function setSoulMarketStatus(text, ok) {
+  const el = document.getElementById('soulMarketStatusMsg');
+  if (!el) return;
+  el.textContent = text;
+  el.className = ok === undefined ? 'meta u-mt-6' : (ok ? 'meta ok u-mt-6' : 'meta err u-mt-6');
+}
+
+function renderSoulMarketGrid(cards = soulMarketCardsCache) {
+  const grid = document.getElementById('soulMarketGrid');
+  if (!grid) return;
+  grid.replaceChildren();
+  if (!Array.isArray(cards) || !cards.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty-state';
+    empty.style.gridColumn = '1 / -1';
+    empty.innerHTML = '<strong>没有匹配的集市角色卡</strong><p>可切换语言为「全部语言」、清空搜索关键词，或直接粘贴 GitHub 角色卡链接预览领养。</p>';
+    grid.appendChild(empty);
+    return;
+  }
+  const selectedId = soulMarketCurrentPreview?.sourceType === 'catalog' ? soulMarketCurrentPreview.id : '';
+  for (const item of cards) {
+    const cardEl = document.createElement('div');
+    cardEl.className = 'soul-market-card' + (selectedId && selectedId === item.id ? ' is-selected' : '');
+    cardEl.dataset.soulCardId = item.id;
+
+    const head = document.createElement('div');
+    head.className = 'soul-market-card-head';
+
+    const avWrap = document.createElement('div');
+    avWrap.className = 'persona-avatar-wrap';
+    const avFallback = document.createElement('span');
+    avFallback.className = 'persona-avatar-fallback';
+    avFallback.textContent = roleAvatarInitial(item.name || item.id);
+    if (item.avatarPreviewUrl) {
+      const avImg = document.createElement('img');
+      avImg.className = 'persona-avatar-thumb';
+      avImg.loading = 'lazy';
+      avImg.alt = `${item.name} 头像`;
+      avImg.hidden = true;
+      avImg.onload = () => { avImg.hidden = false; avFallback.hidden = true; };
+      avImg.onerror = () => { avImg.hidden = true; avFallback.hidden = false; };
+      avImg.src = item.avatarPreviewUrl;
+      avWrap.append(avImg, avFallback);
+    } else {
+      avWrap.appendChild(avFallback);
+    }
+
+    const titleBox = document.createElement('div');
+    titleBox.className = 'soul-market-card-title-box';
+    const titleRow = document.createElement('div');
+    titleRow.className = 'soul-market-card-title-row';
+    const nameStrong = document.createElement('strong');
+    nameStrong.textContent = item.name || item.id;
+    titleRow.appendChild(nameStrong);
+
+    const tierPill = document.createElement('span');
+    tierPill.className = item.tier === 'official' ? 'pill b' : 'pill';
+    tierPill.style.fontSize = '11px';
+    tierPill.textContent = item.tier === 'official' ? '官方' : '社区';
+    titleRow.appendChild(tierPill);
+
+    if (item.adoption?.installed) {
+      const adPill = document.createElement('span');
+      adPill.className = item.adoption.hasUpdate ? 'pill' : 'pill g';
+      adPill.style.fontSize = '11px';
+      adPill.textContent = item.adoption.hasUpdate ? '可更新' : '已领养';
+      titleRow.appendChild(adPill);
+    }
+
+    const subMeta = document.createElement('div');
+    subMeta.className = 'meta';
+    const langText = Array.isArray(item.languages) ? item.languages.join(' / ') : item.displayLang;
+    const authorText = item.author?.name ? `作者 ${item.author.name}` : '';
+    const tokenText = item.estimatedTokens ? `约 ${item.estimatedTokens} tok` : `${item.chars || 0} 字`;
+    subMeta.textContent = [authorText, langText, tokenText].filter(Boolean).join(' · ');
+
+    titleBox.append(titleRow, subMeta);
+    head.append(avWrap, titleBox);
+
+    const summary = document.createElement('div');
+    summary.className = 'soul-market-card-summary';
+    summary.textContent = item.summary || item.tagline || '点击预览完整角色设定与灵魂锚点。';
+
+    const tagWrap = document.createElement('div');
+    tagWrap.className = 'persona-tag-row';
+    for (const tag of (Array.isArray(item.tags) ? item.tags.slice(0, 4) : [])) {
+      const chip = document.createElement('span');
+      chip.className = 'persona-tag-chip';
+      chip.textContent = tag;
+      tagWrap.appendChild(chip);
+    }
+
+    const foot = document.createElement('div');
+    foot.className = 'soul-market-card-foot';
+    const footLeft = document.createElement('span');
+    footLeft.className = 'meta';
+    const likes = Number(item.stats?.likes) || 0;
+    footLeft.textContent = `v${item.version || '1.0.0'}${likes > 0 ? ` · 热度 ${likes}` : ''}${item.license ? ` · ${item.license}` : ''}`;
+
+    const prevBtn = document.createElement('button');
+    prevBtn.type = 'button';
+    prevBtn.className = 'small primary';
+    prevBtn.textContent = item.adoption?.installed ? '预览 / 重领' : '预览与领养';
+    prevBtn.addEventListener('click', () => {
+      const prefLang = document.getElementById('soulMarketLangSelect')?.value || item.displayLang || 'zh-CN';
+      void openSoulMarketCardPreview(item.id, prefLang === 'all' ? (item.displayLang || 'zh-CN') : prefLang);
+    });
+
+    foot.append(footLeft, prevBtn);
+    cardEl.append(head, summary);
+    if (tagWrap.children.length > 0) cardEl.appendChild(tagWrap);
+    cardEl.appendChild(foot);
+    grid.appendChild(cardEl);
+  }
+}
+
+async function loadSoulMarketCatalog({ forceRefresh = false } = {}) {
+  const seq = ++soulMarketReqSeq;
+  const lang = document.getElementById('soulMarketLangSelect')?.value || 'zh-CN';
+  const category = document.getElementById('soulMarketCategorySelect')?.value || 'all';
+  const sort = document.getElementById('soulMarketSortSelect')?.value || 'recommended';
+  const q = document.getElementById('soulMarketSearchInput')?.value?.trim() || '';
+  const refreshBtn = document.getElementById('soulMarketRefreshBtn');
+  if (refreshBtn) refreshBtn.disabled = true;
+  setSoulMarketStatus('正在同步 agy-soul-cards 人格集市目录…');
+  try {
+    const params = new URLSearchParams({ lang, category, sort });
+    if (q) params.set('q', q);
+    if (forceRefresh) params.set('refresh', '1');
+    const r = await api('/api/roles/soul-market/catalog?' + params.toString());
+    if (seq !== soulMarketReqSeq) return;
+    if (!r?.ok) {
+      setSoulMarketStatus(r?.error || '加载人格集市失败', false);
+      return;
+    }
+    soulMarketLoadedOnce = true;
+    soulMarketCardsCache = Array.isArray(r.cards) ? r.cards : [];
+    const cntMeta = document.getElementById('soulMarketCountMeta');
+    if (cntMeta) cntMeta.textContent = `（${r.filteredCount ?? soulMarketCardsCache.length}/${r.totalCount ?? soulMarketCardsCache.length} 张）`;
+    const channelNote = r.stale && r.warning
+      ? r.warning
+      : `已同步集市（通道：${r.channelId || 'cdn'} · 共 ${r.filteredCount ?? soulMarketCardsCache.length} 张匹配角色卡）`;
+    setSoulMarketStatus(channelNote, !r.stale);
+    renderSoulMarketGrid(soulMarketCardsCache);
+  } catch (err) {
+    if (seq !== soulMarketReqSeq) return;
+    setSoulMarketStatus('加载人格集市失败：' + (err?.message ?? err), false);
+  } finally {
+    if (refreshBtn) refreshBtn.disabled = false;
+  }
+}
+
+function renderSoulMarketPreviewDrawer(data) {
+  const box = document.getElementById('soulMarketPreviewBox');
+  if (!box) return;
+  if (!data) {
+    soulMarketCurrentPreview = null;
+    box.hidden = true;
+    box.replaceChildren();
+    renderSoulMarketGrid(soulMarketCardsCache);
+    return;
+  }
+  soulMarketCurrentPreview = data;
+  box.hidden = false;
+  renderSoulMarketGrid(soulMarketCardsCache);
+
+  const langs = Array.isArray(data.languages) && data.languages.length > 0 ? data.languages : [data.lang || 'zh-CN'];
+  const langPillsHtml = langs.length > 1
+    ? `<div class="soul-market-lang-pills"><span class="meta">语言版本：</span>${langs.map((l) => (
+      `<button type="button" class="small ${l === data.lang ? 'primary' : ''}" data-soul-preview-lang="${esc(l)}">${esc(SOUL_LANG_LABELS[l] || l)}</button>`
+    )).join('')}</div>`
+    : '';
+
+  const creditParts = [
+    data.author ? `作者：${data.author}` : '',
+    data.license ? `协议：${data.license}` : '',
+    data.avatarCredit ? `头像署名：${data.avatarCredit}` : '',
+    data.avatarCreditNote ? `(${data.avatarCreditNote})` : '',
+  ].filter(Boolean).join(' · ');
+
+  const anchorHtml = data.anchor
+    ? `<div class="meta"><strong>灵魂锚点：</strong>${esc(data.anchor)}</div>`
+    : '';
+
+  const canSyncSelf = Boolean(data.avatarIsRaster && data.avatarDataUrl);
+  const syncLabelText = canSyncSelf
+    ? '同步角色头像至生图工作室「本人」主设参考图'
+    : '同步头像至生图工作室「本人」参考图（当前卡片无位图头像）';
+
+  box.innerHTML = `
+    <div class="row" style="justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
+      <div class="row" style="gap:12px;align-items:center;min-width:0;flex:1">
+        <div class="persona-avatar-wrap is-lg">
+          ${data.avatarDataUrl
+            ? `<img class="persona-avatar-thumb" src="${esc(data.avatarDataUrl)}" alt="${esc(data.name)} 头像">`
+            : `<span class="persona-avatar-fallback">${esc(roleAvatarInitial(data.name))}</span>`}
+        </div>
+        <div style="min-width:0;flex:1;display:flex;flex-direction:column;gap:4px">
+          <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap">
+            <strong style="font-size:15px">${esc(data.name)}</strong>
+            <span class="pill ${data.tier === 'official' ? 'b' : ''}">${data.tier === 'official' ? '官方角色卡' : (data.sourceType === 'github_url' ? 'GitHub 链接' : '社区角色卡')}</span>
+            <span class="pill">v${esc(data.version || '1.0.0')}</span>
+            <span class="meta">${esc(data.chars || 0)} 字符 · 约 ${esc(data.estimatedTokens || 0)} tokens</span>
+          </div>
+          ${data.tagline ? `<div style="font-size:12.5px;color:var(--text)">${esc(data.tagline)}</div>` : ''}
+          ${creditParts ? `<div class="meta">${esc(creditParts)}</div>` : ''}
+        </div>
+      </div>
+      ${langPillsHtml}
+    </div>
+    ${anchorHtml}
+    <pre class="soul-market-md-preview">${esc(data.body || data.rawMarkdown || '')}</pre>
+    <div class="row" style="gap:10px;align-items:center;flex-wrap:wrap">
+      <div style="display:flex;align-items:center;gap:6px;min-width:210px">
+        <label class="meta u-m-0" for="soulMarketTargetRoleInput" style="white-space:nowrap">保存名称：</label>
+        <input type="text" id="soulMarketTargetRoleInput" data-no-autosave="1" value="${esc(data.suggestedRoleName || data.name || '')}" style="width:155px">
+      </div>
+      <label class="inline-check-label" style="display:inline-flex;align-items:center;gap:5px;margin:0;width:auto;cursor:pointer">
+        <input type="checkbox" id="soulMarketApplyNowChk" data-no-autosave="1" checked style="width:auto">
+        <span>领养后立即启用为当前人格</span>
+      </label>
+      <label class="inline-check-label" style="display:inline-flex;align-items:center;gap:5px;margin:0;width:auto;cursor:pointer">
+        <input type="checkbox" id="soulMarketSyncSelfChk" data-no-autosave="1" ${canSyncSelf ? 'checked' : 'disabled'} style="width:auto">
+        <span>${esc(syncLabelText)}</span>
+      </label>
+      <div class="row" style="gap:6px;margin-left:auto">
+        <button type="button" class="small primary" id="soulMarketAdoptBtn">领养此角色卡</button>
+        <button type="button" class="small" id="soulMarketClosePreviewBtn">收起预览</button>
+      </div>
+    </div>
+    <div id="soulMarketConflictBox" class="soul-market-conflict-bar" hidden></div>
+  `;
+
+  box.querySelectorAll('[data-soul-preview-lang]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const targetLang = btn.dataset.soulPreviewLang;
+      if (!targetLang || targetLang === data.lang) return;
+      if (data.sourceType === 'github_url' && data.sourceUrl) {
+        void previewSoulMarketGitHubUrl(data.sourceUrl, targetLang);
+      } else {
+        void openSoulMarketCardPreview(data.id, targetLang);
+      }
+    });
+  });
+
+  document.getElementById('soulMarketClosePreviewBtn')?.addEventListener('click', () => {
+    renderSoulMarketPreviewDrawer(null);
+  });
+
+  document.getElementById('soulMarketAdoptBtn')?.addEventListener('click', () => {
+    void adoptCurrentSoulMarketCard('');
+  });
+}
+
+async function openSoulMarketCardPreview(cardId, lang = 'zh-CN') {
+  if (!cardId) return;
+  setSoulMarketStatus(`正在读取角色卡「${cardId}」(${lang}) 预览与头像…`);
+  try {
+    const r = await api(`/api/roles/soul-market/preview?id=${encodeURIComponent(cardId)}&lang=${encodeURIComponent(lang)}`);
+    if (!r?.ok) {
+      setSoulMarketStatus(r?.error || '读取角色卡预览失败', false);
+      showConsoleToast(r?.error || '读取角色卡预览失败');
+      return;
+    }
+    setSoulMarketStatus(`已载入「${r.name}」(${r.lang}) 预览，确认选项后点「领养此角色卡」即可落盘。`, true);
+    renderSoulMarketPreviewDrawer(r);
+    document.getElementById('soulMarketPreviewBox')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  } catch (err) {
+    setSoulMarketStatus('读取预览失败：' + (err?.message ?? err), false);
+  }
+}
+
+async function previewSoulMarketGitHubUrl(rawUrl, lang = '') {
+  const urlVal = String(rawUrl ?? document.getElementById('soulMarketUrlInput')?.value ?? '').trim();
+  if (!urlVal) {
+    showConsoleToast('请先粘贴 GitHub 角色卡 .md 文件或目录链接');
+    return;
+  }
+  const chosenLang = lang || document.getElementById('soulMarketLangSelect')?.value || 'zh-CN';
+  const btn = document.getElementById('soulMarketUrlPreviewBtn');
+  if (btn) btn.disabled = true;
+  setSoulMarketStatus('正在从 GitHub 解析角色卡与头像资源…');
+  try {
+    const r = await api('/api/roles/soul-market/import-url', 'POST', {
+      url: urlVal,
+      lang: chosenLang === 'all' ? 'zh-CN' : chosenLang,
+    });
+    if (!r?.ok) {
+      setSoulMarketStatus(r?.error || '解析 GitHub 角色卡链接失败', false);
+      showConsoleToast(r?.error || '解析 GitHub 角色卡链接失败');
+      return;
+    }
+    r.sourceUrl = urlVal;
+    setSoulMarketStatus(`已解析 GitHub 角色卡「${r.name}」，确认后可一键领养。`, true);
+    renderSoulMarketPreviewDrawer(r);
+  } catch (err) {
+    setSoulMarketStatus('解析链接失败：' + (err?.message ?? err), false);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function adoptCurrentSoulMarketCard(strategy = '') {
+  const data = soulMarketCurrentPreview;
+  if (!data) return;
+  const roleName = document.getElementById('soulMarketTargetRoleInput')?.value?.trim() || data.suggestedRoleName || data.name;
+  const applyNow = Boolean(document.getElementById('soulMarketApplyNowChk')?.checked);
+  const syncSelfRef = Boolean(document.getElementById('soulMarketSyncSelfChk')?.checked && !document.getElementById('soulMarketSyncSelfChk')?.disabled);
+  const adoptBtn = document.getElementById('soulMarketAdoptBtn');
+  const conflictBox = document.getElementById('soulMarketConflictBox');
+  if (adoptBtn) adoptBtn.disabled = true;
+  try {
+    const payload = {
+      roleName,
+      lang: data.lang || 'zh-CN',
+      applyNow,
+      syncSelfRef,
+      ...(strategy ? { strategy } : {}),
+    };
+    if (data.sourceType === 'github_url') {
+      payload.url = data.sourceUrl || document.getElementById('soulMarketUrlInput')?.value?.trim() || '';
+    } else {
+      payload.id = data.id;
+    }
+    const r = await api('/api/roles/soul-market/adopt', 'POST', payload);
+    if (!r?.ok && r?.conflict) {
+      if (conflictBox) {
+        conflictBox.hidden = false;
+        conflictBox.innerHTML = `
+          <span style="font-size:12px;color:var(--text-strong)">${esc(r.message || `本地已存在同名人格「${roleName}」且有本地修改。`)}</span>
+          <div class="row" style="gap:6px">
+            <button type="button" class="small primary" id="soulConflictBackupOverwriteBtn">备份旧版并覆盖</button>
+            <button type="button" class="small" id="soulConflictSaveCopyBtn">另存为新副本</button>
+          </div>
+        `;
+        document.getElementById('soulConflictBackupOverwriteBtn')?.addEventListener('click', () => {
+          void adoptCurrentSoulMarketCard('backup_overwrite');
+        });
+        document.getElementById('soulConflictSaveCopyBtn')?.addEventListener('click', () => {
+          void adoptCurrentSoulMarketCard('save_copy');
+        });
+      }
+      setSoulMarketStatus(r.message || '检测到同名角色冲突，请选择覆盖或另存为副本', false);
+      return;
+    }
+    if (!r?.ok) {
+      setSoulMarketStatus(r?.error || '领养角色卡失败', false);
+      showConsoleToast(r?.error || '领养角色卡失败');
+      return;
+    }
+    if (conflictBox) { conflictBox.hidden = true; conflictBox.replaceChildren(); }
+    invalidateRoleAvatarCache(r.role);
+    if (r.selfRefSync?.synced) notifySelfRefSynced();
+    const tips = [];
+    if (r.appliedGlobal) tips.push('已设为当前人格');
+    if (r.selfRefSync?.synced) tips.push('头像已设为生图本人主设');
+    const summaryMsg = `已领养角色卡「${r.role}」${tips.length ? '（' + tips.join(' · ') + '）' : ''}`;
+    setSoulMarketStatus(summaryMsg, true);
+    setRoleMsg(summaryMsg, true);
+    showConsoleToast(summaryMsg);
+    await Promise.all([
+      refreshRoles({ force: true }),
+      r.appliedGlobal && typeof refresh === 'function' ? refresh() : Promise.resolve(),
+      soulMarketLoadedOnce ? loadSoulMarketCatalog({ forceRefresh: false }) : Promise.resolve(),
+    ]);
+    await openRoleForEdit(r.role, { scrollToEditor: false });
+  } catch (err) {
+    setSoulMarketStatus('领养失败：' + (err?.message ?? err), false);
+    showConsoleToast('领养失败：' + (err?.message ?? err));
+  } finally {
+    if (adoptBtn) adoptBtn.disabled = false;
+  }
+}
+
+document.getElementById('openSoulMarketBtn')?.addEventListener('click', () => {
+  const det = document.getElementById('soulMarketDetails');
+  if (!det) return;
+  det.open = true;
+  det.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  if (!soulMarketLoadedOnce) void loadSoulMarketCatalog({ forceRefresh: false });
+});
+
+document.getElementById('soulMarketDetails')?.addEventListener('toggle', function () {
+  if (this.open && !soulMarketLoadedOnce) {
+    void loadSoulMarketCatalog({ forceRefresh: false });
+  }
+});
+
+['soulMarketLangSelect', 'soulMarketCategorySelect', 'soulMarketSortSelect'].forEach((selId) => {
+  document.getElementById(selId)?.addEventListener('change', () => {
+    void loadSoulMarketCatalog({ forceRefresh: false });
+  });
+});
+
+document.getElementById('soulMarketRefreshBtn')?.addEventListener('click', () => {
+  void loadSoulMarketCatalog({ forceRefresh: true });
+});
+
+document.getElementById('soulMarketSearchInput')?.addEventListener('compositionstart', () => {
+  soulMarketImeComposing = true;
+});
+document.getElementById('soulMarketSearchInput')?.addEventListener('compositionend', () => {
+  soulMarketImeComposing = false;
+  if (soulMarketSearchTimer) clearTimeout(soulMarketSearchTimer);
+  soulMarketSearchTimer = setTimeout(() => { void loadSoulMarketCatalog({ forceRefresh: false }); }, 180);
+});
+document.getElementById('soulMarketSearchInput')?.addEventListener('input', () => {
+  if (soulMarketImeComposing) return;
+  if (soulMarketSearchTimer) clearTimeout(soulMarketSearchTimer);
+  soulMarketSearchTimer = setTimeout(() => { void loadSoulMarketCatalog({ forceRefresh: false }); }, 220);
+});
+
+document.getElementById('soulMarketUrlPreviewBtn')?.addEventListener('click', () => {
+  void previewSoulMarketGitHubUrl();
+});
+document.getElementById('soulMarketUrlInput')?.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') {
+    ev.preventDefault();
+    void previewSoulMarketGitHubUrl();
+  }
+});
 
 // ── 仿真提示词管理 ──────────────────────────────────────────────────────────
 let simPromptOriginal = '';

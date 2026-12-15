@@ -8,13 +8,54 @@
       <div class="row" style="justify-content:space-between;align-items:center;margin-top:10px;margin-bottom:4px;gap:8px;flex-wrap:wrap">
         <h3 class="u-m-0">人格列表 <span class="meta" id="roleListHint"></span></h3>
         <div class="row" style="gap:6px;flex-wrap:wrap">
-          <input type="file" id="roleImportCardInput" data-no-autosave="1" accept=".png,.json,image/png,application/json" hidden>
-          <button type="button" class="small" id="roleImportCardBtn" title="导入 SillyTavern V2/V3 PNG (chara/ccv3) 或 JSON 角色卡与内嵌世界书"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>导入角色卡 (.png/.json)</button>
+          <button type="button" class="small primary" id="openSoulMarketBtn" title="浏览并领养 agy-soul-cards 官方与社区角色卡，或粘贴 GitHub 链接导入"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l1.8-5h14.4L21 9"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>人格集市 (agy-soul)</button>
+          <input type="file" id="roleImportCardInput" data-no-autosave="1" accept=".png,.json,.md,image/png,application/json,text/markdown" hidden>
+          <input type="file" id="roleAvatarUploadInput" data-no-autosave="1" accept="image/png,image/jpeg,image/webp,image/svg+xml,.png,.jpg,.jpeg,.webp,.svg" hidden>
+          <button type="button" class="small" id="roleImportCardBtn" title="导入 SillyTavern V2/V3 PNG/JSON 或 agy-soul YAML Frontmatter (.md) 角色卡"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>导入角色卡 (.png/.json/.md)</button>
           <button type="button" class="small" id="refreshRolesBtn">刷新列表</button>
         </div>
       </div>
-      <div class="meta u-mb-8">点击卡片上的「启用此人格」即可立即切换生效；点击卡片或「编辑内容」可在下方直接修改并保存。</div>
+      <div class="meta u-mb-8">点击卡片上的「启用此人格」即可立即切换生效；兼容 YAML Frontmatter、角色头像与 <code>{{char}}</code> / <code>{{user}}</code> 宏，支持一键同步头像为生图工作室「本人」主设参考图。</div>
       <div id="roleList" class="persona-list"><div class="skeleton-list" aria-hidden="true" style="grid-column:1 / -1"><div class="skeleton-line is-tall is-full"></div><div class="skeleton-line is-mid"></div></div></div>
+
+      <details class="settings-group u-mt-10" id="soulMarketDetails">
+        <summary><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l1.8-5h14.4L21 9"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>人格集市 · Soul Market（兼容 agy-soul-cards 与 GitHub 链接领养） <span class="meta" id="soulMarketCountMeta"></span></summary>
+        <div class="settings-content">
+          <div class="meta u-mb-8">直连开源角色卡集市 <a href="https://github.com/SparkBubble/agy-soul-cards" target="_blank" rel="noopener noreferrer">SparkBubble/agy-soul-cards</a>（Pages / jsDelivr / GitHub Raw 三通道容灾），领养时可一键将角色头像同步为 AGY 生图工作室「本人」主设参考图。欢迎按 <a href="https://github.com/SparkBubble/agy-soul-cards/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer">投稿指南</a> 分享原创角色。</div>
+          <div class="soul-market-toolbar">
+            <select id="soulMarketLangSelect" data-no-autosave="1" aria-label="角色卡语言版本" style="width:126px">
+              <option value="zh-CN" selected>简体中文</option>
+              <option value="en">English</option>
+              <option value="ja">日本語</option>
+              <option value="all">全部语言</option>
+            </select>
+            <select id="soulMarketCategorySelect" data-no-autosave="1" aria-label="角色卡分类" style="width:130px">
+              <option value="all" selected>全部分类</option>
+              <option value="featured">官方与精选</option>
+              <option value="companion">日常陪伴</option>
+              <option value="coding">编程搭档</option>
+              <option value="creative">创作灵感</option>
+              <option value="immersive">沉浸扮演</option>
+              <option value="assistant">实用助手</option>
+            </select>
+            <select id="soulMarketSortSelect" data-no-autosave="1" aria-label="排序方式" style="width:124px">
+              <option value="recommended" selected>综合推荐</option>
+              <option value="likes">社区热度</option>
+              <option value="newest">最近更新</option>
+              <option value="lightweight">轻量省流</option>
+            </select>
+            <input type="text" id="soulMarketSearchInput" data-no-autosave="1" placeholder="搜角色名 / 标签 / 作者（如 Gemineko）" style="flex:1;min-width:180px" aria-label="搜索集市角色卡">
+            <button type="button" class="small" id="soulMarketRefreshBtn">刷新集市</button>
+          </div>
+          <div class="row u-mt-8" style="gap:8px;flex-wrap:wrap;align-items:center">
+            <input type="text" id="soulMarketUrlInput" data-no-autosave="1" placeholder="或粘贴 GitHub 角色卡 .md 文件 / 角色目录链接（如 https://github.com/.../cards/characters/gemineko）" style="flex:1;min-width:240px" aria-label="GitHub 角色卡链接">
+            <button type="button" class="small" id="soulMarketUrlPreviewBtn">解析链接预览</button>
+          </div>
+          <div class="meta u-mt-6" id="soulMarketStatusMsg" role="status">展开面板后自动加载集市角色目录…</div>
+          <div id="soulMarketPreviewBox" class="lg-inset-box soul-market-preview u-mt-8" hidden></div>
+          <div id="soulMarketGrid" class="soul-market-grid u-mt-8"></div>
+        </div>
+      </details>
 
       <details class="settings-group" id="roleEditorDetails">
         <summary>编辑 / 新建人格提示词</summary>
@@ -31,8 +72,26 @@
               <button id="roleInjectMaxSave" class="small">保存上限</button>
             </div>
           </div>
-          <div class="meta u-mb-6" id="roleInjectMaxMsg">默认单次注入上限（约 4~6k token 成本护栏）。</div>
-          <label>人格提示词（Markdown）</label>
+          <div class="meta u-mb-6" id="roleInjectMaxMsg">默认单次注入上限（约 4~6k token 成本护栏；开头 YAML Frontmatter 元数据自动剥离不占额度）。</div>
+          <div id="roleEditorAvatarBar" class="lg-inset-box soul-role-avatar-bar u-mb-8" hidden>
+            <div class="row" style="gap:10px;align-items:center;flex-wrap:wrap;justify-content:space-between">
+              <div class="row" style="gap:10px;align-items:center;min-width:0;flex:1">
+                <div class="persona-avatar-wrap" id="roleEditorAvatarThumbWrap">
+                  <img id="roleEditorAvatarImg" class="persona-avatar-thumb" alt="当前角色头像" hidden>
+                  <span id="roleEditorAvatarFallback" class="persona-avatar-fallback">卡</span>
+                </div>
+                <div style="min-width:0;flex:1">
+                  <div style="font-size:12.5px;font-weight:600;color:var(--text-strong)" id="roleEditorAvatarTitle">角色专属头像</div>
+                  <div class="meta" id="roleEditorAvatarMeta">尚未绑定头像，可上传 PNG / JPG / WebP / SVG 并同步为生图工作室「本人」参考图。</div>
+                </div>
+              </div>
+              <div class="row" style="gap:6px;flex-wrap:wrap">
+                <button type="button" class="small" id="roleUploadAvatarBtn">上传 / 更换头像</button>
+                <button type="button" class="small primary" id="roleSyncSelfRefBtn" hidden>同步为生图本人主设</button>
+              </div>
+            </div>
+          </div>
+          <label>人格提示词（Markdown · 支持 YAML Frontmatter 与 {{char}} / {{user}} 宏）</label>
           <div class="role-editor-wrap">
             <div id="newRoleBackdrop" class="role-editor-backdrop" aria-hidden="true"></div>
             <textarea id="newRoleContent" class="role-editor" placeholder="- 性格：…&#10;- 说话风格：…&#10;- 背景设定：…"></textarea>

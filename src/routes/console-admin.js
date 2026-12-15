@@ -1,4 +1,7 @@
 import { createConsoleAdminTransportsAndRolesRoutes } from './console-admin-transports-and-roles.js';
+import { createSoulMarketRoutes } from './soul-market-routes.js';
+import { createSoulMarketManager } from '../soul-market.js';
+import { parseRoleFrontmatter, ROLE_FRONTMATTER_FIELD_ORDER, serializeRoleFrontmatter } from '../role-card.js';
 /**
  * 控制台管理、OneBot 接入、人格/预设/黑话管理、白名单、安全设置与工作区控制路由 (src/routes/console-admin.js)
  */
@@ -419,6 +422,10 @@ export function createConsoleAdminRoutes(ctx) {
     const DSH_CONTROL_TIMEOUT_MS = ctx.DSH_CONTROL_TIMEOUT_MS;
     const log = ctx.log;
 
+    if (!ctx._soulMarketHandler) {
+      ctx._soulMarketHandler = createSoulMarketRoutes(ctx);
+    }
+    if (await ctx._soulMarketHandler(req, _res, url, { readBody, sendJson })) return true;
     if (!ctx._transportsAndRolesHandler) {
       ctx._transportsAndRolesHandler = createConsoleAdminTransportsAndRolesRoutes(ctx);
     }
@@ -463,7 +470,49 @@ export function createConsoleAdminRoutes(ctx) {
             saveRoleSnapshot(ctx.ROLE_SNAPSHOTS_DIR, roleName, ctx.readRoleContent(roleName), { reason: 'before_import_card' });
           } catch {}
         }
+        // 若导入源为 SillyTavern PNG 图片角色卡，自动提取 PNG 原图存入角色头像库，并支持一键同步至 ⭐本人参考图
+        let importedAvatarFile = '';
+        let selfRefSynced = null;
+        const rawInput = body?.data ?? body?.card;
+        if (typeof rawInput === 'string') {
+          const b64Match = /^data:image\/(?:png|webp|jpeg);base64,([A-Za-z0-9+/=\s]+)$/i.exec(rawInput.trim());
+          if (b64Match) {
+            try {
+              const imgBuf = Buffer.from(b64Match[1], 'base64');
+              const effStateDir = STATE_DIR || (ctx.ROLE_SNAPSHOTS_DIR ? path.dirname(ctx.ROLE_SNAPSHOTS_DIR) : path.join(ROOT, 'state'));
+              const sm = createSoulMarketManager({
+                stateDir: effStateDir,
+                rolesDir: path.dirname(ctx.roleFilePath(roleName)),
+                snapshotsDir: ctx.ROLE_SNAPSHOTS_DIR,
+                refImageStore: ctx.refImageStore || null,
+                validateRoleName: ctx.validateRoleName,
+                validateRoleContent: ctx.validateRoleContent,
+                readRoleContent: ctx.readRoleContent,
+                writeRoleContent: ctx.writeRoleContent,
+                atomicWriteJson,
+              });
+              const stored = sm.storeAvatarBytes(imgBuf, 'st-card.png');
+              importedAvatarFile = stored.fileName;
+              const fmParsed = parseRoleFrontmatter(content);
+              content = ctx.validateRoleContent(serializeRoleFrontmatter({
+                schemaVersion: 1,
+                kind: 'character',
+                name: parsed.card?.name || roleName,
+                avatar: stored.fileName,
+                ...(fmParsed.hasFrontmatter ? fmParsed.meta : {}),
+                updatedAt: new Date().toISOString(),
+              }, fmParsed.body, ROLE_FRONTMATTER_FIELD_ORDER));
+              if (body?.syncSelfRef === true && ctx.refImageStore) {
+                const sr = sm.syncRoleAvatarToSelfRef({ roleName, avatarBuffer: imgBuf, avatarFileName: stored.fileName });
+                ctx.clearSelfRefShownSessions?.();
+                selfRefSynced = { synced: true, refId: sr.entry?.id || '' };
+              }
+            } catch {}
+          }
+        }
         ctx.writeRoleContent(roleName, content);
+        body.__importedAvatarFile = importedAvatarFile;
+        body.__selfRefSynced = selfRefSynced;
       }
       const loreMgr = createLorebookManager({ stateDir: STATE_DIR || path.dirname(ctx.ROLE_SNAPSHOTS_DIR) });
       let loreSave = { count: 0, added: 0 };
@@ -481,6 +530,9 @@ export function createConsoleAdminRoutes(ctx) {
         hasCard: Boolean(parsed.card),
         spec: parsed.card?.spec || 'lore_only',
         chars: content.length,
+        hasAvatar: Boolean(body?.__importedAvatarFile),
+        avatarFile: body?.__importedAvatarFile || '',
+        selfRefSync: body?.__selfRefSynced || null,
         loreImportedCount: loreSave.added || 0,
         loreTotalCount: loreSave.count || 0,
         warnings,

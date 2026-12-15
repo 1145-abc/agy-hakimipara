@@ -8,7 +8,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  extractRoleMetadata,
   GEN1_ROLE_LINE_RE,
+  parseRoleFrontmatter,
   parseRoleSections,
   roleCharStats,
 } from '../role-card.js';
@@ -33,9 +35,13 @@ export function applyRoleInjectLimit(value) {
 }
 
 export function firstMeaningfulLine(content) {
-  for (const line of String(content ?? '').split('\n')) {
-    const t = line.replace(/^#+\s*/, '').replace(/^[-*]\s*/, '').trim();
-    if (t) return t.slice(0, 80);
+  const { meta, body, hasFrontmatter } = parseRoleFrontmatter(String(content ?? ''));
+  if (hasFrontmatter && typeof meta?.tagline === 'string' && meta.tagline.trim()) {
+    return meta.tagline.trim().slice(0, 80);
+  }
+  for (const line of String(body ?? '').split('\n')) {
+    const t = line.replace(/^#+\s*/, '').replace(/^[-*>]+\s*/, '').trim();
+    if (t && t !== '---') return t.slice(0, 80);
   }
   return '';
 }
@@ -108,10 +114,25 @@ export function createRoleAndPresetFileManager({
         const stat = fs.statSync(file);
         const content = fs.readFileSync(file, 'utf8');
         const stats = roleCharStats(content);
+        const meta = extractRoleMetadata(content, name);
+        const hasAvatar = Boolean(meta.avatar && fs.existsSync(path.join(stateDir, 'role-avatars', meta.avatar)));
         return {
           name,
+          displayName: meta.name || name,
+          tagline: meta.tagline || '',
+          avatar: hasAvatar ? meta.avatar : '',
+          hasAvatar,
+          avatarCredit: meta.avatarCredit || '',
+          author: meta.author || '',
+          license: meta.license || '',
+          anchor: meta.anchor || '',
+          tags: meta.tags,
+          source: meta.source || '',
+          version: meta.version || '',
+          hasFrontmatter: meta.hasFrontmatter,
           bytes: stat.size,
-          chars: content.length,
+          chars: stats.bodyTotal ?? content.length,
+          rawChars: content.length,
           lines: content.split('\n').length,
           mtime: stat.mtimeMs,
           excerpt: firstMeaningfulLine(content),
