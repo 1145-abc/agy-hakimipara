@@ -1,0 +1,669 @@
+<section id="section-bili-auth" data-page="bilibili" class="card span-all">
+          <h2 data-note="凭据仅加密存放在本机独立数据目录，绝不上传"><span class="ob-step-pill">1</span>连接你的 Bilibili 账号（App 扫码 / Cookie 导入）</h2>
+          <div class="meta">扫码连接后可在群聊看懂 B 站视频并后台收发白名单私信（建议使用专属小号）。</div>
+
+          <div id="biliAccountCard" class="bili-account-card is-offline">
+            <div class="bili-account-left">
+              <div class="bili-avatar-wrap" id="biliAvatarWrap">
+                <span id="biliAvatarFallback"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6.5" width="18" height="13" rx="2.4"/><path d="m8 2.8 4 3.7 4-3.7"/></svg></span>
+                <img id="biliAvatarImg" alt="" referrerpolicy="no-referrer" hidden>
+              </div>
+              <div>
+                <div class="u-flex-row">
+                  <strong id="biliAccountName" style="font-size:16px">尚未连接 B 站账号</strong>
+                  <span class="pill" id="biliAccountBadge">未登录</span>
+                  <span class="pill b" id="biliRelationBadge" hidden>互关未知</span>
+                </div>
+                <div class="meta u-mt-4" id="biliAccountMeta">点击下方「生成扫码二维码」，打开手机哔哩哔哩 App 扫一扫即可秒连。</div>
+              </div>
+            </div>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <button type="button" class="primary" id="biliQrStartBtn">生成扫码二维码</button>
+              <button type="button" class="small" id="biliVerifyBtn">在线校验状态</button>
+              <button type="button" class="small is-subtle-danger" id="biliLogoutBtn" hidden>退出账号</button>
+            </div>
+          </div>
+
+          <div id="biliQrStage" class="bili-qr-box" hidden>
+            <div class="bili-qr-img-frame">
+              <img id="biliQrImg" alt="Bilibili 扫码登录二维码">
+            </div>
+            <strong id="biliQrStatusTitle">请使用手机哔哩哔哩 App 扫描二维码</strong>
+            <div class="meta" id="biliQrStatusHint">打开 B 站 App →「我的」右上角扫一扫 → 在手机上点击确认登录</div>
+            <div class="row" style="gap:8px;margin-top:4px">
+              <button type="button" class="small" id="biliQrRefreshBtn">重新生成</button>
+              <button type="button" class="small" id="biliQrCancelBtn">取消扫码</button>
+            </div>
+          </div>
+
+          <details class="settings-group" style="margin-top:14px">
+            <summary><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="m10.9 12.1 9.1-9.1M17 6l2.5 2.5M14.5 8.5 17 11"/></svg>手动粘贴浏览器 Cookie</summary>
+            <div class="settings-content">
+              <div class="meta u-mb-8">粘贴整串 Cookie 自动提取关键字段，校验通过后才会覆盖原登录态。<span class="apple-help-tip" tabindex="0" role="note" aria-label="查看字段详情" data-tip="自动识别提取 SESSDATA、bili_jct、buvid3，也可分别填入下方字段。">?</span></div>
+              <label for="biliRawCookie">整串 Cookie（可选，粘贴后自动识别）</label>
+              <textarea id="biliRawCookie" rows="2" placeholder="例如：SESSDATA=xxx; bili_jct=0123456789abcdef0123456789abcdef; buvid3=xxx" autocomplete="off"></textarea>
+              <div class="row" style="flex-wrap:wrap;gap:10px;margin-top:8px">
+                <div class="u-flex-1-min200">
+                  <label for="biliSessdata">SESSDATA</label>
+                  <input type="password" id="biliSessdata" placeholder="可留空（若已在上方整串粘贴）" autocomplete="new-password">
+                </div>
+                <div class="u-flex-1-min200">
+                  <label for="biliJct">bili_jct (32位十六进制 CSRF)</label>
+                  <input type="password" id="biliJct" placeholder="可留空（若已在上方整串粘贴）" autocomplete="new-password">
+                </div>
+              </div>
+              <div class="row" style="margin-top:10px;gap:10px">
+                <button type="button" class="small primary" id="biliSaveCookieBtn">验证并保存 Cookie</button>
+                <span class="meta" id="biliCookieMsg"></span>
+              </div>
+            </div>
+          </details>
+        </section>
+
+        <section id="section-bili-config" data-page="bilibili" class="card span-all">
+          <h2 data-note="白名单外严禁收发私信，默认关闭公开评论防误发"><span class="ob-step-pill">2</span>B 站联动总开关、主人绑定与安全边界</h2>
+          <div class="row" style="flex-wrap:wrap;gap:12px">
+            <div class="u-flex-1-min200">
+              <label for="biliOwnerMid">主人 B 站 UID (ownerMid)</label>
+              <input type="text" id="biliOwnerMid" placeholder="输入你自己的 B 站数字 UID（非小号自身 UID）">
+            </div>
+            <div class="u-flex-1-min160">
+              <label for="biliOwnerName">对主人的称呼</label>
+              <input type="text" id="biliOwnerName" placeholder="主人">
+            </div>
+            <div class="u-flex-2-min240">
+              <label for="biliAllowMids">额外白名单 B 站 UID（逗号分隔，可选）</label>
+              <input type="text" id="biliAllowMids" placeholder="仅白名单内的 UID 允许收发 B 站私信">
+            </div>
+          </div>
+
+          <div class="bili-switch-grid">
+            <label class="bili-switch-item">
+              <input type="checkbox" id="biliEnabled">
+              <div>
+                <strong>启用 B 站联动总开关</strong>
+                <div class="meta">在聊天中解析 B 站链接、看片与搜视频。<span class="apple-help-tip" tabindex="0" role="note" aria-label="查看总开关说明" data-tip="开启后注册 bili_* 工具；若只想在 QQ/微信解析视频、不想后台轮询 B 站消息，可取消勾选下方两项「后台监听」。">?</span></div>
+              </div>
+            </label>
+            <label class="bili-switch-item">
+              <input type="checkbox" id="biliListenDm" checked>
+              <div>
+                <strong>后台监听：主人与白名单 B 站私信</strong>
+                <div class="meta">定时接收新私信与视频卡片并自动回复（首次启用不刷历史旧消息）。</div>
+              </div>
+            </label>
+            <label class="bili-switch-item">
+              <input type="checkbox" id="biliListenMentions">
+              <div>
+                <strong>后台监听：评论区 @提及 与回复通知</strong>
+                <div class="meta">定时检测「回复我的」与「@我的」收件箱（受白名单保护）。</div>
+              </div>
+            </label>
+            <label class="bili-switch-item">
+              <input type="checkbox" id="biliAllowSendDm" checked>
+              <div>
+                <strong>允许哈基米发送 B 站私信</strong>
+                <div class="meta">仅限发给主人与白名单 UID（建议双方互相关注）。</div>
+              </div>
+            </label>
+            <label class="bili-switch-item">
+              <input type="checkbox" id="biliAllowPublicComment">
+              <div>
+                <strong>允许发表公开视频评论 / 楼中楼回复</strong>
+                <div class="meta">默认关闭防误发；开启后受下方每日配额硬限制。</div>
+              </div>
+            </label>
+          </div>
+
+          <div class="row" style="flex-wrap:wrap;gap:14px;margin-top:14px;align-items:flex-end">
+            <div style="min-width:160px">
+              <label for="biliPollSec">后台监听轮询间隔（秒）</label>
+              <input type="number" id="biliPollSec" min="10" max="600" step="5" value="25">
+            </div>
+            <div style="min-width:160px">
+              <label for="biliDailyCommentLimit">每日公开评论上限（条）</label>
+              <input type="number" id="biliDailyCommentLimit" min="0" max="50" step="1" value="10">
+            </div>
+            <div style="flex:1;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <button type="button" class="primary" id="biliSaveConfigBtn">保存 B 站配置</button>
+              <span class="meta" id="biliSaveConfigMsg" role="status"></span>
+            </div>
+          </div>
+          <div class="meta u-mt-8" id="biliPollerDiag"></div>
+        </section>
+
+        <section id="section-bili-roam" data-page="bilibili" class="card span-all">
+          <h2 data-note="0-Token 本地静默选题护栏 · 支持分享到 QQ 群/私聊与 B 站私信"><span class="ob-step-pill">3</span><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polygon points="16.2 7.8 14.1 14.1 7.8 16.2 9.9 9.9 16.2 7.8"/></svg>B 站自主漫游</h2>
+          <div class="meta" style="margin-bottom:10px">在作息窗口内本地 0-Token 静默选片，打包字幕与九宫格画面后唤醒品鉴分享。<span class="apple-help-tip" tabindex="0" role="note" aria-label="查看漫游安全机制" data-tip="非窗口时段或达日上限时 0 Token 消耗；全程禁止自动点赞以防 -403 风控，开关拨动即自动保存生效。">?</span></div>
+          <div class="bili-switch-grid" style="margin-bottom:10px">
+            <label class="bili-switch-item">
+              <input type="checkbox" id="biliRoamEnabled">
+              <div>
+                <strong>启用每日定时静默逛 B 站分享</strong>
+                <div class="meta">仅在作息窗口内触发，自动记录最近 300 条已看 BV 号去重，绝不重复刷同一支视频。</div>
+              </div>
+            </label>
+          </div>
+          <div class="row" style="flex-wrap:wrap;gap:12px">
+            <div class="u-flex-1-min160">
+              <label for="biliRoamWindow">每日作息时间窗</label>
+              <input type="text" id="biliRoamWindow" placeholder="20:00-23:30" value="20:00-23:30">
+            </div>
+            <div style="min-width:150px">
+              <label for="biliRoamDailyMax">每日最多逛片次数</label>
+              <input type="number" id="biliRoamDailyMax" min="0" max="5" step="1" value="1">
+            </div>
+            <div class="u-flex-2-min240">
+              <label for="biliRoamShareTarget">分享投递目标（留空默认发主人 B 站私信）</label>
+              <div class="row" style="gap:6px;margin-bottom:6px;flex-wrap:wrap">
+                <select class="u-flex-1-min200" id="biliRoamTargetPicker">
+                  <option value="">-- 从白名单选择 QQ 群 / 私聊 / B 站私信 --</option>
+                </select>
+                <button type="button" class="small" id="biliRoamTargetAddBtn">添加目标</button>
+              </div>
+              <input type="text" id="biliRoamShareTarget" placeholder="留空默认发主人 B 站私信；多目标逗号分隔（兼容中文冒号），如 group:123456, bili-dm">
+              <div id="biliRoamTargetChips" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px"></div>
+            </div>
+          </div>
+          <div class="bili-switch-grid u-mt-8">
+            <label class="bili-switch-item">
+              <input type="checkbox" id="biliRoamShareCover" checked>
+              <div>
+                <strong><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="17" height="17" rx="2.6"/><circle cx="8.8" cy="8.8" r="1.5"/><path d="m20.5 15.2-4.6-4.6L6 20.5"/></svg>分享到 QQ 时自动附带视频封面图</strong>
+                <div class="meta">投递给 QQ 群或私聊时先发高清视频封面图，再由猫猫自然补上分享感受与链接。</div>
+              </div>
+            </label>
+            <label class="bili-switch-item">
+              <input type="checkbox" id="biliRoamCommentEnabled">
+              <div>
+                <strong><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 14.5a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>逛 B 站刷到好片时顺手去评论区留评</strong>
+                <div class="meta">需开启「允许公开评论」；受日限额与同视频永久去重保护，仅在有梗时留一句短评。</div>
+              </div>
+            </label>
+          </div>
+          <div class="row" style="flex-wrap:wrap;gap:12px;margin-top:8px">
+            <div class="u-flex-1-min220">
+              <label for="biliRoamKeywords">爱看的选题关键词（逗号分隔）</label>
+              <input type="text" id="biliRoamKeywords" placeholder="哈基米, 猫咪, 鬼畜">
+            </div>
+            <div class="u-flex-1-min220">
+              <label for="biliRoamBlacklist">屏蔽黑名单词（逗号分隔）</label>
+              <input type="text" id="biliRoamBlacklist" placeholder="带货, 擦边, 标题党, 纯搬运">
+            </div>
+          </div>
+          <div class="row" style="margin-top:12px;gap:10px;flex-wrap:wrap;align-items:center">
+            <button type="button" class="primary" id="biliSaveRoamBtn">保存逛片分享配置</button>
+            <button type="button" class="small" id="biliRoamNowBtn">立即试逛一次（选片并唤醒分享）</button>
+            <span class="meta" id="biliSaveRoamMsg" role="status"></span>
+            <span class="meta" id="biliRoamNowMsg"></span>
+          </div>
+        </section>
+
+        <section id="section-bili-test-dm" data-page="bilibili" class="card">
+          <h2>私信连通测试</h2>
+          <details class="settings-group">
+            <summary>展开调试面板</summary>
+            <div class="settings-content">
+          <div class="meta">向主人账号发送测试私信，检验 <code>bili_jct</code> 与互关状态（收信人不可为当前登录小号）。</div>
+          <label for="biliTestDmMid">收信人 UID（留空默认用主人 UID）</label>
+          <input type="text" id="biliTestDmMid" placeholder="留空自动使用主人 UID">
+          <label for="biliTestDmText">测试消息内容</label>
+          <textarea id="biliTestDmText" rows="2">哈喽！我是 AGY 哈基米，B 站私信通道已经打通啦～</textarea>
+          <div class="row" style="margin-top:8px;gap:8px">
+            <button type="button" id="biliTestDmBtn">发送测试私信</button>
+            <span class="meta" id="biliTestDmMsg"></span>
+          </div>
+            </div>
+          </details>
+        </section>
+
+        <section id="section-bili-test-video" data-page="bilibili" class="card">
+          <h2>视频解析测试</h2>
+          <details class="settings-group">
+            <summary>展开调试面板</summary>
+            <div class="settings-content">
+          <div class="meta">输入任意 <code>BV</code> 号或视频链接，实测哈基米调用 <code>bili_read_video</code> 抽取 <b>FFmpeg 3×3 九宫格雪碧图 / 高清封面</b> + WBI 字幕 + 热评的效果。</div>
+          <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap">
+            <input class="u-flex-1-min180" type="text" id="biliPreviewTarget" placeholder="如：BV1Wf1bzsE2f 或 https://www.bilibili.com/video/BV...">
+            <select id="biliPreviewVisualMode" style="width:auto;min-width:155px">
+              <option value="auto">自动（无字幕抽九宫格）</option>
+              <option value="grid">强制 3×3 九宫格雪碧图</option>
+              <option value="cover">仅高清封面</option>
+              <option value="none">纯文本最速</option>
+            </select>
+            <button type="button" id="biliPreviewBtn">解析视频</button>
+          </div>
+          <div class="meta u-mt-6" id="biliPreviewMsg"></div>
+          <div id="biliPreviewVisualWrap" class="bili-preview-visual" hidden>
+            <img id="biliPreviewVisualImg" alt="视频视觉抽帧预览">
+            <div class="meta u-mt-4" id="biliPreviewVisualCaption"></div>
+          </div>
+          <div id="biliPreviewOutput" class="bili-preview-box" hidden></div>
+            </div>
+          </details>
+        </section>
+
+        <!-- 刷抖音：专用浏览器控制、故事板看图、限时自主观看与每日日报 -->
+        <div class="page-jump-nav v2-main-tabs span-all" id="douyinJumpNav" data-page="douyin" role="tablist" aria-label="刷抖音功能分组">
+          <button type="button" class="v2-main-tab is-active" data-jump-target="section-douyin-now" role="tab" aria-selected="true"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.5" width="12" height="19" rx="2.4"/><path d="M11 18.5h2"/></svg>实时画面与刷片</button>
+          <button type="button" class="v2-main-tab" data-jump-target="section-douyin-social" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 14.5a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>受控站内互动</button>
+          <button type="button" class="v2-main-tab" data-jump-target="section-douyin-report" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16"/><path d="M7 16v-5M12 16V7M17 16v-8"/></svg>刷片战报</button>
+        </div>
+        <section id="section-douyin-browser" data-page="douyin" class="card span-all">
+          <div class="bili-section-head">
+            <h2><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.5" width="12" height="19" rx="2.6"/><path d="M10.5 18.2h3"/></svg>专用浏览器与遥控台</h2>
+            <span class="pill" id="dyConnBadge">未启动</span>
+          </div>
+          <p class="meta">使用独立资料目录的专用浏览器访问网页版抖音，不干扰日常浏览器。</p>
+          <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center">
+            <button type="button" class="primary" id="dyOpenBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"/></svg>打开专用抖音浏览器（扫码/验证）</button>
+            <button type="button" class="small" id="dyRefreshBtn">刷新状态</button>
+            <button type="button" class="small is-subtle-danger" id="dyCloseBtn">关闭专用浏览器</button>
+          </div>
+          <div class="meta u-mt-8" id="dyBrowserMeta">检测专用浏览器中…</div>
+          <div class="row dy-transport-toolbar" style="gap:10px;flex-wrap:wrap;margin-top:12px;align-items:center">
+            <div class="lg-media-capsule" role="group" aria-label="播放遥控">
+              <button type="button" class="small" id="dyPrevBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5"/></svg>上一条</button>
+              <button type="button" class="small" id="dyPlayBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>播放</button>
+              <button type="button" class="small" id="dyPauseBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>暂停</button>
+              <button type="button" class="small" id="dyNextBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>下一条</button>
+              <button type="button" class="small" id="dyMuteToggleBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>静音切换</button>
+            </div>
+            <div class="lg-media-capsule is-secondary" role="group" aria-label="采样与窗口">
+              <button type="button" class="small" id="dyObserveBtn">抓 6 格故事板</button>
+              <button type="button" class="small" id="dyListenBtn">听 8 秒对白</button>
+              <button type="button" class="small" id="dyMinimizeBtn">静默最小化</button>
+              <button type="button" class="small" id="dyRestoreBtn">还原窗口</button>
+            </div>
+          </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center">
+            <input type="text" id="dySearchInput" placeholder="搜索抖音关键词（如：哈基米 / 美食）" style="flex:1;min-width:190px">
+            <button type="button" class="small" id="dySearchBtn">搜索视频</button>
+          </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center">
+            <input type="text" id="dyLiveUrlInput" class="u-flex-1-min240" placeholder="粘贴抖音或 B 站直播间链接（live.douyin.com / live.bilibili.com）">
+            <button type="button" class="small" id="dyOpenLiveBtn">只读进直播间</button>
+            <span class="meta"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.8 19.5 6v5.7c0 4.9-3.2 8.7-7.5 10.1-4.3-1.4-7.5-5.2-7.5-10.1V6L12 2.8Z"/></svg>只读模式：可实时看画面、抓故事板、听原声与读公屏弹幕，不自动发弹幕/送礼</span>
+          </div>
+          <div id="dyActionFeedback" class="meta lg-callout-banner" style="margin-top:10px"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg>点击上方遥控按钮即可控制专用浏览器，操作反馈与实时画面将在此同步显示。</div>
+          <div id="dySearchResults" class="meta u-mt-8"></div>
+        </section>
+
+        <section id="section-douyin-now" data-page="douyin" class="card">
+          <div class="bili-section-head" style="flex-wrap:wrap;gap:6px">
+            <h2><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2.4"/><path d="m10 9.5 5 3-5 3Z"/></svg>当前正在看（实时画面与弹幕）</h2>
+            <div class="u-flex-row">
+              <label class="meta" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;user-select:none" title="视频处于播放状态时，实时高频同步预览画面与进度条（声音由专用浏览器输出）">
+                <input type="checkbox" id="dyAutoLiveFrame" checked> <svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6.5" width="18" height="13" rx="2.4"/><path d="m8 2.8 4 3.7 4-3.7"/></svg> 实时同步画面
+              </label>
+              <button type="button" class="small" id="dySnapFrameBtn">刷新画面</button>
+              <span class="pill" id="dyWatchBadge">空闲</span>
+            </div>
+          </div>
+
+          <div id="dyLiveMonitor" class="dy-live-monitor" title="点击画面可快捷切换 播放 / 暂停">
+            <img id="dyLiveFrameImg" alt="抖音当前视频实时画面预览" style="width:100%;max-height:300px;object-fit:contain;display:block" hidden>
+            <div id="dyLivePlaceholder" class="meta">
+              <svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6.5" width="18" height="13" rx="2.4"/><path d="m8 2.8 4 3.7 4-3.7"/></svg> 尚未获取实时预览画面<br><span style="font-size:12px">打开专用抖音浏览器后，点击任意播放控制或「刷新画面」即可在面板内实时监看</span>
+            </div>
+            <div id="dyLiveOverlayPill" class="dy-live-overlay-pill">未连接</div>
+            <div id="dyLiveFrameTime" class="dy-live-frame-time" hidden>--:--:--</div>
+            <div id="dyLiveCenterFlash" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none;opacity:0;transition:opacity .22s ease">
+              <span id="dyLiveCenterIcon" class="dy-live-center-icon">▶</span>
+            </div>
+          </div>
+
+          <div id="dyProgressWrap" style="display:flex;align-items:center;gap:8px;margin-top:8px" hidden>
+            <span id="dyTimeCurrent" class="meta" style="font-variant-numeric:tabular-nums;min-width:42px">00:00</span>
+            <div class="sess-meter dy-progress-track" style="flex:1;width:auto">
+              <div id="dyProgressFill" class="sess-meter-fill" style="width:0%"></div>
+            </div>
+            <span id="dyTimeDuration" class="meta" style="font-variant-numeric:tabular-nums;min-width:42px;text-align:right">00:00</span>
+          </div>
+
+          <div id="dyCurrentVideoInfo" class="meta" style="margin-top:10px;line-height:1.65">尚未连接到抖音页面。点击「打开专用抖音浏览器」即可读取实时标题、作者与可见弹幕。</div>
+          <div id="dyStoryboardWrap" class="bili-preview-visual u-mt-10" hidden>
+            <img id="dyStoryboardImg" class="apple-inset-img" alt="抖音视频故事板采样预览">
+            <div class="meta u-mt-4" id="dyStoryboardCaption"></div>
+          </div>
+          <div id="dyAudioResultBox" class="meta lg-inset-box u-mt-10" style="padding:8px 10px;line-height:1.55" hidden></div>
+        </section>
+
+        <section id="section-douyin-config" data-page="douyin" class="card">
+          <div class="bili-section-head">
+            <h2><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 1.5M9.5 2.5h5"/></svg>有限自主观看与安全时段设置</h2>
+            <span class="pill g" id="dyWindowBadge">时段检测中</span>
+          </div>
+          <div class="setting-list">
+            <label class="setting-row u-pointer">
+              <div class="setting-row-info">
+                <span class="setting-row-title">启用刷抖音功能</span>
+                <div class="setting-row-desc">允许通过控制台或 MCP 工具控制专用浏览器刷抖音。</div>
+              </div>
+              <div class="setting-row-ctrl"><input type="checkbox" id="dyEnabled" checked></div>
+            </label>
+            <label class="setting-row u-pointer">
+              <div class="setting-row-info">
+                <span class="setting-row-title">启动时默认静音</span>
+                <div class="setting-row-desc">专用浏览器打开时自动静音，防止外放打扰。</div>
+              </div>
+              <div class="setting-row-ctrl"><input type="checkbox" id="dyMuteOnLaunch" checked></div>
+            </label>
+            <label class="setting-row u-pointer">
+              <div class="setting-row-info">
+                <span class="setting-row-title">静默最小化专用窗口</span>
+                <div class="setting-row-desc">通过 CDP 原生最小化仅收起专用抖音浏览器窗口，不干扰当前桌面工作。</div>
+              </div>
+              <div class="setting-row-ctrl"><input type="checkbox" id="dySilentMinimize"></div>
+            </label>
+            <label class="setting-row u-pointer">
+              <div class="setting-row-info">
+                <span class="setting-row-title">允许录制视频音轨听对白</span>
+                <div class="setting-row-desc">仅采集当前 &lt;video&gt; 音轨落盘供 Gemini 全模态收听（绝不访问麦克风）。</div>
+              </div>
+              <div class="setting-row-ctrl"><input type="checkbox" id="dyAudioEnabled" checked></div>
+            </label>
+            <label class="setting-row u-pointer">
+              <div class="setting-row-info">
+                <span class="setting-row-title">趣事同步到跨端共享记忆</span>
+                <div class="setting-row-desc">刷到特别有意思的视频时写入公开共享见闻（QQ 群聊也可自然聊起）。</div>
+              </div>
+              <div class="setting-row-ctrl"><input type="checkbox" id="dySyncSharedMem" checked></div>
+            </label>
+          </div>
+          <div class="lg-inset-group u-mt-10">
+            <div class="lg-inset-row">
+              <label class="u-flex-1" for="dyAllowedStartHour">每日允许时段（北京时间）</label>
+              <div class="row" style="gap:6px;align-items:center">
+                <input type="number" id="dyAllowedStartHour" min="0" max="23" style="width:72px"> <span>~</span>
+                <input type="number" id="dyAllowedEndHour" min="0" max="23" style="width:72px"> <span>时</span>
+              </div>
+            </div>
+            <div class="lg-inset-row" style="flex-wrap:wrap;gap:10px">
+              <div class="row" style="gap:6px;align-items:center;flex:1;min-width:160px">
+                <label class="u-flex-1" for="dySessionMinutes">单轮时长上限（分）</label>
+                <input class="u-w-80" type="number" id="dySessionMinutes" min="1" max="60">
+              </div>
+              <div class="row" style="gap:6px;align-items:center;flex:1;min-width:150px">
+                <label class="u-flex-1" for="dyStepIntervalSec">每步间隔（秒）</label>
+                <input class="u-w-80" type="number" id="dyStepIntervalSec" min="8" max="120">
+              </div>
+              <div class="row" style="gap:6px;align-items:center;flex:1;min-width:140px">
+                <label class="u-flex-1" for="dyDebugPort">CDP 端口</label>
+                <input type="number" id="dyDebugPort" min="1024" max="65535" style="width:88px">
+              </div>
+            </div>
+            <div class="lg-inset-row">
+              <label class="u-minw-110" for="dyBrowserPath">浏览器路径（可选）</label>
+              <input class="u-flex-1" type="text" id="dyBrowserPath" placeholder="留空自动探测本机 Edge / Chrome">
+            </div>
+          </div>
+          <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap;align-items:center">
+            <button type="button" class="primary" id="dySaveCfgBtn">保存设置</button>
+            <button type="button" class="small" id="dyStartWatchBtn">开始有限自主刷抖音</button>
+            <button type="button" class="small is-subtle-danger" id="dyStopWatchBtn">停止自主观看</button>
+            <span class="meta" id="dyConfigMsg" role="status"></span>
+          </div>
+        </section>
+
+        <section id="section-douyin-social" data-page="douyin" class="card span-all">
+          <details id="dySocialDetails">
+            <summary class="bili-section-head" style="cursor:pointer;list-style:none">
+              <h2 class="u-m-0"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 14.5a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>抖音社交互动</h2>
+              <div style="display:flex;align-items:center;gap:6px">
+                <span class="pill" id="dyChatPollerBadge">私信监听：已关闭</span>
+                <span class="pill" id="dySocialPauseBadge">账本正常</span>
+              </div>
+            </summary>
+            <p class="meta u-mt-8">仅对命中「许可好友白名单」的目标执行站内操作，遇验证码或重名歧义自动熔断暂停。</p>
+            <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">
+              <label style="min-width:120px">许可好友白名单</label>
+              <input class="u-flex-1-min220" type="text" id="dyAllowedFriends" placeholder="多个好友/群聊名称用逗号分隔（自动学习绑定 sec_uid，改名不失联）">
+              <button type="button" class="small" id="dyLoadContactsBtn">读取可见好友</button>
+            </div>
+            <div class="row" style="gap:8px;margin-top:6px;flex-wrap:wrap">
+              <label style="min-width:120px">主人永久 sec_uid</label>
+              <input class="u-flex-1-min220" type="text" id="dyOwnerSecUid" placeholder="可选：粘贴主人抖音主页链接或 MS4wLjABAAAA... 永久绑定">
+            </div>
+            <div id="dyContactsHint" class="meta u-mt-6"></div>
+
+            <div class="setting-list u-mt-10">
+              <div class="setting-row">
+                <div class="setting-row-info">
+                  <span class="setting-row-title">允许给白名单好友转发当前视频</span>
+                  <div class="setting-row-desc">仅从分享面板精确匹配唯一好友发送；每日上限 1~20 次。</div>
+                </div>
+                <div class="setting-row-ctrl" style="display:flex;align-items:center;gap:8px">
+                  <span class="meta">日限</span><input type="number" id="dyDailyForwardLimit" min="1" max="20" style="width:64px">
+                  <input type="checkbox" id="dyAllowForwardVideo">
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-row-info">
+                  <span class="setting-row-title">允许每日续火花问候（同好友每日限 1 次）</span>
+                  <div class="setting-row-desc">通过私信面板给白名单好友发送轻量问候；每日上限 1~10 次。</div>
+                </div>
+                <div class="setting-row-ctrl" style="display:flex;align-items:center;gap:8px">
+                  <span class="meta">日限</span><input type="number" id="dyDailySparkLimit" min="1" max="10" style="width:64px">
+                  <input type="checkbox" id="dyAllowSparkGreeting">
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-row-info">
+                  <span class="setting-row-title"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 14.5a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>白名单私信与群聊回复</span>
+                  <div class="meta" style="margin-top:2px">按巡检间隔监听白名单私信或群聊并用人设自动回复（请先在专用浏览器完成互关）。</div>
+                </div>
+                <div class="setting-row-ctrl u-flex-row">
+                  <span class="meta">日限</span><input type="number" id="dyDailyReplyLimit" min="1" max="100" style="width:60px">
+                  <span class="meta">巡检(秒)</span><input type="number" id="dyReplyPollIntervalSec" min="15" max="180" style="width:60px">
+                  <input type="checkbox" id="dyAllowAutoReply">
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-row-info">
+                  <span class="setting-row-title"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.8 19.5 6v5.7c0 4.9-3.2 8.7-7.5 10.1-4.3-1.4-7.5-5.2-7.5-10.1V6L12 2.8Z"/></svg>群聊仅被 @ 时回复与自动回执</span>
+                  <div class="setting-row-desc">在 0:2: 抖音群聊中仅当有人 @ 猫猫时才回复，并自动触发真实 @ 弹窗选中发送者，防群聊刷空日限额。</div>
+                </div>
+                <div class="setting-row-ctrl" style="display:flex;align-items:center;gap:8px">
+                  <input type="checkbox" id="dyGroupAtOnly" checked>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-row-info">
+                  <span class="setting-row-title"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2.4"/><path d="m10 9.5 5 3-5 3Z"/></svg>私信收到分享视频卡片自动先看后回</span>
+                  <div class="setting-row-desc">从消息卡片提取 aweme_id 自动点开观察画面与弹幕后再结合内容自然回复。</div>
+                </div>
+                <div class="setting-row-ctrl" style="display:flex;align-items:center;gap:8px">
+                  <input type="checkbox" id="dyAutoWatchSharedVideo" checked>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-row-info">
+                  <span class="setting-row-title">允许作品页发表公开评论（每视频永久限 1 次 · 支持 @{昵称} 真提及）</span>
+                  <div class="setting-row-desc">按 videoId 永久去重，同一视频绝不重复评论；每日上限 1~30 次。</div>
+                </div>
+                <div class="setting-row-ctrl" style="display:flex;align-items:center;gap:8px">
+                  <span class="meta">日限</span><input type="number" id="dyDailyCommentLimit" min="1" max="30" style="width:64px">
+                  <input type="checkbox" id="dyAllowPublicComment">
+                </div>
+              </div>
+            </div>
+
+            <div class="row u-row-wrap-mt">
+              <button type="button" class="primary small" id="dySaveSocialBtn">保存社交开关与白名单</button>
+              <button type="button" class="small" id="dyPollChatBtn">立即巡检私信</button>
+              <button type="button" class="small" id="dyClearPauseBtn" hidden><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="11" width="15" height="10" rx="2.2"/><path d="M8 11V7a4 4 0 0 1 7.6-1.7"/></svg>解除熔断暂停</button>
+            </div>
+
+            <div class="row u-row-wrap-mt">
+              <input type="text" id="dyTestFriendInput" placeholder="白名单好友昵称" style="width:160px">
+              <button type="button" class="small" id="dyTestForwardBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3m0 0-4 4m4-4 4 4"/><path d="M4 15v3.5A2.5 2.5 0 0 0 6.5 21h11a2.5 2.5 0 0 0 2.5-2.5V15"/></svg>转发当前视频</button>
+              <input type="text" id="dyTestSparkText" placeholder="可选续火花问候语" style="flex:1;min-width:150px">
+              <button type="button" class="small" id="dyTestSparkBtn">发续火花</button>
+            </div>
+            <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">
+              <input class="u-flex-1-min220" type="text" id="dyTestCommentInput" placeholder="输入公开评论内容（<=120 字）">
+              <button type="button" class="small" id="dyTestCommentBtn">发公开评论</button>
+            </div>
+            <div id="dyLedgerSummary" class="meta" style="margin-top:10px;line-height:1.6">今日账本加载中…</div>
+          </details>
+        </section>
+
+        <section id="section-douyin-report" data-page="douyin" class="card span-all">
+          <div class="bili-section-head">
+            <h2><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/></svg>兴趣画像 · 观看记录与今日日报</h2>
+            <button type="button" class="small primary" id="dyReportBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>生成今日 Markdown 日报</button>
+          </div>
+          <div id="dyInterestsBox" class="meta u-mt-6">暂无积累兴趣标签</div>
+          <div id="dyHistoryList" class="tool-log-table" style="margin-top:10px;max-height:220px;overflow:auto"><span class="meta">暂无观看记录</span></div>
+          <pre id="dyReportBox" class="bili-preview-box" style="margin-top:10px;white-space:pre-wrap" hidden></pre>
+        </section>
+
+        <div class="page-jump-nav v2-main-tabs span-all" id="ncmJumpNav" data-page="ncm" role="tablist" aria-label="网易云接入功能分组" hidden>
+          <button type="button" class="v2-main-tab is-active" data-jump-target="section-ncm-stage" role="tab" aria-selected="true"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>黑胶舞台与账号</button>
+          <button type="button" class="v2-main-tab" data-jump-target="section-ncm-config" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.2"/><circle cx="15" cy="17" r="2.2"/></svg>监听与联动设置</button>
+          <button type="button" class="v2-main-tab" data-jump-target="section-ncm-cards" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.8"/></svg>听歌记忆卡</button>
+        </div>
+        <section id="section-ncm-stage" data-page="ncm" class="card span-all" hidden>
+          <div class="bili-section-head u-row-wrap">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <h2 class="u-m-0"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>网易云音乐「一起听」实时舞台</h2>
+              <span class="v2-op-badge" id="ncmStageBadge">未在房间</span>
+              <span class="v2-op-badge" id="ncmClientHookBadge">进程钩子静默待命</span>
+            </div>
+            <button type="button" class="small" id="ncmRefreshBtn">刷新状态</button>
+          </div>
+          <div class="ncm-stage-grid">
+            <div class="ncm-vinyl-col">
+              <div class="ncm-vinyl-disc" id="ncmVinylDisc">
+                <div class="ncm-vinyl-cover">
+                  <img id="ncmCoverImg" alt="当前播放专辑封面" hidden>
+                  <span id="ncmVinylFallback" aria-hidden="true"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.6"/></svg></span>
+                </div>
+              </div>
+              <div style="text-align:center;width:100%">
+                <strong id="ncmTrackTitle" style="font-size:15px;display:block">暂未播放歌曲</strong>
+                <div class="meta" id="ncmTrackArtist" style="margin-top:2px">开启一起听或在 QQ 发送网易云链接后，这里会实时展示歌曲与滚动歌词</div>
+                <div id="ncmTrackCardPills" style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin-top:6px"></div>
+              </div>
+              <div class="ncm-progress-wrap">
+                <span id="ncmTimeCur">00:00</span>
+                <div class="ncm-progress-bar"><div class="ncm-progress-fill" id="ncmProgressFill" style="width:0%"></div></div>
+                <span id="ncmTimeDur">00:00</span>
+              </div>
+            </div>
+            <div class="ncm-lyrics-box" id="ncmLyricsBox">
+              <div class="ncm-lyric-line is-empty">等待同步播放进度与逐字歌词…</div>
+            </div>
+          </div>
+        </section>
+
+        <section id="section-ncm-account" data-page="ncm" class="card" hidden>
+          <div class="bili-section-head">
+            <h2><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.5" width="12" height="19" rx="2.6"/><path d="M10.5 18.2h3"/></svg>独立小号扫码绑定</h2>
+            <div style="display:flex;gap:8px">
+              <button type="button" class="small primary" id="ncmQrStartBtn">扫码登录小号</button>
+              <button type="button" class="small is-subtle-danger" id="ncmLogoutBtn" hidden>退出登录</button>
+            </div>
+          </div>
+          <div class="meta u-mt-6" id="ncmAccountStatus">尚未登录网易云小号（请使用独立小号扫码，避免主号风控）。</div>
+          <div id="ncmQrStage" class="bili-qr-box" hidden>
+            <div class="bili-qr-img-frame">
+              <img id="ncmQrImg" alt="网易云扫码登录二维码">
+            </div>
+            <strong id="ncmQrTitle">请使用网易云小号手机 App 扫码</strong>
+            <div class="meta" id="ncmQrHint">扫码后在手机点击确认，页面会自动完成绑定。</div>
+          </div>
+        </section>
+
+        <section id="section-ncm-room" data-page="ncm" class="card" hidden>
+          <div class="bili-section-head">
+            <h2><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="13" width="4" height="6" rx="1.5"/><rect x="17" y="13" width="4" height="6" rx="1.5"/></svg>一起听房间与歌单控制</h2>
+            <button type="button" class="small is-subtle-danger" id="ncmRoomLeaveBtn" hidden>退出房间</button>
+          </div>
+          <div class="meta u-mt-6" id="ncmRoomInviteRow" hidden></div>
+          <div class="row" style="margin-top:10px;gap:8px">
+            <input type="text" id="ncmRoomInput" placeholder="留空一键创建新房，或粘贴 163cn.tv / 一起听邀请文案加入" style="flex:1">
+            <button type="button" class="small primary" id="ncmRoomJoinBtn">创建 / 加入房间</button>
+          </div>
+          <div class="row" style="margin-top:8px;gap:8px">
+            <input type="text" id="ncmQueueInput" placeholder="输入歌名或歌手推歌进一起听歌单…" style="flex:1">
+            <button type="button" class="small" id="ncmQueueAddBtn">搜歌推入</button>
+            <button type="button" class="small" id="ncmQueueNextBtn">切下一首</button>
+          </div>
+          <div class="row" style="margin-top:8px;gap:8px">
+            <input type="text" id="ncmLinkTestInput" placeholder="粘贴网易云单曲链接测试高潮 30s 试听与缓存…" style="flex:1">
+            <button type="button" class="small" id="ncmLinkTestBtn">测试解析</button>
+          </div>
+          <div class="meta u-mt-6" id="ncmActionMsg" role="status"></div>
+        </section>
+
+        <section id="section-ncm-config" data-page="ncm" class="card span-all" hidden>
+          <div class="bili-section-head">
+            <h2><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>客户端联动与防打扰设置</h2>
+            <button type="button" class="small primary" id="ncmSaveCfgBtn">保存设置</button>
+          </div>
+          <div class="setting-list u-mt-8">
+            <label class="setting-row u-pointer">
+              <div class="setting-row-info">
+                <span class="setting-row-title">启用网易云一起听与链接解析</span>
+                <div class="setting-row-desc">允许猫猫解析网易云音乐链接并接入独立小号一起听房间。</div>
+              </div>
+              <div class="setting-row-ctrl"><input type="checkbox" id="ncmCfgEnabled" checked></div>
+            </label>
+            <label class="setting-row u-pointer">
+              <div class="setting-row-info">
+                <span class="setting-row-title">主人私聊发一起听链接时自动进房</span>
+                <div class="setting-row-desc">收到主人发送的 163cn.tv 一起听邀请链接时自动进房同步听歌。</div>
+              </div>
+              <div class="setting-row-ctrl"><input type="checkbox" id="ncmCfgAutoLink" checked></div>
+            </label>
+            <label class="setting-row u-pointer">
+              <div class="setting-row-info">
+                <span class="setting-row-title">启用本机网易云启动事件钩子</span>
+                <div class="setting-row-desc">仅在本机启动网易云客户端时触发事件通知，日常保持 0 闲时轮询。</div>
+              </div>
+              <div class="setting-row-ctrl"><input type="checkbox" id="ncmCfgHook" checked></div>
+            </label>
+            <label class="setting-row u-pointer">
+              <div class="setting-row-info">
+                <span class="setting-row-title">打开网易云未开一起听时客观唤醒</span>
+                <div class="setting-row-desc">检测到本机打开网易云但尚未发起一起听时轻度唤醒猫猫。</div>
+              </div>
+              <div class="setting-row-ctrl"><input type="checkbox" id="ncmCfgSoloOpen" checked></div>
+            </label>
+            <label class="setting-row u-pointer">
+              <div class="setting-row-info">
+                <span class="setting-row-title">本机客户端退出或房间仅剩自己时自动停听</span>
+                <div class="setting-row-desc">防止主人离开后小号独自滞留房间消耗资源。</div>
+              </div>
+              <div class="setting-row-ctrl"><input type="checkbox" id="ncmCfgAutoStop" checked></div>
+            </label>
+          </div>
+          <div class="lg-inset-group u-mt-10">
+            <div class="lg-inset-row">
+              <label class="u-minw-110" for="ncmCfgClientPath">本机网易云路径（可选）</label>
+              <input class="u-flex-1" type="text" id="ncmCfgClientPath" placeholder="留空自动匹配 cloudmusic 进程（如 D:\CloudMusic）">
+            </div>
+            <div class="lg-inset-row" style="flex-wrap:wrap;gap:12px">
+              <div class="row" style="gap:6px;align-items:center;flex:1;min-width:170px">
+                <label class="u-flex-1" for="ncmCfgSoloCdMin">启动提醒冷却（分）</label>
+                <input class="u-w-80" type="number" id="ncmCfgSoloCdMin" min="1" max="1440" value="30">
+              </div>
+              <div class="row" style="gap:6px;align-items:center;flex:1;min-width:170px">
+                <label class="u-flex-1" for="ncmCfgDebounceSec">切歌同步防抖（秒）</label>
+                <input class="u-w-80" type="number" id="ncmCfgDebounceSec" min="3" max="300" value="15">
+              </div>
+            </div>
+          </div>
+          <div class="meta u-mt-6" id="ncmSaveCfgMsg" role="status"></div>
+        </section>
+
+        <section id="section-ncm-cards" data-page="ncm" class="card span-all" hidden>
+          <div class="bili-section-head">
+            <h2><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M3 12h18"/></svg>听感记忆卡片与运行日志</h2>
+            <button type="button" class="small is-subtle-danger" id="ncmClearLogsBtn">清空日志</button>
+          </div>
+          <div id="ncmCardsGrid" class="ncm-cards-grid"><div class="meta">暂无已缓存的听感卡片</div></div>
+          <pre id="ncmLogsBox" class="bili-preview-box" style="margin-top:12px;max-height:180px;overflow:auto">暂无运行日志</pre>
+        </section>

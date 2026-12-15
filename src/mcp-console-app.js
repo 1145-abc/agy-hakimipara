@@ -1,5 +1,7 @@
 #!/usr/bin/env node
+import { readConsoleHtmlCached } from './console-template-assembler.js';
 import { compactCssPreservingStrings, compactJsPreservingTemplates } from './mcp-console-compactor.js';
+import { assembleConsoleTemplate } from './console-template-assembler.js';
 /**
  * Antigravity QQ 猫猫官方 MCP App 控制台服务 (src/mcp-console-app.js)
  *
@@ -303,8 +305,7 @@ export function buildMcpConsoleHtml() {
   if (cachedMcpHtmlBody && cachedMcpHtmlKey === cacheKey) {
     return cachedMcpHtmlBody;
   }
-  const htmlPath = path.join(CODE_ROOT, 'public', 'console.html');
-  const rawHtml = fs.readFileSync(htmlPath, 'utf8');
+  const rawHtml = readConsoleHtmlCached(CODE_ROOT);
   const extAppsIife = getExtAppsInlineIife();
 
   const adapterScript = `

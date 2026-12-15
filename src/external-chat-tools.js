@@ -155,6 +155,50 @@ function resolveLocalBridgeBaseUrl({ bridgeControlUrl = '', workspaceDir = '', s
   return ['http:', '//127.0.0.1:3120'].join('');
 }
 
+function queryInProcessCatMemory({ sqliteMemory = null, sessionKey = '', query = '', limit = 6 }) {
+  const q = String(query || '').trim();
+  if (!q) return { ok: true, facts: [], note: '未提供查询词' };
+  if (!sqliteMemory || typeof sqliteMemory.recall !== 'function') return null;
+  const cleanKey = String(sessionKey || '').trim();
+  const isGroup = /(?:^|:)group:/i.test(cleanKey);
+  const maxItems = Math.min(12, Math.max(1, Number(limit) || 6));
+  try {
+    const recalled = sqliteMemory.recall({
+      scope: cleanKey || 'global',
+      query: q,
+      limit: maxItems,
+      includeDm: !isGroup && Boolean(cleanKey),
+      includeNoInject: true,
+    });
+    const rawFacts = Array.isArray(recalled) ? recalled : (Array.isArray(recalled?.facts) ? recalled.facts : []);
+    const facts = rawFacts
+      .filter((f) => {
+        if (!f) return false;
+        if (isGroup && String(f.visibility || 'public').toLowerCase() === 'dm') return false;
+        return true;
+      })
+      .slice(0, maxItems)
+      .map((f) => ({
+        id: f.id,
+        scope: f.scope || cleanKey || 'global',
+        category: f.category || '',
+        factKey: f.factKey ?? f.fact_key ?? '',
+        content: f.content || '',
+        importance: f.importance ?? 1,
+        updatedAt: f.updatedAt ?? f.updated_at ?? 0,
+      }));
+    return {
+      ok: true,
+      engine: 'in-process-fts5',
+      count: facts.length,
+      facts,
+      ...(facts.length === 0 ? { note: '未在猫的记忆中检索到匹配条目' } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
 function queryLocalCatMemoryReadOnly({ stateDir = '', sessionKey = '', query = '', limit = 6 }) {
   const q = String(query || '').trim();
   if (!q || !stateDir) return { ok: true, facts: [], note: '未提供查询词或记忆目录为空' };
@@ -319,6 +363,7 @@ export function buildDefaultExternalChatToolset({
   bridgeControlUrl = '',
   stateDir = '',
   workspaceDir = '',
+  sqliteMemory = null,
   fetchImpl = fetch,
   intentFilter = null,
 } = {}) {
@@ -459,7 +504,9 @@ export function buildDefaultExternalChatToolset({
     return parsed;
   }
 
-  async function executeToolCall({ name, args = {} }) {
+  async function executeToolCall(callOrName, maybeArgs = {}) {
+    const name = typeof callOrName === 'string' ? callOrName : callOrName?.name;
+    const args = (typeof callOrName === 'string' ? maybeArgs : callOrName?.args) || {};
     const toolName = String(name || '').trim();
     if (toolName === 'get_current_time') {
       const now = new Date();
@@ -493,6 +540,13 @@ export function buildDefaultExternalChatToolset({
     }
 
     if (toolName === 'cat_memory_lookup') {
+      const fastHit = queryInProcessCatMemory({
+        sqliteMemory,
+        sessionKey: cleanSessionKey,
+        query: args?.query,
+        limit: args?.limit,
+      });
+      if (fastHit) return fastHit;
       return queryLocalCatMemoryReadOnly({
         stateDir,
         sessionKey: cleanSessionKey,

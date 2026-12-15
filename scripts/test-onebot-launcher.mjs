@@ -1,3 +1,4 @@
+import { assembleConsoleTemplate } from '../src/console-template-assembler.js';
 // OneBot 协议端无黑窗后台托管、直聊极速唤醒参数与控制台布局离线单测。
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -76,7 +77,7 @@ test('onebot-launcher: 真实后台无黑窗子进程拉起、日志接管与干
 test('speed tuning & feedback section position wiring completeness', () => {
   const bridgeSrc = readBridgeSourceTree(process.cwd());
   const lsSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'client-ls-runner.js'), 'utf8');
-  const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+  const htmlSrc = assembleConsoleTemplate(path.join(process.cwd(), 'public', 'console.html'));
 
   assert.match(bridgeSrc, /directBatchWindowMs:\s*500/);
   assert.match(bridgeSrc, /isDirectWake/);

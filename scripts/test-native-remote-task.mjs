@@ -1,3 +1,8 @@
+import { fileURLToPath as __shimFileUrl } from 'node:url';
+import { dirname as __shimDir, resolve as __shimResolve } from 'node:path';
+import { installSplitSourceTestShim as __installSplitShim } from './helpers/split-source-test-shim.mjs';
+__installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
+import { assembleConsoleTemplate } from '../src/console-template-assembler.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -689,9 +694,9 @@ test('RemoteTask-7: 四层物理总开关（默认关闭断电 → 控制台开�
   assert.equal(cancelledAskOut.cancelled, true);
 
   // 4. 校验控制台前端 HTML 与脚本完整挂载了物理总开关面板控件
-  const html = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+  const html = assembleConsoleTemplate(path.join(process.cwd(), 'public', 'console.html'));
   const secJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'slang-security.js'), 'utf8');
-  const routerJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'router.js'), 'utf8');
+  const routerJs = (fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'router.js'), 'utf8') + '\n' + fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'overview-dashboard.js'), 'utf8'));
   for (const id of ['section-remote-task', 'rtEnabled', 'rtStatusBadge', 'rtModel', 'rtExtraAllowedIds', 'rtAllowWechat', 'rtSaveBtn', 'rtTaskList']) {
     assert.ok(html.includes(`id="${id}"`), `console.html 缺少远程派活控件 #${id}`);
   }

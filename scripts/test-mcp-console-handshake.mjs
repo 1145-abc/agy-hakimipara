@@ -1,3 +1,7 @@
+import { fileURLToPath as __shimFileUrl } from 'node:url';
+import { dirname as __shimDir, resolve as __shimResolve } from 'node:path';
+import { installSplitSourceTestShim as __installSplitShim } from './helpers/split-source-test-shim.mjs';
+__installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -692,7 +696,7 @@ test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二�
   assert.match(lgCssSrc, /\.mem-member-item\s*\{\s*content-visibility:\s*auto/, '长期记忆群友列表项必须开启 content-visibility:auto 视口虚拟化');
   assert.match(lgCssSrc, /#memPaneAffection\s+tbody\s+tr\s*\{[\s\S]*?content-visibility:\s*auto/, '长期记忆好感度表格行必须开启 content-visibility:auto 视口虚拟化');
   assert.match(lgCssSrc, /#liveTimeline\s+\.live-turn:not\(\.is-running\)\s*\{[\s\S]*?content-visibility:\s*auto/, '实时围观历史轮次卡片必须开启 content-visibility:auto 视口虚拟化并保留 .is-running 实时滚底精度');
-  const memJsSrc = fs.readFileSync(path.join(REPO_ROOT, 'public/views/memory.js'), 'utf8');
+  const memJsSrc = (fs.readFileSync(path.join(REPO_ROOT, 'public/views/memory.js'), 'utf8') + '\n' + fs.readFileSync(path.join(REPO_ROOT, 'public/views/memory-starmap.js'), 'utf8'));
   assert.match(memJsSrc, /ensureMemProfileListDelegation\(profList\)/, '长期记忆成员列表必须采用单事件委托取代逐项重复绑定');
   assert.match(memJsSrc, /profList\.__memRenderedSig\s*===\s*nextSig/, '长期记忆成员列表必须具备签名比对跳过无变更 innerHTML 重建');
   assert.match(memJsSrc, /runMemTopTabLoader\(tab\);\s*\},\s*(?:190|300)\)/, '长期记忆二级子面板切换应支持滑块着陆后错峰拉取与 30s 新鲜度缓存');

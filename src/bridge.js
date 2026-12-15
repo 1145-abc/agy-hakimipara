@@ -129,6 +129,7 @@ import { createWakePromptAndScheduler } from './bridge/wake-prompt-and-scheduler
 import { createIncomingCommandAndChatHandler } from './bridge/incoming-command-and-chat-handler.js';
 import { createMuxAndNoticeRuntime } from './bridge/mux-and-notice-runtime.js';
 import { createSessionRegistry } from './bridge/session-registry.js';
+import { syncV1SocialLoopForMode } from './bridge/domain-context-facade.js';
 import {
   ADMIN_ONLY_V2_PATHS, TOKENLESS_AGENT_ALLOWED_PREFIXES, createBiliRoamCoverRuntime,
   createConsoleAuthAndTurnGuards, createSemanticAndRolloverRuntime,
@@ -193,7 +194,7 @@ const {
 const {
   ROLES_DIR, PRESET_BACKUP_DIR, roleFilePath, roleWarnings, roleSummaries, validateRoleName,
   validateRoleContent, readRoleContent, writeRoleContent, knownPresetName, catAgentsMdPath,
-  readPresetPromptText, backupPresetFile, listPresetBackups, presetStatus, presetPromptWarnings,
+  readPresetPromptText, backupPresetFile, listPresetBackups, presetStatus, presetPromptWarnings, invalidateRolePresetCache,
 } = createRoleAndPresetFileManager({
   rootDir: ROOT,
   codeRoot: CODE_ROOT,
@@ -599,11 +600,31 @@ async function main() {
   const factCheckAutoCooldown = new Map();
   const pendingFactCheckPrevCooldown = new Map();
   const pendingFactCheckByKey = new Map();
+  function rollbackFactCheckAutoCooldown(key, reason) {
+    if (String(reason ?? '').split(':')[0] !== 'fact_check_auto') return;
+    if (!pendingFactCheckPrevCooldown.has(key)) return;
+    const prev = pendingFactCheckPrevCooldown.get(key);
+    pendingFactCheckPrevCooldown.delete(key);
+    if (Number.isFinite(prev) && prev > 0) {
+      factCheckAutoCooldown.set(key, prev);
+    } else {
+      factCheckAutoCooldown.delete(key);
+    }
+  }
+  function clearPendingFactCheckCooldown(key, reason) {
+    if (String(reason ?? '').split(':')[0] === 'fact_check_auto') {
+      pendingFactCheckPrevCooldown.delete(key);
+    }
+  }
+  const botPermissions = createBotPermissionsManager({ stateDir: STATE_DIR, atomicWriteJson });
   const sessionRegistry = createSessionRegistry({
     byKeyMaps: [
       slangWindows, slangExtractionCooldowns, slangSubmitTimes, feedbackTimes, turnNoticeTimes,
       wakeConfigMissCount, sessionPromises, promptQueues, pendingCarryoverReasons, genericWakeCounter,
       genericChannelLocks, pendingNcmEventByKey, messageMediaStore, seenForwardIds,
+      activeTurnReadOnlyLeases, forwardMediaRefs,
+      { store: pendingWakeLeaseTimers, isTimerMap: true },
+      { store: activeWaits, isWaitMap: true },
       { store: sessionTransportMap, isTransport: true },
       factCheckAutoCooldown, pendingFactCheckPrevCooldown, pendingFactCheckByKey,
       social.states, social.recentMessages, social.pendingSummaries, social.silentContext,
@@ -623,26 +644,11 @@ async function main() {
       { name: 'wakeConfigMissCount', store: wakeConfigMissCount, maxEntries: 2000 },
       { name: 'modelAppliedSessions', store: modelAppliedSessions, maxEntries: 2000 },
       { name: 'seenMessageIds', store: seenMessageIds, maxEntries: 8000 },
+      { name: 'activeTurnReadOnlyLeases', store: activeTurnReadOnlyLeases, maxEntries: 2000 },
+      { name: 'forwardMediaRefs', store: forwardMediaRefs, maxEntries: 2000 },
     ],
   });
   setInterval(() => { sessionRegistry.sweepBoundedStores(); }, 300_000).unref?.();
-  function rollbackFactCheckAutoCooldown(key, reason) {
-    if (String(reason ?? '').split(':')[0] !== 'fact_check_auto') return;
-    if (!pendingFactCheckPrevCooldown.has(key)) return;
-    const prev = pendingFactCheckPrevCooldown.get(key);
-    pendingFactCheckPrevCooldown.delete(key);
-    if (Number.isFinite(prev) && prev > 0) {
-      factCheckAutoCooldown.set(key, prev);
-    } else {
-      factCheckAutoCooldown.delete(key);
-    }
-  }
-  function clearPendingFactCheckCooldown(key, reason) {
-    if (String(reason ?? '').split(':')[0] === 'fact_check_auto') {
-      pendingFactCheckPrevCooldown.delete(key);
-    }
-  }
-  const botPermissions = createBotPermissionsManager({ stateDir: STATE_DIR, atomicWriteJson });
   const silenceJudge = createSilenceJudge(cfg.socialV2?.silenceJudge);
   loadMonitor.enable(cfg.agy?.performance?.metrics !== false);
   const runtimeMetrics = createRuntimeMetrics();
@@ -657,6 +663,7 @@ async function main() {
     log,
   });
   globalThis.__sqliteMemoryClose = () => sqliteMemory.close();
+  api.setSqliteMemory?.(sqliteMemory);
 
   const runtimeDb = createRuntimeDb({ stateDir: STATE_DIR, log });
   const slowWorkerPool = createSlowWorkerPool({
@@ -778,7 +785,12 @@ async function main() {
     getDshReady: () => dshReady,
     setDshReady: (v) => { dshReady = v; },
     getCurrentMode: () => currentMode,
-    setCurrentMode: (v) => { currentMode = v; },
+    setCurrentMode: (v) => {
+      currentMode = v;
+      if (typeof startSocialLoop === 'function') {
+        syncV1SocialLoopForMode({ currentMode: v, socialEnabled: cfg.social?.enabled !== false, social, startSocialLoop });
+      }
+    },
     setModeKnown: (v) => { modeKnown = v; },
     getClosedAgentPreset: () => closedAgentPreset,
     setClosedAgentPreset: (v) => { closedAgentPreset = v; },
@@ -1116,7 +1128,7 @@ async function main() {
         st.sleepTimer = null;
       }
       st.wakeConfig = defaultWakeConfigV2(key);
-      if (!opts.skipSave) saveSocialV2State();
+      if (!opts.skipSave) saveSocialV2State(key ? { key } : undefined);
       if (key) setupSleepTimerV2(key);
       log('[reserved2] 唤醒配置无任何触发条件，已重置为默认配置，避免永眠');
     }
@@ -1209,9 +1221,7 @@ async function main() {
     flushSummaries,
   } = socialV1Engine;
 
-  if (cfg.social?.enabled !== false) {
-    startSocialLoop();
-  }
+  syncV1SocialLoopForMode({ currentMode, socialEnabled: cfg.social?.enabled !== false, social, startSocialLoop });
 
   const {
     replyInfoCache, assertGroupMember, resolveGroupMemberName, resolveReplyInfo,
@@ -1225,7 +1235,7 @@ async function main() {
     appendSocialV2PokeImpl, recordSentMessagesV2, hasAtAllWithoutExplicitSelf, isGroupMutedNow,
     markGroupMuted, handleGroupBanNotice, handleGroupIncreaseNotice, readThroughSeqV2,
     noteModelMessagesV2, requestedReadThroughSeqV2, acknowledgeMessagesV2, wakeReasonSeq,
-    findV2MessageBySeq, buildTimeSenseLine, preCacheWakeSnapshotImages, buildWakeSnapshotV2,
+    findV2MessageBySeq, buildTimeSenseLine, warmIncomingMediaForWake, preCacheWakeSnapshotImages, buildWakeSnapshotV2,
     replyTimingV2, selfIdentityTextV2,
   } = createSnapshotAndNoticesRuntime({
     STATE_DIR, SEND_TIMEOUT_MS,
@@ -1284,7 +1294,7 @@ async function main() {
     STATE_DIR, TURN_BUSY_LEASE_MS, MAX_SEEN_MESSAGE_IDS, cfg, socialV2, sqliteMemory, runtimeDb, observeIncomingSlangReactionV2,
     sharedMemory, refImageStore, companionState, agyDailySchedule, groupStyleManager,
     ncmTogether, semanticAux, extensionManager, ownerProactiveScheduler, seenMessageIds,
-    selfRefShownSessions, activeTurnReadOnlyLeases, hostLookupUsedKeys, pendingFactCheckByKey,
+    selfRefShownSessions, activeTurnReadOnlyLeases, hostLookupUsedKeys, pendingFactCheckByKey, sessionRegistry,
     pendingNcmEventByKey, pendingWakeKeys, wakeConfigUpdatedKeys, markReadCalledKeys,
     wakeConfigMissCount, messageMediaStore, promptQueues, v2TurnStartAt, collectors,
     turnLeaseNoted,
@@ -1428,8 +1438,8 @@ async function main() {
       hasActiveSemanticAuxTurns, v2TurnStartAt, learnerCollectors, biliRuntime,
       isOwnerChatSessionKey, isOwnerBiliSessionKey,
     });
-    const resolveSessionDisplayMeta = (key, contacts = memContactsCache, overviewCacheRef = null) => resolveSessionDisplayMetaImpl(key, contacts, overviewCacheRef);
-    const buildLiveSessionDisplayPayload = (rawStatus, history = [], contacts = memContactsCache) => buildLiveSessionDisplayPayloadImpl(rawStatus, history, contacts);
+    function resolveSessionDisplayMeta(key, contacts = memContactsCache, overviewCacheRef = null) { return resolveSessionDisplayMetaImpl(key, contacts, overviewCacheRef); }
+    function buildLiveSessionDisplayPayload(rawStatus, history = [], contacts = memContactsCache) { return buildLiveSessionDisplayPayloadImpl(rawStatus, history, contacts); }
     const adminOnlyV2Paths = ADMIN_ONLY_V2_PATHS;
     const tokenlessAgentAllowedPrefixes = TOKENLESS_AGENT_ALLOWED_PREFIXES;
     const chatWithDesktopPet = createDesktopPetChatRunner({
@@ -1461,7 +1471,7 @@ async function main() {
       port, tokenEq, agentTokenOk, desktopOwnerToken,
       getConsoleToken: () => consoleToken, setConsoleToken: (v) => { consoleToken = v; },
       hasActiveNonOwnerCatTurn, resolveSessionDisplayMeta, buildLiveSessionDisplayPayload,
-      adminOnlyV2Paths, tokenlessAgentAllowedPrefixes, remoteTaskRunner, joinRequestManager,
+      adminOnlyV2Paths, tokenlessAgentAllowedPrefixes, remoteTaskRunner, joinRequestManager, sessionRegistry,
       desktopPetRuntime, chatWithDesktopPet, resolveSelfAvatarPath,
       isBlockedAvatarUid: (uid) => { if (isVirtualSystemUid(uid)) return true; return false; },
       guardResponseAlive: (res) => { if (res.headersSent || res.writableEnded || res.destroyed) return; return true; },
@@ -1519,7 +1529,7 @@ async function main() {
       readStickerImageBuffer, getSelfAvatarThumbForSession, releaseLock, spawnDetached,
       appendActivity, readActivityTail, log, acknowledgeMessagesV2, agyEffortOptions, allowSlangSubmit,
       allowed, appendFeedbackEntry, appendMemoryV2, applyContactsSnapshot, applyRoleInjectLimit,
-      applyStickerNoteV2, assertGroupMember, backupPresetFile, resolveWechatLauncherConfig,
+      applyStickerNoteV2, assertGroupMember, backupPresetFile, invalidateRolePresetCache, resolveWechatLauncherConfig,
       normalizeWechatConfig, isWechatKey, getBotForKey, resolveSessionPlatform, parsePlatformKey,
       makePlatformKey, contactCompositeKey, isGroupSessionKey, isPrivateSessionKey,
       buildV2TargetTokenHeader, isCliProcessIdentityBound, cancelAllSocialTimers, cancelPendingEntry, cancelProactiveCheckV2,
@@ -1649,13 +1659,14 @@ async function main() {
     appendSummary, triggerActiveDurationExit, scheduleSocialReply, isDirectAddress, enterActive,
     buildContextBlock, deliverPrompt, sendQueueHintOnce, appendSocialV2Poke, getSocialV2State,
     scheduleWakeV2,
+    warmIncomingMediaForWake,
     isOwnerUser,
     isPokeBlockedByOverride: (a, b) => resolveSessionWakeOverrideV2(b || a)?.preset === 'at_only',
     appendActivity, log,
   });
 
   const {
-    cancelPendingEntry, handlePendingAnswer, handleRecallNotice, pumpMux,
+    cancelPendingEntry, handlePendingAnswer, handleRecallNotice, handleInlineHostLookup, pumpMux,
   } = createMuxAndNoticeRuntime({
     APPROVE_WORDS, REJECT_WORDS, DSH_CONTROL_TIMEOUT_MS, SILENT_TURN_TIMEOUT_MS, SILENT_MARKER,
     getCfg: () => cfg,
@@ -1670,7 +1681,7 @@ async function main() {
     pendingSendToolCalls, toolCallNames, learnerSessions, learnerCollectors, learnerWaiters,
     biliRuntime, replyInfoCache, messageMediaStore, seenForwardIds, markReadCalledKeys,
     wakeConfigUpdatedKeys, wakeConfigMissCount, pendingWakeKeys, activeTurnReadOnlyLeases,
-    hostLookupUsedKeys, activeWaits, sqliteMemory, elasticRollover, botPermissions,
+    hostLookupUsedKeys, activeWaits, sqliteMemory, elasticRollover, botPermissions, sessionRegistry,
     runtimeMetrics, withTimeout, convKey, canonicalV2Key, saveSocialV2State, getSocialV2State,
     sendToQQ, sendBurstToQQ, planSocialTimeline, lastSendSucceeded, markTurnStarted,
     markTurnDelivered, refreshMode, refreshPresetList, reconcileSessionPolicies,
@@ -1695,7 +1706,7 @@ async function main() {
       const guardSt = getSocialV2State(key);
       acknowledgeMessagesV2(guardSt, readThroughSeqV2(guardSt));
       guardSt.wakeConfig = defaultWakeConfigV2(key);
-      saveSocialV2State();
+      saveSocialV2State({ key });
     },
     isInternalSummaryOutput: (cleanedPrivate) => {
       const isPureFinishPunctuation = /^[。\.…·\s]+$/.test(cleanedPrivate);
@@ -1709,6 +1720,7 @@ async function main() {
     },
     sleep, appendActivity, log,
   });
+  api?.setInlineHostLookupHandler?.(handleInlineHostLookup);
 
   onebotLauncher = createOneBotLauncher({
     getConfig: () => cfg.onebotLauncher,

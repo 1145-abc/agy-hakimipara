@@ -564,3 +564,13 @@ async function saveMode(mode) {
   return r;
 }
 
+
+if (typeof window !== 'undefined' && window.HakimiViews && typeof window.HakimiViews.register === 'function') {
+  window.HakimiViews.register('core', {
+    safeStorageGet,
+    safeStorageSet,
+    safeStorageRemove,
+    api: typeof api === 'function' ? api : null,
+    showToast: typeof showToast === 'function' ? showToast : null,
+  }, { allowOverride: true });
+}

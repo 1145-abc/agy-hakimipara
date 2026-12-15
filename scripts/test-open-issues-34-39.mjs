@@ -1,3 +1,8 @@
+import { fileURLToPath as __shimFileUrl } from 'node:url';
+import { dirname as __shimDir, resolve as __shimResolve } from 'node:path';
+import { installSplitSourceTestShim as __installSplitShim } from './helpers/split-source-test-shim.mjs';
+__installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
+import { assembleConsoleTemplate } from '../src/console-template-assembler.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -540,7 +545,7 @@ test('Issue #37 & PR #38: liquid-glass.js 限制 1.0x DPR 与 42ms(24FPS)、窗�
 });
 
 test('PR #34: 自定义背景改用 <img id="customBgImg"> 直出绕过 Chromium 2MB CSS 变量上限，兼容扩展名识别、存储兜底与 MCP 单文件打包', () => {
-  const html = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const html = assembleConsoleTemplate(path.join(REPO_ROOT, 'public/console.html'));
   const baseCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/base.css'), 'utf8');
   const biliJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/bilibili.js'), 'utf8');
 
@@ -898,7 +903,7 @@ function createLiquidGlassBatchHarness(setupDom, harnessOpts = {}) {
   };
   window.window = window; window.self = window; window.globalThis = window;
 
-  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const consoleHtml = assembleConsoleTemplate(path.join(REPO_ROOT, 'public/console.html'));
   const scriptPaths = [...consoleHtml.matchAll(/<script\s+src="\/views\/([^"?]+)(?:\?[^"]*)?"/g)].map((m) => m[1]);
   const context = vm.createContext(window);
   for (const rel of scriptPaths) {
@@ -928,7 +933,7 @@ function createLiquidGlassBatchHarness(setupDom, harnessOpts = {}) {
 
 test('Liquid Glass Batch 1: 解析圆角矩形 SDF 法线、能量守恒 7 波长光谱色散与三档比例 RGB 色散 SVG 管线', () => {
   const lgJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
-  const html = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const html = assembleConsoleTemplate(path.join(REPO_ROOT, 'public/console.html'));
   const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
 
   assert.match(lgJs, /vec2 sdRoundBoxGrad\(/);
@@ -1182,9 +1187,9 @@ test('Liquid Glass Batch 4 后端 /api/ui-prefs 6 维光学参数归一化持久
 });
 
 test('Liquid Glass v3.5.0-beta.4: 顶栏光学按钮露出、侧边栏折射通透恢复、首页指标卡静态色散、水滴拨杆与全量滑块透镜同步', () => {
-  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const consoleHtml = assembleConsoleTemplate(path.join(REPO_ROOT, 'public/console.html'));
   const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
-  const memoryJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/memory.js'), 'utf8');
+  const memoryJs = (fs.readFileSync(path.join(REPO_ROOT, 'public/views/memory.js'), 'utf8') + '\n' + fs.readFileSync(path.join(REPO_ROOT, 'public/views/memory-starmap.js'), 'utf8'));
   const updaterJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/updater-shared.js'), 'utf8');
 
   // 1) 外观控制中心按钮 #simpleModeToggle 与内嵌光学预设 #lgTunerPresets 完整存在
@@ -1334,7 +1339,7 @@ test('Liquid Glass v3.5.0-beta.4: 顶栏光学按钮露出、侧边栏折射通�
 });
 
 test('Liquid Glass v3.5.0-beta.5: Apple iOS 26 实心白瓷融化全透明折射水滴滑块、objectBoundingBox Retina 位移贴图修复与 1.52x 按压膨胀', () => {
-  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const consoleHtml = assembleConsoleTemplate(path.join(REPO_ROOT, 'public/console.html'));
   const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
   const lgJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
 
@@ -1546,7 +1551,7 @@ test('Liquid Glass v3.5.0-beta.7: 宽分段选项卡 (#slangMainTabs) 零文字�
 test('Liquid Glass v3.5.0-beta.12: 高透双对角菲涅尔折射倒角、极光焦散光脉、侧边栏斯涅尔真折射解封与 Emil apple-design 轻拂动量投射', () => {
   const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
   const lgJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
-  const routerJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/router.js'), 'utf8');
+  const routerJs = (fs.readFileSync(path.join(REPO_ROOT, 'public/views/router.js'), 'utf8') + '\n' + fs.readFileSync(path.join(REPO_ROOT, 'public/views/overview-dashboard.js'), 'utf8'));
 
   // 1) 高透玻璃底色 + 135°/315° 静态双对角菲涅尔镜面环 + 极光焦散光脉 + 侧边栏真折射解封
   assert.match(lgCss, /--card:\s*rgba\(255,\s*255,\s*255,\s*0\.42\)/);
@@ -1853,7 +1858,7 @@ test('Liquid Glass v3.5.0-beta.25: 110ms/330ms 非对称临界阻尼成形消融
 });
 
 test('Liquid Glass v3.5.0-beta.26 (P1): 顶栏操作胶囊分组 (.lg-capsule-group)、35px 滚动边缘渐进模糊遮罩与反 Glass-on-Glass 嵌套双层 backdrop-filter 清理', () => {
-  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const consoleHtml = assembleConsoleTemplate(path.join(REPO_ROOT, 'public/console.html'));
   const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
   const gdCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/google-dark.css'), 'utf8');
 
@@ -2237,7 +2242,7 @@ test('Liquid Glass v3.5.0-beta.29 (P4-1 ~ P4-5): 裸 details 弹性旋转箭头�
 });
 
 test('Liquid Glass v3.5.0-beta.30 (P5-1 ~ P5-4): 光学实验室三档官方材质预设、主题上传舱磁吸内凹、系统减透明度停跑 WebGL / 高对比度加固与静态光学导光珠', () => {
-  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const consoleHtml = assembleConsoleTemplate(path.join(REPO_ROOT, 'public/console.html'));
   const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
   const gdCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/google-dark.css'), 'utf8');
   const lgJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
@@ -2530,7 +2535,7 @@ test('Liquid Glass v3.5.0-beta.33: 全站 70+ 开关与胶囊按钮统一推广 
 });
 
 test('Liquid Glass v3.5.0-beta.34: 根除顶栏搜索框与卡片四角方形溢出 BUG + 新增「全透 Crystal」零雾度档 + 9px 3D 弧面折光厚边与内部控件去白底', () => {
-  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const consoleHtml = assembleConsoleTemplate(path.join(REPO_ROOT, 'public/console.html'));
   const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
 
   // 1) 方形 BUG 根除校验：.topbar-search 无圆角外层必须 100% 透明，水晶胶囊绘制在 999px 圆角 input 上
@@ -2786,7 +2791,7 @@ test('Liquid Glass v3.5.0-beta.41: 单色 SF 矢量光学图标、零静态 dash
   const compCss = fs.readFileSync(path.join(pubStyles, 'components.css'), 'utf8');
   const liquidCss = fs.readFileSync(path.join(pubStyles, 'liquid-glass.css'), 'utf8');
   const googleCss = fs.readFileSync(path.join(pubStyles, 'google-dark.css'), 'utf8');
-  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public', 'console.html'), 'utf8');
+  const consoleHtml = assembleConsoleTemplate(path.join(REPO_ROOT, 'public', 'console.html'));
   const modelsJs = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'models.js'), 'utf8');
 
   checkBalancedCssBraces(baseCss, 'base.css');
@@ -2867,7 +2872,7 @@ test('Liquid Glass v3.5.0-beta.42 (P1): 苹果 HIG 空间呼吸感、无框行�
   const compCss = fs.readFileSync(path.join(pubStyles, 'components.css'), 'utf8');
   const liquidCss = fs.readFileSync(path.join(pubStyles, 'liquid-glass.css'), 'utf8');
   const googleCss = fs.readFileSync(path.join(pubStyles, 'google-dark.css'), 'utf8');
-  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public', 'console.html'), 'utf8');
+  const consoleHtml = assembleConsoleTemplate(path.join(REPO_ROOT, 'public', 'console.html'));
   const modelsJs = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'models.js'), 'utf8');
   const liquidJs = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'liquid-glass.js'), 'utf8');
 
@@ -3076,7 +3081,7 @@ test('Liquid Glass v3.5.0-beta.43: 子页面内部按钮与动态状态全面单
   const compCss = fs.readFileSync(path.join(pubStyles, 'components.css'), 'utf8');
   const liquidCss = fs.readFileSync(path.join(pubStyles, 'liquid-glass.css'), 'utf8');
   const googleCss = fs.readFileSync(path.join(pubStyles, 'google-dark.css'), 'utf8');
-  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public', 'console.html'), 'utf8');
+  const consoleHtml = assembleConsoleTemplate(path.join(REPO_ROOT, 'public', 'console.html'));
 
   checkBalancedCssBraces(baseCss, 'base.css');
   checkBalancedCssBraces(compCss, 'components.css');
@@ -3203,7 +3208,7 @@ test('Liquid Glass v3.5.0-beta.45: 苹果 HIG 六项收官 — 标题去工程�
   const compCss = fs.readFileSync(path.join(pubStyles, 'components.css'), 'utf8');
   const liquidCss = fs.readFileSync(path.join(pubStyles, 'liquid-glass.css'), 'utf8');
   const googleCss = fs.readFileSync(path.join(pubStyles, 'google-dark.css'), 'utf8');
-  const consoleHtml = fs.readFileSync(path.join(repoDir, 'public', 'console.html'), 'utf8');
+  const consoleHtml = assembleConsoleTemplate(path.join(repoDir, 'public', 'console.html'));
   const petSidecarCss = fs.readFileSync(path.join(repoDir, 'sidecars', 'pet', 'renderer', 'styles.js'), 'utf8');
 
   const assertBalancedBraces = (css, label) => {
@@ -3329,7 +3334,7 @@ test('Liquid Glass v3.5.0-beta.46: 全量清零 <11px 微字、#onebotWarn 无�
     );
   }
 
-  const consoleHtml = fs.readFileSync(path.join(repoDir, 'public', 'console.html'), 'utf8');
+  const consoleHtml = assembleConsoleTemplate(path.join(repoDir, 'public', 'console.html'));
   assert.equal(/<[^>]*border-left:[^>]*>/.test(consoleHtml), false, 'console.html 不得再残留任何内联 border-left 左粗竖线告警框');
   assert.match(consoleHtml, /id="onebotWarn"\s+class="lg-callout-banner is-warn"/, '#onebotWarn 必须升级为 .lg-callout-banner is-warn');
 
@@ -3430,7 +3435,7 @@ test('Liquid Glass v3.5.0-beta.47: 弹窗按钮 macOS 右主左消语序、catMo
   const repoDir = fs.existsSync(path.join(process.cwd(), 'public', 'console.html'))
     ? process.cwd()
     : path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
-  const consoleHtml = fs.readFileSync(path.join(repoDir, 'public', 'console.html'), 'utf8');
+  const consoleHtml = assembleConsoleTemplate(path.join(repoDir, 'public', 'console.html'));
   const liquidCss = fs.readFileSync(path.join(repoDir, 'public', 'styles', 'liquid-glass.css'), 'utf8');
   const coreJs = fs.readFileSync(path.join(repoDir, 'public', 'views', 'core.js'), 'utf8');
 
@@ -3472,7 +3477,7 @@ test('Liquid Glass v3.5.0-beta.48: 五项苹果流体动效收官 — <details> 
     ? process.cwd()
     : path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
   const liquidCss = fs.readFileSync(path.join(repoDir, 'public', 'styles', 'liquid-glass.css'), 'utf8');
-  const routerJs = fs.readFileSync(path.join(repoDir, 'public', 'views', 'router.js'), 'utf8');
+  const routerJs = (fs.readFileSync(path.join(repoDir, 'public', 'views', 'router.js'), 'utf8') + '\n' + fs.readFileSync(path.join(repoDir, 'public', 'views', 'overview-dashboard.js'), 'utf8'));
   const petSidecarCss = fs.readFileSync(path.join(repoDir, 'sidecars', 'pet', 'renderer', 'styles.js'), 'utf8');
 
   // 1) CSS 花括号严格配平
@@ -3687,7 +3692,7 @@ test('Liquid Glass v3.5.0-beta.51: 全站 6 类内嵌小按钮豁免与同心中
   const liquidCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
   const pluginJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'plugin.json'), 'utf8'));
-  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const consoleHtml = assembleConsoleTemplate(path.join(REPO_ROOT, 'public/console.html'));
 
   assert.match(pkg.version, /^3\.5\.0-beta\.(?:5[1-9]|[6-9]\d|\d{3,})$/);
   assert.equal(pluginJson.version, pkg.version);
@@ -3812,7 +3817,7 @@ test('Liquid Glass v3.5.0-beta.51: 全站 6 类内嵌小按钮豁免与同心中
 test('Liquid Glass v3.5.0-beta.52: 全站 11 大模块 Apple HIG 收官提纯 — 0.5px 表格底座与吸顶柔雾底衬、围观输入舱、Get Info 抽屉、联排媒体/分段胶囊、单焦点卡去折叠套娃与动态位图 Emoji 清零', () => {
   const pubStyles = path.join(REPO_ROOT, 'public', 'styles');
   const liquidCss = fs.readFileSync(path.join(pubStyles, 'liquid-glass.css'), 'utf8');
-  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public', 'console.html'), 'utf8');
+  const consoleHtml = assembleConsoleTemplate(path.join(REPO_ROOT, 'public', 'console.html'));
   const liveJs = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'live.js'), 'utf8');
   const sessionsJs = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'sessions.js'), 'utf8');
   const slangSecJs = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'slang-security.js'), 'utf8');
@@ -3933,11 +3938,11 @@ test('Liquid Glass v3.5.0-beta.53: 全站边角次级危险态降噪、生图/�
   const pkgLock = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package-lock.json'), 'utf8'));
   const pluginJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'plugin.json'), 'utf8'));
   const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
-  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const consoleHtml = assembleConsoleTemplate(path.join(REPO_ROOT, 'public/console.html'));
   const liquidCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
   const coreJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/core.js'), 'utf8');
   const personaJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/persona.js'), 'utf8');
-  const memoryJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/memory.js'), 'utf8');
+  const memoryJs = (fs.readFileSync(path.join(REPO_ROOT, 'public/views/memory.js'), 'utf8') + '\n' + fs.readFileSync(path.join(REPO_ROOT, 'public/views/memory-starmap.js'), 'utf8'));
   const updaterJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/updater-shared.js'), 'utf8');
   const sessionsJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/sessions.js'), 'utf8');
   const socialV2Js = fs.readFileSync(path.join(REPO_ROOT, 'public/views/social-v2.js'), 'utf8');
@@ -4015,14 +4020,14 @@ test('Liquid Glass v3.5.0-beta.55: 液态玻璃滑块切换零掉帧 6 维性能
   const pkgLock = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package-lock.json'), 'utf8'));
   const pluginJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'plugin.json'), 'utf8'));
   const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
-  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const consoleHtml = assembleConsoleTemplate(path.join(REPO_ROOT, 'public/console.html'));
   const liquidCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
   const liquidJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
   const socialV2Js = fs.readFileSync(path.join(REPO_ROOT, 'public/views/social-v2.js'), 'utf8');
   const modelsJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/models.js'), 'utf8');
-  const routerJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/router.js'), 'utf8');
+  const routerJs = (fs.readFileSync(path.join(REPO_ROOT, 'public/views/router.js'), 'utf8') + '\n' + fs.readFileSync(path.join(REPO_ROOT, 'public/views/overview-dashboard.js'), 'utf8'));
   const personaJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/persona.js'), 'utf8');
-  const memoryJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/memory.js'), 'utf8');
+  const memoryJs = (fs.readFileSync(path.join(REPO_ROOT, 'public/views/memory.js'), 'utf8') + '\n' + fs.readFileSync(path.join(REPO_ROOT, 'public/views/memory-starmap.js'), 'utf8'));
   const slangJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/slang-security.js'), 'utf8');
   const mcpAppJs = fs.readFileSync(path.join(REPO_ROOT, 'src/mcp-console-app.js'), 'utf8');
   const mcpHost = fs.readFileSync(path.join(REPO_ROOT, 'src/mcp-host-server.js'), 'utf8');
@@ -4173,12 +4178,12 @@ test('Liquid Glass v3.5.0-beta.56: 7 项连续拖拽与弹窗开关满帧压榨�
   const pkgLock = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package-lock.json'), 'utf8'));
   const pluginJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'plugin.json'), 'utf8'));
   const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
-  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const consoleHtml = assembleConsoleTemplate(path.join(REPO_ROOT, 'public/console.html'));
   const liquidCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
   const liquidJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
   const updaterJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/updater-shared.js'), 'utf8');
   const modelsJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/models.js'), 'utf8');
-  const routerJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/router.js'), 'utf8');
+  const routerJs = (fs.readFileSync(path.join(REPO_ROOT, 'public/views/router.js'), 'utf8') + '\n' + fs.readFileSync(path.join(REPO_ROOT, 'public/views/overview-dashboard.js'), 'utf8'));
   const sessionsJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/sessions.js'), 'utf8');
   const mcpHost = fs.readFileSync(path.join(REPO_ROOT, 'src/mcp-host-server.js'), 'utf8');
   const mcpSafe = fs.readFileSync(path.join(REPO_ROOT, 'src/mcp-onebot-safe.js'), 'utf8');
@@ -4345,7 +4350,7 @@ test('Liquid Glass v3.5.0-beta.58: 在线更新与全站模态弹窗零跨屏 51
   const pkgLock = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package-lock.json'), 'utf8'));
   const pluginJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'plugin.json'), 'utf8'));
   const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
-  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const consoleHtml = assembleConsoleTemplate(path.join(REPO_ROOT, 'public/console.html'));
   const liquidCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
   const liquidJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
   const updaterJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/updater-shared.js'), 'utf8');
@@ -4415,9 +4420,9 @@ test('Liquid Glass v3.5.0-beta.58: 在线更新与全站模态弹窗零跨屏 51
 });
 
 test('Liquid Glass v3.5.0-beta.60: 全站页面级二级菜单升级 Apple 底部居中悬浮胶囊 Dock、窄屏/超宽横向边缘羽化与保存栏联动避让契约 (#45)', () => {
-  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const consoleHtml = assembleConsoleTemplate(path.join(REPO_ROOT, 'public/console.html'));
   const liquidCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
-  const routerJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/router.js'), 'utf8');
+  const routerJs = (fs.readFileSync(path.join(REPO_ROOT, 'public/views/router.js'), 'utf8') + '\n' + fs.readFileSync(path.join(REPO_ROOT, 'public/views/overview-dashboard.js'), 'utf8'));
   const socialV2Js = fs.readFileSync(path.join(REPO_ROOT, 'public/views/social-v2.js'), 'utf8');
 
   // 1) 主工作区必须挂载独立于 .card 包含块之外的 #lgBottomDockHost 容器，静态 HTML 仍保持原有卡片顺序兼容简洁模式
@@ -4500,7 +4505,7 @@ test('Liquid Glass v3.5.0-beta.61: 桌宠悬浮窗拖动零块状分块边框（
   const petRendererJs = fs.readFileSync(path.join(REPO_ROOT, 'sidecars/pet/renderer/pet.js'), 'utf8');
   const petHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/pet.html'), 'utf8');
   const liquidCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
-  const routerJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/router.js'), 'utf8');
+  const routerJs = (fs.readFileSync(path.join(REPO_ROOT, 'public/views/router.js'), 'utf8') + '\n' + fs.readFileSync(path.join(REPO_ROOT, 'public/views/overview-dashboard.js'), 'utf8'));
 
   // 1) 桌宠 Electron 透明窗口必须开启 ui-disable-partial-swap，防止 DWM/DirectComposition 局部交换残留阶梯块状边框
   assert.match(desktopMainMjs, /appendSwitch\(['"]ui-disable-partial-swap['"]\)/, 'desktop/main.mjs 必须启用 ui-disable-partial-swap 清除透明层局部脏矩形块状边框');
@@ -4607,7 +4612,7 @@ test('49. v3.5.0-beta.67/79: Left sidebar (.sidebar) & Topbar (.topbar) share un
 });
 
 test('50. v3.5.0-beta.68: Four Apple Tahoe true-translucency breakthroughs — 22% de-fogged cards with negative-space recessed wells, zero-overflow #lg-capsule-snell SVG DOM scrolling refraction, High-Chroma Tahoe Silk Aurora & Custom Wallpaper WebGL 7-wavelength BK7 refraction (0 idle rAF)', () => {
-  const html = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const html = assembleConsoleTemplate(path.join(REPO_ROOT, 'public/console.html'));
   const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
   const lgJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
 
@@ -4703,7 +4708,7 @@ test('51. v3.5.0-beta.70: Pure macOS Tahoe Two-Layer Architecture (Option A) —
 });
 
 test('52. v3.5.0-beta.72: Eliminate topbar click left-cap black cone (xChannelSelector="B" + zero-dx generateCapsuleSnellMapUrl), fortify light-mode readability & align 4 Lab presets monotonically weak-to-strong (regular -> clear -> prism -> crystal)', () => {
-  const html = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const html = assembleConsoleTemplate(path.join(REPO_ROOT, 'public/console.html'));
   const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
   const lgJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
 
@@ -4806,7 +4811,7 @@ test('53. v3.5.0-beta.73: Never mount SVG url(#...) inside topbar/bottom-dock ba
 });
 
 test('54. v3.5.0-beta.76: Option B High-Backing Thick-Porcelain Micro-Translucent Cards (68%/72% Light & 72%/75% Dark pure-GPU frosted glass + restored Fresnel rim + strict 4-preset weak-to-strong card opacity ladder)', () => {
-  const html = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const html = assembleConsoleTemplate(path.join(REPO_ROOT, 'public/console.html'));
   const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
 
   // 1) Zero dead-opaque Option A leftovers (#f3f5fa / #f5f7fb / #0d1322 card overrides or suppressed ::before Fresnel flare)
@@ -4870,11 +4875,11 @@ test('55. v3.5.0-beta.80: Extension Market 2-column App Store grid, Capsule setu
 });
 
 test('56. v3.5.0-beta.80: Apple Liquid Glass (the-best-liquid-glass), WWDC Fluid Motion (apple-design + gestures) & Tahoe HIG 7-point Extension Market upgrade', async () => {
-  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const consoleHtml = assembleConsoleTemplate(path.join(REPO_ROOT, 'public/console.html'));
   const compCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/components.css'), 'utf8');
   const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
   const googleCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/google-dark.css'), 'utf8');
-  const routerJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/router.js'), 'utf8');
+  const routerJs = (fs.readFileSync(path.join(REPO_ROOT, 'public/views/router.js'), 'utf8') + '\n' + fs.readFileSync(path.join(REPO_ROOT, 'public/views/overview-dashboard.js'), 'utf8'));
   const marketJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/market.js'), 'utf8');
 
   checkBalancedCssBraces(compCss, 'components.css');
@@ -5726,7 +5731,7 @@ test('Test 58: 模态弹窗打开与桌宠高频动画叠加时，顶部清透�
 });
 
 test('Test 59: 苹果控制中心大一统外观面板（一屏零滚动网格、移除全透 Crystal 与独立水滴弹窗、3 根竖向粗胶囊滑块实时驱动全屏雾度/高光/鲜艳）', () => {
-  const html = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const html = assembleConsoleTemplate(path.join(REPO_ROOT, 'public/console.html'));
   const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
   const compCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/components.css'), 'utf8');
 

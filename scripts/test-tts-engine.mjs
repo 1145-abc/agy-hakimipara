@@ -1,3 +1,8 @@
+import { fileURLToPath as __shimFileUrl } from 'node:url';
+import { dirname as __shimDir, resolve as __shimResolve } from 'node:path';
+import { installSplitSourceTestShim as __installSplitShim } from './helpers/split-source-test-shim.mjs';
+__installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
+import { assembleConsoleTemplate } from '../src/console-template-assembler.js';
 // 纯 Node TTS 语音合成引擎（Sec-MS-GEC v2 / 口语清洗 / 配置脱敏 / 多引擎 HTTP Mock / 路由与 MCP 接线）离线测试。
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -271,7 +276,7 @@ test('tts routes & mcp-onebot-safe: 权限隔离、配置持久化、/api/social
     assert.equal(speakCalls[0].opts.throughSeq, 42);
 
     const mcpSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-onebot-safe.js'), 'utf8');
-    const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+    const htmlSrc = assembleConsoleTemplate(path.join(process.cwd(), 'public', 'console.html'));
     const viewSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'social-v2.js'), 'utf8');
     assert.match(mcpSrc, /'qq_speak'/);
     assert.match(mcpSrc, /qq_speak:\s*'sendVoice'/);

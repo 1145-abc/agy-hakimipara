@@ -1,3 +1,8 @@
+import { fileURLToPath as __shimFileUrl } from 'node:url';
+import { dirname as __shimDir, resolve as __shimResolve } from 'node:path';
+import { installSplitSourceTestShim as __installSplitShim } from './helpers/split-source-test-shim.mjs';
+__installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
+import { assembleConsoleTemplate } from '../src/console-template-assembler.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -254,7 +259,7 @@ test('后端会话同步：自动收尾会话跟随全局更新，单群管理�
 
 test('前端发言模式自动保存统一性与预设防冲突静态+沙盒契约验证', () => {
   const root = process.cwd();
-  const consoleHtml = fs.readFileSync(path.join(root, 'public', 'console.html'), 'utf8');
+  const consoleHtml = assembleConsoleTemplate(path.join(root, 'public', 'console.html'));
   const socialV2Js = fs.readFileSync(path.join(root, 'public', 'views', 'social-v2.js'), 'utf8');
   const updaterSharedJs = fs.readFileSync(path.join(root, 'public', 'views', 'updater-shared.js'), 'utf8');
   const onboardingJs = fs.readFileSync(path.join(root, 'public', 'views', 'onboarding.js'), 'utf8');

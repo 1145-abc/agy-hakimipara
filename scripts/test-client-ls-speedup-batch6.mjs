@@ -1,3 +1,8 @@
+import { fileURLToPath as __shimFileUrl } from 'node:url';
+import { dirname as __shimDir, resolve as __shimResolve } from 'node:path';
+import { installSplitSourceTestShim as __installSplitShim } from './helpers/split-source-test-shim.mjs';
+__installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
+import { assembleConsoleTemplate } from '../src/console-template-assembler.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -1375,7 +1380,7 @@ test('Batch6-4: 无磁盘日志续聊内存轨迹基线缓存（免除发车前�
       assert.equal(cfgGuard.loadConfig().socialV2.fastPath[k], false);
     }
 
-    const consoleHtml = await fs.promises.readFile(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+    const consoleHtml = assembleConsoleTemplate(path.join(REPO_ROOT, 'public/console.html'));
     for (const k of ['streamClosedShort', 'adaptiveQuestions', 'debouncePrewarm', 'voiceQueueOverlap']) {
       assert.ok(consoleHtml.includes(`data-cls-fp="${k}"`));
     }

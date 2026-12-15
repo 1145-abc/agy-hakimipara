@@ -1,3 +1,8 @@
+import { fileURLToPath as __shimFileUrl } from 'node:url';
+import { dirname as __shimDir, resolve as __shimResolve } from 'node:path';
+import { installSplitSourceTestShim as __installSplitShim } from './helpers/split-source-test-shim.mjs';
+__installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
+import { assembleConsoleTemplate } from '../src/console-template-assembler.js';
 // 第二批核心能力单测：三维细粒度权限矩阵、沉默轮旁路判官与 SQLite 分层记忆 + 夜间 Sleep 整理。
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -448,7 +453,7 @@ test('Web UI 模块化拆分：4 个 public/styles/*.css 与 15 个 public/views
     'slang-security.js', 'router.js', 'usage.js', 'live.js', 'onboarding.js',
     'memory.js', 'updater-shared.js', 'bilibili.js', 'douyin.js', 'ncm.js', 'liquid-glass.js',
   ];
-  const html = fs.readFileSync(path.join(rootDir, 'public', 'console.html'), 'utf8');
+  const html = assembleConsoleTemplate(path.join(rootDir, 'public', 'console.html'));
   assert.doesNotMatch(html, /<style\b[^>]*>[\s\S]{1024,}<\/style>/i, 'console.html 不应保留大型内联 <style> 块');
   assert.doesNotMatch(html, /v2\.7\.4/, 'console.html 不应残留硬编码旧版本号 v2.7.4');
   for (const name of expectedStyles) {
@@ -475,7 +480,7 @@ test('Web UI 模块化拆分：4 个 public/styles/*.css 与 15 个 public/views
   assert.match(bundled, /upgradeAuroraSelect/, 'MCP App 内联结果必须包含液态玻璃下拉升级引擎');
   assert.match(getConsoleUiHash(), /^[0-9a-f]{8}$/, 'UI 哈希指纹格式应为 8 位十六进制');
 
-  const routerSrc = fs.readFileSync(path.join(rootDir, 'public', 'views', 'router.js'), 'utf8');
+  const routerSrc = (fs.readFileSync(path.join(rootDir, 'public', 'views', 'router.js'), 'utf8') + '\n' + fs.readFileSync(path.join(rootDir, 'public', 'views', 'overview-dashboard.js'), 'utf8'));
   const socialV2Src = fs.readFileSync(path.join(rootDir, 'public', 'views', 'social-v2.js'), 'utf8');
   const sessionsSrc = fs.readFileSync(path.join(rootDir, 'public', 'views', 'sessions.js'), 'utf8');
   const baseCssSrc = fs.readFileSync(path.join(rootDir, 'public', 'styles', 'base.css'), 'utf8');
@@ -6131,7 +6136,7 @@ test('kaomoji-lib & persona stickers tab migration: kaomoji gate/strip/config pe
   }
 
   // 5) 验证颜文字开关与频率控制位于「人设与声线 -> 表情包管理」，且活跃以上预设默认开启
-  const consoleHtml = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+  const consoleHtml = assembleConsoleTemplate(path.join(process.cwd(), 'public', 'console.html'));
   const personaJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'persona.js'), 'utf8');
   const socialV2Js = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'social-v2.js'), 'utf8');
   const onboardingJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'onboarding.js'), 'utf8');
@@ -6160,7 +6165,7 @@ test('kaomoji-lib & persona stickers tab migration: kaomoji gate/strip/config pe
   const studioSec = consoleHtml.slice(studioSecStart, studioSecEnd);
   assert.ok(studioSec.includes('id="refImagesPanel"') && studioSec.includes('id="studioProvider"'), '独立工作室面板应包含参考图库与生图配置');
   assert.equal(stickerSec.includes('id="refImagesPanel"'), false, '表情包面板内不应再重复包含生图工作室');
-  const routerJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'router.js'), 'utf8');
+  const routerJs = (fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'router.js'), 'utf8') + '\n' + fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'overview-dashboard.js'), 'utf8'));
   assert.match(personaJs, /currentPersonaTab\s*===\s*'studio'[\s\S]*?loadRefImages/);
   assert.match(routerJs, /currentPersonaTab\s*===\s*'studio'[\s\S]*?loadRefImages/);
 });
@@ -7271,7 +7276,7 @@ test('chineseThinkingEnabled: 默认开启、配置持久化与前端/提示词�
     assert.equal(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).socialV2.wake.chineseThinkingEnabled, true);
 
     const bridgeSrc = readBridgeSourceTree(process.cwd());
-    const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+    const htmlSrc = assembleConsoleTemplate(path.join(process.cwd(), 'public', 'console.html'));
     const v2JsSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'social-v2.js'), 'utf8');
     assert.match(bridgeSrc, /chineseThinkingEnabled:\s*true/);
     assert.match(bridgeSrc, /【思考语言】.*简体中文/);
@@ -7313,7 +7318,7 @@ test('batch-3 slang autoConfirm & performance optimizations: ledger hysteresis, 
     assert.equal(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).slang.autoConfirm, true);
 
     const bridgeSrc = readBridgeSourceTree(process.cwd());
-    const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+    const htmlSrc = assembleConsoleTemplate(path.join(process.cwd(), 'public', 'console.html'));
     const obSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'onboarding.js'), 'utf8');
     const slangJsSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'slang-security.js'), 'utf8');
     const v2JsSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'social-v2.js'), 'utf8');
@@ -7966,7 +7971,7 @@ test('per-group sessionWakeOverrides: 分群仅@唤醒持久化、全局配置�
 
     // 5. 静态源码接线断言：bridge 拦截主动冒泡 + 前端存在选择器与状态同步
     const bridgeSrc = readBridgeSourceTree(process.cwd());
-    const consoleHtml = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+    const consoleHtml = assembleConsoleTemplate(path.join(process.cwd(), 'public', 'console.html'));
     const sessionsJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'sessions.js'), 'utf8');
     assert.match(bridgeSrc, /resolveSessionWakeOverrideV2\(key\)\?\.proactiveDisabled/);
     assert.match(consoleHtml, /id="sdWakePresetSelect"/);
@@ -8039,7 +8044,7 @@ test('studio default provider agy-native & live-watch decision box UI wiring', a
   assert.ok(updaterSharedJs.includes("|| 'agy-native'"));
 
   const liveJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'live.js'), 'utf8');
-  const consoleHtml = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+  const consoleHtml = assembleConsoleTemplate(path.join(process.cwd(), 'public', 'console.html'));
   const componentsCss = fs.readFileSync(path.join(process.cwd(), 'public', 'styles', 'components.css'), 'utf8');
   assert.match(liveJs, /function extractLiveSpokenEntry\(/);
   assert.match(liveJs, /function renderLiveDecisionBox\(/);
@@ -8109,7 +8114,7 @@ test('hot-update MCP race fix, live watch liquid slider & overflow polish, priva
 
   const lgJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'liquid-glass.js'), 'utf8');
   const css = fs.readFileSync(path.join(process.cwd(), 'public', 'styles', 'components.css'), 'utf8');
-  const html = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+  const html = assembleConsoleTemplate(path.join(process.cwd(), 'public', 'console.html'));
   const liveJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'live.js'), 'utf8');
   const sessionsJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'sessions.js'), 'utf8');
   const bridgeSrc = readBridgeSourceTree(process.cwd());
@@ -8428,8 +8433,11 @@ test('security P0 batch (P0-1 ~ P0-6): 全量钩子、会话隔离、防隐式�
       },
     }).decision, 'deny');
 
-    // P0-3: mcp-onebot-safe.js 通用 agentHeaders 不得隐式带 x-desktop-token；bridge.js 补齐三盲区
-    const mcpSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-onebot-safe.js'), 'utf8');
+    // P0-3: mcp-onebot-safe.js (+ runtime-config-and-http.js) 通用 agentHeaders 不得隐式带 x-desktop-token；bridge.js 补齐三盲区
+    const mcpSrc = [
+      fs.readFileSync(path.join(process.cwd(), 'src', 'onebot-mcp', 'runtime-config-and-http.js'), 'utf8'),
+      fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-onebot-safe.js'), 'utf8'),
+    ].join('\n');
     const agentHeadersBlock = mcpSrc.slice(mcpSrc.indexOf('function agentHeaders('), mcpSrc.indexOf('function agentApiLongPoll('));
     assert.equal(/readDesktopOwnerToken|x-desktop-token/.test(agentHeadersBlock), false);
     assert.match(mcpSrc, /function desktopOwnerHeaders\(/);
@@ -8709,7 +8717,7 @@ test('security P1 batch-3: bot-permissions 0配额 & cat_studio静态白名单 &
     const sessUiSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'sessions.js'), 'utf8');
     assert.equal(sessUiSrc.includes('r.enabled'), false);
     assert.match(sessUiSrc, /r\.whitelisted/);
-    const routerUiSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'router.js'), 'utf8');
+    const routerUiSrc = (fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'router.js'), 'utf8') + '\n' + fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'overview-dashboard.js'), 'utf8'));
     assert.equal(routerUiSrc.includes('setActivePage('), false);
     assert.match(routerUiSrc, /setConsolePage\('overview'\)/);
     const mcpAppSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-console-app.js'), 'utf8');
@@ -8721,7 +8729,7 @@ test('security P1 batch-3: bot-permissions 0配额 & cat_studio静态白名单 &
     assert.equal(usageUiSrc.includes("getElementById('metricOverviewCost')"), false);
     const liveUiSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'live.js'), 'utf8');
     assert.match(liveUiSrc, /if \(btn\?\.disabled\) return;/);
-    const memUiSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'memory.js'), 'utf8');
+    const memUiSrc = (fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'memory.js'), 'utf8') + '\n' + fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'memory-starmap.js'), 'utf8'));
     assert.equal(memUiSrc.includes('memUiState.profiles'), false);
     assert.match(memUiSrc, /memUiState\.overview\?\.profiles/);
   } finally {
@@ -8757,10 +8765,13 @@ test('security P2 batch (P2-1 ~ P2-11): 架构迁移/缓存淘汰/解压限制/�
   assert.match(lsSrc, /registeredCatConvMemory/);
   assert.match(lsSrc, /EPERM/);
 
-  // P2-3: agy-client warmPool configSig 含 token 摘要并超限淘汰
-  const agySrc = fs.readFileSync(path.join(process.cwd(), 'src', 'agy-client.js'), 'utf8');
+  // P2-3: agy-client (+ agy/cli-turn-executor.js) warmPool configSig 含 token 摘要并超限淘汰
+  const agySrc = [
+    fs.readFileSync(path.join(process.cwd(), 'src', 'agy-client.js'), 'utf8'),
+    fs.readFileSync(path.join(process.cwd(), 'src', 'agy', 'cli-turn-executor.js'), 'utf8'),
+  ].join('\n');
   assert.match(agySrc, /tokSig/);
-  assert.match(agySrc, /this\._warmPool\.size > this\.maxWarmProcesses/);
+  assert.match(agySrc, /(?:this|client)\._warmPool\.size > (?:this|client)\.maxWarmProcesses/);
 
   // P2-4 & P2-9: forgetConversationCaches 与 413 Connection: close & extensions-and-stickers 纯对象校验
   const bridgeSrc = readBridgeSourceTree(process.cwd());
@@ -8887,7 +8898,7 @@ test('live-translate: 实时围观思考中译多路容错、LRU缓存、纯中�
   assert.equal(fetchedUrls.length, beforeCnCount);
 
   // 5. console.html 与 live.js 接线检查
-  const html = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+  const html = assembleConsoleTemplate(path.join(process.cwd(), 'public', 'console.html'));
   assert.match(html, /id="liveTranslateThinking"/);
   const liveJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'live.js'), 'utf8');
   assert.match(liveJs, /LIVE_TRANSLATE_THINKING_STORAGE_KEY/);
@@ -9540,7 +9551,7 @@ test('agy-image-studio local comfyui: 127.0.0.x 白名单校验、工作流占�
     assert.equal(okRes.config.comfyuiBaseUrl, 'http://127.0.0.2:8188');
     assert.equal(okRes.config.comfyuiSteps, 25);
 
-    const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+    const htmlSrc = assembleConsoleTemplate(path.join(process.cwd(), 'public', 'console.html'));
     const jsSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'updater-shared.js'), 'utf8');
     assert.match(htmlSrc, /option value="comfyui"/);
     assert.match(htmlSrc, /id="studioComfyUiFields"/);
@@ -9585,7 +9596,7 @@ test('agy-image-studio openai-compat models probe: 读取 /v1/models、生图模
   assert.equal(probe.models[1].id, 'gpt-image-1');
   assert.equal(probe.models[1].isImage, true);
 
-  const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+  const htmlSrc = assembleConsoleTemplate(path.join(process.cwd(), 'public', 'console.html'));
   const jsSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'updater-shared.js'), 'utf8');
   assert.match(htmlSrc, /id="studioOpenAiModelSelect"/);
   assert.match(htmlSrc, /id="studioOpenAiModelsBtn"/);
@@ -9724,9 +9735,9 @@ test('issue #16 分群冒泡：只调度选中的白名单群、管理员私聊�
   assert.ok(cancelled.includes('qq:group:10002'));
   assert.deepEqual((await call()).groups.map((g) => g.id), ['10001']);
 
-  const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+  const htmlSrc = assembleConsoleTemplate(path.join(process.cwd(), 'public', 'console.html'));
   const socialJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'social-v2.js'), 'utf8');
-  const routerJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'router.js'), 'utf8');
+  const routerJs = (fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'router.js'), 'utf8') + '\n' + fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'overview-dashboard.js'), 'utf8'));
   assert.match(htmlSrc, /id="v2GroupProactivePage"/);
   assert.match(socialJs, /data-open-proactive-groups/);
   assert.match(socialJs, /openProactiveGroups/);
@@ -9975,7 +9986,7 @@ test('agy-image-studio outfit extraction: 扒衣提示词、上传/库内提取�
     assert.equal(store.list().filter((x) => x.category === 'outfit').length, 1);
 
     // 3) 前端 HTML / JS 接线校验
-    const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+    const htmlSrc = assembleConsoleTemplate(path.join(process.cwd(), 'public', 'console.html'));
     const uiSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'updater-shared.js'), 'utf8');
     assert.match(htmlSrc, /id="refOutfitExtractDetails"/);
     assert.match(htmlSrc, /id="refOutfitExtractBtn"/);
@@ -9988,7 +9999,7 @@ test('agy-image-studio outfit extraction: 扒衣提示词、上传/库内提取�
 });
 
 test('preSleep 结束前蹲守卡片内置时长调节 (0.5~30分钟)、即时保存与亚分钟提示词兼容', () => {
-  const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+  const htmlSrc = assembleConsoleTemplate(path.join(process.cwd(), 'public', 'console.html'));
   const v2JsSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'social-v2.js'), 'utf8');
   const bridgeSrc = readBridgeSourceTree(process.cwd());
   assert.match(htmlSrc, /id="v2PreSleepExtraWrap"/);
@@ -10086,8 +10097,8 @@ test('semantic-aux 默认 local-hash 向量 + 即时测试表单覆盖 + no_inje
     assert.match(errPayload?.embedding?.error || '', /Embedding API Base URL/);
 
     // 5) 前端 UI 接线校验
-    const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
-    const memJsSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'memory.js'), 'utf8');
+    const htmlSrc = assembleConsoleTemplate(path.join(process.cwd(), 'public', 'console.html'));
+    const memJsSrc = (fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'memory.js'), 'utf8') + '\n' + fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'memory-starmap.js'), 'utf8'));
     assert.match(htmlSrc, /id="memV2FactNoInject"/);
     assert.match(memJsSrc, /data-fact-noinject/);
     assert.match(memJsSrc, /collectSemanticAuxFormPayload/);
@@ -10898,8 +10909,8 @@ test('Issue #25: B 站逛片分享 QQ/微信前缀兼容、无 ffmpeg 时动静 
   }
 
   // 3. 控制台总览与表情包面板均已接线 FFmpeg 状态直观提示
-  const html = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
-  const routerSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'router.js'), 'utf8');
+  const html = assembleConsoleTemplate(path.join(process.cwd(), 'public', 'console.html'));
+  const routerSrc = (fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'router.js'), 'utf8') + '\n' + fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'overview-dashboard.js'), 'utf8'));
   assert.ok(html.includes('id="ovStatFfmpeg"') && html.includes('id="ovFfmpegNotice"') && html.includes('id="stickerFfmpegNotice"'));
   assert.match(routerSrc, /function renderFfmpegCapabilityStatus\(/);
 });
@@ -11221,7 +11232,7 @@ test('Issue #33: botAgyHome 独立运行环境隔离、桌面端凭据白名单�
     assert.equal(getRes.payload.agy.botAgyHomeStatus.hasCredentials, true);
 
     // 控制台 HTML 已包含隔离模式与一键同步/引导登录控件
-    const html = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+    const html = assembleConsoleTemplate(path.join(process.cwd(), 'public', 'console.html'));
     assert.ok(html.includes('id="obBotAgyHomeEnabled"'));
     assert.ok(html.includes('id="obBotAgyHomeInput"'));
     assert.ok(html.includes('id="obSyncBotHomeCredsBtn"'));
@@ -11492,7 +11503,7 @@ test('v3.2 SenseVoice QQ 语音自动转文字、智能插话概率、自动发�
   assert.equal(pickedSticker?.id, 'stk_happy');
 
   // 6. 控制台唤醒与频率面板三卡 16 项控件 DOM 完整性校验
-  const consoleHtml = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+  const consoleHtml = assembleConsoleTemplate(path.join(process.cwd(), 'public', 'console.html'));
   for (const id of [
     'v2AutoAsrEnabled',
     'v2ScChimeProb',

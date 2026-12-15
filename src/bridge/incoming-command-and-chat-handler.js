@@ -163,6 +163,7 @@ export function createIncomingCommandAndChatHandler({
   appendSocialV2Poke,
   getSocialV2State,
   scheduleWakeV2,
+  warmIncomingMediaForWake = null,
   isPokeBlockedByOverride,
   appendActivity,
   log,
@@ -775,11 +776,21 @@ export function createIncomingCommandAndChatHandler({
       appendActivity(`${key} 收到拍一拍事件（非 reserved2，仅记录）：${senderId} -> ${targetId}`);
       return;
     }
+    const POKE_MEMBER_NAME_BUDGET_MS = 450;
     let sender = senderId;
     if (kind === 'group' && senderId) {
+      let pokeTimer = null;
       try {
-        sender = await resolveGroupMemberName(Number(id), senderId, pokeChannel) || senderId;
-      } catch {}
+        const resolvedName = await Promise.race([
+          Promise.resolve(resolveGroupMemberName(Number(id), senderId, pokeChannel)),
+          new Promise((resolve) => {
+            pokeTimer = setTimeout(() => resolve(''), POKE_MEMBER_NAME_BUDGET_MS);
+          }),
+        ]);
+        sender = resolvedName || senderId;
+      } catch {} finally {
+        if (pokeTimer) clearTimeout(pokeTimer);
+      }
     }
     const targetIsSelf = !!targetId && selfId != null && String(targetId) === String(selfId);
     const isOwner = typeof isOwnerUser === 'function'
@@ -1102,6 +1113,9 @@ export function createIncomingCommandAndChatHandler({
       } else {
         const reason = evaluateWakeTriggerV2(key, st, event, kind, textContent, plainContent, quoteTargetIsSelf);
         if (reason) {
+          if (mediaList.length > 0 && typeof warmIncomingMediaForWake === 'function') {
+            try { warmIncomingMediaForWake(key, messageRef ?? incoming?.seq, mediaList); } catch {}
+          }
           if (!st.bootstrapSent) {
             st.bootstrapSent = true;
             saveSocialV2State({ key });

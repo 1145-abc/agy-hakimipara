@@ -1540,15 +1540,21 @@ async function connectLiveStream() {
     await refreshLiveStatus();
     if (!mcpLivePollTimer) {
       let __catMcpLivePollBusy = false;
-      mcpLivePollTimer = setInterval(() => {
-        if (document.hidden || __catMcpLivePollBusy) return;
-        if (currentConsolePage === 'live' || currentActiveTurns > 0) {
-          __catMcpLivePollBusy = true;
-          Promise.resolve(refreshLiveStatus()).catch(() => {}).finally(() => {
-            __catMcpLivePollBusy = false;
-          });
-        }
-      }, 1500);
+      mcpLivePollTimer = window.HakimiPollScheduler
+        ? window.HakimiPollScheduler.register('mcp-live-status', () => refreshLiveStatus(), {
+            intervalMs: 1500,
+            pages: ['live'],
+            activePredicate: () => currentActiveTurns > 0,
+          })
+        : setInterval(() => {
+            if (document.hidden || __catMcpLivePollBusy) return;
+            if (currentConsolePage === 'live' || currentActiveTurns > 0) {
+              __catMcpLivePollBusy = true;
+              Promise.resolve(refreshLiveStatus()).catch(() => {}).finally(() => {
+                __catMcpLivePollBusy = false;
+              });
+            }
+          }, 1500);
     }
     return;
   }

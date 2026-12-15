@@ -371,9 +371,24 @@ export function extractSafeSentencePrefix(rawBodyPortion, {
  * - 当开启 `allowSentenceSplit: true` 且尚未出现 `||` 时，对长单气泡按安全句末标点提前切出首句抢发，
  *   并通过 `consumedPrefix` 与后续 `||` 及 `turn/end` 严丝合缝对齐去重。
  */
+export const ALLOWED_DEFERRED_STREAM_ATTRS = new Set([
+  'seq', 'throughseq', 'through-seq',
+  'reply', 'replyto', 'replytomessageid',
+  'sticker', 'stickerid',
+  'kaomoji',
+  'affection', 'affectiondelta',
+  'trust', 'affectiontrustdelta',
+  'intimacy', 'affectionintimacydelta',
+  'target', 'affectiontarget',
+  'reason', 'affectionreason',
+  'banter', 'friendlybanter', 'affectionfriendlybanter',
+  'poke', 'poketarget', 'pokeuserid', 'poke-user',
+]);
+
 export function extractStreamableFastReplyPrefix(rawPartialText, {
   allowSentenceSplit = false,
   allowClosedShort = false,
+  allowDeferredAttrs = false,
   canStreamReply = null,
   guidedWake = false,
   consumedPrefix = '',
@@ -462,15 +477,29 @@ export function extractStreamableFastReplyPrefix(rawPartialText, {
         };
       }
     }
-    // 仅允许单条纯文字及本地核验过的引用。附加动作、模板或额外正文留给最终解析。
-    if (allowClosedShort && isClosed && throughSeq > 0 && bodyPortion.length <= (guidedWake ? 160 : 64)
-      && /^<cat-reply\s+seq=(?:"\d+"|'\d+')(?:\s+reply=(?:"-?[1-9]\d*"|'-?[1-9]\d*'))?>[^<>&\x00-\x1f|{}[\]\x60]+<\/cat-reply>$/u.test(rawPartialText.trim())
-      && bodyPortion.trim()
-      && (!replyToMessageId || canStreamReply?.(replyToMessageId, throughSeq) === true)) {
-      return {
-        matched: true, tagName, isClosed, splitMode: 'closed', sentencePrefix: '',
-        completedBubbles: [bodyPortion.trim()], throughSeq, replyToMessageId, stickerId, kaomoji, attrs,
-      };
+    // 默认仅允许单条纯文字及本地核验过的引用；显式开启 allowDeferredAttrs 时允许携带后置异步动作属性（sticker/kaomoji/affection/poke）先抢发文字首泡，附加动作留给 turn/end 执行。
+    if (allowClosedShort && isClosed && throughSeq > 0 && bodyPortion.length <= (guidedWake ? 160 : 64) && bodyPortion.trim()) {
+      const trimmedWhole = rawPartialText.trim();
+      const isStrictPureClosed = /^<cat-reply\s+seq=(?:"\d+"|'\d+')(?:\s+reply=(?:"-?[1-9]\d*"|'-?[1-9]\d*'))?>[^<>&\x00-\x1f|{}[\]\x60]+<\/cat-reply>$/u.test(trimmedWhole);
+      const trailingAfterClose = closeMatch ? afterOpen.slice(closeMatch.index + closeMatch[0].length).trim() : 'x';
+      const attrKeys = Object.keys(attrs);
+      const isDeferredAttrClosed = Boolean(
+        allowDeferredAttrs
+        && tagName === 'cat-reply'
+        && trailingAfterClose === ''
+        && attrKeys.length > 0
+        && attrKeys.every((k) => ALLOWED_DEFERRED_STREAM_ATTRS.has(String(k).toLowerCase()))
+        && (!replyToMessageId || /^-?[1-9]\d*$/.test(replyToMessageId))
+        && /^[^<>&\x00-\x1f|{}[\]\x60]+$/u.test(bodyPortion),
+      );
+      if ((isStrictPureClosed || isDeferredAttrClosed)
+        && (!replyToMessageId || canStreamReply?.(replyToMessageId, throughSeq) === true)) {
+        return {
+          matched: true, tagName, isClosed, splitMode: 'closed', sentencePrefix: '',
+          completedBubbles: [bodyPortion.trim()], throughSeq, replyToMessageId, stickerId, kaomoji, attrs,
+          deferredActionsPending: Boolean(isDeferredAttrClosed && !isStrictPureClosed),
+        };
+      }
     }
     return {
       matched: true,

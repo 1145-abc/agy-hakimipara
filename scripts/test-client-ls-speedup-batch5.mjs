@@ -1,3 +1,8 @@
+import { fileURLToPath as __shimFileUrl } from 'node:url';
+import { dirname as __shimDir, resolve as __shimResolve } from 'node:path';
+import { installSplitSourceTestShim as __installSplitShim } from './helpers/split-source-test-shim.mjs';
+__installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
+import { assembleConsoleTemplate } from '../src/console-template-assembler.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -971,7 +976,7 @@ test('Batch5-4: 默认配置、/api/socialV2/config 路由、/api/system/client-
     assert.equal(speedupSummary?.fastPath?.adaptiveMerge, false);
     assert.equal(guard.loadConfig().socialV2.fastPath.adaptiveMerge, false);
 
-    const html = await fs.promises.readFile(path.join(REPO_ROOT, 'public', 'console.html'), 'utf8');
+    const html = assembleConsoleTemplate(path.join(REPO_ROOT, 'public', 'console.html'));
     assert.ok(html.includes('data-cls-fp="adaptiveMerge"'));
     assert.ok(
       html.includes('data-cls-fp="promptDiet"'),
@@ -1559,8 +1564,8 @@ test('换新时去掉快照已有的接力原文，时间与黑话移到角色�
 
 test('极速抽屉：QQ 简单问句默认关闭，只保存本项，后端未确认时回滚', async () => {
   const { runInNewContext } = await import('node:vm');
-  const html = fs.readFileSync(path.join(REPO_ROOT, 'public', 'console.html'), 'utf8');
-  const router = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'router.js'), 'utf8');
+  const html = assembleConsoleTemplate(path.join(REPO_ROOT, 'public', 'console.html'));
+  const router = (fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'router.js'), 'utf8') + '\n' + fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'overview-dashboard.js'), 'utf8'));
   const controls = new Map();
   for (const [tag, key] of html.matchAll(/<input [^>]*data-cls-fp="([^"]+)"[^>]*>/g)) {
     controls.set(key, {

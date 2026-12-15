@@ -1513,59 +1513,91 @@ export function createSessionsAndLiveRoutes(ctx) {
     // ── 重置单个会话映射 ──────────────────────────────────────────────────
     if (req.method === 'POST' && url.pathname === '/api/session/reset') {
       const body = await readBody();
-      const key = String(body.key ?? '');
-      if (!key || !state.sessions[key]) { sendJson({ ok: false, error: '会话不存在' }, 404); return true; }
-      ctx.sessionEpoch += 1;
-      const oldSessionId = state.sessions[key];
-      delete state.sessions[key];
-      ctx.modelAppliedSessions.delete(oldSessionId);
-      delete state.sessionPolicies[key];
-      ctx.reverse.delete(oldSessionId);
-      ctx.forgetDeliveryCursor(oldSessionId);
-      ctx.collectors.delete(oldSessionId);
-      ctx.sendToolSucceededSessions.delete(oldSessionId);
-      ctx.pendingSendToolCalls.delete(oldSessionId);
-      ctx.v2TurnStartAt.delete(oldSessionId);
-      ctx.turnLeaseNoted.delete(oldSessionId);
-      ctx.toolCallNames.delete(oldSessionId);
-      const pe = ctx.pending.get(key);
-      if (pe) {
-        clearTimeout(pe.timer);
-        ctx.cancelPendingEntry(pe).catch(() => {});
+      const rawKey = String(body.key ?? '').trim();
+      const key = (typeof ctx.canonicalV2Key === 'function' ? ctx.canonicalV2Key(rawKey) : '') || rawKey;
+      const oldSessionId = (key && state.sessions?.[key]) || (rawKey && state.sessions?.[rawKey]) || '';
+      const hasV2ConversationForReset = Boolean(
+        (key && ctx.socialV2?.conversations?.has?.(key))
+        || (rawKey && ctx.socialV2?.conversations?.has?.(rawKey))
+      );
+      if (!key || (!oldSessionId && !hasV2ConversationForReset)) {
+        sendJson({ ok: false, error: '会话不存在' }, 404);
+        return true;
       }
-      ctx.pending.delete(key);
-      ctx.queued.delete(key);
-      ctx.queuedHintAt.delete(key);
-      ctx.sessionPromises.delete(key);
-      ctx.drainPromptQueue(key, '会话已重置');
-      ctx.social.recentMessages.delete(key);
-      ctx.messageMediaStore.delete(key);
-      ctx.social.pendingSummaries.delete(key);
-      ctx.social.states.delete(key);
-      ctx.social.silentContext.delete(key);
-      ctx.social.silentTurns.delete(oldSessionId);
-      ctx.social.exitingSessions.delete(oldSessionId);
-      ctx.slangWindows.delete(key);
-      ctx.slangExtractionCooldowns.delete(key);
-      ctx.slangSubmitTimes.delete(key);
-      ctx.cancelSocialTimers(key);
-      ctx.clearSocialV2Timers(key);
-      ctx.pendingWakeKeys.delete(key);
-      ctx.disarmPendingWakeLease?.(key);
-      ctx.resetSendChain?.(key);
-      ctx.wakeConfigUpdatedKeys.delete(key);
-      ctx.markReadCalledKeys.delete(key);
-      ctx.wakeConfigMissCount.delete(key);
-      ctx.forgetAgentToken(key);
-      ctx.socialV2.conversations.delete(key);
-      ctx.seenForwardIds.delete(key);
-      ctx.saveSocialV2State();
-      ctx.saveState();
-      try { await withTimeout(api.stopSessionWork(oldSessionId), DSH_CONTROL_TIMEOUT_MS, 'stopSessionWork'); }
-      catch (error) { log(`⚠️ 停止旧会话失败 ${key}：${error?.message ?? error}；请在 DSH 检查旧任务`); }
-      try { await withTimeout(api.workspace.archiveSession({ sessionId: oldSessionId }), DSH_CONTROL_TIMEOUT_MS, 'archiveSession'); } catch {}
-      log(`控制台：已清除会话上下文 ${key}（旧会话 ${oldSessionId} 已停止并归档）`);
-      sendJson({ ok: true, key, archived: oldSessionId });
+      if (!ctx.__isDomainContextFacade && typeof ctx.setSessionEpoch === 'function' && typeof ctx.getSessionEpoch === 'function') {
+        ctx.setSessionEpoch((Number(ctx.getSessionEpoch()) || 0) + 1);
+      } else {
+        ctx.sessionEpoch = (Number(ctx.sessionEpoch) || 0) + 1;
+      }
+      for (const candidateKey of new Set([key, rawKey].filter(Boolean))) {
+        delete state.sessions?.[candidateKey];
+        if (state.sessionPolicies) delete state.sessionPolicies[candidateKey];
+        const pe = ctx.pending?.get?.(candidateKey);
+        if (pe) {
+          clearTimeout(pe.timer);
+          ctx.cancelPendingEntry?.(pe).catch(() => {});
+        }
+        ctx.pending?.delete?.(candidateKey);
+        ctx.queued?.delete?.(candidateKey);
+        ctx.queuedHintAt?.delete?.(candidateKey);
+        ctx.sessionPromises?.delete?.(candidateKey);
+        ctx.drainPromptQueue?.(candidateKey, '会话已重置');
+        ctx.social?.recentMessages?.delete?.(candidateKey);
+        ctx.messageMediaStore?.delete?.(candidateKey);
+        ctx.social?.pendingSummaries?.delete?.(candidateKey);
+        ctx.social?.states?.delete?.(candidateKey);
+        ctx.social?.silentContext?.delete?.(candidateKey);
+        ctx.slangWindows?.delete?.(candidateKey);
+        ctx.slangExtractionCooldowns?.delete?.(candidateKey);
+        ctx.slangSubmitTimes?.delete?.(candidateKey);
+        ctx.selfRefShownSessions?.delete?.(candidateKey);
+        ctx.activeTurnReadOnlyLeases?.delete?.(candidateKey);
+        ctx.hostLookupUsedKeys?.delete?.(candidateKey);
+        ctx.factCheckAutoCooldown?.delete?.(candidateKey);
+        ctx.pendingFactCheckPrevCooldown?.delete?.(candidateKey);
+        ctx.pendingFactCheckByKey?.delete?.(candidateKey);
+        ctx.pendingCarryoverReasons?.delete?.(candidateKey);
+        ctx.feedbackTimes?.delete?.(candidateKey);
+        ctx.cancelSocialTimers?.(candidateKey);
+        ctx.clearSocialV2Timers?.(candidateKey);
+        ctx.pendingWakeKeys?.delete?.(candidateKey);
+        ctx.disarmPendingWakeLease?.(candidateKey);
+        ctx.resetSendChain?.(candidateKey);
+        ctx.wakeConfigUpdatedKeys?.delete?.(candidateKey);
+        ctx.markReadCalledKeys?.delete?.(candidateKey);
+        ctx.wakeConfigMissCount?.delete?.(candidateKey);
+        ctx.forgetAgentToken?.(candidateKey);
+        ctx.socialV2?.conversations?.delete?.(candidateKey);
+        ctx.seenForwardIds?.delete?.(candidateKey);
+        ctx.sessionRegistry?.cleanupSession?.({
+          key: candidateKey,
+          sessionId: oldSessionId || undefined,
+          preserveTransport: true,
+        });
+      }
+      if (oldSessionId) {
+        ctx.modelAppliedSessions?.delete?.(oldSessionId);
+        ctx.reverse?.delete?.(oldSessionId);
+        ctx.forgetDeliveryCursor?.(oldSessionId);
+        ctx.collectors?.delete?.(oldSessionId);
+        ctx.sendToolSucceededSessions?.delete?.(oldSessionId);
+        ctx.pendingSendToolCalls?.delete?.(oldSessionId);
+        ctx.v2TurnStartAt?.delete?.(oldSessionId);
+        ctx.turnLeaseNoted?.delete?.(oldSessionId);
+        ctx.toolCallNames?.delete?.(oldSessionId);
+        ctx.social?.silentTurns?.delete?.(oldSessionId);
+        ctx.social?.exitingSessions?.delete?.(oldSessionId);
+      }
+      ctx.sessionRegistry?.sweepBoundedStores?.();
+      ctx.saveSocialV2State?.();
+      ctx.saveState?.();
+      if (oldSessionId) {
+        try { await withTimeout(api.stopSessionWork(oldSessionId), DSH_CONTROL_TIMEOUT_MS, 'stopSessionWork'); }
+        catch (error) { log(`⚠️ 停止旧会话失败 ${key}：${error?.message ?? error}；请在 DSH 检查旧任务`); }
+        try { await withTimeout(api.workspace.archiveSession({ sessionId: oldSessionId }), DSH_CONTROL_TIMEOUT_MS, 'archiveSession'); } catch {}
+      }
+      log(`控制台：已清除会话上下文 ${key}（旧会话 ${oldSessionId || 'v2-only'} 已清理）`);
+      sendJson({ ok: true, key, archived: oldSessionId || null });
       return true;
     }
 

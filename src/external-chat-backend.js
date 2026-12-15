@@ -1,3 +1,4 @@
+import dns from 'node:dns';
 /**
  * QQ 主聊天外部推理后端引擎：OpenAI 兼容 API & Google Gemini 官方 API (src/external-chat-backend.js)
  *
@@ -60,6 +61,39 @@ const AGY_INTERNAL_ONLY_MODEL_RE = /^(?:gemini-4-(?:hydrogen|neon|carbon|argon)(
 
 // 识别 Antigravity 配额耗尽 / 429 限流错误（用于 autoFallbackOnQuota 自动降级判定）
 const AGY_QUOTA_OR_RATE_LIMIT_RE = /(?<![-\w])429\b|rate[\s_-]?limit|resource_exhausted|too many requests|quota[\s_-]*exceeded|insufficient_quota|third[-_\s]?party\s+quota|exhausted.*quota|quota.*exhausted|额度(?:已)?(?:用完|耗尽)|配额(?:已)?(?:用完|耗尽)/i;
+
+const externalOriginPrewarmAt = new Map();
+const EXTERNAL_PREWARM_TTL_MS = 45_000;
+
+/**
+ * 在 15ms 消息防抖窗口内非阻塞预热外部大模型 API 域名 DNS 与系统代理缓存，
+ * 避免首轮请求在冷连接阶段串行等待 DNS 解析与代理探测。
+ */
+export function prewarmExternalChatEndpoint(extCfg = {}, provider = 'openai-compat') {
+  try {
+    const norm = normalizeExternalApiConfig(extCfg);
+    const eff = provider === 'gemini-api' ? 'gemini-api' : 'openai-compat';
+    const rawBase = eff === 'gemini-api'
+      ? (norm.geminiBaseUrl || norm.gemini?.baseUrl || extCfg?.geminiBaseUrl || extCfg?.gemini?.baseUrl || 'https://generativelanguage.googleapis.com')
+      : (norm.openaiBaseUrl || norm.openai?.baseUrl || extCfg?.openaiBaseUrl || extCfg?.openai?.baseUrl || '');
+    if (!rawBase) return false;
+    const parsed = new URL(rawBase);
+    const host = parsed.hostname;
+    if (!host) return false;
+    const now = Date.now();
+    const prev = externalOriginPrewarmAt.get(host) || 0;
+    if (now - prev < EXTERNAL_PREWARM_TTL_MS) return false;
+    externalOriginPrewarmAt.set(host, now);
+    if (externalOriginPrewarmAt.size > 32) {
+      const oldest = externalOriginPrewarmAt.keys().next().value;
+      if (oldest !== undefined) externalOriginPrewarmAt.delete(oldest);
+    }
+    dns.lookup(host, () => {});
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function isExternalChatBackendMode(mode) {
   const m = String(mode || '').trim();
@@ -808,9 +842,10 @@ async function runOpenAiCompatRequest({
     headers.authorization = `Bearer ${apiKey}`;
   }
 
+  let useExplicitCacheControl = Boolean(systemInstruction && shouldAttachExplicitPromptCacheControl(endpoint, model, extCfg));
   const messages = [];
   if (systemInstruction) {
-    messages.push({ role: 'system', content: systemInstruction });
+    messages.push({ role: 'system', content: formatOpenAiSystemMessageContent(systemInstruction, useExplicitCacheControl) });
   }
   for (const h of historyMessages) {
     if (h?.text) {
@@ -881,8 +916,15 @@ async function runOpenAiCompatRequest({
     let forceNoToolCall = withTools && round >= safeMaxRounds;
     let res = await doFetch(withStreamOptions, withTools, forceNoToolCall);
 
-    for (let retry400 = 0; !res.ok && res.status === 400 && retry400 < 3; retry400 += 1) {
+    for (let retry400 = 0; !res.ok && res.status === 400 && retry400 < 4; retry400 += 1) {
       const errTxt = await res.text().catch(() => '');
+      if (useExplicitCacheControl && /cache_control|content.*string|array|ephemeral|invalid.*type/i.test(errTxt)) {
+        useExplicitCacheControl = false;
+        try { unsupportedCacheControlOrigins.add(new URL(endpoint).origin.toLowerCase()); } catch {}
+        if (messages[0]?.role === 'system') messages[0].content = systemInstruction;
+        res = await doFetch(withStreamOptions, withTools, forceNoToolCall);
+        continue;
+      }
       if (withTools && round === 0 && isUnsupportedToolsErrorText(errTxt)) {
         withTools = false;
         forceNoToolCall = false;
@@ -1025,46 +1067,58 @@ async function runOpenAiCompatRequest({
       })),
     });
 
-    for (const tc of roundToolCalls) {
-      if (signal?.aborted) break;
-      stepCounter += 1;
-      const toolStepIdx = stepCounter;
-      onToolCall?.({
-        stepIndex: toolStepIdx,
-        callId: tc.callId,
-        name: tc.name,
-        args: tc.args,
-      });
-      const t0 = Date.now();
-      let isError = false;
-      let errMsg = '';
-      let outputText = '';
-      try {
-        const resObj = await executeToolCall({ name: tc.name, args: tc.args, callId: tc.callId });
-        isError = Boolean(resObj && typeof resObj === 'object' && resObj.ok === false && resObj.error);
-        if (isError) errMsg = String(resObj.error);
-        outputText = truncateToolResultText(resObj);
-      } catch (err) {
-        isError = true;
-        errMsg = redactSecretsFromError(err?.message ?? String(err), [apiKey]);
-        outputText = JSON.stringify({ ok: false, error: errMsg });
-      }
-      const durationSeconds = Number(((Date.now() - t0) / 1000).toFixed(3));
-      onToolResult?.({
-        stepIndex: toolStepIdx,
-        callId: tc.callId,
-        name: tc.name,
-        output: outputText,
-        isError,
-        error: isError ? errMsg : undefined,
-        durationSeconds,
-      });
-      messages.push({
-        role: 'tool',
-        tool_call_id: tc.callId,
-        content: outputText,
-      });
-    }
+    await executeToolCallsWithReadOnlyFanOut(
+      roundToolCalls,
+      async (tc) => {
+        const t0 = Date.now();
+        let isError = false;
+        let errMsg = '';
+        let outputText = '';
+        try {
+          const resObj = await executeToolCall({ name: tc.name, args: tc.args, callId: tc.callId });
+          isError = Boolean(resObj && typeof resObj === 'object' && resObj.ok === false && resObj.error);
+          if (isError) errMsg = String(resObj.error);
+          outputText = truncateToolResultText(resObj);
+        } catch (err) {
+          isError = true;
+          errMsg = redactSecretsFromError(err?.message ?? String(err), [apiKey]);
+          outputText = JSON.stringify({ ok: false, error: errMsg });
+        }
+        const durationSeconds = Number(((Date.now() - t0) / 1000).toFixed(3));
+        return { isError, errMsg, outputText, durationSeconds };
+      },
+      {
+        signal,
+        allocateStep: () => {
+          stepCounter += 1;
+          return stepCounter;
+        },
+        onAnnounceCall: (tc, toolStepIdx) => {
+          onToolCall?.({
+            stepIndex: toolStepIdx,
+            callId: tc.callId,
+            name: tc.name,
+            args: tc.args,
+          });
+        },
+        onCompleteCall: (tc, toolStepIdx, outcome) => {
+          onToolResult?.({
+            stepIndex: toolStepIdx,
+            callId: tc.callId,
+            name: tc.name,
+            output: outcome.outputText,
+            isError: outcome.isError,
+            error: outcome.isError ? outcome.errMsg : undefined,
+            durationSeconds: outcome.durationSeconds,
+          });
+          messages.push({
+            role: 'tool',
+            tool_call_id: tc.callId,
+            content: outcome.outputText,
+          });
+        },
+      },
+    );
     stepCounter += 1;
   }
 
@@ -1324,57 +1378,69 @@ async function runGeminiNativeRequest({
     pushContent('model', modelParts);
 
     const responseParts = [];
-    for (const fc of roundFunctionCalls) {
-      if (signal?.aborted) break;
-      stepCounter += 1;
-      const toolStepIdx = stepCounter;
-      onToolCall?.({
-        stepIndex: toolStepIdx,
-        callId: fc.callId,
-        name: fc.name,
-        args: fc.args,
-      });
-      const t0 = Date.now();
-      let isError = false;
-      let errMsg = '';
-      let outputText = '';
-      let responseObj = {};
-      try {
-        const resObj = await executeToolCall({ name: fc.name, args: fc.args, callId: fc.callId });
-        isError = Boolean(resObj && typeof resObj === 'object' && resObj.ok === false && resObj.error);
-        if (isError) errMsg = String(resObj.error);
-        outputText = truncateToolResultText(resObj);
-        responseObj = (resObj && typeof resObj === 'object' && !Array.isArray(resObj))
-          ? JSON.parse(truncateToolResultText(JSON.stringify(resObj)))
-          : { result: outputText };
-      } catch (err) {
-        if (err instanceof SyntaxError && outputText) {
-          responseObj = { result: outputText };
-        } else {
-          isError = true;
-          errMsg = redactSecretsFromError(err?.message ?? String(err), [apiKey]);
-          outputText = JSON.stringify({ ok: false, error: errMsg });
-          responseObj = { ok: false, error: errMsg };
+    await executeToolCallsWithReadOnlyFanOut(
+      roundFunctionCalls,
+      async (fc) => {
+        const t0 = Date.now();
+        let isError = false;
+        let errMsg = '';
+        let outputText = '';
+        let responseObj = {};
+        try {
+          const resObj = await executeToolCall({ name: fc.name, args: fc.args, callId: fc.callId });
+          isError = Boolean(resObj && typeof resObj === 'object' && resObj.ok === false && resObj.error);
+          if (isError) errMsg = String(resObj.error);
+          outputText = truncateToolResultText(resObj);
+          responseObj = (resObj && typeof resObj === 'object' && !Array.isArray(resObj))
+            ? JSON.parse(truncateToolResultText(JSON.stringify(resObj)))
+            : { result: outputText };
+        } catch (err) {
+          if (err instanceof SyntaxError && outputText) {
+            responseObj = { result: outputText };
+          } else {
+            isError = true;
+            errMsg = redactSecretsFromError(err?.message ?? String(err), [apiKey]);
+            outputText = JSON.stringify({ ok: false, error: errMsg });
+            responseObj = { ok: false, error: errMsg };
+          }
         }
-      }
-      const durationSeconds = Number(((Date.now() - t0) / 1000).toFixed(3));
-      onToolResult?.({
-        stepIndex: toolStepIdx,
-        callId: fc.callId,
-        name: fc.name,
-        output: outputText,
-        isError,
-        error: isError ? errMsg : undefined,
-        durationSeconds,
-      });
-      responseParts.push({
-        functionResponse: {
-          ...(fc.rawId ? { id: fc.rawId } : {}),
-          name: fc.name,
-          response: responseObj,
+        const durationSeconds = Number(((Date.now() - t0) / 1000).toFixed(3));
+        return { isError, errMsg, outputText, responseObj, durationSeconds };
+      },
+      {
+        signal,
+        allocateStep: () => {
+          stepCounter += 1;
+          return stepCounter;
         },
-      });
-    }
+        onAnnounceCall: (fc, toolStepIdx) => {
+          onToolCall?.({
+            stepIndex: toolStepIdx,
+            callId: fc.callId,
+            name: fc.name,
+            args: fc.args,
+          });
+        },
+        onCompleteCall: (fc, toolStepIdx, outcome) => {
+          onToolResult?.({
+            stepIndex: toolStepIdx,
+            callId: fc.callId,
+            name: fc.name,
+            output: outcome.outputText,
+            isError: outcome.isError,
+            error: outcome.isError ? outcome.errMsg : undefined,
+            durationSeconds: outcome.durationSeconds,
+          });
+          responseParts.push({
+            functionResponse: {
+              ...(fc.rawId ? { id: fc.rawId } : {}),
+              name: fc.name,
+              response: outcome.responseObj,
+            },
+          });
+        },
+      },
+    );
     pushContent('user', responseParts);
     stepCounter += 1;
   }
@@ -1389,6 +1455,112 @@ async function runGeminiNativeRequest({
     finalStepIndex: stepCounter,
     toolRoundsUsed: 0,
   };
+}
+
+
+const PARALLEL_SAFE_READ_ONLY_TOOLS = new Set([
+  'cat_memory_lookup',
+  'qq_get_unread',
+  'qq_get_recent',
+  'qq_search_history',
+  'qq_get_history_context',
+  'qq_get_group_member_info',
+  'qq_get_group_member_list',
+  'qq_get_friend_list',
+  'qq_get_group_list',
+  'qq_get_msg',
+  'qq_social_state',
+  'qq_get_prompt',
+  'web_search',
+  'web_fetch',
+  'fact_check_lookup',
+]);
+
+const unsupportedCacheControlOrigins = new Set();
+
+export function clearUnsupportedCacheControlOrigins() {
+  unsupportedCacheControlOrigins.clear();
+}
+
+export function isParallelSafeReadOnlyTool(toolName = '') {
+  const clean = String(toolName || '').trim();
+  if (!clean) return false;
+  if (PARALLEL_SAFE_READ_ONLY_TOOLS.has(clean)) return true;
+  const bare = clean.replace(/^mcp__[A-Za-z0-9_-]+__/, '');
+  return PARALLEL_SAFE_READ_ONLY_TOOLS.has(bare);
+}
+
+/**
+ * 对同一轮模型返回的多个工具调用按顺序切分批次：
+ * - 相邻的纯只读工具（如 `cat_memory_lookup` + `qq_get_recent` + `web_search`）使用 `Promise.all` 并发执行；
+ * - 带有写状态或发消息副作用的工具（如 `qq_send_message`、`qq_mark_read`）严格串行保序；
+ * - 始终保持 `stepIndex`、`onToolCall`、`onToolResult` 与返回结果顺序与模型声明顺序 100% 一致。
+ */
+export async function executeToolCallsWithReadOnlyFanOut(calls = [], runSingleCall, {
+  signal = null,
+  allocateStep = () => 0,
+  onAnnounceCall = null,
+  onCompleteCall = null,
+} = {}) {
+  const results = [];
+  let idx = 0;
+  while (idx < calls.length) {
+    if (signal?.aborted) break;
+    const cur = calls[idx];
+    if (!isParallelSafeReadOnlyTool(cur?.name)) {
+      const stepIdx = allocateStep();
+      onAnnounceCall?.(cur, stepIdx);
+      const outcome = await runSingleCall(cur, stepIdx);
+      onCompleteCall?.(cur, stepIdx, outcome);
+      results.push({ call: cur, stepIdx, outcome });
+      idx += 1;
+      continue;
+    }
+    const batch = [];
+    while (idx < calls.length && isParallelSafeReadOnlyTool(calls[idx]?.name)) {
+      const item = calls[idx];
+      const stepIdx = allocateStep();
+      batch.push({ call: item, stepIdx });
+      idx += 1;
+    }
+    for (const entry of batch) {
+      onAnnounceCall?.(entry.call, entry.stepIdx);
+    }
+    const outcomes = await Promise.all(
+      batch.map((entry) => Promise.resolve().then(() => runSingleCall(entry.call, entry.stepIdx))),
+    );
+    for (let b = 0; b < batch.length; b += 1) {
+      onCompleteCall?.(batch[b].call, batch[b].stepIdx, outcomes[b]);
+      results.push({ call: batch[b].call, stepIdx: batch[b].stepIdx, outcome: outcomes[b] });
+    }
+  }
+  return results;
+}
+
+export function shouldAttachExplicitPromptCacheControl(baseUrl = '', model = '', extCfg = {}) {
+  if (extCfg?.promptCacheControl === false) return false;
+  let originKey = '';
+  try {
+    originKey = new URL(String(baseUrl || '').trim()).origin.toLowerCase();
+  } catch {
+    originKey = String(baseUrl || '').trim().toLowerCase();
+  }
+  if (originKey && unsupportedCacheControlOrigins.has(originKey)) return false;
+  if (extCfg?.promptCacheControl === true) return true;
+  const hay = `${originKey} ${String(model || '').toLowerCase()}`;
+  return /anthropic|claude|openrouter\.ai/.test(hay);
+}
+
+export function formatOpenAiSystemMessageContent(systemInstruction = '', useCacheControl = false) {
+  const text = String(systemInstruction ?? '');
+  if (!useCacheControl || text.length < 256) return text;
+  return [
+    {
+      type: 'text',
+      text,
+      cache_control: { type: 'ephemeral' },
+    },
+  ];
 }
 
 function shouldMountBuiltinExternalTools(sessionKey = '', enableBuiltinTools = 'auto') {
@@ -1417,6 +1589,7 @@ export async function executeExternalChatTurn({
   promptText = '',
   workspaceDir = '',
   stateDir = '',
+  sqliteMemory = null,
   tools = null,
   executeToolCall = null,
   enableBuiltinTools = 'auto',
@@ -1432,6 +1605,7 @@ export async function executeExternalChatTurn({
   onToolCall = null,
   onToolResult = null,
   onAssistantStep = null,
+  onInlineHostLookup = null,
 } = {}) {
   const startedAt = Date.now();
   const normCfg = normalizeExternalApiConfig(extCfg);
@@ -1562,39 +1736,153 @@ export async function executeExternalChatTurn({
 
   if (timeline) timeline.completedAt = Date.now();
 
-  const normalizedResponse = normalizeExternalV2Response(rawResult.response, {
+  let finalRawResult = rawResult;
+  let normalizedResponse = normalizeExternalV2Response(rawResult.response, {
     promptText,
     sessionKey,
   });
+  let inlineLookupHops = 0;
 
-  if (conversationStore && !turnState?.aborted && normalizedResponse && (!hadExistingExtConv || conversationStore.has(activeConvId))) {
+  if (
+    isV2EnvelopeTurn
+    && typeof onInlineHostLookup === 'function'
+    && !turnState?.aborted
+    && (Number(rawResult.toolRoundsUsed) || 0) === 0
+  ) {
+    const hop1Env = parseV2FastEnvelope(normalizedResponse);
+    if (hop1Env?.kind === 'lookup') {
+      const inlineLookup = await onInlineHostLookup({
+        sessionKey,
+        lookupEnv: hop1Env,
+        rawResponse: normalizedResponse,
+      });
+      if (inlineLookup?.handled && inlineLookup?.continuationPrompt && !turnState?.aborted) {
+        inlineLookupHops = 1;
+        const hop1Usage = rawResult.lastRoundUsage || rawResult.usage;
+        const hop1StepOffset = (Number.isInteger(rawResult.finalStepIndex) ? rawResult.finalStepIndex : 0) + 1;
+        onAssistantStep?.({
+          stepIndex: Math.max(0, hop1StepOffset - 1),
+          text: '',
+          model: rawResult.model || resolvedModel,
+          usage: hop1Usage,
+          cacheKnown: Boolean(hop1Usage?.cacheKnown),
+        });
+        if (conversationStore && (!hadExistingExtConv || conversationStore.has(activeConvId))) {
+          conversationStore.appendTurn(activeConvId, {
+            provider: effProvider,
+            model: rawResult.model || resolvedModel,
+            userText: promptText,
+            assistantText: normalizedResponse,
+          });
+        }
+        const hop2History = conversationStore && conversationStore.has(activeConvId)
+          ? conversationStore.getMessages(activeConvId)
+          : [
+              ...historyMessages,
+              { role: 'user', text: promptText },
+              { role: 'assistant', text: normalizedResponse },
+            ];
+        const hop2UserPrompt = useStaticSystemPrefix
+          ? `${inlineLookup.continuationPrompt}${buildExternalTurnDynamicAnchor(inlineLookup.continuationPrompt)}`
+          : inlineLookup.continuationPrompt;
+        const hop2Raw = await runner({
+          extCfg: normCfg,
+          model: resolvedModel,
+          systemInstruction,
+          historyMessages: hop2History,
+          promptText: hop2UserPrompt,
+          images: [],
+          tools: activeTools,
+          executeToolCall: activeExecutor,
+          maxToolRounds,
+          isV2EnvelopeTurn,
+          timeoutMs,
+          signal: abortCtrl.signal,
+          fetchImpl,
+          onThinking,
+          onTextDelta: (delta, stepIdx, fullSoFar) => {
+            if (!firstDeltaRecorded && delta && delta.trim()) {
+              firstDeltaRecorded = true;
+              if (timeline) timeline.textAt ??= Date.now();
+            }
+            onTextDelta?.(delta, hop1StepOffset + (Number(stepIdx) || 0), fullSoFar);
+          },
+          onToolCall: (ev) => {
+            if (timeline) timeline.tools = true;
+            onToolCall?.(ev);
+          },
+          onToolResult,
+          onIntermediateStep: ({ stepIndex, model: stepModel, usage: stepUsage, cacheKnown }) => {
+            onAssistantStep?.({
+              stepIndex: hop1StepOffset + (Number(stepIndex) || 0),
+              text: '',
+              model: stepModel || resolvedModel,
+              usage: stepUsage,
+              cacheKnown: Boolean(cacheKnown),
+            });
+          },
+        });
+        if (timeline) timeline.completedAt = Date.now();
+        const u1 = rawResult.usage || {};
+        const u2 = hop2Raw.usage || {};
+        const mergedUsage = {
+          input_tokens: (Number(u1.input_tokens) || 0) + (Number(u2.input_tokens) || 0),
+          output_tokens: (Number(u1.output_tokens) || 0) + (Number(u2.output_tokens) || 0),
+          cached_tokens: (Number(u1.cached_tokens) || 0) + (Number(u2.cached_tokens) || 0),
+          total_tokens: (Number(u1.total_tokens) || 0) + (Number(u2.total_tokens) || 0),
+          cacheKnown: Boolean(u1.cacheKnown || u2.cacheKnown),
+        };
+        finalRawResult = {
+          ...hop2Raw,
+          usage: mergedUsage,
+          toolRoundsUsed: (Number(rawResult.toolRoundsUsed) || 0) + (Number(hop2Raw.toolRoundsUsed) || 0),
+          finalStepIndex: hop1StepOffset + (Number.isInteger(hop2Raw.finalStepIndex) ? hop2Raw.finalStepIndex : 0),
+        };
+        normalizedResponse = normalizeExternalV2Response(hop2Raw.response, {
+          promptText: inlineLookup.continuationPrompt,
+          sessionKey,
+        });
+        if (conversationStore && !turnState?.aborted && normalizedResponse && conversationStore.has(activeConvId)) {
+          conversationStore.appendTurn(activeConvId, {
+            provider: effProvider,
+            model: hop2Raw.model || resolvedModel,
+            userText: inlineLookup.continuationPrompt,
+            assistantText: normalizedResponse,
+          });
+        }
+      }
+    }
+  }
+
+  if (inlineLookupHops === 0 && conversationStore && !turnState?.aborted && normalizedResponse && (!hadExistingExtConv || conversationStore.has(activeConvId))) {
     conversationStore.appendTurn(activeConvId, {
       provider: effProvider,
-      model: rawResult.model || resolvedModel,
+      model: finalRawResult.model || resolvedModel,
       userText: promptText,
       assistantText: normalizedResponse,
     });
   }
 
-  const finalStepUsage = rawResult.lastRoundUsage || rawResult.usage;
+  const finalStepUsage = finalRawResult.lastRoundUsage || finalRawResult.usage;
   onAssistantStep?.({
-    stepIndex: Number.isInteger(rawResult.finalStepIndex) ? rawResult.finalStepIndex : 0,
+    stepIndex: Number.isInteger(finalRawResult.finalStepIndex) ? finalRawResult.finalStepIndex : 0,
     text: normalizedResponse,
-    model: rawResult.model || resolvedModel,
+    model: finalRawResult.model || resolvedModel,
     usage: finalStepUsage,
     cacheKnown: Boolean(finalStepUsage?.cacheKnown),
   });
 
   const totalTurnMs = Math.max(1, Date.now() - startedAt);
-  const lastStepPromptTokens = Number(rawResult.lastStepPromptTokens ?? rawResult.usage?.input_tokens) || 0;
+  const lastStepPromptTokens = Number(finalRawResult.lastStepPromptTokens ?? finalRawResult.usage?.input_tokens) || 0;
 
   return {
     conversationId: activeConvId,
-    model: rawResult.model || resolvedModel,
+    model: finalRawResult.model || resolvedModel,
     response: normalizedResponse,
-    usage: rawResult.usage,
+    usage: finalRawResult.usage,
     lastStepPromptTokens,
-    toolRoundsUsed: Number(rawResult.toolRoundsUsed) || 0,
+    toolRoundsUsed: Number(finalRawResult.toolRoundsUsed) || 0,
+    inlineLookupHops,
     timings: {
       backend: effProvider,
       totalTurnMs,

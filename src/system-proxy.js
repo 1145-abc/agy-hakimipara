@@ -31,6 +31,152 @@ let cachedSystemProxyAt = 0;
 // 记录每个 env 对象由本模块自动注入的代理 URL，以便用户在系统代理关闭后能及时清理
 const autoInjectedProxyMap = new WeakMap();
 
+const PROXY_HTTP_AGENTS = new Map();
+const PROXY_TLS_TUNNEL_POOL = new Map();
+const PROXY_TLS_IDLE_TTL_MS = 30_000;
+const PROXY_TLS_MAX_PER_KEY = 6;
+const PROXY_TLS_MAX_TOTAL = 32;
+let proxyTlsPoolHits = 0;
+let proxyTlsPoolMisses = 0;
+let proxyTlsPoolReleases = 0;
+
+function getHttpProxyKeepAliveAgent(proxyParsed) {
+  const isHttpsProxy = proxyParsed.protocol === 'https:';
+  const key = `${proxyParsed.protocol}//${proxyParsed.host}`;
+  let agent = PROXY_HTTP_AGENTS.get(key);
+  if (!agent) {
+    const Mod = isHttpsProxy ? https : http;
+    agent = new Mod.Agent({
+      keepAlive: true,
+      maxSockets: 16,
+      maxFreeSockets: 8,
+      keepAliveMsecs: 15_000,
+    });
+    PROXY_HTTP_AGENTS.set(key, agent);
+  }
+  return agent;
+}
+
+function totalIdleProxyTlsSockets() {
+  let sum = 0;
+  for (const list of PROXY_TLS_TUNNEL_POOL.values()) sum += list.length;
+  return sum;
+}
+
+function evictProxyTlsEntry(poolKey, entry, destroySockets = true) {
+  const list = PROXY_TLS_TUNNEL_POOL.get(poolKey);
+  if (list) {
+    const idx = list.indexOf(entry);
+    if (idx >= 0) list.splice(idx, 1);
+    if (list.length === 0) PROXY_TLS_TUNNEL_POOL.delete(poolKey);
+  }
+  if (entry.idleTimer) {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = null;
+  }
+  if (entry.onDead) {
+    try { entry.tlsSocket?.removeListener('close', entry.onDead); } catch {}
+    try { entry.tlsSocket?.removeListener('error', entry.onDead); } catch {}
+    try { entry.tlsSocket?.removeListener('end', entry.onDead); } catch {}
+    try { entry.tunnelSocket?.removeListener('close', entry.onDead); } catch {}
+    try { entry.tunnelSocket?.removeListener('error', entry.onDead); } catch {}
+  }
+  if (destroySockets) {
+    try { entry.tlsSocket?.destroy(); } catch {}
+    try { entry.tunnelSocket?.destroy(); } catch {}
+  }
+}
+
+function acquirePooledProxyTlsSocket(poolKey) {
+  const list = PROXY_TLS_TUNNEL_POOL.get(poolKey);
+  while (list && list.length > 0) {
+    const entry = list.pop();
+    if (list.length === 0) PROXY_TLS_TUNNEL_POOL.delete(poolKey);
+    evictProxyTlsEntry(poolKey, entry, false);
+    const { tlsSocket, tunnelSocket } = entry;
+    if (
+      tlsSocket && !tlsSocket.destroyed && tlsSocket.writable && tlsSocket.readable
+      && tunnelSocket && !tunnelSocket.destroyed
+    ) {
+      proxyTlsPoolHits += 1;
+      return { tlsSocket, tunnelSocket, reused: true };
+    }
+    try { tlsSocket?.destroy(); } catch {}
+    try { tunnelSocket?.destroy(); } catch {}
+  }
+  proxyTlsPoolMisses += 1;
+  return null;
+}
+
+function releasePooledProxyTlsSocket(poolKey, tlsSocket, tunnelSocket) {
+  if (
+    !poolKey
+    || !tlsSocket || tlsSocket.destroyed || !tlsSocket.writable || !tlsSocket.readable
+    || !tunnelSocket || tunnelSocket.destroyed
+  ) {
+    try { tlsSocket?.destroy(); } catch {}
+    try { tunnelSocket?.destroy(); } catch {}
+    return false;
+  }
+  while (totalIdleProxyTlsSockets() >= PROXY_TLS_MAX_TOTAL) {
+    const oldestKey = PROXY_TLS_TUNNEL_POOL.keys().next().value;
+    const oldestList = oldestKey ? PROXY_TLS_TUNNEL_POOL.get(oldestKey) : null;
+    if (!oldestList || oldestList.length === 0) break;
+    evictProxyTlsEntry(oldestKey, oldestList[0], true);
+  }
+  let list = PROXY_TLS_TUNNEL_POOL.get(poolKey);
+  if (!list) {
+    list = [];
+    PROXY_TLS_TUNNEL_POOL.set(poolKey, list);
+  }
+  while (list.length >= PROXY_TLS_MAX_PER_KEY) {
+    evictProxyTlsEntry(poolKey, list[0], true);
+  }
+  tlsSocket.removeAllListeners('error');
+  const entry = { tlsSocket, tunnelSocket, idleTimer: null, onDead: null };
+  entry.onDead = () => evictProxyTlsEntry(poolKey, entry, true);
+  entry.idleTimer = setTimeout(() => evictProxyTlsEntry(poolKey, entry, true), PROXY_TLS_IDLE_TTL_MS);
+  entry.idleTimer.unref?.();
+  tlsSocket.once('close', entry.onDead);
+  tlsSocket.once('error', entry.onDead);
+  tlsSocket.once('end', entry.onDead);
+  tunnelSocket.once('close', entry.onDead);
+  tunnelSocket.once('error', entry.onDead);
+  tlsSocket.unref?.();
+  tunnelSocket.unref?.();
+  list.push(entry);
+  proxyTlsPoolReleases += 1;
+  return true;
+}
+
+export function getProxyTunnelPoolStats() {
+  return {
+    idleHttpsSockets: totalIdleProxyTlsSockets(),
+    originBuckets: PROXY_TLS_TUNNEL_POOL.size,
+    httpProxyAgents: PROXY_HTTP_AGENTS.size,
+    hits: proxyTlsPoolHits,
+    misses: proxyTlsPoolMisses,
+    releases: proxyTlsPoolReleases,
+  };
+}
+
+export function clearProxyTunnelPool() {
+  for (const [k, list] of [...PROXY_TLS_TUNNEL_POOL.entries()]) {
+    for (const entry of [...list]) {
+      evictProxyTlsEntry(k, entry, true);
+    }
+  }
+  PROXY_TLS_TUNNEL_POOL.clear();
+  for (const agent of PROXY_HTTP_AGENTS.values()) {
+    try { agent.destroy(); } catch {}
+  }
+  PROXY_HTTP_AGENTS.clear();
+  proxyTlsPoolHits = 0;
+  proxyTlsPoolMisses = 0;
+  proxyTlsPoolReleases = 0;
+}
+
+
 function normalizeSingleProxyEndpoint(rawEntry, defaultScheme = 'http') {
   const raw = String(rawEntry || '').trim();
   if (!raw) return '';
@@ -641,8 +787,8 @@ async function sendSingleProxiedHttpRequest(targetUrl, init, proxyUrl) {
           port: Number(proxyParsed.port) || (proxyParsed.protocol === 'https:' ? 443 : 80),
           method,
           path: targetUrl.toString(),
-          headers: reqHeaders,
-          agent: false,
+          headers: { connection: 'keep-alive', ...reqHeaders },
+          agent: getHttpProxyKeepAliveAgent(proxyParsed),
         }, (res) => {
           if (settled) {
             res.resume();
@@ -683,117 +829,158 @@ async function sendSingleProxiedHttpRequest(targetUrl, init, proxyUrl) {
     });
   }
 
-  // HTTPS 目标：先建立 HTTP CONNECT 隧道，再在其上做端到端 TLS 握手
+  // HTTPS 目标：优先从 Keep-Alive CONNECT+TLS 隧道池获取热连接，未命中再新建 CONNECT 隧道与端到端 TLS 握手
   const cleanHost = targetUrl.hostname.replace(/^\[|\]$/g, '');
   const targetPort = Number(targetUrl.port) || 443;
-  const tunnelSocket = await openProxyTunnel({
-    proxyUrl,
-    targetHost: cleanHost,
-    targetPort,
-    timeoutMs: 8000,
-    signal,
-  });
+  const poolKey = `${proxyUrl}|${cleanHost}:${targetPort}`;
+  const callerClose = String(reqHeaders?.connection || '').toLowerCase() === 'close';
 
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    let req = null;
-    let tlsSocket = null;
-    let activeRes = null;
+  const attemptHttpsOverProxy = async (allowPooled) => {
+    const pooled = (!callerClose && allowPooled) ? acquirePooledProxyTlsSocket(poolKey) : null;
+    const tunnelSocket = pooled ? pooled.tunnelSocket : await openProxyTunnel({
+      proxyUrl,
+      targetHost: cleanHost,
+      targetPort,
+      timeoutMs: 8000,
+      signal,
+    });
 
-    const cleanup = () => {
-      if (signal) {
-        try { signal.removeEventListener('abort', onAbort); } catch {}
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let req = null;
+      let tlsSocket = pooled ? pooled.tlsSocket : null;
+      let activeRes = null;
+      let finished = false;
+
+      tunnelSocket?.setMaxListeners?.(0);
+      if (pooled) {
+        tlsSocket?.setMaxListeners?.(0);
+        tlsSocket.ref?.();
+        tunnelSocket.ref?.();
       }
-    };
 
-    const fail = (err) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      try { req?.destroy(); } catch {}
-      try { tlsSocket?.destroy(); } catch {}
-      try { tunnelSocket?.destroy(); } catch {}
-      reject(err);
-    };
+      const onReqTlsError = (err) => fail(err);
+      const cleanup = () => {
+        if (signal) {
+          try { signal.removeEventListener('abort', onAbort); } catch {}
+        }
+        try { tlsSocket?.removeListener?.('error', onReqTlsError); } catch {}
+      };
 
-    const onAbort = () => {
-      const abortErr = new DOMException('The operation was aborted.', 'AbortError');
-      if (!settled) {
-        fail(abortErr);
-        return;
-      }
-      cleanup();
-      try { activeRes?.destroy(abortErr); } catch {}
-      try { req?.destroy(abortErr); } catch {}
-      try { tlsSocket?.destroy(); } catch {}
-      try { tunnelSocket?.destroy(); } catch {}
-    };
-    if (signal?.aborted) {
-      onAbort();
-      return;
-    }
-    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (pooled && !signal?.aborted) {
+          err = Object.assign(err instanceof Error ? err : new Error(String(err)), { __pooledSocketStale: true });
+        }
+        try { req?.destroy(); } catch {}
+        try { tlsSocket?.destroy(); } catch {}
+        try { tunnelSocket?.destroy(); } catch {}
+        reject(err);
+      };
 
-    try {
-      tlsSocket = tls.connect({
-        socket: tunnelSocket,
-        host: cleanHost,
-        servername: !net.isIP(cleanHost) ? cleanHost : undefined,
-        rejectUnauthorized: true,
-      });
-      tlsSocket.on('error', (err) => fail(err));
-
-      req = https.request({
-        host: cleanHost,
-        port: targetPort,
-        method,
-        path: targetUrl.pathname + targetUrl.search,
-        headers: {
-          host: targetUrl.host,
-          ...reqHeaders,
-        },
-        createConnection: () => tlsSocket,
-      }, (res) => {
-        if (settled) {
-          res.resume();
+      const onAbort = () => {
+        const abortErr = new DOMException('The operation was aborted.', 'AbortError');
+        if (!settled) {
+          fail(abortErr);
           return;
         }
-        settled = true;
-        const fetchHeaders = incomingHeadersToFetchHeaders(res.headers);
-        const status = res.statusCode || 200;
-        const isNullBody = method === 'HEAD' || NULL_BODY_STATUSES.has(status);
-        const finishSockets = () => {
-          cleanup();
-          try { tlsSocket?.destroy(); } catch {}
-          try { tunnelSocket?.destroy(); } catch {}
-        };
-        let bodyStream = null;
-        if (isNullBody) {
-          res.resume();
-          finishSockets();
-        } else {
-          activeRes = res;
-          bodyStream = Readable.toWeb(res);
-          res.once('end', finishSockets);
-          res.once('close', finishSockets);
+        cleanup();
+        try { activeRes?.destroy(abortErr); } catch {}
+        try { req?.destroy(abortErr); } catch {}
+        try { tlsSocket?.destroy(); } catch {}
+        try { tunnelSocket?.destroy(); } catch {}
+      };
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+
+      try {
+        if (!tlsSocket) {
+          tlsSocket = tls.connect({
+            socket: tunnelSocket,
+            host: cleanHost,
+            servername: !net.isIP(cleanHost) ? cleanHost : undefined,
+            rejectUnauthorized: true,
+          });
+          tlsSocket.setMaxListeners?.(0);
         }
-        if (signal?.aborted && !isNullBody) {
-          onAbort();
-        }
-        const response = new Response(bodyStream, {
-          status,
-          statusText: res.statusMessage || '',
-          headers: fetchHeaders,
+        tlsSocket.on('error', onReqTlsError);
+
+        req = https.request({
+          host: cleanHost,
+          port: targetPort,
+          method,
+          path: targetUrl.pathname + targetUrl.search,
+          headers: {
+            host: targetUrl.host,
+            connection: 'keep-alive',
+            ...reqHeaders,
+          },
+          agent: false,
+          createConnection: () => tlsSocket,
+        }, (res) => {
+          if (settled) {
+            res.resume();
+            return;
+          }
+          settled = true;
+          const fetchHeaders = incomingHeadersToFetchHeaders(res.headers);
+          const status = res.statusCode || 200;
+          const isNullBody = method === 'HEAD' || NULL_BODY_STATUSES.has(status);
+          const serverClose = /close/i.test(String(res.headers?.connection || ''));
+          const finishSockets = (fromEnd = false) => {
+            if (finished) return;
+            finished = true;
+            cleanup();
+            const canReuse = fromEnd && !callerClose && !serverClose && !signal?.aborted && (isNullBody || (res.complete && !res.destroyed));
+            if (canReuse) {
+              releasePooledProxyTlsSocket(poolKey, tlsSocket, tunnelSocket);
+            } else {
+              try { tlsSocket?.destroy(); } catch {}
+              try { tunnelSocket?.destroy(); } catch {}
+            }
+          };
+          let bodyStream = null;
+          if (isNullBody) {
+            res.resume();
+            finishSockets(true);
+          } else {
+            activeRes = res;
+            bodyStream = Readable.toWeb(res);
+            res.once('end', () => finishSockets(true));
+            res.once('close', () => finishSockets(false));
+          }
+          if (signal?.aborted && !isNullBody) {
+            onAbort();
+          }
+          const response = new Response(bodyStream, {
+            status,
+            statusText: res.statusMessage || '',
+            headers: fetchHeaders,
+          });
+          resolve(response);
         });
-        resolve(response);
-      });
-      req.on('error', (err) => fail(err));
-      if (bodyBuf) req.write(bodyBuf);
-      req.end();
-    } catch (err) {
-      fail(err);
+        req.on('error', (err) => fail(err));
+        if (bodyBuf) req.write(bodyBuf);
+        req.end();
+      } catch (err) {
+        fail(err);
+      }
+    });
+  };
+
+  try {
+    return await attemptHttpsOverProxy(true);
+  } catch (err) {
+    if (err?.__pooledSocketStale && !signal?.aborted) {
+      return attemptHttpsOverProxy(false);
     }
-  });
+    throw err;
+  }
 }
 
 function stripSensitiveCrossOriginHeaders(headersObj) {

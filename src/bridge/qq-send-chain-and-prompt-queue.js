@@ -611,7 +611,7 @@ export function createSendChainAndPromptQueue(deps) {
       : Number(fast?.preCacheTimeoutMs) || 250;
     const cap = Number(fast?.wakePrepareTimeoutMs) || Math.max(recall, image);
     const ownerInterop = wakeAccess(key);
-    return { start: Date.now(), deferVision: !isExternalChatBackendMode(cfg.agy?.mode) && fast?.asyncVisionBackfill !== false && defer, access: accessKey(ownerInterop), ownerInterop, recallQuery, skipRemoteEmbed,
+    return { start: Date.now(), deferVision: !isActiveExternalBackend() && fast?.asyncVisionBackfill !== false && defer, access: accessKey(ownerInterop), ownerInterop, recallQuery, skipRemoteEmbed,
       recall: Math.max(1, Math.min(cap, recall)), image: Math.max(1, Math.min(cap, image)) };
   }
 
@@ -656,10 +656,21 @@ export function createSendChainAndPromptQueue(deps) {
   // 每次合并计时器独享一个票据。改期或取消后，不会把旧结果交给下一条唤醒。
   const preparedByTimer = new WeakMap();
 
+  function isActiveExternalBackend() {
+    return isExternalChatBackendMode(cfg.agy?.backendMode || cfg.agy?.mode || api?.backendMode)
+      || Boolean(api?.isExternalBackendActive?.());
+  }
+
   function prewarmWakeInputs(key, reason, st, ticket) {
-    if (!isAgyBackend || !getDshReady() || cfg.socialV2?.fastPath?.enabled === false || cfg.socialV2?.fastPath?.debouncePrewarm === false) return;
-    const limit = Math.min(MAX_CLIENT_LS_PROMPT_CHARS, Math.max(8000, Number(cfg.agy?.maxPromptChars) || MAX_CLIENT_LS_PROMPT_CHARS));
-    const inputs = startWakeInputs(key, reason, st, limit - 2400);
+    const liveReady = typeof getDshReady === 'function' ? getDshReady() : true;
+    if (!liveReady || cfg.socialV2?.fastPath?.enabled === false || cfg.socialV2?.fastPath?.debouncePrewarm === false) return;
+    if (isActiveExternalBackend()) {
+      try { api?.prewarmExternalConnection?.(); } catch {}
+    }
+    const defaultBudget = typeof MAX_CLIENT_LS_PROMPT_CHARS === 'number' ? MAX_CLIENT_LS_PROMPT_CHARS : 28000;
+    const limit = Math.min(defaultBudget, Math.max(8000, Number(cfg.agy?.maxPromptChars) || defaultBudget));
+    const snapshotLimit = (isAgyBackend || isActiveExternalBackend()) ? limit - 2400 : Infinity;
+    const inputs = startWakeInputs(key, reason, st, snapshotLimit);
     if (inputs) preparedByTimer.set(ticket, { key, reason, inputs, startedAt: Date.now() });
   }
 
@@ -720,11 +731,15 @@ export function createSendChainAndPromptQueue(deps) {
       queued.set(key, items);
       return { ok: true, queued: true };
     }
+    const checkExtBackend = () => (typeof isActiveExternalBackend === 'function'
+      ? isActiveExternalBackend()
+      : (['openai-compatible', 'gemini'].includes(String(cfg?.agy?.backendMode || cfg?.agy?.mode || api?.backendMode || '').trim().toLowerCase())
+        || Boolean(api?.isExternalBackendActive?.())));
     const defaultPromptBudget = typeof MAX_CLIENT_LS_PROMPT_CHARS === 'number' ? MAX_CLIENT_LS_PROMPT_CHARS : 28000;
     const promptCharBudget = Math.min(defaultPromptBudget, Math.max(8000, Number(cfg.agy?.maxPromptChars) || defaultPromptBudget));
-    const snapshotLimit = isAgyBackend ? promptCharBudget - 2400 : Infinity;
+    const snapshotLimit = (isAgyBackend || checkExtBackend()) ? promptCharBudget - 2400 : Infinity;
     const sessionStartAt = Date.now();
-    const early = isAgyBackend && opts.wakeReason && opts.wakeAt && cfg.socialV2?.fastPath?.debouncePrewarm !== false
+    const early = opts.wakeReason && opts.wakeAt && cfg.socialV2?.fastPath?.debouncePrewarm !== false
       ? takeWakeInputs(key, opts, getSocialV2State(key), snapshotLimit) : null;
     let sessionId;
     try {
@@ -831,9 +846,22 @@ export function createSendChainAndPromptQueue(deps) {
         && dietCursor.rotationCount === curRotCount
         && (Number(dietCursor.turnsSinceFull) || 0) < 8,
       );
+      const useDeltaSeenFilter = Boolean(
+        !dietEligible
+        && cfg.socialV2?.fastPath?.deltaSnapshot !== false
+        && activeConvId
+        && !rotatedReason
+        && opts.wakeReason !== 'bootstrap'
+        && wakeState?.modelSeenSeqs instanceof Set
+        && wakeState.modelSeenSeqs.size > 0,
+      );
       wakeSnapshot = buildWakeSnapshotV2(
         key,
-        { snapshotLimit, minRecentAfterSeq: dietEligible ? Number(dietCursor.lastDeliveredSeq) || 0 : 0 },
+        {
+          snapshotLimit,
+          minRecentAfterSeq: dietEligible ? Number(dietCursor.lastDeliveredSeq) || 0 : 0,
+          ...(useDeltaSeenFilter ? { deltaSeenSeqs: wakeState.modelSeenSeqs, deltaAnchorRecent: 2 } : {}),
+        },
       );
       if (isAgyBackend && opts.scheduledAt && opts.wakeAt && wakeSnapshot?.messages?.length) {
         // 合并时从本轮实际展示的最后一条触发窗口内用户消息开始计时，不受 scheduledAt 之后路人插话影响，排除主动唤醒和离线回放。
@@ -890,14 +918,25 @@ export function createSendChainAndPromptQueue(deps) {
       const preCachedImages = Array.isArray(rawPreCachedImages) ? rawPreCachedImages : [];
       // 仅对本轮完整且已说完的文字快照提供具体水位。特殊唤醒、媒体与缺页仍按原协议处理。
       const lastMessage = wakeSnapshot?.messages?.at(-1);
+      const externalNativeVisionReady = Boolean(
+        checkExtBackend()
+        && preCachedImages.length > 0
+        && Array.isArray(wakeSnapshot?.messages)
+        && !wakeSnapshot.messages.some((msg) =>
+          msg.hasForward
+          || msg.forwardIds?.length
+          || (Array.isArray(msg.media) && msg.media.some((it) => it && it.type && it.type !== 'image' && it.type !== 'sticker'))
+        )
+      );
+      const hasNoBlockingMedia = (!preCachedImages.length && !wakeSnapshot?.messages?.some(msg => msg.hasMedia || msg.media?.length || msg.hasForward || msg.forwardIds?.length))
+        || externalNativeVisionReady;
       const guidedWake = Boolean(
-        isAgyBackend && cfg.socialV2?.fastPath?.enabled !== false
+        (isAgyBackend || checkExtBackend()) && cfg.socialV2?.fastPath?.enabled !== false
         && !(cfg.socialV2?.wake?.preSleepWaitEnabled === true && !isPrivateSessionKey(key))
         && /^(?:atMention|nameMention|private|speaker|question|keyword|probability|anyMessage|direct)(?:[:@]|$)/.test(opts.wakeReason)
-        && lastMessage && wakeSnapshot.partial === false && !preCachedImages.length
+        && lastMessage && wakeSnapshot.partial === false && hasNoBlockingMedia
         && Number.isSafeInteger(wakeSnapshot.readThroughSeq) && wakeSnapshot.readThroughSeq > 0
         && wakeSnapshot.readThroughSeq === lastMessage.seq && wakeState.lastUnreadSeq === lastMessage.seq
-        && !wakeSnapshot.messages.some(msg => msg.hasMedia || msg.media?.length || msg.hasForward || msg.forwardIds?.length)
         && !looksLikeUnfinished(String(lastMessage.tail || lastMessage.plain || lastMessage.text || ''))
       );
       let snapBlock = '';
@@ -906,7 +945,8 @@ export function createSendChainAndPromptQueue(deps) {
           wakeSnapshot.preCachedImages = preCachedImages;
         }
         if (guidedWake) {
-          snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n快照已完整，无需再查未读或等待。仅确认已处理的本地 seq=${wakeSnapshot.readThroughSeq}，新消息留待下轮。`;
+          const visionDirectNote = externalNativeVisionReady ? '图片已作为原生多模态画面直接附带，无需额外调看图工具，可直接流式回复。' : '';
+          snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n快照已完整，无需再查未读或等待。${visionDirectNote}仅确认已处理的本地 seq=${wakeSnapshot.readThroughSeq}，新消息留待下轮。`;
         } else if (dietEligible && !preCachedImages.length) {
           snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n（接续本会话：上方为本轮增量消息，partial=true 可调 qq_get_unread_messages(afterSeq=readThroughSeq)，收尾请用快照 readThroughSeq）`;
         } else {
@@ -1115,8 +1155,14 @@ export function createSendChainAndPromptQueue(deps) {
             lastEpisode: injected ? dietMeta.episode.block : dietCursor.lastEpisode,
             lastSqliteMemSig: dietMeta.sqliteSkipped ? dietCursor.lastSqliteMemSig : (dietMeta.sqliteMemSig || ''),
             lastSharedMemSig: dietMeta.sharedSkipped ? dietCursor.lastSharedMemSig : (dietMeta.sharedMemSig || ''),
+            lastAmbientContextSig: dietMeta.ambientSkipped ? dietCursor.lastAmbientContextSig : (dietMeta.ambientContextSig || ''),
+            lastCrossGroupSig: dietMeta.crossGroupSkipped ? dietCursor.lastCrossGroupSig : (dietMeta.crossGroupSig || ''),
+            lastLoreSig: dietMeta.loreSkipped ? dietCursor.lastLoreSig : (dietMeta.loreSig || ''),
             sqliteSkipStreak: dietMeta.sqliteSkipped ? ((Number(dietCursor.sqliteSkipStreak) || 0) + 1) : 0,
             sharedSkipStreak: dietMeta.sharedSkipped ? ((Number(dietCursor.sharedSkipStreak) || 0) + 1) : 0,
+            ambientSkipStreak: dietMeta.ambientSkipped ? ((Number(dietCursor.ambientSkipStreak) || 0) + 1) : 0,
+            crossGroupSkipStreak: dietMeta.crossGroupSkipped ? ((Number(dietCursor.crossGroupSkipStreak) || 0) + 1) : 0,
+            loreSkipStreak: dietMeta.loreSkipped ? ((Number(dietCursor.loreSkipStreak) || 0) + 1) : 0,
           };
         } else {
           const postStats = (typeof api.getSessionContextStats === 'function')
@@ -1135,8 +1181,14 @@ export function createSendChainAndPromptQueue(deps) {
             lastEpisode: injected ? dietMeta.episode.block : '',
             lastSqliteMemSig: dietMeta.sqliteMemSig || '',
             lastSharedMemSig: dietMeta.sharedMemSig || '',
+            lastAmbientContextSig: dietMeta.ambientContextSig || '',
+            lastCrossGroupSig: dietMeta.crossGroupSig || '',
+            lastLoreSig: dietMeta.loreSig || '',
             sqliteSkipStreak: 0,
             sharedSkipStreak: 0,
+            ambientSkipStreak: 0,
+            crossGroupSkipStreak: 0,
+            loreSkipStreak: 0,
           };
         }
         nextCursor.lastLegacySig = dietMeta.legacySig || '';

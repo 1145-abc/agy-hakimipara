@@ -1,3 +1,8 @@
+import { fileURLToPath as __shimFileUrl } from 'node:url';
+import { dirname as __shimDir, resolve as __shimResolve } from 'node:path';
+import { installSplitSourceTestShim as __installSplitShim } from './helpers/split-source-test-shim.mjs';
+__installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
+import { assembleConsoleTemplate } from '../src/console-template-assembler.js';
 /**
  * v3.4.2 猫的记忆系统专项回归与架构升级测试 (scripts/test-cat-memory-upgrades.mjs)
  *
@@ -603,8 +608,8 @@ test('6. Progressive <lookup/> unlocks no_inject=1 permanent cards & archive ind
     assert.ok(JSON.stringify(privStarOut).includes('生日礼物惊喜'), '单好友私聊专属图谱应可查看该好友私聊记忆');
 
     // 校验前端喵星图谱分区轨道、QQ头像裁剪、图层过滤与侧栏快捷编辑控件接线完整
-    const uiCode = fs.readFileSync(new URL('../public/views/memory.js', import.meta.url), 'utf8');
-    const htmlCode = fs.readFileSync(new URL('../public/console.html', import.meta.url), 'utf8');
+    const uiCode = (fs.readFileSync(new URL('../public/views/memory.js', import.meta.url), 'utf8') + '\n' + fs.readFileSync(new URL('../public/views/memory-starmap.js', import.meta.url), 'utf8'));
+    const htmlCode = assembleConsoleTemplate(new URL('../public/console.html', import.meta.url));
     assert.match(uiCode, /ensureStarmapAvatarImage/);
     assert.match(uiCode, /hubAnchorByGid/);
     assert.match(uiCode, /memStarFactToggleStar5Btn/);
@@ -780,7 +785,7 @@ test('7. v3.4.2 深度审计 7 项边界与交互隐患全量回归', async () =
     // (6) Bug #6 & #7: 静态校验 social-v2-media.js 与前端 public/views/memory.js 隐患彻底清零
     const mediaRouteCode = fs.readFileSync(new URL('../src/routes/social-v2-media.js', import.meta.url), 'utf8');
     assert.match(mediaRouteCode, /sanitizeCanonicalFactKey\(extra\?\.factKey\)/);
-    const memViewCode = fs.readFileSync(new URL('../public/views/memory.js', import.meta.url), 'utf8');
+    const memViewCode = (fs.readFileSync(new URL('../public/views/memory.js', import.meta.url), 'utf8') + '\n' + fs.readFileSync(new URL('../public/views/memory-starmap.js', import.meta.url), 'utf8'));
     assert.equal(memViewCode.includes('loadSqliteMemoryOverview'), false, '前端严禁残留未定义的 loadSqliteMemoryOverview 调用');
     assert.equal(memViewCode.includes('ResizeObserver'), true, '前端星图应挂载 ResizeObserver 自适应重绘');
     assert.equal(memViewCode.includes('visibilitychange'), true, '前端星图在标签页后台隐藏时应自动暂停 rAF');
@@ -952,7 +957,7 @@ test('9. 喵星图谱高密度羁绊合并、跨群同好隔离与防塌缩物�
     assert.equal(orphanMembers.length, 0, '多群图谱不应出现没有归属 group Hub 的孤儿成员节点');
 
     // 2) 前端物理引擎：在 Node vm 沙盒中直接运行真实 public/views/memory.js 图谱布局代码
-    const uiCode = fs.readFileSync(new URL('../public/views/memory.js', import.meta.url), 'utf8');
+    const uiCode = (fs.readFileSync(new URL('../public/views/memory.js', import.meta.url), 'utf8') + '\n' + fs.readFileSync(new URL('../public/views/memory-starmap.js', import.meta.url), 'utf8'));
     const startIdx = uiCode.indexOf('const memStarmapState = {');
     const endIdx = uiCode.indexOf("document.getElementById('memStarmapGroupFilter')?.addEventListener");
     assert.ok(startIdx > 0 && endIdx > startIdx, '应能在 memory.js 中定位完整喵星图谱模块');
@@ -1564,7 +1569,7 @@ test('12. Batch C 前端可视化校验：猫的记忆白盒诊断清晰度/初�
     const star = mem.getStarMapGraph({ groupId: '98001', nowMs: tNow });
 
     // 提取 public/views/memory.js 中的真实渲染函数在 VM 沙盒执行
-    const uiCode = fs.readFileSync(new URL('../public/views/memory.js', import.meta.url), 'utf8');
+    const uiCode = (fs.readFileSync(new URL('../public/views/memory.js', import.meta.url), 'utf8') + '\n' + fs.readFileSync(new URL('../public/views/memory-starmap.js', import.meta.url), 'utf8'));
     const explainStart = uiCode.indexOf('function renderRecallExplainBoxHtml(');
     const explainEnd = uiCode.indexOf('async function runSelectedMemberPreview(');
     const starStart = uiCode.indexOf('const memStarmapState = {');

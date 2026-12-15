@@ -109,11 +109,12 @@ export function prepareOutboundV2Messages({
     onRawSleepTag?.();
   }
   messages = messages.map((m) => stripHiddenProactiveTags(m)).filter(Boolean);
+  const kaomojiCfg = normalizeKaomojiConfig(socialV2Cfg?.kaomoji ?? DEFAULT_KAOMOJI_CONFIG);
+  const kaomojiProbability = kaomojiCfg.sendProbability;
   if (messages.length === 0) {
-    return { ok: true, emptyReason: 'hidden_tag', messages: [], kaomojiApplied: '', kaomojiSkippedByProbability: false };
+    return { ok: true, emptyReason: 'hidden_tag', messages: [], kaomojiApplied: '', kaomojiSkippedByProbability: false, kaomojiProbability };
   }
 
-  const kaomojiCfg = normalizeKaomojiConfig(socialV2Cfg?.kaomoji ?? DEFAULT_KAOMOJI_CONFIG);
   let kaomojiApplied = '';
   let kaomojiSkippedByProbability = false;
   const hasMsgKaomojiPlaceholder = messages.some((m) => /\{\{\s*k\s*[:：]/i.test(m));
@@ -124,7 +125,7 @@ export function prepareOutboundV2Messages({
       return stripped || noPh;
     }).filter(Boolean);
     if (messages.length === 0) {
-      return { ok: true, emptyReason: 'kaomoji_disabled', messages: [], kaomojiApplied: '', kaomojiSkippedByProbability: false };
+      return { ok: true, emptyReason: 'kaomoji_disabled', messages: [], kaomojiApplied: '', kaomojiSkippedByProbability: false, kaomojiProbability };
     }
   } else if (hasMsgKaomojiPlaceholder || (optKaomoji && messages.length > 0)) {
     const kaomojiGate = evaluateKaomojiTurnGate(st, kaomojiCfg);
@@ -133,7 +134,7 @@ export function prepareOutboundV2Messages({
       if (hasMsgKaomojiPlaceholder) {
         messages = messages.map((m) => stripKaomojiPlaceholders(m)).filter(Boolean);
         if (messages.length === 0) {
-          return { ok: true, emptyReason: 'kaomoji_probability', messages: [], kaomojiApplied: '', kaomojiSkippedByProbability: true };
+          return { ok: true, emptyReason: 'kaomoji_probability', messages: [], kaomojiApplied: '', kaomojiSkippedByProbability: true, kaomojiProbability };
         }
       }
     } else {
@@ -160,5 +161,100 @@ export function prepareOutboundV2Messages({
     messages,
     kaomojiApplied,
     kaomojiSkippedByProbability,
+    kaomojiProbability,
+  };
+}
+
+/**
+ * 统一自动转语音 2.2s 极速超时竞速器：
+ * 同时供 <cat-reply> 极速标签通道与 /api/socialV2/send-message 写工具通道复用，
+ * 避免远端 TTS 抖动阻塞首泡投递。
+ */
+export async function raceAutoVoiceWithTimeout(speakFn, timeoutMs = 2200) {
+  const capMs = Math.max(200, Number(timeoutMs) || 2200);
+  let ttsTimer = null;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(() => speakFn()),
+      new Promise((_, rej) => {
+        ttsTimer = setTimeout(() => rej(new Error(`TTS 合成响应超过 ${(capMs / 1000).toFixed(1)}s 极速阈值`)), capMs);
+        ttsTimer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (ttsTimer) clearTimeout(ttsTimer);
+  }
+}
+
+/**
+ * 流式首泡已发出后的 turn/end 尾泡续发频控评估：
+ * - 若首泡尚未流式发出（alreadyStreamedCnt === 0），严格执行每分钟/每小时消息上限；
+ * - 若本回合流式阶段已通过权限与频控发出了首泡（alreadyStreamedCnt > 0），允许放行本句剩余尾泡（最多 maxContinuationGrace 条），
+ *   防止“话说一半在 turn/end 被静默腰斩”且保证后续贴纸/好感/标已读正常收尾。
+ */
+export function evaluateContinuationRateLimit({
+  sendTimes = [],
+  now = Date.now(),
+  maxPerMin = 0,
+  maxPerHr = 0,
+  alreadyStreamedCnt = 0,
+  requestedCount = 0,
+  maxContinuationGrace = 2,
+} = {}) {
+  const reqCnt = Math.max(0, Number(requestedCount) || 0);
+  if (reqCnt === 0) {
+    return { allowed: true, allowedCount: 0, rateBlocked: false, continuationGraceUsed: false };
+  }
+  const times = Array.isArray(sendTimes) ? sendTimes : [];
+  const recMin = maxPerMin > 0 ? times.filter((t) => now - t < 60000).length : 0;
+  const recHr = maxPerHr > 0 ? times.filter((t) => now - t < 3600000).length : 0;
+  const remMin = maxPerMin > 0 ? Math.max(0, maxPerMin - recMin) : Infinity;
+  const remHr = maxPerHr > 0 ? Math.max(0, maxPerHr - recHr) : Infinity;
+  const strictAllowance = Math.min(reqCnt, remMin, remHr);
+  if (strictAllowance >= reqCnt) {
+    return { allowed: true, allowedCount: reqCnt, rateBlocked: false, continuationGraceUsed: false };
+  }
+  if (alreadyStreamedCnt > 0) {
+    const graceCount = Math.min(reqCnt, Math.max(strictAllowance, Math.max(1, Number(maxContinuationGrace) || 2)));
+    return {
+      allowed: graceCount > 0,
+      allowedCount: graceCount,
+      rateBlocked: false,
+      continuationGraceUsed: graceCount > strictAllowance,
+    };
+  }
+  return { allowed: false, allowedCount: 0, rateBlocked: true, continuationGraceUsed: false };
+}
+
+/**
+ * 构建统一的机器人自身表情包历史消息条目（同时对齐 time 与 at 时间戳字段）。
+ */
+export function buildAssistantStickerRecord({
+  messageId = null,
+  entry = null,
+  fallbackId = '',
+  stickerLiveText = '[表情包]',
+  now = Date.now(),
+} = {}) {
+  return {
+    messageId: messageId ? String(messageId) : null,
+    sender: '我',
+    text: stickerLiveText,
+    plain: stickerLiveText,
+    quoteTargetIsSelf: false,
+    isOwner: false,
+    ownerLabel: '',
+    isSelf: true,
+    media: [],
+    hasMedia: false,
+    forwardIds: [],
+    hasForward: false,
+    sticker: {
+      id: entry?.id || fallbackId,
+      desc: entry?.desc || '',
+      localNote: entry?.localNote || '',
+    },
+    time: now,
+    at: now,
   };
 }

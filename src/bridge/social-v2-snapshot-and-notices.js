@@ -604,6 +604,16 @@ export function createSnapshotAndNoticesRuntime({
     return entry;
   }
 
+  function warmIncomingMediaForWake(key, messageRef, mediaList, { maxImages = 2 } = {}) {
+    if (typeof fetchMediaData !== 'function' || !key || messageRef == null || messageRef === '') return null;
+    const list = Array.isArray(mediaList) ? mediaList : [];
+    const items = list
+      .filter((it) => it && !['video', 'record', 'audio'].includes(it.kind))
+      .slice(0, Math.max(1, Number(maxImages) || 2));
+    if (!items.length) return null;
+    return loadSnapshotImages(key, messageRef, items);
+  }
+
   async function preCacheWakeSnapshotImages(key, wakeSnapshot, { maxImages = 2, timeoutMs = 2200, timing = null } = {}) {
     if (typeof findMessageMedia !== 'function' || typeof fetchMediaData !== 'function') return [];
     const msgs = wakeSnapshot?.messages || [];
@@ -686,10 +696,19 @@ export function createSnapshotAndNoticesRuntime({
     }
     if (v2ToolEnabled('getRecent') && maxRecent > 0) {
       const unread = new Set(st.unread.map((m) => m.seq));
-      const recent = st.recentMessages
+      let recentCandidates = st.recentMessages
         .filter((m) => (!Number.isSafeInteger(m.seq) || !unread.has(m.seq))
-          && (!minRecentAfterSeq || (Number.isSafeInteger(m.seq) && m.seq > minRecentAfterSeq)))
-        .slice(-maxRecent);
+          && (!minRecentAfterSeq || (Number.isSafeInteger(m.seq) && m.seq > minRecentAfterSeq)));
+      const deltaSeen = (!minRecentAfterSeq && opts?.deltaSeenSeqs instanceof Set && opts.deltaSeenSeqs.size > 0)
+        ? opts.deltaSeenSeqs
+        : null;
+      if (deltaSeen) {
+        const anchorKeep = Math.max(0, Math.min(maxRecent, Number(opts?.deltaAnchorRecent ?? 2) || 0));
+        const seenAnchors = recentCandidates.filter((m) => Number.isSafeInteger(m?.seq) && deltaSeen.has(m.seq)).slice(-anchorKeep);
+        const anchorSet = new Set(seenAnchors);
+        recentCandidates = recentCandidates.filter((m) => !Number.isSafeInteger(m?.seq) || !deltaSeen.has(m.seq) || anchorSet.has(m));
+      }
+      const recent = recentCandidates.slice(-maxRecent);
       for (const msg of recent.reverse()) if (!tryAdd('recent', msg)) break;
       packet.recent.reverse();
     }
@@ -737,6 +756,7 @@ export function createSnapshotAndNoticesRuntime({
     wakeReasonSeq,
     findV2MessageBySeq,
     buildTimeSenseLine,
+    warmIncomingMediaForWake,
     preCacheWakeSnapshotImages,
     buildWakeSnapshotV2,
     replyTimingV2,

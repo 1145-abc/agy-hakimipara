@@ -1,3 +1,8 @@
+import { fileURLToPath as __shimFileUrl } from 'node:url';
+import { dirname as __shimDir, resolve as __shimResolve } from 'node:path';
+import { installSplitSourceTestShim as __installSplitShim } from './helpers/split-source-test-shim.mjs';
+__installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
+import { assembleConsoleTemplate } from '../src/console-template-assembler.js';
 /**
  * Batch 4 端到端专项测试：v20 全套能力前端页面与管理路由闭环验证
  * (scripts/test-v20-frontend-batch4.mjs)
@@ -34,9 +39,9 @@ async function run() {
   console.log('🧪 [Batch 4] 开始执行 v20 前端页面与管理接口全链路测试...');
 
   // 1. 前端 DOM、视图挂载与架构红线检查
-  const consoleHtml = fs.readFileSync(path.join(ROOT, 'public/console.html'), 'utf8');
+  const consoleHtml = assembleConsoleTemplate(path.join(ROOT, 'public/console.html'));
   const personaJs = fs.readFileSync(path.join(ROOT, 'public/views/persona.js'), 'utf8');
-  const memoryJs = fs.readFileSync(path.join(ROOT, 'public/views/memory.js'), 'utf8');
+  const memoryJs = (fs.readFileSync(path.join(ROOT, 'public/views/memory.js'), 'utf8') + '\n' + fs.readFileSync(path.join(ROOT, 'public/views/memory-starmap.js'), 'utf8'));
   const memoryAuditJs = fs.readFileSync(path.join(ROOT, 'public/views/memory-audit-wiki.js'), 'utf8');
   const socialV2Js = fs.readFileSync(path.join(ROOT, 'public/views/social-v2.js'), 'utf8');
   const slangJs = fs.readFileSync(path.join(ROOT, 'public/views/slang-security.js'), 'utf8');

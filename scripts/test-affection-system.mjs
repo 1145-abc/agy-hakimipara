@@ -1,3 +1,8 @@
+import { fileURLToPath as __shimFileUrl } from 'node:url';
+import { dirname as __shimDir, resolve as __shimResolve } from 'node:path';
+import { installSplitSourceTestShim as __installSplitShim } from './helpers/split-source-test-shim.mjs';
+__installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
+import { assembleConsoleTemplate } from '../src/console-template-assembler.js';
 // MaiBot 风格六级好感度系统（-20 ~ 100）、高好感阻尼防崩、条目锁定与路由/MCP 接线离线单测。
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -290,8 +295,8 @@ test('memory-sqlite + routes: 好感度手动改分、条目锁定保护、被�
 test('MCP, bridge & WebUI affection wiring completeness', () => {
   const mcpSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-onebot-safe.js'), 'utf8');
   const bridgeSrc = readBridgeSourceTree(process.cwd());
-  const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
-  const memViewSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'memory.js'), 'utf8');
+  const htmlSrc = assembleConsoleTemplate(path.join(process.cwd(), 'public', 'console.html'));
+  const memViewSrc = (fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'memory.js'), 'utf8') + '\n' + fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'memory-starmap.js'), 'utf8'));
   assert.match(mcpSrc, /'qq_adjust_affection'/);
   assert.match(mcpSrc, /affectionDelta:/);
   assert.match(bridgeSrc, /六级好感度\(-20~100\)/);
@@ -523,8 +528,8 @@ test('memory-sqlite 3D & ownerQQ 合并：管理员私聊/群聊双向合并、�
 
     // 7) 额外校验 3D UI/路由接线完整性
     const mcpSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-onebot-safe.js'), 'utf8');
-    const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
-    const memViewSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'memory.js'), 'utf8');
+    const htmlSrc = assembleConsoleTemplate(path.join(process.cwd(), 'public', 'console.html'));
+    const memViewSrc = (fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'memory.js'), 'utf8') + '\n' + fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'memory-starmap.js'), 'utf8'));
     const adminSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'console-admin.js'), 'utf8');
     assert.match(mcpSrc, /affectionTrustDelta/);
     assert.match(mcpSrc, /affectionIntimacyDelta/);

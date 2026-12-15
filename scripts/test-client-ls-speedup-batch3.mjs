@@ -1,3 +1,8 @@
+import { fileURLToPath as __shimFileUrl } from 'node:url';
+import { dirname as __shimDir, resolve as __shimResolve } from 'node:path';
+import { installSplitSourceTestShim as __installSplitShim } from './helpers/split-source-test-shim.mjs';
+__installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
+import { assembleConsoleTemplate } from '../src/console-template-assembler.js';
 import { TURN_CLOCK } from '../src/turn-performance.js';
 import assert from 'node:assert/strict';
 import { createSilenceJudge } from '../src/silence-judge.js';
@@ -787,7 +792,7 @@ test('Batch3-4: probeClientLsSpeedupHealth + /api/system/client-ls-speedup 路�
     assert.ok(mcpGuardCheck && mcpGuardCheck.detail.includes('免CLI瘦身=开启'));
 
     // 验证前端控制台 DOM 与脚本挂载完整性
-    const html = await fs.promises.readFile(path.join(REPO_ROOT, 'public', 'console.html'), 'utf8');
+    const html = assembleConsoleTemplate(path.join(REPO_ROOT, 'public', 'console.html'));
     for (const id of [
       'ovClientLsSpeedupDrawer',
       'ovClsRpcMs',
@@ -1049,8 +1054,8 @@ test('Batch 3+ Multi-profile HOME: probeClientLsSpeedupHealth ascends to shared 
 
 test('Batch 3+ Console UI contract: core.js api() normalizes options object & router.js #btnOvClsPing updates RTT UI + toast', () => {
   const coreSrc = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'core.js'), 'utf8');
-  const routerSrc = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'router.js'), 'utf8');
-  const htmlSrc = fs.readFileSync(path.join(REPO_ROOT, 'public', 'console.html'), 'utf8');
+  const routerSrc = (fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'router.js'), 'utf8') + '\n' + fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'overview-dashboard.js'), 'utf8'));
+  const htmlSrc = assembleConsoleTemplate(path.join(REPO_ROOT, 'public', 'console.html'));
 
   const pingPos = htmlSrc.indexOf('id="btnOvClsPing"');
   const resPos = htmlSrc.indexOf('id="ovClsBenchResult"');

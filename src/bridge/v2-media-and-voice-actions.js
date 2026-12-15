@@ -1,3 +1,4 @@
+import { pathToFileURL } from 'node:url';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -92,6 +93,7 @@ export function createMediaAndVoiceActions(deps) {
     randInt,
     appendActivity,
     log,
+    sessionRegistry = null,
   } = deps;
 
   let state = {};
@@ -104,6 +106,7 @@ export function createMediaAndVoiceActions(deps) {
   function recordVoiceSentV2(key, sent, label) {
     const st = getSocialV2State(key);
     const display = label || `[语音 ${sent.detail}]`;
+    const nowVoice = Date.now();
     const entry = {
       messageId: sent.messageId ? String(sent.messageId) : null,
       sender: '我',
@@ -113,7 +116,8 @@ export function createMediaAndVoiceActions(deps) {
       isOwner: false,
       ownerLabel: '',
       isSelf: true,
-      at: Date.now(),
+      time: nowVoice,
+      at: nowVoice,
     };
     st.recentMessages.push(entry);
     if (st.recentMessages.length > 200) st.recentMessages = st.recentMessages.slice(-200);
@@ -358,6 +362,44 @@ export function createMediaAndVoiceActions(deps) {
   }
 
   const stickerBase64Lru = new Map();
+  const localFileUriRejectedPeers = new Set();
+
+  function detectExplicitLoopbackBotPeer(targetBot) {
+    if (!targetBot || typeof targetBot !== 'object') return '';
+    if (targetBot.isLoopbackPeer === true) return String(targetBot.peerId || 'loopback:explicit');
+    const addrCandidates = [
+      targetBot.httpUrl,
+      targetBot.wsUrl,
+      targetBot.remoteAddress,
+      targetBot._activePeerAddress,
+    ].filter((x) => typeof x === 'string' && x.trim());
+    for (const raw of addrCandidates) {
+      const s = raw.trim();
+      if (/^(?:127\.0\.0\.1|::1|::ffff:127\.0\.0\.1|localhost)$/i.test(s)) return s.toLowerCase();
+      try {
+        const u = new URL(s);
+        const h = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+        if (h === '127.0.0.1' || h === 'localhost' || h === '::1') return `${u.protocol}//${u.host}`;
+      } catch {}
+    }
+    return '';
+  }
+
+  function resolveLocalStickerFileUri(targetBot, entry, options = {}) {
+    if (cfg?.socialV2?.fastPath?.localMediaFileUri === false) return null;
+    if (options?.preferLocalFileUri === false) return null;
+    const localPath = typeof entry?.localPath === 'string' ? entry.localPath.trim() : '';
+    if (!localPath || !path.isAbsolute(localPath)) return null;
+    const peerKey = detectExplicitLoopbackBotPeer(targetBot);
+    if (!peerKey || localFileUriRejectedPeers.has(peerKey)) return null;
+    try {
+      const st = fs.statSync(localPath);
+      if (!st.isFile() || st.size <= 0) return null;
+      return { fileUri: pathToFileURL(localPath).href, peerKey };
+    } catch {
+      return null;
+    }
+  }
   const MAX_STICKER_B64_CACHE = 48;
   let stickerSaveDebounceTimer = null;
   function scheduleSaveStickerStoreDeferred() {
@@ -394,39 +436,56 @@ export function createMediaAndVoiceActions(deps) {
       if (!/^\d+$/.test(at)) throw new Error('atUserId 必须是正整数 QQ 号，且不能为 all');
       segments.push({ type: 'at', data: { qq: at } });
     }
+    const targetBotForSticker = getBotForKey(key);
     const cacheKey = `${entry.id || ''}::${entry.url || ''}::${entry.localPath || ''}`;
-    let encodedFile = stickerBase64Lru.get(cacheKey) || '';
-    if (encodedFile) {
-      stickerBase64Lru.delete(cacheKey);
-      stickerBase64Lru.set(cacheKey, encodedFile);
-    } else {
+    const ensureBase64EncodedSticker = async () => {
+      let b64 = stickerBase64Lru.get(cacheKey) || '';
+      if (b64) {
+        stickerBase64Lru.delete(cacheKey);
+        stickerBase64Lru.set(cacheKey, b64);
+        return b64;
+      }
       let image;
       try {
         image = await readStickerImageBuffer(entry);
       } catch (error) {
         throw new Error(`表情 ${entry.id} 的图片读取失败：${error?.message ?? error}`);
       }
-      encodedFile = 'base64://' + image.buffer.toString('base64');
-      if (encodedFile.length <= 2_800_000) {
-        stickerBase64Lru.set(cacheKey, encodedFile);
+      b64 = 'base64://' + image.buffer.toString('base64');
+      if (b64.length <= 2_800_000) {
+        stickerBase64Lru.set(cacheKey, b64);
         while (stickerBase64Lru.size > MAX_STICKER_B64_CACHE) {
           const oldest = stickerBase64Lru.keys().next().value;
           if (oldest === undefined) break;
           stickerBase64Lru.delete(oldest);
         }
       }
-    }
-    segments.push({
-      type: 'image',
-      data: {
-        file: encodedFile,
-        sub_type: 1,
-        subType: 1,
-        summary: '[动画表情]',
-      },
-    });
+      return b64;
+    };
+
+    const localFastUri = resolveLocalStickerFileUri(targetBotForSticker, entry, options);
+    let encodedFile = localFastUri ? localFastUri.fileUri : await ensureBase64EncodedSticker();
+    const imageSegData = {
+      file: encodedFile,
+      sub_type: 1,
+      subType: 1,
+      summary: '[动画表情]',
+    };
+    segments.push({ type: 'image', data: imageSegData });
     const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
-    const params = kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments };
+    const buildParams = () => (kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments });
+    const callBotWithLocalUriFallback = async () => {
+      const botInst = getBotForKey(key);
+      try {
+        return await botInst.call(action, buildParams(), { timeoutMs: 20000 });
+      } catch (err) {
+        if (!localFastUri) throw err;
+        localFileUriRejectedPeers.add(localFastUri.peerKey);
+        imageSegData.file = await ensureBase64EncodedSticker();
+        return await botInst.call(action, buildParams(), { timeoutMs: 20000 });
+      }
+    };
+
     const isInlineChain = options?.inlineOnCurrentChain === true
       || activeSendChainStore.getStore() === sendChainKey(key);
     const delayBeforeSendMs = Number.isFinite(Number(options?.customDelayMs))
@@ -436,7 +495,7 @@ export function createMediaAndVoiceActions(deps) {
     if (isInlineChain) {
       if (delayBeforeSendMs > 0) await sleep(delayBeforeSendMs);
       assertSendAllowed();
-      data = await getBotForKey(key).call(action, params, { timeoutMs: 20000 });
+      data = await callBotWithLocalUriFallback();
     } else {
       let sendResolve;
       let sendReject;
@@ -448,7 +507,7 @@ export function createMediaAndVoiceActions(deps) {
         try {
           if (delayBeforeSendMs > 0) await sleep(delayBeforeSendMs);
           assertSendAllowed();
-          const resp = await getBotForKey(key).call(action, params, { timeoutMs: 20000 });
+          const resp = await callBotWithLocalUriFallback();
           sendResolve(resp);
         } catch (error) {
           sendReject(error);
@@ -537,6 +596,21 @@ export function createMediaAndVoiceActions(deps) {
   }
 
   const genImageSendTimes = new Map();
+  sessionRegistry?.registerCleanupHooks?.({
+    onCleanupKey: (cleanKey) => {
+      let cleaned = 0;
+      if (selfSentMessageIds.delete(cleanKey)) cleaned += 1;
+      if (selfRefShownSessions.delete(cleanKey)) cleaned += 1;
+      if (genImageSendTimes.delete(cleanKey)) cleaned += 1;
+      for (const dk of [...recentSpeakDedup.keys()]) {
+        if (dk === cleanKey || dk.startsWith(`${cleanKey}::`) || dk.startsWith(`${cleanKey}|`)) {
+          recentSpeakDedup.delete(dk);
+          cleaned += 1;
+        }
+      }
+      return cleaned;
+    },
+  });
 
   async function sendGeneratedImageV2(key, imagePath, options = {}) {
     const assertSendAllowed = captureSendGuard(key, { ai: true, explicitAllow: true });

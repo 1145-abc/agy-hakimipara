@@ -1,3 +1,7 @@
+import { fileURLToPath as __shimFileUrl } from 'node:url';
+import { dirname as __shimDir, resolve as __shimResolve } from 'node:path';
+import { installSplitSourceTestShim as __installSplitShim } from './helpers/split-source-test-shim.mjs';
+__installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -122,7 +126,7 @@ test('Issue #57.2: switching built-in scene presets preserves Persona kaomoji pr
 });
 
 test('Issue #57.3 & PR #58.2: overview & social-v2 preset cards accurately reflect manual fine-tuning ("")', () => {
-  const routerSrc = fs.readFileSync(path.join(ROOT, 'public', 'views', 'router.js'), 'utf8');
+  const routerSrc = (fs.readFileSync(path.join(ROOT, 'public', 'views', 'router.js'), 'utf8') + '\n' + fs.readFileSync(path.join(ROOT, 'public', 'views', 'overview-dashboard.js'), 'utf8'));
   const startIdx = routerSrc.indexOf('let __ovLastMemOverview = null;');
   const endIdx = routerSrc.indexOf('function setOvFlag(');
   assert.ok(startIdx >= 0 && endIdx > startIdx, 'located overview preset functions in router.js');
@@ -184,7 +188,7 @@ test('Issue #57.5, #57.6 & #57.7: 猫的记忆 layout stability, partial profile
   assert.match(lgCss, /\.mem-split\s*\{[^}]*align-items:\s*start;/);
   assert.match(lgCss, /\.mem-sidebar-pane\s*\{[\s\S]{0,220}position:\s*sticky;[\s\S]{0,220}height:\s*clamp\(/);
 
-  const memJs = fs.readFileSync(path.join(ROOT, 'public', 'views', 'memory.js'), 'utf8');
+  const memJs = (fs.readFileSync(path.join(ROOT, 'public', 'views', 'memory.js'), 'utf8') + '\n' + fs.readFileSync(path.join(ROOT, 'public', 'views', 'memory-starmap.js'), 'utf8'));
   const wikiJs = fs.readFileSync(path.join(ROOT, 'public', 'views', 'memory-audit-wiki.js'), 'utf8');
   assert.match(memJs, /const prevScrollTop = profList\.scrollTop;/);
   assert.match(memJs, /profList\.scrollTop = prevScrollTop;/);

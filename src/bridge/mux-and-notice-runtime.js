@@ -1,3 +1,4 @@
+import { buildAssistantStickerRecord, evaluateContinuationRateLimit, raceAutoVoiceWithTimeout } from './outbound-reply-pipeline.js';
 import { createMuxQueue } from '../mux-queue.js';
 import { loadMonitor } from '../load-monitor.js';
 import { canStreamIncomingReply } from './group-member-reply-resolver.js';
@@ -33,6 +34,7 @@ import { shouldConvertReplyToAutoVoice } from '../group-enhancements.js';
 import { SENSITIVE_RE } from '../sensitive.js';
 
 export function createMuxAndNoticeRuntime({
+  sessionRegistry = null,
   APPROVE_WORDS,
   REJECT_WORDS,
   DSH_CONTROL_TIMEOUT_MS,
@@ -291,7 +293,7 @@ export function createMuxAndNoticeRuntime({
     for (const m of originals) {
       for (const fid of m.forwardIds || []) seenForwardIds.get(canonical)?.delete(String(fid));
     }
-    saveSocialV2State();
+    saveSocialV2State({ key: canonical });
     log(`已处理撤回：${canonical} messageId=${messageId}`);
     return true;
   }
@@ -348,6 +350,15 @@ export function createMuxAndNoticeRuntime({
   const fastStreamStates = new Map();
   const activeTurnIds = new Map();
   const wakeTimings = new Map();
+  sessionRegistry?.registerCleanupHooks?.({
+    onCleanupSessionId: (sid) => {
+      let cleaned = 0;
+      if (fastStreamStates.delete(sid)) cleaned += 1;
+      if (activeTurnIds.delete(sid)) cleaned += 1;
+      if (wakeTimings.delete(sid)) cleaned += 1;
+      return cleaned;
+    },
+  });
 
   function emitFastReplyLive(apiInst, { sessionId, key: sessionKey, turnId, text, entries, streamed = false }) {
     if (typeof apiInst?.emitLive !== 'function') return;
@@ -555,6 +566,7 @@ export function createMuxAndNoticeRuntime({
                   guidedWake: (liveTurn?.guidedWake === true || isExternalXmlStream) && Number.isSafeInteger(liveTurn?.turn),
                   allowClosedShort: Boolean(liveTurn && liveTurn.turn === frame.event.data?.turn
                     && cfg.socialV2?.fastPath?.streamClosedShort !== false),
+                  allowDeferredAttrs: cfg.socialV2?.fastPath?.streamDeferredActions !== false,
                   canStreamReply: (id, seq) => canStreamIncomingReply(key, getSocialV2State(key), id, seq),
                   allowSentenceSplit,
                   consumedPrefix: stStream.sentSentencePrefix,
@@ -619,6 +631,17 @@ export function createMuxAndNoticeRuntime({
                           stStream.kaomojiAllowed = Boolean(evaluateKaomojiTurnGate(stFastLive, kaomojiCfgLive)?.allowed);
                         }
                         cleanMsg = stStream.kaomojiAllowed ? replaceKaomojiPlaceholders(cleanMsg) : stripKaomojiPlaceholders(cleanMsg);
+                      } else if (pref.kaomoji && pref.isClosed && rawIdx === cappedPref.length - 1) {
+                        if (!stStream.kaomojiEvaluated) {
+                          stStream.kaomojiEvaluated = true;
+                          stStream.kaomojiAllowed = Boolean(evaluateKaomojiTurnGate(stFastLive, kaomojiCfgLive)?.allowed);
+                        }
+                        if (stStream.kaomojiAllowed) {
+                          const sampleLive = pickKaomojiSample(pref.kaomoji);
+                          if (sampleLive && (cleanMsg.length + 1 + sampleLive.length) <= maxCharsStream) {
+                            cleanMsg = `${cleanMsg} ${sampleLive}`;
+                          }
+                        }
                       }
                       cleanMsg = String(cleanMsg || '').trim();
                       if (!cleanMsg) {
@@ -664,7 +687,7 @@ export function createMuxAndNoticeRuntime({
                         }
                       }
                       if (stStream.sentCount > 0 && stStream.lastSentAt > 0) {
-                        const pairGap = computeGapsV2([stStream.lastSentText, cleanMsg], 'auto', undefined, undefined, sendCfgStream)[0] || 0;
+                        const pairGap = computeGapsV2([stStream.lastSentText, cleanMsg], 'auto', undefined, undefined, { ...sendCfgStream, adaptiveShortGap: sendCfgStream.adaptiveShortGap !== false })[0] || 0;
                         const remMs = pairGap - (Date.now() - stStream.lastSentAt);
                         if (remMs > 15) await new Promise((r) => setTimeout(r, remMs));
                       }
@@ -963,11 +986,18 @@ export function createMuxAndNoticeRuntime({
                           }
                           const maxPerMin = Number(sendCfg.maxSendPerMinute) || 0;
                           const maxPerHr = Number(sendCfg.maxSendPerHour) || 0;
-                          const recMin = (stFast.sendTimes || []).filter((t) => nowFast - t < 60000).length;
-                          const recHr = (stFast.sendTimes || []).filter((t) => nowFast - t < 3600000).length;
-                          const rateBlocked = bubbles.length > 0
-                            && ((maxPerMin > 0 && recMin + bubbles.length > maxPerMin) || (maxPerHr > 0 && recHr + bubbles.length > maxPerHr));
-                          if ((bubbles.length > 0 && !rateBlocked) || (bubbles.length === 0 && alreadyStreamedCnt > 0)) {
+                          const contRate = evaluateContinuationRateLimit({
+                            sendTimes: stFast.sendTimes,
+                            now: nowFast,
+                            maxPerMin,
+                            maxPerHr,
+                            alreadyStreamedCnt,
+                            requestedCount: bubbles.length,
+                          });
+                          if (contRate.allowedCount < bubbles.length) {
+                            bubbles = bubbles.slice(0, contRate.allowedCount);
+                          }
+                          if ((bubbles.length > 0 && !contRate.rateBlocked) || alreadyStreamedCnt > 0) {
                             for (let i = 0; i < bubbles.length; i++) stFast.sendTimes.push(nowFast);
                             if (stFast.sendTimes.length > 500) stFast.sendTimes = stFast.sendTimes.slice(-500);
                             let actualReplyId = null;
@@ -992,22 +1022,12 @@ export function createMuxAndNoticeRuntime({
                               const entry = sRes?.entry || { id: effStickerId };
                               const sLabel = entry?.desc || entry?.localNote || '表情包';
                               const stickerLiveText = truncateText(`[表情包:${sLabel}]`, 200);
-                              stFast.recentMessages.push({
-                                messageId: sRes?.messageId ? String(sRes.messageId) : null,
-                                sender: '我',
-                                text: stickerLiveText,
-                                plain: stickerLiveText,
-                                quoteTargetIsSelf: false,
-                                isOwner: false,
-                                ownerLabel: '',
-                                isSelf: true,
-                                media: [],
-                                hasMedia: false,
-                                forwardIds: [],
-                                hasForward: false,
-                                sticker: { id: entry?.id || effStickerId, desc: entry?.desc || '', localNote: entry?.localNote || '' },
-                                time: Date.now(),
-                              });
+                              stFast.recentMessages.push(buildAssistantStickerRecord({
+                                messageId: sRes?.messageId,
+                                entry,
+                                fallbackId: effStickerId,
+                                stickerLiveText,
+                              }));
                               const rLim = Number(cfg.socialV2?.context?.recentLimit) || 100;
                               if (stFast.recentMessages.length > rLim) stFast.recentMessages.splice(0, stFast.recentMessages.length - rLim);
                               saveSocialV2State({ key });
@@ -1036,7 +1056,7 @@ export function createMuxAndNoticeRuntime({
                                   if (autoVoiceCheck.convert) {
                                     if (clock) clock.readyAt ??= Date.now();
                                     try {
-                                      const vRes = await speakVoiceV2(key, bubbles[0], {});
+                                      const vRes = await raceAutoVoiceWithTimeout(() => speakVoiceV2(key, bubbles[0], {}), 2200);
                                       if (vRes?.ok) {
                                         autoVoiceHandled = true;
                                         fastReplyFirstSentAt = Date.now();
@@ -1063,11 +1083,12 @@ export function createMuxAndNoticeRuntime({
                                   }
                                 } else {
                                   if (alreadyStreamedCnt > 0 && streamSt?.lastSentAt > 0) {
-                                    const leadGap = computeGapsV2([streamSt.lastSentText, bubbles[0]], 'auto', undefined, undefined, sendCfg)[0] || 0;
+                                    const adaptiveFastSendCfg = { ...sendCfg, adaptiveShortGap: sendCfg.adaptiveShortGap !== false };
+                                    const leadGap = computeGapsV2([streamSt.lastSentText, bubbles[0]], 'auto', undefined, undefined, adaptiveFastSendCfg)[0] || 0;
                                     const remGap = leadGap - (Date.now() - streamSt.lastSentAt);
                                     if (remGap > 15) await new Promise((r) => setTimeout(r, remGap));
                                   }
-                                  const delays = computeGapsV2(bubbles, 'auto', undefined, undefined, sendCfg);
+                                  const delays = computeGapsV2(bubbles, 'auto', undefined, undefined, { ...sendCfg, adaptiveShortGap: sendCfg.adaptiveShortGap !== false });
                                   const useFastRet = sendCfg.fastReturnAfterFirst !== false;
                                   let firstFastEmitted = false;
                                   const deferredTailLive = [];
@@ -1362,7 +1383,7 @@ export function createMuxAndNoticeRuntime({
                   acknowledgeMessagesV2(stAuto, readThroughSeqV2(stAuto));
                   ensureWakeableV2(stAuto, { key });
                   wakeConfigMissCount.delete(key);
-                  saveSocialV2State();
+                  saveSocialV2State({ key });
                   log(`[reserved2] ${key} 本轮已发送消息，省流模式自动确认已读收尾（免除追问提醒）`);
                   replayPendingWakeReasonsV2(key);
                 } else {
@@ -1388,7 +1409,7 @@ export function createMuxAndNoticeRuntime({
                     acknowledgeMessagesV2(st, readThroughSeqV2(st));
                     st.wakeConfig = defaultWakeConfigV2(key);
                     wakeConfigMissCount.delete(key);
-                    saveSocialV2State();
+                    saveSocialV2State({ key });
                     log(`[reserved2] ${key} 未显式收尾，已自动标读并重置为默认潜水唤醒配置`);
                     replayPendingWakeReasonsV2(key);
                   }
@@ -1497,7 +1518,7 @@ export function createMuxAndNoticeRuntime({
                   if (lastSendSucceeded(key)) {
                     acknowledgeMessagesV2(pst, snapSeq);
                     recordSentMessagesV2(key, [cleanedPrivate]);
-                    saveSocialV2State();
+                    saveSocialV2State({ key });
                   }
                   return;
                 }
@@ -1763,10 +1784,73 @@ export function createMuxAndNoticeRuntime({
     }
   }
 
+  function queryConfirmedSlangForLookup(q, sc) {
+    const entries = Array.isArray(getSlangEntries?.()) ? getSlangEntries() : [];
+    const kw = String(q || '').trim().toLowerCase();
+    const scoreHit = (e) => {
+      if (!kw) return 1;
+      const c = String(e.content || e.term || '').toLowerCase();
+      const m = String(e.meaning || '').toLowerCase();
+      const u = String(e.usage || '').toLowerCase();
+      const ex = String(e.example || '').toLowerCase();
+      if (c === kw) return 5;
+      if (c.startsWith(kw)) return 4;
+      if (c.includes(kw)) return 3;
+      if (c.length >= 2 && kw.includes(c)) return 2;
+      if (m.includes(kw) || u.includes(kw) || ex.includes(kw)) return 1;
+      return 0;
+    };
+    return entries
+      .filter((e) => e && (!e.status || e.status === SLANG_STATUS.CONFIRMED) && (e.content || e.term) && e.meaning && slangScopeVisible(e.scope, sc))
+      .map((e, idx) => ({ e, idx, score: scoreHit(e) }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score || (Number(b.e.count) || 0) - (Number(a.e.count) || 0) || b.idx - a.idx)
+      .slice(0, 6)
+      .map((x) => x.e);
+  }
+
+  function handleInlineHostLookup({ sessionKey, lookupEnv } = {}) {
+    const cfg = getCfg();
+    const socialV2 = getSocialV2();
+    const key = String(sessionKey || '').trim();
+    if (!key || !lookupEnv || lookupEnv.kind !== 'lookup') return { handled: false };
+    if (cfg.socialV2?.fastPath?.inlineExternalLookup === false) return { handled: false };
+    if (getCurrentMode() !== 'reserved2' || socialV2?.paused || !v2SessionAllowed(key)) {
+      return { handled: false };
+    }
+    const canonFastKey = canonicalV2Key(key) || key;
+    if (hostLookupUsedKeys.has(canonFastKey)) {
+      return { handled: false, quotaExhausted: true };
+    }
+    hostLookupUsedKeys.add(canonFastKey);
+    const stFast = getSocialV2State(key);
+    const lkp = executeHostLookup({
+      lookupEnv,
+      key,
+      readThroughSeq: readThroughSeqV2(stFast),
+      sqliteMemory,
+      querySlangFn: queryConfirmedSlangForLookup,
+      sanitize: sanitizeUntrustedText,
+    });
+    const prevLease = activeTurnReadOnlyLeases.get(canonFastKey);
+    if (prevLease) {
+      activeTurnReadOnlyLeases.set(canonFastKey, { ...prevLease, expiresAt: Date.now() + 90_000 });
+    }
+    log(`[reserved2] ⚡ 同栈原位代查 <lookup type="${lkp.lookupType}" query="${lkp.query}"/> (${key}, 命中 ${lkp.hitCount} 条)，0 拆建热续写二跳`);
+    return {
+      handled: true,
+      lookupType: lkp.lookupType,
+      query: lkp.query,
+      hitCount: lkp.hitCount,
+      continuationPrompt: lkp.continuationPrompt,
+    };
+  }
+
   return {
     cancelPendingEntry,
     handlePendingAnswer,
     handleRecallNotice,
+    handleInlineHostLookup,
     registerPending,
     trackTurnEvent,
     processMuxEnvelope,

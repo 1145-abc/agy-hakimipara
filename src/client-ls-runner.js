@@ -1579,12 +1579,20 @@ async function createClientConversationWithFallback({
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // 仅判断是否值得继续只读观察。首泡是否真的可发仍由桥接层按本轮水位、权限和正文校验。
-function hasPendingGuidedBubble(text) {
-  if (text.length > 256) return false;
-  const match = /^\s*<cat-reply\s+seq=(["'])(?<seq>\d+)\1(?:\s+reply=(["'])-?[1-9]\d*\3)?>(?<body>[^<>&\x00-\x1f|{}[\]\x60]+)(?<tail>.*)$/u.exec(text);
+export function hasPendingGuidedBubble(text) {
+  if (typeof text !== 'string' || text.length > 360) return false;
+  const match = /^\s*<cat-reply\b(?<attrs>[^>]{1,220})>(?<body>[^<>&\x00-\x1f|{}[\]\x60]+)(?<tail>.*)$/u.exec(text);
   if (!match) return false;
-  const { seq, body, tail } = match.groups;
-  if (!Number.isSafeInteger(Number(seq)) || Number(seq) <= 0) return false;
+  const { attrs, body, tail } = match.groups;
+  const seqMatch = /(?:^|\s)seq=(["'])(?<seq>\d+)\1/.exec(attrs);
+  if (!seqMatch) return false;
+  const seqNum = Number(seqMatch.groups.seq);
+  if (!Number.isSafeInteger(seqNum) || seqNum <= 0) return false;
+  const strippedAttrs = attrs
+    .replace(/\s+(?:seq|reply|quote|at)=(["'])-?\d+\1/g, '')
+    .replace(/\s+(?:sticker|kaomoji|affection|poke|voice)=(["'])[^"<>]{0,80}\1/g, '')
+    .trim();
+  if (strippedAttrs.length > 0) return false;
   if (body.length > 160 || !body.trim()) return false;
   // 结束标签或双竖线可能恰好跨帧；已完整分段、闭合或已可按句切分时不再延长。
   if (tail !== '|' && (tail === '</cat-reply>' || !'</cat-reply>'.startsWith(tail))) return false;
@@ -2523,7 +2531,10 @@ async function runClientTurn({
       if (alignProbes && wakeKind === 'timeout' && !turnState?.aborted && Date.now() < nextProbeAt) {
         wakeKind = await transcriptWatcher.wait(5);
       }
-      if (wakeKind === 'fs_event') fsWatchWakes += 1;
+      if (wakeKind === 'fs_event') {
+        fsWatchWakes += 1;
+        consumeAvailableSteps();
+      }
     }
 
     // 关键兜底：构造执行器早期失败（如 plan model not specified / unknown model key）只写入内存 Trajectory 而不落盘 transcript_full.jsonl！
