@@ -353,8 +353,19 @@ export function weaveStylesJs(upstreamSrc, localLiquidGlassStylesSrc) {
   return base.replace(/`\s*;?\s*$/, `\n${extraRules.join('\n')}\n\`;\n`);
 }
 
-export function weaveMainMjs(src) {
+export function healWovenMainMjs(src) {
   let out = String(src || '').replace(/\r\n/g, '\n');
+  if (out.includes('legacyDesktopRuntimeDir')) {
+    out = out.replace(
+      /(\bruntimeDir:\s*desktopRuntimeDir,\s*)legacyRuntimeDir(\s*,)/g,
+      '$1legacyRuntimeDir: legacyDesktopRuntimeDir$2',
+    );
+  }
+  return out;
+}
+
+export function weaveMainMjs(src) {
+  let out = healWovenMainMjs(src);
   if (out.includes('handleAdminRequest')) return out;
 
   // 1) Imports
@@ -409,8 +420,8 @@ const panel = new PanelServer({
     "installedRoot: join(geminiDir, 'config', 'plugins', 'agy-hakimipara'),\n  dataDir,",
   );
   out = out.replace(
-    /const desktop = new DesktopPet\(\{\s*runtimeDir:\s*desktopRuntimeDir,\s*dataDir,/,
-    'const desktop = new DesktopPet({\n  runtimeDir: desktopRuntimeDir, legacyRuntimeDir, dataDir,',
+    /const desktop = new DesktopPet\(\{\s*runtimeDir:\s*desktopRuntimeDir,\s*(?:legacyRuntimeDir(?::\s*legacyDesktopRuntimeDir)?,\s*)?dataDir,/,
+    'const desktop = new DesktopPet({\n  runtimeDir: desktopRuntimeDir, legacyRuntimeDir: legacyDesktopRuntimeDir, dataDir,',
   );
   out = out.replace(
     /const chat = new Chat\(\{\s*ls,\s*models,\s*log,\s*cooldowns,\s*getSettings:\s*\(\)\s*=>\s*settings\.value,\s*getLanguage:\s*language,\s*getFacts:\s*chatFacts,/,
@@ -711,6 +722,7 @@ export async function verifySandboxIntegrity(sandboxRoot) {
   const stylesSrc = readFileSync(join(sandboxRoot, 'sidecars', 'pet', 'renderer', 'styles.js'), 'utf8');
   const requiredContracts = [
     [mainSrc.includes('handleAdminRequest') && mainSrc.includes('recordPetTurnToCatMemory') && mainSrc.includes('readBridgePetMasterEnabled'), 'main.mjs interop hooks missing'],
+    [!(/\bruntimeDir:\s*desktopRuntimeDir,\s*legacyRuntimeDir\s*,/.test(mainSrc)), 'main.mjs contains unbound legacyRuntimeDir shorthand'],
     [petSrc.includes('willReadFrequently') && petSrc.includes('lastStageLeft'), 'pet.js single-canvas anti-artifact patch missing'],
     [stylesSrc.includes('hagemiPopoverSpringIn') && stylesSrc.includes('data-home="desktop"'), 'styles.js Liquid Glass contract missing'],
   ];

@@ -199,7 +199,10 @@ function renderBiliStatusCard(data) {
     const hasInboxListen = cfg.listenDm !== false || Boolean(cfg.listenMentions);
     parts.push(`B 站联动总开关：${cfg.enabled ? '已开启' : '已关闭（QQ 内解析 B 站视频亦不可用）'}`);
     parts.push(`后台收件箱监听：${!cfg.enabled ? '未启用' : (hasInboxListen ? (poller.running ? '运行中' : '待启动') : '仅看片模式（未勾选私信/通知监听）')}`);
-    parts.push(`自主逛片：${cfg.roamEnabled ? `已开启 (${cfg.roamWindow}, 今日 ${st.capabilities?.roamUsedToday || 0}/${cfg.roamDailyMax} 次${cfg.roamCommentEnabled ? ' · 含主动留评' : ''})` : '已关闭'}`);
+    const roamQuotaLabel = Number(cfg.roamDailyMax) === 0
+      ? `今日已逛 ${st.capabilities?.roamUsedToday || 0} 次 / 不设限`
+      : `今日 ${st.capabilities?.roamUsedToday || 0}/${cfg.roamDailyMax} 次`;
+    parts.push(`自主逛片：${cfg.roamEnabled ? `已开启 (${cfg.roamWindow}, ${roamQuotaLabel}${cfg.roamCommentEnabled ? ' · 含主动留评' : ''})` : '已关闭'}`);
     if (poller.lastPollAt) {
       parts.push(`最近巡检：${new Date(poller.lastPollAt).toLocaleTimeString('zh-CN', { hour12: false })}`);
     }
@@ -223,7 +226,7 @@ function fillBiliConfigForm(cfg = {}) {
   document.getElementById('biliDailyCommentLimit').value = String(cfg.dailyCommentLimit ?? 10);
   document.getElementById('biliRoamEnabled').checked = Boolean(cfg.roamEnabled);
   document.getElementById('biliRoamWindow').value = cfg.roamWindow || '20:00-23:30';
-  document.getElementById('biliRoamDailyMax').value = String(cfg.roamDailyMax ?? 1);
+  document.getElementById('biliRoamDailyMax').value = String(cfg.roamDailyMax ?? 5);
   const targets = Array.isArray(cfg.roamShareTargets) && cfg.roamShareTargets.length
     ? cfg.roamShareTargets.join(', ')
     : (cfg.roamShareTarget || '');
@@ -414,10 +417,14 @@ async function saveBiliConfig(msgEl) {
       allowSendDm: document.getElementById('biliAllowSendDm').checked,
       allowPublicComment: document.getElementById('biliAllowPublicComment').checked,
       pollIntervalSec: Number(document.getElementById('biliPollSec').value) || 25,
-      dailyCommentLimit: Number(document.getElementById('biliDailyCommentLimit').value ?? 10),
+      dailyCommentLimit: document.getElementById('biliDailyCommentLimit').value.trim() === ''
+        ? 10
+        : Number(document.getElementById('biliDailyCommentLimit').value),
       roamEnabled: document.getElementById('biliRoamEnabled').checked,
       roamWindow: document.getElementById('biliRoamWindow').value.trim() || '20:00-23:30',
-      roamDailyMax: Number(document.getElementById('biliRoamDailyMax').value ?? 1),
+      roamDailyMax: document.getElementById('biliRoamDailyMax').value.trim() === ''
+        ? 5
+        : Number(document.getElementById('biliRoamDailyMax').value),
       roamShareTarget: rawShareStr,
       roamShareTargets: rawShareList,
       roamShareCover: Boolean(document.getElementById('biliRoamShareCover')?.checked ?? true),

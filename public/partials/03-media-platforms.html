@@ -122,7 +122,7 @@
             </div>
             <div style="min-width:160px">
               <label for="biliDailyCommentLimit">每日公开评论上限（条）</label>
-              <input type="number" id="biliDailyCommentLimit" min="0" max="50" step="1" value="10">
+              <input type="number" id="biliDailyCommentLimit" min="0" max="500" step="1" value="10">
             </div>
             <div style="flex:1;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
               <button type="button" class="primary" id="biliSaveConfigBtn">保存 B 站配置</button>
@@ -140,7 +140,7 @@
               <input type="checkbox" id="biliRoamEnabled">
               <div>
                 <strong>启用每日定时静默逛 B 站分享</strong>
-                <div class="meta">仅在作息窗口内触发，自动记录最近 300 条已看 BV 号去重，绝不重复刷同一支视频。</div>
+                <div class="meta">仅在作息窗口内触发（次数填 0 表示不设上限），自动记录最近 600 条已看 BV 号去重，绝不重复刷同一支视频。</div>
               </div>
             </label>
           </div>
@@ -149,9 +149,9 @@
               <label for="biliRoamWindow">每日作息时间窗</label>
               <input type="text" id="biliRoamWindow" placeholder="20:00-23:30" value="20:00-23:30">
             </div>
-            <div style="min-width:150px">
-              <label for="biliRoamDailyMax">每日最多逛片次数</label>
-              <input type="number" id="biliRoamDailyMax" min="0" max="5" step="1" value="1">
+            <div style="min-width:190px">
+              <label for="biliRoamDailyMax">每日最多逛片次数（0 = 不设限）</label>
+              <input type="number" id="biliRoamDailyMax" min="0" max="999" step="1" value="5">
             </div>
             <div class="u-flex-2-min240">
               <label for="biliRoamShareTarget">分享投递目标（留空默认发主人 B 站私信）</label>
@@ -592,7 +592,7 @@
             <button type="button" class="small" id="ncmQueueNextBtn">切下一首</button>
           </div>
           <div class="row" style="margin-top:8px;gap:8px">
-            <input type="text" id="ncmLinkTestInput" placeholder="粘贴网易云单曲链接测试高潮 30s 试听与缓存…" style="flex:1">
+            <input type="text" id="ncmLinkTestInput" placeholder="粘贴网易云单曲链接测试完整整首 / 自定义时长试听与缓存…" style="flex:1">
             <button type="button" class="small" id="ncmLinkTestBtn">测试解析</button>
           </div>
           <div class="meta u-mt-6" id="ncmActionMsg" role="status"></div>
@@ -653,6 +653,10 @@
               <div class="row" style="gap:6px;align-items:center;flex:1;min-width:170px">
                 <label class="u-flex-1" for="ncmCfgDebounceSec">切歌同步防抖（秒）</label>
                 <input class="u-w-80" type="number" id="ncmCfgDebounceSec" min="3" max="300" value="15">
+              </div>
+              <div class="row" style="gap:6px;align-items:center;flex:1;min-width:210px">
+                <label class="u-flex-1" for="ncmCfgListenClipSec">单曲试听时长（秒，0=整首）</label>
+                <input class="u-w-80" type="number" id="ncmCfgListenClipSec" min="0" max="1800" step="15" value="0">
               </div>
             </div>
           </div>

@@ -173,6 +173,7 @@
     setVal('ncmCfgClientPath', cfg.clientPath || '');
     setVal('ncmCfgSoloCdMin', cfg.soloOpenCooldownMin ?? 30);
     setVal('ncmCfgDebounceSec', cfg.trackChangeDebounceSec ?? 15);
+    setVal('ncmCfgListenClipSec', cfg.listenClipSec ?? 0);
   }
 
   async function refreshNcmAdmin({ fillForm = false } = {}) {
@@ -315,6 +316,9 @@
         autoReactOnLink: document.getElementById('ncmCfgAutoLink')?.checked === true,
         soloOpenCooldownMin: Number(document.getElementById('ncmCfgSoloCdMin')?.value) || 30,
         trackChangeDebounceSec: Number(document.getElementById('ncmCfgDebounceSec')?.value) || 15,
+        listenClipSec: String(document.getElementById('ncmCfgListenClipSec')?.value ?? '').trim() === ''
+          ? 0
+          : Number(document.getElementById('ncmCfgListenClipSec')?.value),
       };
       const r = await api('/api/ncm/config', 'POST', payload);
       if (!r?.ok) throw new Error(r?.error || '保存失败');

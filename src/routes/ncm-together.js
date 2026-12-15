@@ -123,6 +123,7 @@ export function createNcmTogetherRoutes(ctx) {
         }
         const prep = await mgr.prepareTrackForListening(info.songId, {
           ffmpegPath: ctx.cfg.socialV2?.voice?.ffmpegPath || '',
+          clipSec: body?.clipSec,
         });
         sendJson(prep);
       } catch (err) {
@@ -205,6 +206,7 @@ export function createNcmTogetherRoutes(ctx) {
           }
           const prep = await mgr.prepareTrackForListening(songId, {
             ffmpegPath: ctx.cfg.socialV2?.voice?.ffmpegPath || '',
+            clipSec: body?.clipSec,
           });
           sendJson(prep);
           return true;

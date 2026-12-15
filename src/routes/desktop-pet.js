@@ -196,6 +196,18 @@ async function ensureFloatingPetSidecar(ctx, { autoSpawn = false } = {}) {
   if (!autoSpawn || !fs.existsSync(PET_SIDECAR_ENTRY)) {
     return { manifest: null, status: null };
   }
+  try {
+    const entrySrc = fs.readFileSync(PET_SIDECAR_ENTRY, 'utf8');
+    if (entrySrc.includes('legacyDesktopRuntimeDir') && /\bruntimeDir:\s*desktopRuntimeDir,\s*legacyRuntimeDir\s*,/.test(entrySrc)) {
+      const healed = entrySrc.replace(
+        /(\bruntimeDir:\s*desktopRuntimeDir,\s*)legacyRuntimeDir(\s*,)/g,
+        '$1legacyRuntimeDir: legacyDesktopRuntimeDir$2',
+      );
+      const tmpEntry = `${PET_SIDECAR_ENTRY}.heal-${process.pid}.tmp`;
+      fs.writeFileSync(tmpEntry, healed, 'utf8');
+      fs.renameSync(tmpEntry, PET_SIDECAR_ENTRY);
+    }
+  } catch {}
   if (!managedPetSidecarChild || managedPetSidecarChild.exitCode !== null) {
     const dataRoot = ctx?.STATE_DIR ? path.dirname(ctx.STATE_DIR) : '';
     const child = spawn(process.execPath, [PET_SIDECAR_ENTRY], {
@@ -420,7 +432,12 @@ export function createDesktopPetRoutes(ctx) {
       const { manifest, status } = await ensureFloatingPetSidecar(ctx, { autoSpawn: false });
       if (status?.ok && manifest?.port && typeof ctx.petUpstreamFetchImpl !== 'function') {
         try {
-          const rpcRes = await callFloatingSidecarAdmin(manifest, 'POST', { action: 'install_upstream_update' });
+          const rpcRes = await callSidecarAdmin(manifest, {
+            method: 'POST',
+            pathName: '/admin/action',
+            body: { action: 'install_upstream_update' },
+            timeoutMs: 60000,
+          });
           if (rpcRes?.update) {
             ctx.appendActivity?.(`[desktop:pet] 已一键合并更新桌宠内核至原作者版本 v${rpcRes.update.currentVersion || rpcRes.update.latestVersion || ''}`);
             sendJson({
@@ -447,7 +464,12 @@ export function createDesktopPetRoutes(ctx) {
       });
       const state = await updater.install();
       if (state.phase === 'installed' && status?.ok && manifest?.port) {
-        callFloatingSidecarAdmin(manifest, 'POST', { action: 'shutdown' }).catch(() => {});
+        callSidecarAdmin(manifest, {
+          method: 'POST',
+          pathName: '/admin/action',
+          body: { action: 'shutdown' },
+          timeoutMs: 1500,
+        }).catch(() => {});
       }
       ctx.appendActivity?.(`[desktop:pet] 桌宠上游更新结果: phase=${state.phase} version=${state.currentVersion || state.latestVersion || ''}`);
       sendJson({

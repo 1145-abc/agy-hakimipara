@@ -529,11 +529,12 @@ server.tool(
 
 server.tool(
   'ncm_analyze_track',
-  '解析网易云歌曲（传 songId 或链接）获取高潮 30 秒音频与歌词，或将试听后的结构化听感卡片按 Song ID 永久缓存（已缓存曲目直接返回卡片+歌词，0 音频消耗）。当返回 audioFilePath 时请调用 read_file(Path=audioFilePath) 原生试听，随后调用 action="save_card" 保存听感卡片。',
+  '解析网易云歌曲（传 songId 或链接）获取完整整首/指定时长音频与歌词，或将收听后的结构化听感卡片按 Song ID 永久缓存（已缓存曲目直接返回卡片+歌词，0 音频消耗）。当返回 audioFilePath 时请调用 read_file(Path=audioFilePath) 原生收听，随后调用 action="save_card" 保存听感卡片。',
   {
-    action: z.enum(['prepare', 'save_card']).optional().describe('prepare=解析歌曲/拉取缓存或高潮试听音频（默认）；save_card=保存试听后的结构化听感卡片'),
+    action: z.enum(['prepare', 'save_card']).optional().describe('prepare=解析歌曲/拉取缓存或整首/指定时长收听音频（默认）；save_card=保存收听后的结构化听感卡片'),
     songId: z.union([z.string(), z.number()]).optional().describe('网易云 songId（prepare 时可留空取当前房间歌曲；save_card 时必填）'),
     url: z.string().optional().describe('prepare 时可选：网易云歌曲链接或 163cn.tv 短链'),
+    clipSec: z.number().int().min(0).max(1800).optional().describe('prepare 时可选：收听时长秒数（0 表示不设限收听整首，或填 15~1800 秒；不填按控制台设置）'),
     card: z.object({
       name: z.string().optional(),
       artist: z.string().optional(),
@@ -550,7 +551,7 @@ server.tool(
     key: z.string().optional().describe('可选：当前会话 key'),
     token: z.string().optional().describe('可选：当前会话令牌'),
   },
-  async ({ action = 'prepare', songId, url = '', card, key = '', token = '' } = {}) => {
+  async ({ action = 'prepare', songId, url = '', clipSec, card, key = '', token = '' } = {}) => {
     try {
       const tok = String(token || '').trim();
       const payload = {
@@ -559,6 +560,7 @@ server.tool(
       };
       if (songId !== undefined && songId !== null && String(songId).trim() !== '') payload.songId = String(songId).trim();
       if (url) payload.url = String(url);
+      if (clipSec !== undefined) payload.clipSec = clipSec;
       if (card) payload.card = card;
       const data = await agentApi('/api/ncm/agent/analyze', {
         method: 'POST',
@@ -570,7 +572,7 @@ server.tool(
       const audioPath = data?.audioFilePath || data?.audioFile || '';
       if (audioPath && !data?.cached) {
         const resolvedSongId = String(data?.songId || data?.detail?.songId || songId || '');
-        lines.push(`[网易云高潮试听音轨已就绪] 请调用 read_file(Path=${JSON.stringify(audioPath)}) 原生试听，听完后调用 ncm_analyze_track(action="save_card", songId=${JSON.stringify(resolvedSongId)}, card={...}) 永久缓存该 Song ID 听感卡片（下次再听 0 音频消耗）。`);
+        lines.push(`[网易云收听音轨已就绪] 请调用 read_file(Path=${JSON.stringify(audioPath)}) 原生收听，听完后调用 ncm_analyze_track(action="save_card", songId=${JSON.stringify(resolvedSongId)}, card={...}) 永久缓存该 Song ID 听感卡片（下次再听 0 音频消耗）。`);
       }
       lines.push(serializeModelData(data));
       return { content: [{ type: 'text', text: lines.join('\n') }] };

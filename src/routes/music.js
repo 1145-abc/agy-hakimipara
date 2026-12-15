@@ -52,10 +52,13 @@ export function createMusicRoutes(ctx) {
       const rawStart = url.searchParams.get('startSec');
       const startSec = (rawStart !== null && rawStart !== '') ? Number(rawStart) : undefined;
       const musicCfg = normalizeMusicConfig(ctx.cfg.socialV2?.music ?? DEFAULT_MUSIC_CONFIG);
-      const clipSec = Number(url.searchParams.get('clipSec')) || musicCfg.defaultClipSec;
+      const rawClip = url.searchParams.get('clipSec');
+      const clipSec = (rawClip !== null && rawClip !== '' && Number.isFinite(Number(rawClip)))
+        ? Number(rawClip)
+        : musicCfg.defaultClipSec;
       const includeCover = url.searchParams.get('cover') !== '0' && musicCfg.includeCover;
       const includeComments = url.searchParams.get('comments') !== '0' && musicCfg.includeComments;
-      const maxLyricLines = Math.min(300, Math.max(20, Number(url.searchParams.get('maxLyricLines')) || 120));
+      const maxLyricLines = Math.min(600, Math.max(20, Number(url.searchParams.get('maxLyricLines')) || 300));
 
       try {
         const data = await musicClient.listenMusic(target, {
@@ -243,10 +246,10 @@ export function createMusicRoutes(ctx) {
       try {
         const musicCfg = normalizeMusicConfig(ctx.cfg.socialV2?.music ?? DEFAULT_MUSIC_CONFIG);
         const data = await musicClient.listenMusic(target, {
-          clipSec: Math.min(30, musicCfg.defaultClipSec),
+          clipSec: musicCfg.defaultClipSec,
           includeCover: false,
           includeComments: true,
-          maxLyricLines: 25,
+          maxLyricLines: 40,
           preferPlatform: musicCfg.preferPlatform,
         });
         sendJson({
@@ -257,9 +260,11 @@ export function createMusicRoutes(ctx) {
             status: data.audio.status,
             sourceKind: data.audio.sourceKind,
             isTrialClip: data.audio.isTrialClip,
+            fullTrack: Boolean(data.audio.fullTrack),
             bytes: data.audio.bytes,
             startSec: data.audio.startSec,
             clipSec: data.audio.clipSec,
+            requestedClipSec: data.audio.requestedClipSec,
             note: data.audio.note,
           },
           lyricsPreview: data.lyrics?.lines?.slice(0, 8) || [],

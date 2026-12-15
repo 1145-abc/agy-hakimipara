@@ -408,18 +408,160 @@ export function createPinnedLookup(pinnedIp) {
   };
 }
 
+const PROXY_ENV_KEYS = [
+  'HTTPS_PROXY',
+  'https_proxy',
+  'HTTP_PROXY',
+  'http_proxy',
+  'ALL_PROXY',
+  'all_proxy',
+  'GLOBAL_AGENT_HTTPS_PROXY',
+  'GLOBAL_AGENT_HTTP_PROXY',
+  'GLOBAL_AGENT_ALL_PROXY',
+  'ANTIGRAVITY_PROXY',
+  'PROXY_URL',
+];
+
+let lastForcedProxyDetectAt = 0;
+
+function normalizePeerIpForMatch(rawHostOrIp) {
+  let h = String(rawHostOrIp || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h) return '';
+  const zoneIdx = h.indexOf('%');
+  if (zoneIdx >= 0) h = h.slice(0, zoneIdx);
+  const embedded = parseEmbeddedIpv4(h);
+  if (embedded) return embedded;
+  if (net.isIP(h) === 6) {
+    try {
+      return new URL(`http://[${h}]/`).hostname.slice(1, -1);
+    } catch {
+      return h;
+    }
+  }
+  return h;
+}
+
+function isLoopbackHostOrIp(hostOrIp) {
+  const h = normalizePeerIpForMatch(hostOrIp);
+  return h === 'localhost' || h === '::1' || h.startsWith('127.');
+}
+
+function parseProxyEndpointSpecs(rawVal) {
+  const text = String(rawVal || '').trim();
+  if (!text) return [];
+  const out = [];
+  const segments = text.includes(';') ? text.split(';') : [text];
+  for (let seg of segments) {
+    seg = seg.trim();
+    if (!seg) continue;
+    const eqIdx = seg.indexOf('=');
+    if (eqIdx > 0 && !seg.slice(0, eqIdx).includes('://')) {
+      seg = seg.slice(eqIdx + 1).trim();
+    }
+    if (!seg) continue;
+    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(seg) ? seg : `http://${seg}`;
+    try {
+      const u = new URL(withScheme);
+      const host = normalizePeerIpForMatch(u.hostname);
+      const defaultPort = u.protocol === 'https:'
+        ? 443
+        : (u.protocol.startsWith('socks') ? 1080 : 80);
+      const port = u.port ? Number(u.port) : defaultPort;
+      if (host && Number.isInteger(port) && port >= 1 && port <= 65535) {
+        out.push({ host, port });
+      }
+    } catch {
+      // ignore malformed proxy entry
+    }
+  }
+  return out;
+}
+
+function collectConfiguredProxyEndpoints({
+  proxyUrls = null,
+  detectProxy = detectSystemProxy,
+  env = process.env,
+  forceRefresh = false,
+} = {}) {
+  const rawCandidates = [];
+  if (Array.isArray(proxyUrls)) {
+    rawCandidates.push(...proxyUrls);
+  } else {
+    try {
+      const sys = typeof detectProxy === 'function'
+        ? detectProxy(forceRefresh ? { force: true } : undefined)
+        : null;
+      if (sys?.proxyUrl) rawCandidates.push(sys.proxyUrl);
+    } catch {}
+    if (env && typeof env === 'object') {
+      for (const k of PROXY_ENV_KEYS) {
+        if (env[k]) rawCandidates.push(env[k]);
+      }
+    }
+  }
+  const seen = new Set();
+  const endpoints = [];
+  for (const raw of rawCandidates) {
+    for (const ep of parseProxyEndpointSpecs(raw)) {
+      const key = `${ep.host}:${ep.port}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        endpoints.push(ep);
+      }
+    }
+  }
+  return endpoints;
+}
+
+/**
+ * 判断被外部代理注入（如 Antigravity 父进程 `--import` 代理 hook 或 `NODE_USE_ENV_PROXY`）
+ * 接管的出站 Socket 对端 `(remoteAddress, remotePort)` 是否精确匹配当前已配置的本机/显式代理端点。
+ *
+ * 安全性前提：调用 `attemptOnce` 前 `validateFetchUrl` 与 `resolveSafeAddresses` 已对目标 URL
+ * 及每一跳重定向完成公网域名/IP 校验；此处仅放行精确命中「已配置代理 Host + Port」的代理跳板连接，
+ * 任何其他本机端口（如 3120/3000/6379）或未配置内网 IP 仍会被 SSRF 锁立即阻断。
+ */
+export function isTrustedProxyPeer(remoteAddress, remotePort, opts = {}) {
+  const peerIp = normalizePeerIpForMatch(remoteAddress);
+  const peerPort = Number(remotePort);
+  if (!peerIp || !Number.isInteger(peerPort) || peerPort < 1 || peerPort > 65535) {
+    return false;
+  }
+  const matchesEndpoints = (endpoints) => {
+    for (const ep of endpoints) {
+      if (ep.port !== peerPort) continue;
+      if (isLoopbackHostOrIp(ep.host) && isLoopbackHostOrIp(peerIp)) return true;
+      if (ep.host === peerIp) return true;
+    }
+    return false;
+  };
+  if (matchesEndpoints(collectConfiguredProxyEndpoints({ ...opts, forceRefresh: false }))) {
+    return true;
+  }
+  if (!Array.isArray(opts.proxyUrls) && Date.now() - lastForcedProxyDetectAt >= 2000) {
+    lastForcedProxyDetectAt = Date.now();
+    if (matchesEndpoints(collectConfiguredProxyEndpoints({ ...opts, forceRefresh: true }))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * 用**一个**已校验的地址发起一次尝试，保留原始 Host/SNI（禁止重新解析 DNS），
  * 并在 Socket 建连瞬间二次校验对端 `remoteAddress`，构成「预解析校验 + Lookup 固定 + Socket 对端核验」三重防 SSRF 锁。
  * 返回 `{ok:true,result}` 或 `{ok:false,error,retryable}`；retryable 只标记网络层失败
  * （连接失败/超时/正文中断），大小与图片签名等策略性拒绝不重试。
  */
-function attemptOnce(url, address, limit, binary, headerBudgetMs, totalBudgetMs = headerBudgetMs) {
+function attemptOnce(url, address, limit, binary, headerBudgetMs, totalBudgetMs = headerBudgetMs, attemptOpts = {}) {
   return new Promise((resolve) => {
     const attemptStartedAt = Date.now();
+    const forceRawDirectSocket = attemptOpts?.forceRawDirectSocket === true;
+    let hijackedByProxy = false;
     let settled = false;
     let req;
     let response;
+    let rawSocket = null;
     let timer = null;
     const armTimer = (ms) => {
       if (timer) clearTimeout(timer);
@@ -428,6 +570,7 @@ function attemptOnce(url, address, limit, binary, headerBudgetMs, totalBudgetMs 
         fail(error, true);
         req?.destroy(error);
         response?.destroy();
+        try { rawSocket?.destroy(error); } catch {}
       }, Math.max(500, ms));
     };
     const settle = (outcome) => {
@@ -436,11 +579,13 @@ function attemptOnce(url, address, limit, binary, headerBudgetMs, totalBudgetMs 
       if (timer) clearTimeout(timer);
       resolve(outcome);
     };
-    const fail = (error, retryable) => settle({ ok: false, error, retryable: retryable === true });
+    const fail = (error, retryable) => settle({ ok: false, error, retryable: retryable === true, hijackedByProxy });
     const done = (result) => settle({ ok: true, result: { ...result, pinnedIp: address } });
     armTimer(headerBudgetMs);
     const mod = url.protocol === 'https:' ? https : http;
     const hostname = url.hostname.replace(/^\[|\]$/g, '');
+    const targetPort = Number(url.port) || (url.protocol === 'https:' ? 443 : 80);
+    const servername = url.protocol === 'https:' && !net.isIP(hostname) ? hostname : undefined;
     let pinnedLookup;
     try {
       pinnedLookup = createPinnedLookup(address);
@@ -461,29 +606,56 @@ function attemptOnce(url, address, limit, binary, headerBudgetMs, totalBudgetMs 
       isSettled: () => settled,
     });
     try {
-      req = mod.request({
+      const baseHeaders = buildSafeRequestHeaders(url, binary);
+      const reqOpts = {
         hostname: address,
-        port: url.port || (url.protocol === 'https:' ? 443 : 80),
+        port: targetPort,
         path: url.pathname + url.search,
         method: 'GET',
-        headers: buildSafeRequestHeaders(url, binary),
-        lookup: pinnedLookup,
-        agent: false,
-        servername: url.protocol === 'https:' && !net.isIP(hostname) ? hostname : undefined,
+        headers: forceRawDirectSocket ? { ...baseHeaders, connection: 'close' } : baseHeaders,
+        servername,
         rejectUnauthorized: url.protocol === 'https:',
         timeout: headerBudgetMs,
-      }, onResponse);
+      };
+      if (forceRawDirectSocket) {
+        reqOpts.createConnection = () => {
+          rawSocket = url.protocol === 'https:'
+            ? tls.connect({
+              host: address,
+              port: targetPort,
+              lookup: pinnedLookup,
+              servername,
+              rejectUnauthorized: true,
+            })
+            : net.connect({
+              host: address,
+              port: targetPort,
+              lookup: pinnedLookup,
+            });
+          rawSocket.on('error', (err) => fail(err, true));
+          return rawSocket;
+        };
+      } else {
+        reqOpts.lookup = pinnedLookup;
+        reqOpts.agent = false;
+      }
+      req = mod.request(reqOpts, onResponse);
       req.on('socket', (sock) => {
         const verifyPeer = () => {
-          const peer = String(sock?.remoteAddress || '').trim();
+          const peer = String(sock?.remoteAddress || sock?._parent?.remoteAddress || '').trim();
+          const peerPort = Number(sock?.remotePort || sock?._parent?.remotePort || 0);
           if (peer && isPrivateIp(peer)) {
+            if (!forceRawDirectSocket && isTrustedProxyPeer(peer, peerPort, attemptOpts?.proxyPeerOpts)) {
+              hijackedByProxy = true;
+              return;
+            }
             const ssrfErr = new Error(`SSRF Socket 对端地址拦截：检测到非公网连接目标 ${peer}`);
             fail(ssrfErr, false);
             try { sock.destroy(ssrfErr); } catch {}
             try { req?.destroy(ssrfErr); } catch {}
           }
         };
-        if (sock.remoteAddress) verifyPeer();
+        if (sock.remoteAddress || sock?._parent?.remoteAddress) verifyPeer();
         sock.once('connect', verifyPeer);
         sock.once('secureConnect', verifyPeer);
       });
@@ -627,7 +799,7 @@ async function attemptViaSystemProxy(url, proxyUrl, limit, binary, headerBudgetM
  * 而「第一个地址是坏的 IPv6」不会再白等 20 秒。
  * 所有直连地址均因网络层失败时，若系统代理开启且目标不在直连名单内，自动走系统代理补试一次。
  */
-async function requestOnce(url, addresses, limit, binary = false) {
+async function requestOnce(url, addresses, limit, binary = false, reqOpts = {}) {
   const list = (Array.isArray(addresses) ? addresses : [addresses]).filter(Boolean);
   if (!list.length) throw new Error(`没有可用地址：${url.hostname}`);
   const deadline = Date.now() + REQUEST_TIMEOUT_MS;
@@ -639,8 +811,25 @@ async function requestOnce(url, addresses, limit, binary = false) {
     const headerBudget = list.length === 1
       ? remaining
       : Math.min(ATTEMPT_TIMEOUT_MS, remaining);
-    const outcome = await attemptOnce(url, list[i], limit, binary, headerBudget, remaining);
+    let outcome = await attemptOnce(url, list[i], limit, binary, headerBudget, remaining, reqOpts);
     if (outcome.ok) return outcome.result;
+    const errMsg = String(outcome.error?.message || '');
+    const hijackedToDeadLocalProxy = outcome.retryable && (
+      outcome.hijackedByProxy
+      || isLoopbackHostOrIp(outcome.error?.address || '')
+      || /(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT).*(?:127\.0\.0\.1|::1|localhost)/i.test(errMsg)
+    );
+    if (hijackedToDeadLocalProxy && !reqOpts?.forceRawDirectSocket) {
+      const rawRemaining = deadline - Date.now();
+      if (rawRemaining > 250) {
+        const rawBudget = list.length === 1 ? rawRemaining : Math.min(ATTEMPT_TIMEOUT_MS, rawRemaining);
+        outcome = await attemptOnce(url, list[i], limit, binary, rawBudget, rawRemaining, {
+          ...reqOpts,
+          forceRawDirectSocket: true,
+        });
+        if (outcome.ok) return outcome.result;
+      }
+    }
     lastError = outcome.error;
     if (!outcome.retryable) throw outcome.error;
     if (i < attempts - 1) {

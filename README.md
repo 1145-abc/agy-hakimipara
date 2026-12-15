@@ -1,8 +1,8 @@
-# 🐾 AGY哈基米控制台 · HAKIMI☆PARA (`agy-hakimipara`) ![Version](https://img.shields.io/badge/version-v4.0-blue)
+# 🐾 AGY哈基米控制台 · HAKIMI☆PARA (`agy-hakimipara`) ![Version](https://img.shields.io/badge/version-v4.0.1-blue)
 
 <p align="left">
   <img src="assets/author-avatar.jpg" width="76" height="76" alt="Bilibili 陆嘉静" style="border-radius:16px;vertical-align:middle;margin-right:12px" />
-  <b>作者：Bilibili 陆嘉静 · 当前版本：v4.0</b>
+  <b>作者：Bilibili 陆嘉静 · 当前版本：v4.0.1</b>
 </p>
 
 > **在 Google Antigravity 客户端里开一座哈基米乐园（HAKIMI☆PARA）**  
@@ -130,6 +130,7 @@ npm start
 - `/silent` / `/active`：开启静默模式 / 恢复活跃
 - `/reset`：重置当前群会话上下文
 - `/status`：查看当前会话、模型与白名单状态
+- `/model` / `/model list` / `/model <编号或关键词> [0-5]` / `/model effort [0-5]`：查看当前模型与可用列表、按编号或关键词热切换模型，以及用 `0-5` 或英文调整思考强度
 
 ---
 
