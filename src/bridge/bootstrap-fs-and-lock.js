@@ -7,6 +7,10 @@ import {
   normalizeOneBotLauncherConfig,
 } from '../onebot-launcher.js';
 import {
+  DEFAULT_WHALE_WEBHOOK_CONFIG,
+  normalizeWhaleWebhookConfig,
+} from '../whale-wechat-adapter.js';
+import {
   AGY_ACCEPTED_EFFORT_OPTIONS,
   DEFAULT_AGY_MODEL,
   resolveAgyBinary,
@@ -211,6 +215,7 @@ export const DEFAULT_WECHAT_CONFIG = Object.freeze({
   watch: '',
   reversePath: '/onebot/v11/wechat',
   launcher: DEFAULT_ONEBOT_LAUNCHER_CONFIG,
+  whaleWebhook: DEFAULT_WHALE_WEBHOOK_CONFIG,
 });
 
 export function normalizeWechatConfig(raw = {}, existing = DEFAULT_WECHAT_CONFIG) {
@@ -230,6 +235,10 @@ export function normalizeWechatConfig(raw = {}, existing = DEFAULT_WECHAT_CONFIG
     launcher: normalizeOneBotLauncherConfig(
       src.launcher !== undefined ? src.launcher : (prev.launcher ?? DEFAULT_ONEBOT_LAUNCHER_CONFIG),
       prev.launcher ?? DEFAULT_ONEBOT_LAUNCHER_CONFIG,
+    ),
+    whaleWebhook: normalizeWhaleWebhookConfig(
+      src.whaleWebhook !== undefined ? src.whaleWebhook : (prev.whaleWebhook ?? DEFAULT_WHALE_WEBHOOK_CONFIG),
+      prev.whaleWebhook ?? DEFAULT_WHALE_WEBHOOK_CONFIG,
     ),
   };
 }

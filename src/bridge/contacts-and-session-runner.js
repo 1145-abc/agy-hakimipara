@@ -41,6 +41,7 @@ export function createContactsAndSessionRunner({
   getBot,
   getWechatBot,
   getWechatLauncher,
+  getWhaleWechatAdapter = () => null,
   getConsoleServerRef,
   getCurrentMode,
   getDshPresetIds,
@@ -167,13 +168,17 @@ export function createContactsAndSessionRunner({
     const cfg = getCfg();
     const wechatBot = getWechatBot();
     const wechatLauncher = getWechatLauncher();
+    const whaleAdapter = typeof getWhaleWechatAdapter === 'function' ? getWhaleWechatAdapter() : null;
+    const whaleOnline = Boolean(whaleAdapter?.isOnline?.());
     const consoleServerRef = getConsoleServerRef();
     const portNow = consoleServerRef?.address()?.port ?? cfg.consolePort ?? 3120;
     const wc = normalizeWechatConfig(cfg.wechat ?? {});
     return {
-      enabled: Boolean(wc.enabled),
+      enabled: Boolean(wc.enabled || wc.whaleWebhook?.enabled),
       autoStart: Boolean(wc.autoStart),
-      connected: Boolean(wechatBot?.isConnected ?? wechatHealth.connected),
+      connected: Boolean(wechatBot?.isConnected || whaleOnline || wechatHealth.connected),
+      whaleOnline,
+      whaleEnabled: Boolean(wc.whaleWebhook?.enabled),
       accountOnline: wechatHealth.accountOnline,
       selfId: wechatBot?.selfInfo?.user_id != null ? String(wechatBot.selfInfo.user_id) : (wechatHealth.selfId || ''),
       nickname: wechatBot?.selfInfo?.nickname ? String(wechatBot.selfInfo.nickname) : (wechatHealth.nickname || ''),
@@ -472,9 +477,11 @@ export function createContactsAndSessionRunner({
     const cfg = getCfg();
     const bot = getBot();
     const wechatBot = getWechatBot();
+    const whaleAdapter = typeof getWhaleWechatAdapter === 'function' ? getWhaleWechatAdapter() : null;
     const qqOnline = Boolean(bot?.isConnected || cfg.onebot?.httpUrl);
     const wxOnline = Boolean(wechatBot?.isConnected);
-    if (qqOnline || wxOnline) {
+    const whaleHasContacts = Boolean(whaleAdapter && (whaleAdapter.isOnline?.() || whaleAdapter.hasMappedContacts?.()));
+    if (qqOnline || wxOnline || whaleHasContacts) {
       const [fRes, gRes, wxFRes, wxGRes] = await Promise.allSettled([
         qqOnline ? bot.getFriendList({ timeoutMs: 2500 }) : Promise.resolve(null),
         qqOnline ? bot.getGroupList({ timeoutMs: 2500 }) : Promise.resolve(null),
@@ -489,8 +496,14 @@ export function createContactsAndSessionRunner({
         ? wxFRes.value.map((f) => ({ ...f, platform: 'wechat' })) : null;
       const wxGroups = (wxGRes.status === 'fulfilled' && Array.isArray(wxGRes.value))
         ? wxGRes.value.map((g) => ({ ...g, platform: 'wechat' })) : null;
-      const mergedFriends = (qqFriends || wxFriends) ? [...(qqFriends || []), ...(wxFriends || [])] : null;
-      const mergedGroups = (qqGroups || wxGroups) ? [...(qqGroups || []), ...(wxGroups || [])] : null;
+      const whaleFriends = whaleHasContacts ? (whaleAdapter.listFriends?.() || []) : null;
+      const whaleGroups = whaleHasContacts ? (whaleAdapter.listGroups?.() || []) : null;
+      const mergedFriends = (qqFriends || wxFriends || whaleFriends)
+        ? [...(qqFriends || []), ...(wxFriends || []), ...(whaleFriends || [])]
+        : null;
+      const mergedGroups = (qqGroups || wxGroups || whaleGroups)
+        ? [...(qqGroups || []), ...(wxGroups || []), ...(whaleGroups || [])]
+        : null;
       if (Array.isArray(mergedFriends) || Array.isArray(mergedGroups)) {
         applyContactsSnapshotImpl({ friends: mergedFriends, groups: mergedGroups, persist: true });
         memContactsCache.at = now;

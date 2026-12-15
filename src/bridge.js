@@ -80,6 +80,7 @@ import {
   normalizeDesktopPetConfig,
 } from './desktop-pet.js';
 import { createIdentityResolver } from './identity-links.js';
+import { createWhaleWeChatAdapter } from './whale-wechat-adapter.js';
 import { sanitizeForwardId } from './forward.js';
 import { loadSlang } from './slang-learner.js';
 import {
@@ -239,6 +240,7 @@ async function main() {
   let bot = null;
   let wechatBot = null;
   let wechatLauncher = null;
+  let whaleWechatAdapter = null;
   let onebotLauncher = null;
   let joinRequestManager = null;
   let consoleServerRef = null;
@@ -1395,6 +1397,7 @@ async function main() {
     getBot: () => bot,
     getWechatBot: () => wechatBot,
     getWechatLauncher: () => wechatLauncher,
+    getWhaleWechatAdapter: () => whaleWechatAdapter,
     getConsoleServerRef: () => consoleServerRef,
     getCurrentMode: () => currentMode,
     getDshPresetIds: () => dshPresetIds,
@@ -1419,6 +1422,40 @@ async function main() {
   function seedContactsCacheFromDisk() {
     return seedContactsCacheFromDiskImpl();
   }
+
+  whaleWechatAdapter = createWhaleWeChatAdapter({
+    stateDir: STATE_DIR, getCfg: () => cfg, getCurrentMode: () => currentMode,
+    getDshReady: () => dshReady, getIsAgyBackend: () => isAgyBackend, getApi: () => api,
+    getSocialV2: () => socialV2, getSocialV2State, saveSocialV2State, sqliteMemory, sharedMemory,
+    companionState, agyDailySchedule, silenceJudge, wechatHealth, wechatEntityIds,
+    sessionTransportMap, memContactsCache, applyContactsSnapshot, allowed, isOwnerUser,
+    getOwnerInteropContext,
+    onOwnerCrossChannelBubble: (k, dir, txt) => {
+      if (isOwnerWechatSessionKey(k)) desktopPetRuntime?.notifyCrossChannelOwnerMessage?.({ channel: 'wechat', direction: dir, text: txt });
+    },
+    resolveSessionRole, readRoleState, writeRoleState, readRoleContent, roleFilePath,
+    sanitizeRoleName, getRoleInjectMaxChars: () => roleInjectMaxChars,
+    genericChannelLocks, genericWakeCounter, learnerSessions, learnerCollectors,
+    waitLearnerTurn: (...a) => waitLearnerTurn(...a), ensureChatModel: (...a) => ensureChatModel(...a),
+    describeImageFn: async ({ base64, mimeType, prompt }) => {
+      const aux = await semanticAux?.describeImageWithLlm?.({ base64Data: base64, mimeType, contextText: prompt, timeoutMs: 20_000 });
+      if (aux) return aux;
+      if (!dshReady) return '';
+      const sid = 'whale-wx:vision';
+      learnerSessions.add(sid);
+      await api.sessions.create({ sessionId: sid, agentPreset: cfg.slang?.learnerPreset || 'qq-chat' });
+      api.events.follow?.(sid);
+      await ensureChatModel(sid, '');
+      learnerCollectors.delete(sid);
+      const wp = waitLearnerTurn(sid, 25_000);
+      const acc = await api.sessions.prompt({ sessionId: sid, mode: 'queue', content: [{ type: 'image', mediaType: mimeType, data: base64, name: 'wx-vision.png' }, { type: 'text', text: prompt }] });
+      if (!acc?.result?.ok) { wp.cancel?.('vision rejected'); wp.catch(() => {}); return ''; }
+      return wp;
+    },
+    sanitizeDisplayName, sanitizeUntrustedText, hasKnownTokenFragment, redactKnownTokensOnly,
+    rememberProtectedCredential, appendActivity, log,
+  });
+  globalThis.__qqCatStopWhaleWechat = () => whaleWechatAdapter?.stopDedicatedServer?.();
 
   function startConsoleServer() {
     const port = cfg.consolePort ?? 3100;
@@ -1511,7 +1548,7 @@ async function main() {
       sendToolSucceededSessions, sessionModels, sessionPromises, slangExtractionCooldowns,
       slangResearchingIds, slangSubmitTimes, slangWindows, toolCallNames, turnLeaseNoted,
       v2TurnStartAt, wakeConfigMissCount, wakeConfigUpdatedKeys, selfRefShownSessions,
-      botPermissions, silenceJudge, sqliteMemory, semanticAux, sharedMemory, genericAdapter,
+      botPermissions, silenceJudge, sqliteMemory, semanticAux, sharedMemory, genericAdapter, whaleWechatAdapter,
       biliClient, BiliAuthError, companionState, agyDailySchedule, groupStyleManager,
       douyinCdp, douyinWatch, qzoneClient, runAutonomousQzonePost, syncQzoneAutoScheduler, tokenLedger, runtimeDb, slowWorkerPool, elasticRollover,
       promptAudit, runtimeMetrics, onebotLauncher, priceTable, extensionManager, extensionMarket, refImageStore,
@@ -1795,6 +1832,7 @@ async function main() {
   attachWechatBotDispatch(wechatBot);
 
   startConsoleServer();
+  void whaleWechatAdapter.syncDedicatedServer().catch(() => {});
   if (isAgyBackend && cfg.remoteTask?.enabled === true && cfg.remoteTask?.bootPrewarm !== false) {
     setTimeout(() => { remoteTaskRunner.prewarmStandby().catch(() => {}); }, 1500).unref?.();
   }
@@ -1839,6 +1877,7 @@ process.on('SIGINT', () => {
   try { globalThis.__qqCatStopOnebotLauncher?.(); } catch {}
   try { globalThis.__qqCatStopWechatLauncher?.(); } catch {}
   try { globalThis.__qqCatStopWechatBot?.(); } catch {}
+  try { globalThis.__qqCatStopWhaleWechat?.(); } catch {}
   try { globalThis.__qqCatStopDesktopPet?.(); } catch {}
   try { globalThis.__qqCatStopExtensions?.(); } catch {}
   try { globalThis.__agyApiInstance?.closeAllWarmProcesses?.(); } catch {}
@@ -1857,6 +1896,7 @@ process.on('SIGTERM', () => {
   try { globalThis.__qqCatStopOnebotLauncher?.(); } catch {}
   try { globalThis.__qqCatStopWechatLauncher?.(); } catch {}
   try { globalThis.__qqCatStopWechatBot?.(); } catch {}
+  try { globalThis.__qqCatStopWhaleWechat?.(); } catch {}
   try { globalThis.__qqCatStopDesktopPet?.(); } catch {}
   try { globalThis.__qqCatStopExtensions?.(); } catch {}
   try { globalThis.__agyApiInstance?.closeAllWarmProcesses?.(); } catch {}

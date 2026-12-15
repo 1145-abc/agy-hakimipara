@@ -210,7 +210,7 @@
           </div>
           <div class="row u-row-wrap-mt">
             <label class="u-minw-110">主人微信 ID</label>
-            <input class="u-flex-1-min220" type="text" id="wxDualOwnerId" placeholder="可选：填主人微信数字映射 ID（如 800000001）或备注名，与 QQ 私聊及桌宠双向互通猫的记忆">
+            <input class="u-flex-1-min220" type="text" id="wxDualOwnerId" placeholder="可选：填 wxid_*、微信号、数字映射 ID（如 800000001）或备注名，与 QQ 私聊及桌宠双向互通猫的记忆">
           </div>
           <div class="row u-row-wrap-mt">
             <button type="button" class="primary small" id="wxDualStartBtn">▶ 一键启动微信通道</button>
@@ -230,6 +230,86 @@
             </div>
             <div id="wxDualDiscoveredList" class="wx-discovered-list"></div>
           </div>
+
+          <details class="settings-group u-mt-10" id="wxWhaleBridgeDetails">
+            <summary class="u-summary-title">
+              <svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+              <span>微信 4.x / Docker 外部桥接（Whale Webhook 协议兼容）</span>
+              <span class="pill" id="wxWhaleStatusBadge" style="margin-left:auto">未启用</span>
+            </summary>
+            <div class="settings-content">
+              <div class="meta">直接兼容外部微信 4.x 桥接端与 Linux/Docker Xvfb 容器桥的 <code>/webhook/wechat</code> 与 <code>/api/bridge/heartbeat</code> 协议，零侵入共享哈基米角色卡、猫的记忆、手账与双端主人互通。</div>
+              <div class="wx-connect-box u-mt-8">
+                <div class="wx-connect-row">
+                  <span class="wx-connect-label">本机桥 WHALE_BOT_URL</span>
+                  <code class="wx-connect-url" id="wxWhaleLocalUrl">读取中…</code>
+                  <div class="wx-connect-actions">
+                    <button type="button" class="small" id="wxWhaleCopyLocalBtn">复制本机地址</button>
+                    <button type="button" class="small" id="wxWhaleCopyPsCmdBtn">复制 Windows 启动命令</button>
+                  </div>
+                </div>
+                <div class="wx-connect-row" style="margin-top:6px">
+                  <span class="wx-connect-label">Docker 桥 WHALE_BOT_URL</span>
+                  <code class="wx-connect-url" id="wxWhaleDockerUrl">读取中…</code>
+                  <div class="wx-connect-actions">
+                    <button type="button" class="small" id="wxWhaleCopyDockerBtn">复制容器地址</button>
+                    <button type="button" class="small" id="wxWhaleCopyDockerEnvBtn">复制 Docker 环境变量</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="setting-list u-mt-8">
+                <label class="setting-row u-pointer">
+                  <div class="setting-row-info">
+                    <span class="setting-row-title">启用微信 4.x / Docker Webhook 兼容网关</span>
+                    <div class="setting-row-desc">开启后响应外部桥的 <code>/healthz</code>、<code>/webhook/wechat</code>、<code>/api/bridge/heartbeat</code>、<code>/api/wechat/contacts/sync</code> 与 <code>/api/vision</code> 请求。</div>
+                  </div>
+                  <div class="setting-row-ctrl"><input type="checkbox" id="wxWhaleEnabled"></div>
+                </label>
+                <label class="setting-row u-pointer">
+                  <div class="setting-row-info">
+                    <span class="setting-row-title">群聊仅在 @我、拍一拍、引用回复或提及昵称时接话</span>
+                    <div class="setting-row-desc">关闭后将结合群聊静音裁判与随机插话概率自由接话。</div>
+                  </div>
+                  <div class="setting-row-ctrl"><input type="checkbox" id="wxWhaleRequireAt" checked></div>
+                </label>
+                <label class="setting-row u-pointer">
+                  <div class="setting-row-info">
+                    <span class="setting-row-title">免白名单响应所有连入的微信 4.x 会话</span>
+                    <div class="setting-row-desc">默认关闭：同步联系人后可在「白名单与会话」页按群或好友精细勾选（主人私聊始终放行）。</div>
+                  </div>
+                  <div class="setting-row-ctrl"><input type="checkbox" id="wxWhaleBypassWl"></div>
+                </label>
+              </div>
+
+              <div class="row u-row-wrap-mt" style="align-items:center">
+                <label class="u-minw-110" for="wxWhaleTokenInput">桥接鉴权令牌</label>
+                <input class="u-flex-1-min220" type="password" id="wxWhaleTokenInput" placeholder="留空保持已有令牌（首次开启保存时自动生成 40 位随机令牌）" autocomplete="new-password">
+                <button type="button" class="small" id="wxWhaleToggleTokenBtn">显示</button>
+                <button type="button" class="small" id="wxWhaleRegenTokenBtn">重新生成令牌</button>
+                <button type="button" class="small" id="wxWhaleCopyTokenBtn">复制令牌</button>
+              </div>
+              <div class="meta u-mt-6" id="wxWhaleTokenHint">独立于控制台管理令牌，对应外部桥的 WHALE_BOT_TOKEN（x-bot-token 请求头）。</div>
+
+              <div class="row u-row-wrap-mt" style="align-items:center">
+                <label class="u-minw-110" for="wxWhaleDedicatedPort">独立隔离端口</label>
+                <input type="number" id="wxWhaleDedicatedPort" min="0" max="65535" placeholder="0 = 共用主端口" style="max-width:160px">
+                <label class="inline-check-label" style="display:flex;align-items:center;gap:6px;margin:0;width:auto;cursor:pointer">
+                  <input type="checkbox" id="wxWhaleDockerBindAll" style="width:auto;flex:0 0 auto">
+                  <span>原生 Linux Docker 网桥监听 (0.0.0.0，仅暴露桥接协议路径)</span>
+                </label>
+              </div>
+
+              <div class="row u-row-wrap-mt" style="align-items:center">
+                <button type="button" class="primary small" id="wxWhaleSaveBtn">保存 4.x 网关配置</button>
+                <button type="button" class="small" id="wxWhaleSyncContactsBtn">通知桥接同步联系人</button>
+                <button type="button" class="small" data-view="sessions">去白名单勾选微信会话 →</button>
+                <span class="meta" id="wxWhaleRuntimeMeta">尚未收到外部桥心跳</span>
+                <span class="meta" id="wxWhaleMsg" role="status"></span>
+              </div>
+            </div>
+          </details>
+
           <details class="u-mt-10">
             <summary class="u-summary-title"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4h11a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="M8.5 9h7M8.5 13h7M8.5 17h4.5"/></svg>微信通道实时日志</summary>
             <div class="console-log-wrap">

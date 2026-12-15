@@ -112,7 +112,10 @@ export function resolveWechatUidFromSources(rawRef, {
       const num = String(entry.id ?? '').trim();
       if (!/^\d+$/.test(num)) continue;
       if (
-        entry.wxid === clean
+        entry.key === clean
+        || entry.wxid === clean
+        || entry.wechatId === clean
+        || entry.remark === clean
         || entry.raw_id === clean
         || entry.rawId === clean
         || entry.name === clean
