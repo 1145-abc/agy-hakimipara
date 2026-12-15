@@ -1,5 +1,15 @@
 # Changelog
 
+## v4.1.1-beta.4 (2026-12-15)
+
+### 海豹核心（SealDice）六维全量对标与进阶跑团引擎补齐
+- **零依赖跑团规则速查词典（`src/trpg-helpdoc.js`）**：新增 `.find <词条>` / `.help <词条>` / `.查询` 本地 BM25 + CJK 双字切分检索引擎；内置 55+ 条 CoC 7（技能/孤注一掷/燃运/理智疯狂/重伤濒死/恐惧症/躁狂症）与 D&D 5e SRD（法术/状态/专注/借机/休整）核心词条，支持高置信度直出全文与多候选 `.find #序号` 翻页，并兼容 JSON / YAML 自定义词典包热导入（`trpg-docs/`）。
+- **卡内变量代骰、自动 DB 与 `&武器宏`（`src/trpg-dice-pools-and-copy.js` / `src/trpg-dice.js`）**：支持 `.st &手枪=1d10+2` 武器伤害宏录入与导出、`.r 1d3+db` 根据 `STR+SIZ` 自动推导克苏鲁伤害加值、`.r {手枪}+2` 属性/宏变量展开（内置 4 层递归防死循环护栏）以及 `.st hp20/28` 斜杠上限快捷录卡。
+- **D&D 5e 战斗与休整资源闭环**：新增 `.buff`（`hp+N` 临时生命护盾在 `.st hp-X` 时优先抵伤、`--over` 穿透护盾、以及技能临时检定修正）、`.ss` / `.法术位` 与 `.cast` / `.施法`（1~9 环可视化法术位管理）、`.短休`（生命骰回血封顶）与 `.长休`（一键回满 HP、恢复全部法术位、清空临时护盾/BUFF/死亡豁免并自动刷新 `.sn` QQ 群名片）。
+- **多规则体系 0-Token 骰池**：原生支持 FATE / Fudge 命运骰（`.r 4df`）、无限恐怖 / 新黑暗世界（`.ww 10a8`）、双重十字 DX3（`.dx 8c8+2` 暴击波次与全 1 大失败）与暗影狂奔（`.rsr 10` 成功数与 Glitch 失误判定）。
+- **小队面板、真随机起名、同群多骰避让与 0-Token 口癖文案（`src/trpg-team-and-names.js`）**：新增 `.team`（`join` / `add` / `rm` / `clr` / `draw` / `call` 及 `.team ra <技能>` 全队一键集体检定）、`.name [cn|en|jp]` 与 `.namednd [7大奇幻族裔]` 真随机姓名生成、`.botlist` 同群多骰防互刷与 `@其他骰子` 自动静默避让（同时支持 `@本骰娘 .指令` 前缀解包）、以及 `.setcopy`（`standard` / `neko` / `keeper`）0-Token 本地口癖播报文案。
+- **控制台可视化工作台升级（`public/partials/07-social-engine.html` / `public/views/social-v2-addons.js`）**：新增 0-Token 口癖文案选择器、规则词典包上传与实时试搜、网页粘贴 `.st`/JSON 快捷导卡器、以及 `.log` 跑团日志控制台内按角色自动分色剧本预览器。
+
 ## v4.1.1-beta.3 (2026-12-15)
 
 ### 海豹核心（SealDice）兼容 0-Token 跑团骰娘底座

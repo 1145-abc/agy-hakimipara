@@ -1025,8 +1025,17 @@ export function createIncomingCommandAndChatHandler({
       return list;
     };
 
+    const effSelfIdForBot = String(event?.self_id ?? selfUserId ?? '').trim();
+    const explicitAtSelfForBot = Boolean(effSelfIdForBot)
+      && Array.isArray(event?.message)
+      && event.message.some((seg) => seg?.type === 'at' && String(seg?.data?.qq ?? '') === effSelfIdForBot);
+    const senderIsListedBot = Boolean(event?.user_id && trpgStore?.isBotListed?.(key, event.user_id));
+
     let trpgCritEvent = null;
-    if (plainContent && (plainContent[0] === '.' || plainContent[0] === '。')) {
+    const canEnterTrpg = !senderIsListedBot
+      && plainContent
+      && (plainContent[0] === '.' || plainContent[0] === '。' || (explicitAtSelfForBot && /(?:^|\s)[.。]\S/.test(plainContent)));
+    if (canEnterTrpg) {
       const trpgSender = kind === 'group'
         ? (sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id))
         : (sanitizeDisplayName(event.sender?.nickname || event.sender?.card) || String(event.user_id));
@@ -1039,6 +1048,7 @@ export function createIncomingCommandAndChatHandler({
         store: trpgStore,
         config: cfg.socialV2?.trpg,
         mentions: trpgMentions,
+        explicitAtSelf: explicitAtSelfForBot,
         isOwner,
       });
       if (trpgRes.handled) {
@@ -1062,7 +1072,7 @@ export function createIncomingCommandAndChatHandler({
           await sendToQQ(key, trpgRes.publicReply, { ai: false }).catch(() => {});
           if (currentMode === 'reserved2') recordSentMessagesV2(key, [trpgRes.publicReply], { skipTrpgLog: true });
         }
-        if (trpgStore?.logs?.isRecording?.(key) && !/^[.。]\s*log(?:\s|$)/i.test(plainContent)) {
+        if (trpgStore?.logs?.isRecording?.(key) && !/(?:^|\s)[.。]\s*log(?:\s|$)/i.test(plainContent)) {
           const sheetWho = trpgStore.getSheet?.(key, event.user_id)?.customName || trpgSender;
           trpgStore.logs.recordLine(key, {
             sender: sheetWho,
@@ -1098,7 +1108,7 @@ export function createIncomingCommandAndChatHandler({
       }
     }
 
-    if (!trpgCritEvent && plainContent && trpgStore?.tabletop?.handleIncomingMessage) {
+    if (!senderIsListedBot && !trpgCritEvent && plainContent && trpgStore?.tabletop?.handleIncomingMessage) {
       const ttSender = kind === 'group'
         ? (sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id))
         : (sanitizeDisplayName(event.sender?.nickname || event.sender?.card) || String(event.user_id));

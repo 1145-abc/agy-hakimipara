@@ -224,7 +224,7 @@ document.getElementById('v2MusicTestBtn')?.addEventListener('click', async (ev) 
   }
 });
 
-// ── TRPG 跑团骰娘 & 海豹核心（牌堆 / 跨群角色卡 / 跑团日志）管理 ────────────────
+// ── TRPG 跑团骰娘 & 海豹核心（规则词典 / 牌堆 / 跨群角色卡 / 跑团日志）管理 ────
 function fillTrpgConfigForm(cfg = {}) {
   if (typeof window !== 'undefined') window.__trpgHydratingForm = true;
   try {
@@ -235,6 +235,8 @@ function fillTrpgConfigForm(cfg = {}) {
     setChk('v2TrpgAiTools', cfg.allowAiTools !== false);
     const ruleEl = document.getElementById('v2TrpgRuleSet');
     if (ruleEl) ruleEl.value = cfg.ruleSet || 'coc7';
+    const copyEl = document.getElementById('v2TrpgCopyPreset');
+    if (copyEl) copyEl.value = cfg.copyPreset || 'standard';
     const groupsEl = document.getElementById('v2TrpgAllowGroups');
     if (groupsEl) groupsEl.value = Array.isArray(cfg.allowGroups) ? cfg.allowGroups.join(', ') : '';
     const pill = document.getElementById('v2TrpgStatusPill');
@@ -254,6 +256,13 @@ async function loadTrpgConfig() {
   } catch {}
 }
 
+function formatSheetAttrSummary(card = {}) {
+  const attrPairs = Object.entries(card.attrs || {}).map(([k, v]) => `${k}:${v}`);
+  const macroPairs = Object.entries(card.macros || {}).map(([k, v]) => `&${k}=${v}`);
+  const merged = [...attrPairs, ...macroPairs];
+  return merged.length ? merged.join(' · ') : '（空卡）';
+}
+
 async function refreshTrpgSheets() {
   const box = document.getElementById('v2TrpgSheetsList');
   if (!box) return;
@@ -262,7 +271,7 @@ async function refreshTrpgSheets() {
     const items = Array.isArray(r?.items) ? r.items : [];
     const pcCards = Array.isArray(r?.pcCards) ? r.pcCards : [];
     if (!items.length && !pcCards.length) {
-      box.innerHTML = '<span class="meta">暂无已录入的人物卡（群友发送 <code>.st 侦查70 hp12 san60</code> 或 <code>.pc new 角色名</code> 即可录入）。</span>';
+      box.innerHTML = '<span class="meta">暂无已录入的人物卡（群友发送 <code>.st 侦查70 hp12 san60</code>、<code>.pc new 角色名</code> 或用上方网页导卡器粘贴即可录入）。</span>';
       return;
     }
     box.replaceChildren();
@@ -287,7 +296,7 @@ async function refreshTrpgSheets() {
       top.append(title, delBtn);
       const attrs = document.createElement('div');
       attrs.className = 'meta';
-      attrs.textContent = Object.entries(c.attrs || {}).map(([k, v]) => `${k}:${v}`).join(' · ') || '（空卡）';
+      attrs.textContent = formatSheetAttrSummary(c);
       row.append(top, attrs);
       box.appendChild(row);
     }
@@ -310,11 +319,85 @@ async function refreshTrpgSheets() {
       top.append(title, delBtn);
       const attrs = document.createElement('div');
       attrs.className = 'meta';
-      attrs.textContent = Object.entries(s.attrs || {}).map(([k, v]) => `${k}:${v}`).join(' · ') || '（空卡）';
+      attrs.textContent = formatSheetAttrSummary(s);
       row.append(top, attrs);
       box.appendChild(row);
     }
   } catch {}
+}
+
+function renderTrpgDocsState(data = {}) {
+  const packs = Array.isArray(data.packs) ? data.packs : [];
+  const totalEntries = Number(data.totalEntries) || packs.reduce((acc, p) => acc + (p.entryCount || 0), 0);
+  const msgEl = document.getElementById('v2TrpgDocMsg');
+  if (msgEl && totalEntries > 0) {
+    msgEl.textContent = `当前已装载 ${packs.length} 个词库 · 共 ${totalEntries} 条规则词条`;
+  }
+  const box = document.getElementById('v2TrpgDocsList');
+  if (!box) return;
+  if (!packs.length) {
+    box.innerHTML = '<span class="meta">暂无已装载规则词典。</span>';
+    return;
+  }
+  box.replaceChildren();
+  for (const p of packs) {
+    const row = document.createElement('div');
+    row.className = 'wake-monitor-item';
+    const top = document.createElement('div');
+    top.className = 'wake-monitor-top';
+    const title = document.createElement('strong');
+    title.textContent = `${p.title || p.fileName} (${p.fileName}${p.builtin ? ' · 内置词库' : ''})`;
+    top.appendChild(title);
+    if (!p.builtin) {
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'small is-subtle-danger';
+      delBtn.textContent = '移除词包';
+      delBtn.addEventListener('click', async () => {
+        const r = await api('/api/trpg/docs/delete', 'POST', { id: p.id });
+        if (r?.ok) renderTrpgDocsState(r);
+      });
+      top.appendChild(delBtn);
+    }
+    const desc = document.createElement('div');
+    desc.className = 'meta';
+    desc.textContent = `规则分组：${(p.group || 'custom').toUpperCase()} · 词条数：${p.entryCount || 0} 条`;
+    row.append(top, desc);
+    box.appendChild(row);
+  }
+}
+
+async function refreshTrpgDocs() {
+  try {
+    const r = await api('/api/trpg/docs');
+    if (r?.ok) renderTrpgDocsState(r);
+  } catch {}
+}
+
+async function runTrpgDocSearchFromUi() {
+  const q = document.getElementById('v2TrpgDocSearchInput')?.value?.trim() || '';
+  const out = document.getElementById('v2TrpgDocSearchResult');
+  if (!out) return;
+  if (!q) {
+    out.hidden = true;
+    return;
+  }
+  out.hidden = false;
+  out.textContent = '检索中…';
+  try {
+    const r = await api(`/api/trpg/docs/search?q=${encodeURIComponent(q)}&limit=5`);
+    if (!r?.ok) throw new Error(r?.error || '检索失败');
+    const hits = Array.isArray(r.hits) ? r.hits : [];
+    if (!hits.length) {
+      out.textContent = `未找到与「${q}」匹配的词条（共 ${r.totalDocs || 0} 条词库）。`;
+      return;
+    }
+    out.textContent = hits
+      .map((h, i) => `#${i + 1} [${(h.group || '').toUpperCase()}] ${h.title}${h.aliases?.length ? ` (${h.aliases.slice(0, 3).join('/')})` : ''}\n${h.content}`)
+      .join('\n\n');
+  } catch (err) {
+    out.textContent = '检索失败：' + (err?.message ?? err);
+  }
 }
 
 function renderTrpgDecksState(data = {}) {
@@ -375,6 +458,67 @@ async function refreshTrpgDecks() {
   } catch {}
 }
 
+const TRPG_SPEAKER_PALETTE = ['#2563eb', '#059669', '#d97706', '#7c3aed', '#db2777', '#0891b2', '#4f46e5', '#b45309'];
+function pickTrpgSpeakerColor(name = '') {
+  let h = 0;
+  const s = String(name || '');
+  for (let i = 0; i < s.length; i += 1) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+  return TRPG_SPEAKER_PALETTE[Math.abs(h) % TRPG_SPEAKER_PALETTE.length];
+}
+
+async function previewTrpgLogInline(logId, logName = '') {
+  const box = document.getElementById('v2TrpgLogPreviewBox');
+  if (!box) return;
+  const includeOoc = document.getElementById('v2TrpgLogIncludeOoc')?.checked ? '1' : '0';
+  box.hidden = false;
+  box.textContent = '正在渲染染色剧本预览…';
+  try {
+    const r = await api(`/api/trpg/logs/export?id=${encodeURIComponent(logId)}&format=json&includeOoc=${includeOoc}`);
+    if (!r?.ok || typeof r.content !== 'string') throw new Error(r?.error || '读取日志失败');
+    const parsed = JSON.parse(r.content);
+    const items = Array.isArray(parsed?.items) ? parsed.items : [];
+    box.replaceChildren();
+    const head = document.createElement('div');
+    head.style.display = 'flex';
+    head.style.justifyContent = 'space-between';
+    head.style.alignItems = 'center';
+    head.style.marginBottom = '6px';
+    const hTitle = document.createElement('strong');
+    hTitle.textContent = `染色剧本预览：${logName || logId}（共 ${items.length} 行）`;
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'small';
+    closeBtn.textContent = '收起预览';
+    closeBtn.addEventListener('click', () => { box.hidden = true; });
+    head.append(hTitle, closeBtn);
+    box.appendChild(head);
+    if (!items.length) {
+      const empty = document.createElement('div');
+      empty.className = 'meta';
+      empty.textContent = '该日志暂无可展示的剧本行。';
+      box.appendChild(empty);
+      return;
+    }
+    for (const ln of items) {
+      const p = document.createElement('div');
+      p.style.padding = '2px 0';
+      if (ln.isDice) {
+        p.style.opacity = '0.92';
+        p.style.fontFamily = 'var(--font-mono, monospace)';
+      }
+      const sp = document.createElement('strong');
+      sp.style.color = pickTrpgSpeakerColor(ln.nickname || ln.IMUserId);
+      sp.textContent = `<${ln.nickname || ln.IMUserId || '未知'}> `;
+      const msg = document.createElement('span');
+      msg.textContent = String(ln.message || '');
+      p.append(sp, msg);
+      box.appendChild(p);
+    }
+  } catch (err) {
+    box.textContent = '预览失败：' + (err?.message ?? err);
+  }
+}
+
 async function downloadTrpgLogFile(logId, format) {
   const includeOoc = document.getElementById('v2TrpgLogIncludeOoc')?.checked ? '1' : '0';
   const r = await api(`/api/trpg/logs/export?id=${encodeURIComponent(logId)}&format=${encodeURIComponent(format)}&includeOoc=${includeOoc}`);
@@ -416,6 +560,12 @@ async function refreshTrpgLogs() {
       btnBar.style.display = 'inline-flex';
       btnBar.style.gap = '6px';
       btnBar.style.flexWrap = 'wrap';
+      const prevBtn = document.createElement('button');
+      prevBtn.type = 'button';
+      prevBtn.className = 'small primary';
+      prevBtn.textContent = '在线染色预览';
+      prevBtn.addEventListener('click', () => void previewTrpgLogInline(item.id, item.name));
+      btnBar.appendChild(prevBtn);
       for (const [fmt, label] of [['txt', '导出 TXT'], ['json', '海豹染色 JSON'], ['html', '染色 HTML']]) {
         const b = document.createElement('button');
         b.type = 'button';
@@ -469,6 +619,7 @@ async function saveTrpgConfigFromUi({ silentToast = false } = {}) {
       personaRoastOnCrit: Boolean(document.getElementById('v2TrpgRoast')?.checked),
       allowAiTools: Boolean(document.getElementById('v2TrpgAiTools')?.checked),
       ruleSet: document.getElementById('v2TrpgRuleSet')?.value || 'coc7',
+      copyPreset: document.getElementById('v2TrpgCopyPreset')?.value || 'standard',
       allowGroups: document.getElementById('v2TrpgAllowGroups')?.value || '',
     };
     const r = await api('/api/trpg/config', 'POST', { config: payload });
@@ -493,7 +644,7 @@ document.getElementById('v2TrpgSaveBtn')?.addEventListener('click', function () 
   if (__trpgAutoSaveTimer) { clearTimeout(__trpgAutoSaveTimer); __trpgAutoSaveTimer = null; }
   void saveTrpgConfigFromUi({ silentToast: false });
 });
-for (const id of ['v2TrpgEnabled', 'v2TrpgRoast', 'v2TrpgAiTools', 'v2TrpgRuleSet', 'v2TrpgAllowGroups']) {
+for (const id of ['v2TrpgEnabled', 'v2TrpgRoast', 'v2TrpgAiTools', 'v2TrpgRuleSet', 'v2TrpgCopyPreset', 'v2TrpgAllowGroups']) {
   document.getElementById(id)?.addEventListener('change', (ev) => {
     if (ev) ev.__v2AutoSaveHandled = true;
     if (typeof window !== 'undefined' && (window.__trpgHydratingForm || window.__v2HydratingForm)) return;
@@ -518,6 +669,68 @@ document.getElementById('v2TrpgTestBtn')?.addEventListener('click', async functi
     } else {
       if (msgEl) { msgEl.textContent = r?.error || '试掷失败'; msgEl.className = 'meta err'; }
     }
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = String(err?.message ?? err); msgEl.className = 'meta err'; }
+  }
+});
+
+document.getElementById('v2TrpgDocPickBtn')?.addEventListener('click', () => {
+  document.getElementById('v2TrpgDocFileInput')?.click();
+});
+document.getElementById('v2TrpgDocFileInput')?.addEventListener('change', async (ev) => {
+  const file = ev.target?.files?.[0];
+  if (!file) return;
+  const msgEl = document.getElementById('v2TrpgDocMsg');
+  try {
+    const content = await file.text();
+    const r = await api('/api/trpg/docs/upload', 'POST', { fileName: file.name, content });
+    if (!r?.ok) throw new Error(r?.error || '导入规则词包失败');
+    renderTrpgDocsState(r);
+    if (msgEl) { msgEl.textContent = `已导入规则词包 ${r.pack?.title || file.name}（${r.pack?.entryCount || 0} 条）`; msgEl.className = 'meta ok'; }
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = String(err?.message ?? err); msgEl.className = 'meta err'; }
+  } finally {
+    ev.target.value = '';
+  }
+});
+document.getElementById('v2TrpgDocPasteSaveBtn')?.addEventListener('click', async () => {
+  const fileName = document.getElementById('v2TrpgDocNameInput')?.value?.trim() || 'custom-docs.json';
+  const content = document.getElementById('v2TrpgDocContentInput')?.value || '';
+  const msgEl = document.getElementById('v2TrpgDocMsg');
+  try {
+    const r = await api('/api/trpg/docs/upload', 'POST', { fileName, content });
+    if (!r?.ok) throw new Error(r?.error || '保存词典失败');
+    renderTrpgDocsState(r);
+    const contentEl = document.getElementById('v2TrpgDocContentInput');
+    if (contentEl) contentEl.value = '';
+    if (msgEl) { msgEl.textContent = `已保存规则词包 ${r.pack?.fileName}（${r.pack?.entryCount || 0} 条）`; msgEl.className = 'meta ok'; }
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = String(err?.message ?? err); msgEl.className = 'meta err'; }
+  }
+});
+document.getElementById('v2TrpgDocSearchBtn')?.addEventListener('click', () => void runTrpgDocSearchFromUi());
+document.getElementById('v2TrpgDocSearchInput')?.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') { ev.preventDefault(); void runTrpgDocSearchFromUi(); }
+});
+document.getElementById('v2TrpgRefreshDocsBtn')?.addEventListener('click', () => void refreshTrpgDocs());
+
+document.getElementById('v2TrpgImportBtn')?.addEventListener('click', async () => {
+  const sessionKey = document.getElementById('v2TrpgImportSessionInput')?.value?.trim() || '';
+  const userId = document.getElementById('v2TrpgImportUserInput')?.value?.trim() || '';
+  const playerName = document.getElementById('v2TrpgImportNameInput')?.value?.trim() || '';
+  const asPcCard = Boolean(document.getElementById('v2TrpgImportAsPc')?.checked);
+  const content = document.getElementById('v2TrpgImportContentInput')?.value?.trim() || '';
+  const msgEl = document.getElementById('v2TrpgImportMsg');
+  try {
+    const r = await api('/api/trpg/sheets/import', 'POST', { sessionKey, userId, playerName, asPcCard, content });
+    if (!r?.ok) throw new Error(r?.error || '导入人物卡失败');
+    const contentEl = document.getElementById('v2TrpgImportContentInput');
+    if (contentEl) contentEl.value = '';
+    if (msgEl) {
+      msgEl.textContent = `已导入 ${r.sheet?.name || userId}（属性 ${r.importedAttrCount || 0} 项 · 宏 ${r.importedMacroCount || 0} 项）`;
+      msgEl.className = 'meta ok';
+    }
+    void refreshTrpgSheets();
   } catch (err) {
     if (msgEl) { msgEl.textContent = String(err?.message ?? err); msgEl.className = 'meta err'; }
   }
@@ -563,7 +776,7 @@ document.getElementById('v2TrpgDeckDrawBtn')?.addEventListener('click', async ()
   try {
     const r = await api('/api/trpg/decks/test-draw', 'POST', { key, count: 1, playerName: '测试调查员' });
     if (!r?.ok) throw new Error(r?.error || '试抽失败');
-    if (msgEl) { msgEl.textContent = `[${r.key}] ${r.results?.[0] || ''}`; msgEl.className = 'meta ok'; }
+    if (msgEl) { msgEl.textContent = `[${r.deckKey || r.key}] ${r.results?.[0] || ''}`; msgEl.className = 'meta ok'; }
   } catch (err) {
     if (msgEl) { msgEl.textContent = String(err?.message ?? err); msgEl.className = 'meta err'; }
   }
@@ -573,11 +786,13 @@ document.getElementById('v2TrpgRefreshDecksBtn')?.addEventListener('click', () =
 document.getElementById('v2TrpgRefreshLogsBtn')?.addEventListener('click', () => void refreshTrpgLogs());
 document.getElementById('v2TrpgRefreshSheetsBtn')?.addEventListener('click', () => {
   void refreshTrpgSheets();
+  void refreshTrpgDocs();
   void refreshTrpgDecks();
   void refreshTrpgLogs();
 });
 void loadTrpgConfig();
 void refreshTrpgSheets();
+void refreshTrpgDocs();
 void refreshTrpgDecks();
 void refreshTrpgLogs();
 
@@ -938,26 +1153,29 @@ async function loadTabletopConfig() {
 function renderTabletopStatus(data = {}) {
   const tables = Array.isArray(data.activeTables) ? data.activeTables : [];
   const packs = Array.isArray(data.packs) ? data.packs : [];
-  const totals = data.totals || {};
+  const bank = data.bank || data.totals || {};
+  const soupTotal = bank.soupCount ?? bank.turtleSoups ?? 0;
+  const pairTotal = bank.pairCount ?? bank.undercoverPairs ?? 0;
 
   const packMsg = document.getElementById('v2TabletopPackMsg');
-  if (packMsg && (totals.turtleSoups || totals.undercoverPairs)) {
-    packMsg.textContent = `当前题库共 ${totals.turtleSoups || 0} 碗海龟汤 · ${totals.undercoverPairs || 0} 组谁是卧底词对`;
+  if (packMsg && (soupTotal || pairTotal)) {
+    packMsg.textContent = `当前题库共 ${soupTotal} 碗海龟汤 · ${pairTotal} 组谁是卧底词对`;
   }
 
   const tablesBox = document.getElementById('v2TabletopActiveTablesList');
   if (tablesBox) {
     if (!tables.length) {
-      tablesBox.innerHTML = '<span class="meta">当前暂无进行中的桌游桌局（群内发送 <code>.海龟汤</code> 或 <code>.谁是卧底</code> 即可开桌）。</span>';
+      tablesBox.innerHTML = '<span class="meta">当前暂无进行中的桌游桌局（群内发送 <code>.海龟汤</code>、<code>.谁是卧底</code> 或 <code>.数字炸弹</code> 即可开桌）。</span>';
     } else {
       tablesBox.replaceChildren();
       for (const t of tables) {
+        const gType = t.gameType || t.game || '';
         const row = document.createElement('div');
         row.className = 'wake-monitor-item';
         const top = document.createElement('div');
         top.className = 'wake-monitor-top';
         const title = document.createElement('strong');
-        const gameLabel = t.game === 'turtle_soup' ? '海龟汤' : '谁是卧底';
+        const gameLabel = t.gameLabel || (gType === 'turtle_soup' ? '海龟汤' : (gType === 'number_bomb' ? '数字炸弹' : '谁是卧底'));
         const remainMin = Math.max(1, Math.ceil(Math.max(0, (Number(t.expiresAt) || 0) - Date.now()) / 60000));
         title.textContent = `[${gameLabel}] ${t.sessionKey} · 入座 ${t.playerCount || 0} 人 · 距自动散桌约 ${remainMin} 分钟`;
         const disbandBtn = document.createElement('button');
@@ -972,9 +1190,11 @@ function renderTabletopStatus(data = {}) {
         const desc = document.createElement('div');
         desc.className = 'meta';
         const names = Array.isArray(t.players) ? t.players.map((p) => `${p.seatNo}号 ${p.name}`).join('、') : '';
-        const detail = t.game === 'turtle_soup'
-          ? `题目：《${t.puzzleTitle || '-'}》 · 已提问 ${t.questionCount || 0} 次 · 线索 ${t.hintsUsed || 0}/3`
-          : `阶段：${t.phase === 'lobby' ? '等待入座' : (t.phase === 'describe' ? `第 ${t.round} 轮发言` : `第 ${t.round} 轮投票`)}`;
+        const detail = gType === 'turtle_soup'
+          ? `题目：《${t.title || t.puzzleTitle || '-'}》 · 已提问 ${t.questionCount || 0} 次 · 线索 ${t.hintsUsed || 0}/3`
+          : (gType === 'number_bomb'
+            ? `当前区间：${t.range || '-'} · 第 ${t.round || 1} 轮`
+            : `阶段：${t.phase === 'lobby' ? '等待入座' : (t.phase === 'describe' ? `第 ${t.round} 轮发言` : `第 ${t.round} 轮投票`)}`);
         desc.textContent = `${detail}${names ? ` · 座位：${names}` : ''}`;
         row.append(top, desc);
         tablesBox.appendChild(row);
@@ -994,7 +1214,7 @@ function renderTabletopStatus(data = {}) {
         const top = document.createElement('div');
         top.className = 'wake-monitor-top';
         const title = document.createElement('strong');
-        title.textContent = `${p.name || p.fileName} (${p.fileName}${p.builtin ? ' · 内置题库' : ''})`;
+        title.textContent = `${p.title || p.name || p.fileName} (${p.fileName}${p.builtin ? ' · 内置题库' : ''})`;
         top.appendChild(title);
         if (!p.builtin) {
           const delBtn = document.createElement('button');
@@ -1009,7 +1229,7 @@ function renderTabletopStatus(data = {}) {
         }
         const desc = document.createElement('div');
         desc.className = 'meta';
-        desc.textContent = `海龟汤 ${p.soupCount || 0} 题 · 谁是卧底词对 ${p.undercoverCount || 0} 组`;
+        desc.textContent = `海龟汤 ${p.soupCount || 0} 题 · 谁是卧底词对 ${p.pairCount ?? p.undercoverCount ?? 0} 组`;
         row.append(top, desc);
         packsBox.appendChild(row);
       }

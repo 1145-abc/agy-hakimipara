@@ -131,6 +131,106 @@ export function createTrpgRoutes(ctx) {
       return true;
     }
 
+    if (req.method === 'POST' && url.pathname === '/api/trpg/sheets/import') {
+      if (!requireAdmin(req, sendJson)) return true;
+      if (!ctx.trpgStore?.importSheetText) {
+        sendJson({ ok: false, error: '人物卡存储尚未初始化' }, 503);
+        return true;
+      }
+      const body = await readBody();
+      const sessionKey = String(body?.sessionKey || '').trim();
+      const userId = String(body?.userId || '').trim();
+      const playerName = String(body?.playerName || '').trim();
+      const content = String(body?.content || '').trim();
+      const asPcCard = body?.asPcCard === true;
+      try {
+        const imported = ctx.trpgStore.importSheetText(sessionKey, userId, content, { playerName, asPcCard });
+        const groupCardUpdate = sessionKey && userId ? maybeSyncGroupCard(sessionKey, userId, playerName) : null;
+        ctx.log?.(`控制台：已导入跑团人物卡 userId=${userId} session=${sessionKey || '跨群卡'} (属性=${imported.importedAttrCount}, 宏=${imported.importedMacroCount})`);
+        sendJson({
+          ok: true,
+          ...imported,
+          ...(groupCardUpdate ? { groupCardUpdate } : {}),
+        });
+      } catch (err) {
+        sendJson({ ok: false, error: err?.message ?? String(err) }, 400);
+      }
+      return true;
+    }
+
+    // ── 海豹 .find 跑团规则词典包管理与检索接口 ──────────────────────────
+    if (req.method === 'GET' && url.pathname === '/api/trpg/docs') {
+      if (!requireAdmin(req, sendJson)) return true;
+      const packs = ctx.trpgStore?.docs?.listPacks?.() || [];
+      const totalEntries = packs.reduce((acc, p) => acc + (p.entryCount || 0), 0);
+      sendJson({ ok: true, packs, totalEntries });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/trpg/docs/upload') {
+      if (!requireAdmin(req, sendJson)) return true;
+      if (!ctx.trpgStore?.docs) {
+        sendJson({ ok: false, error: '规则词典存储尚未初始化' }, 503);
+        return true;
+      }
+      const body = await readBody();
+      const fileName = String(body?.fileName || '').trim();
+      const content = body?.content;
+      if (!fileName || content === undefined || content === null || content === '') {
+        sendJson({ ok: false, error: '请提供词典文件名 fileName（.json / .yaml / .yml）与内容 content' }, 400);
+        return true;
+      }
+      try {
+        const pack = ctx.trpgStore.docs.savePackFile({ fileName, content });
+        const packs = ctx.trpgStore.docs.listPacks();
+        const totalEntries = packs.reduce((acc, p) => acc + (p.entryCount || 0), 0);
+        ctx.log?.(`控制台：已导入跑团规则词典 ${pack.fileName} (词条=${pack.entryCount})`);
+        sendJson({ ok: true, pack, packs, totalEntries });
+      } catch (err) {
+        sendJson({ ok: false, error: err?.message ?? String(err) }, 400);
+      }
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/trpg/docs/delete') {
+      if (!requireAdmin(req, sendJson)) return true;
+      if (!ctx.trpgStore?.docs) {
+        sendJson({ ok: false, error: '规则词典存储尚未初始化' }, 503);
+        return true;
+      }
+      const body = await readBody();
+      const id = String(body?.id || body?.fileName || '').trim();
+      if (!id) {
+        sendJson({ ok: false, error: '请指定要删除的词典包 id' }, 400);
+        return true;
+      }
+      try {
+        const deleted = ctx.trpgStore.docs.deletePackFile(id);
+        const packs = ctx.trpgStore.docs.listPacks();
+        const totalEntries = packs.reduce((acc, p) => acc + (p.entryCount || 0), 0);
+        sendJson({ ok: true, deleted, packs, totalEntries });
+      } catch (err) {
+        sendJson({ ok: false, error: err?.message ?? String(err) }, 400);
+      }
+      return true;
+    }
+
+    if ((req.method === 'GET' || req.method === 'POST') && url.pathname === '/api/trpg/docs/search') {
+      if (!requireAdmin(req, sendJson)) return true;
+      if (!ctx.trpgStore?.docs) {
+        sendJson({ ok: false, error: '规则词典存储尚未初始化' }, 503);
+        return true;
+      }
+      const body = req.method === 'POST' ? await readBody() : null;
+      const q = String(body?.query ?? body?.q ?? url.searchParams.get('q') ?? url.searchParams.get('query') ?? '').trim();
+      const group = String(body?.group ?? url.searchParams.get('group') ?? '').trim();
+      const limit = Number(body?.limit ?? url.searchParams.get('limit') ?? 6) || 6;
+      const searchInput = group ? `--group=${group} ${q}` : q;
+      const result = ctx.trpgStore.docs.search(searchInput, { defaultGroup: getTrpgCfg().ruleSet, limit });
+      sendJson({ ok: true, ...result });
+      return true;
+    }
+
     // ── 海豹 .pc 跨群个人角色卡管理接口 ──────────────────────────────────
     if (req.method === 'GET' && url.pathname === '/api/trpg/pcs') {
       if (!requireAdmin(req, sendJson)) return true;
@@ -368,6 +468,21 @@ export function createTrpgRoutes(ctx) {
       try {
         if (action === 'list') {
           sendJson({ ok: true, items: ctx.trpgStore.listSheets(key) });
+          return true;
+        }
+        if (action === 'team_list') {
+          const members = ctx.trpgStore.listTeamMembers?.(key) || [];
+          const enriched = members.map((m) => ({
+            ...m,
+            sheet: ctx.trpgStore.getSheet(key, m.userId),
+          }));
+          sendJson({ ok: true, members: enriched });
+          return true;
+        }
+        if (action === 'find_rule' || action === 'doc_search') {
+          const q = String(body?.query || body?.q || '').trim();
+          const result = ctx.trpgStore.docs?.search?.(q, { defaultGroup: getTrpgCfg().ruleSet, limit: 4 }) || { hits: [] };
+          sendJson({ ok: true, ...result });
           return true;
         }
         if (action === 'init_list') {

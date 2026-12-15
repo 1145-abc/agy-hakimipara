@@ -1440,17 +1440,17 @@
 
     <section id="section-v2-trpg" data-page="social-v2" class="card span-all">
       <div class="bili-section-head">
-        <h2><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="8.5" cy="8.5" r="1" fill="currentColor"/><circle cx="15.5" cy="8.5" r="1" fill="currentColor"/><circle cx="12" cy="12" r="1" fill="currentColor"/><circle cx="8.5" cy="15.5" r="1" fill="currentColor"/><circle cx="15.5" cy="15.5" r="1" fill="currentColor"/></svg>TRPG 跑团骰娘（海豹核心兼容）</h2>
+        <h2><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="8.5" cy="8.5" r="1" fill="currentColor"/><circle cx="15.5" cy="8.5" r="1" fill="currentColor"/><circle cx="12" cy="12" r="1" fill="currentColor"/><circle cx="8.5" cy="15.5" r="1" fill="currentColor"/><circle cx="15.5" cy="15.5" r="1" fill="currentColor"/></svg>TRPG 跑团骰娘（海豹核心全量兼容）</h2>
         <span class="pill" id="v2TrpgStatusPill">未启用</span>
       </div>
-      <div class="meta">群内点号指令本地 0-Token 真随机秒回，兼容海豹 JSON/YAML 牌堆、跨群多角色卡、自动群名片、双人对抗代骰与跑团日志导出。<span class="apple-help-tip" tabindex="0" role="note" aria-label="查看支持的骰子指令" data-tip="支持 .r/.ra/.rc 检定、.rav 对抗与 @代骰、.sc 理智、.st/.pc 跨群角色卡、.sn 自动群名片、.draw 海豹牌堆、.log 跑团日志、.set coc|dnd、.ds 死亡豁免及 AI 带团工具 qq_roll_dice / qq_trpg_sheet。">?</span></div>
+      <div class="meta">群内点号指令本地 0-Token 真随机秒回，对标海豹核心内置规则词典速查、跨群多角色卡、武器伤害宏、D&amp;D 5e 法术位与休整、多体系骰池、小队面板、多骰避让及在线染色日志。<span class="apple-help-tip" tabindex="0" role="note" aria-label="查看支持的骰子指令" data-tip="支持 .r(含4df/1d3+db/{武器宏})、.ww/.dx/.rsr 多体系骰池、.ra/.rc/.rav 对抗与 @代骰、.sc/.ti/.li/.en、.st(&amp;武器=1d10 / --over 穿盾)、.buff/.ss/.cast/.长休/.短休/.ds、.pc/.sn、.find 规则词典、.team 小队面板、.name/.namednd 随机起名、.botlist 同群多骰避让、.draw 牌堆与 .log 染色日志。">?</span></div>
 
       <div class="bili-switch-grid u-mt-10">
         <label class="bili-switch-item">
           <input type="checkbox" id="v2TrpgEnabled">
           <div>
             <strong>启用跑团骰娘引擎</strong>
-            <div class="meta">默认关闭（避免普通群聊误触点号指令）；开启后支持分群 <code>.bot off/on</code> 临时静默。</div>
+            <div class="meta">默认关闭（避免普通群聊误触点号指令）；开启后支持分群 <code>.bot off/on</code> 静默与 <code>.botlist</code> 多骰共存避让。</div>
           </div>
         </label>
         <label class="bili-switch-item">
@@ -1464,7 +1464,7 @@
           <input type="checkbox" id="v2TrpgAiTools" checked>
           <div>
             <strong>开放 AI KP/DM 真骰子与人物卡工具</strong>
-            <div class="meta">允许猫猫主动调 <code>qq_roll_dice</code> / <code>qq_trpg_sheet</code> 真随机暗骰/明骰与扣改 HP/SAN（自动联动群名片）。</div>
+            <div class="meta">允许猫猫主动调 <code>qq_roll_dice</code> / <code>qq_trpg_sheet</code> 真随机暗骰/明骰、查规则词典与扣改 HP/SAN。</div>
           </div>
         </label>
       </div>
@@ -1478,7 +1478,15 @@
             <option value="coc7-2">CoC 7 版（房规 2：1~5 大成功 / 96~100 均大失败）</option>
             <option value="coc7-3">CoC 7 版（房规 3：1~5 无条件大成功 / 96~100 均大失败）</option>
             <option value="coc7-4">CoC 7 版（房规 4：仅出 1 大成功 / 96~100 均大失败）</option>
-            <option value="dnd5e">D&amp;D 5e 通用检定（d20 优劣势 + .ds 死亡豁免）</option>
+            <option value="dnd5e">D&amp;D 5e 通用检定（d20 优劣势 + 法术位 + 死亡豁免）</option>
+          </select>
+        </div>
+        <div style="flex:0 0 220px">
+          <label for="v2TrpgCopyPreset">0-Token 本地口癖文案（.setcopy 可分群覆盖）</label>
+          <select id="v2TrpgCopyPreset">
+            <option value="standard">海豹标准（简洁清爽）</option>
+            <option value="neko">双子星猫（傲娇猫娘骰姬口癖）</option>
+            <option value="keeper">诡秘守密人（克苏鲁低语氛围）</option>
           </select>
         </div>
         <div class="u-flex-1-min220">
@@ -1489,11 +1497,39 @@
 
       <div class="row u-row-wrap-mt">
         <button type="button" class="small" id="v2TrpgSaveBtn" hidden>保存骰娘设置</button>
-        <input type="text" id="v2TrpgTestInput" value="1d100" placeholder="输入测试表达式如 3d6+2 / 2d20kh1 / b1" style="width:200px">
+        <input type="text" id="v2TrpgTestInput" value="1d100" placeholder="输入表达式如 3d6+2 / 2d20kh1 / 4df / b1" style="width:210px">
         <button type="button" class="small" id="v2TrpgTestBtn">网页试掷</button>
-        <button type="button" class="small" id="v2TrpgRefreshSheetsBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.4"/><path d="M8 10h8M8 14h5"/></svg>刷新卡片与日志</button>
+        <button type="button" class="small" id="v2TrpgRefreshSheetsBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.4"/><path d="M8 10h8M8 14h5"/></svg>刷新卡片与词库</button>
         <span class="meta" id="v2TrpgMsg" role="status">自动保存 · 热生效</span>
       </div>
+
+      <details class="u-mt-10" id="v2TrpgDocsDetails">
+        <summary class="u-summary-title"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/></svg>跑团规则速查词典（.find / .help 词条 BM25 检索，内置 CoC7 &amp; D&amp;D5e）</summary>
+        <div style="margin-top:8px">
+          <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+            <input type="file" id="v2TrpgDocFileInput" accept=".json,.yaml,.yml" hidden>
+            <button type="button" class="small primary" id="v2TrpgDocPickBtn">导入 JSON / YAML 规则词包</button>
+            <input type="text" id="v2TrpgDocSearchInput" placeholder="试搜规则词条（如：火球术 / 孤注一掷 / 震慑 / 潜行）" style="flex:1;min-width:200px">
+            <button type="button" class="small" id="v2TrpgDocSearchBtn">试搜词典</button>
+            <button type="button" class="small" id="v2TrpgRefreshDocsBtn">刷新词库</button>
+            <span class="meta" id="v2TrpgDocMsg" role="status">内置 55+ 条 CoC7 与 D&amp;D 5e 常用规则速查</span>
+          </div>
+          <div id="v2TrpgDocSearchResult" class="v2-op-logs u-mt-8" hidden style="max-height:180px;overflow:auto;white-space:pre-wrap"></div>
+          <details class="u-mt-8">
+            <summary style="cursor:pointer;font-size:12.5px;color:var(--text-secondary)">手动粘贴 JSON / YAML 自定义规则词典新建</summary>
+            <div class="u-mt-8">
+              <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:6px">
+                <input type="text" id="v2TrpgDocNameInput" placeholder="文件名（如 house-rules.json 或 spells.yaml）" style="max-width:280px">
+                <button type="button" class="small primary" id="v2TrpgDocPasteSaveBtn">保存词典文本</button>
+              </div>
+              <textarea id="v2TrpgDocContentInput" rows="4" placeholder="{ &quot;_title&quot;: &quot;本团模组设定集&quot;, &quot;黑曜石护符&quot;: &quot;佩戴者在理智检定时获得 1 颗奖励骰，但每晚睡梦损失 1 SAN。&quot; }"></textarea>
+            </div>
+          </details>
+          <div id="v2TrpgDocsList" class="tool-log-table" style="margin-top:8px;max-height:200px;overflow:auto">
+            <span class="meta">加载规则词典列表中…</span>
+          </div>
+        </div>
+      </details>
 
       <details class="u-mt-10" id="v2TrpgDecksDetails">
         <summary class="u-summary-title"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3.5" width="14" height="17" rx="2.2"/><path d="M9 8h6M9 12h6M9 16h4"/></svg>海豹牌堆管理（.draw JSON / YAML 兼容）</summary>
@@ -1525,14 +1561,14 @@
       </details>
 
       <details class="u-mt-10" id="v2TrpgLogsDetails">
-        <summary class="u-summary-title"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4h11a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="M8.5 9h7M8.5 13h7M8.5 17h4.5"/></svg>跑团日志录制与导出（.log 剧本 / 海豹染色器 JSON / HTML）</summary>
+        <summary class="u-summary-title"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4h11a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="M8.5 9h7M8.5 13h7M8.5 17h4.5"/></svg>跑团日志录制、在线染色预览与导出（.log 剧本 / 海豹染色器 JSON / HTML）</summary>
         <div style="margin-top:8px">
           <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
-            <span class="meta">群内发送 <code>.log new 剧本名</code> 开始录制，<code>.log end</code> 归档；默认自动过滤括号开头的场外闲聊。</span>
+            <span class="meta">群内发送 <code>.log new 剧本名</code> 开始录制，<code>.log end</code> 归档；支持控制台内直接按角色自动分色预览跑团剧本。</span>
             <div style="display:inline-flex;align-items:center;gap:10px;flex-wrap:wrap">
               <label style="display:inline-flex;align-items:center;gap:6px;margin:0;font-size:12.5px;cursor:pointer">
                 <input class="u-w-auto" type="checkbox" id="v2TrpgLogIncludeOoc">
-                <span>导出包含场外括号发言</span>
+                <span>包含场外括号发言</span>
               </label>
               <button type="button" class="small" id="v2TrpgRefreshLogsBtn">刷新日志</button>
             </div>
@@ -1540,13 +1576,33 @@
           <div id="v2TrpgLogsList" class="tool-log-table" style="max-height:240px;overflow:auto">
             <span class="meta">暂无跑团日志记录（群内发送 <code>.log new</code> 即可录制）。</span>
           </div>
+          <div id="v2TrpgLogPreviewBox" class="v2-op-logs u-mt-8" hidden style="max-height:300px;overflow:auto"></div>
         </div>
       </details>
 
-      <details class="u-mt-10">
-        <summary class="u-summary-title"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.4"/><path d="M8 10h8M8 14h5"/></svg>已保存的跑团人物卡与 .pc 跨群角色卡一览</summary>
-        <div id="v2TrpgSheetsList" class="tool-log-table" style="margin-top:8px;max-height:240px;overflow:auto">
-          <span class="meta">暂无已录入的人物卡（群友发送 <code>.st 侦查70 hp12 san60</code> 或 <code>.pc new 角色名</code> 即可录入）。</span>
+      <details class="u-mt-10" id="v2TrpgSheetsDetails">
+        <summary class="u-summary-title"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.4"/><path d="M8 10h8M8 14h5"/></svg>已保存的跑团人物卡、.pc 跨群卡与网页粘贴导卡器</summary>
+        <div style="margin-top:8px">
+          <details class="u-mb-8">
+            <summary style="cursor:pointer;font-size:12.5px;color:var(--text-secondary)">网页快捷导卡（粘贴 Excel / 海豹 <code>.st</code> 录卡串或 JSON 直接绑定给玩家）</summary>
+            <div class="u-mt-8">
+              <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:6px;align-items:center">
+                <input type="text" id="v2TrpgImportSessionInput" placeholder="群会话（如 qq:group:123456）" style="width:190px">
+                <input type="text" id="v2TrpgImportUserInput" placeholder="玩家 QQ 号（必填）" style="width:150px">
+                <input type="text" id="v2TrpgImportNameInput" placeholder="角色名（如 调查员林默）" style="width:165px">
+                <label style="display:inline-flex;align-items:center;gap:6px;margin:0;font-size:12.5px;cursor:pointer">
+                  <input class="u-w-auto" type="checkbox" id="v2TrpgImportAsPc" checked>
+                  <span>存为 .pc 跨群角色卡</span>
+                </label>
+                <button type="button" class="small primary" id="v2TrpgImportBtn">导入绑定</button>
+                <span class="meta" id="v2TrpgImportMsg" role="status"></span>
+              </div>
+              <textarea id="v2TrpgImportContentInput" rows="3" placeholder="粘贴如：.st 力量60 体型65 敏捷70 侦查75 图书馆65 hp12/12 san65 &amp;手枪=1d10"></textarea>
+            </div>
+          </details>
+          <div id="v2TrpgSheetsList" class="tool-log-table" style="max-height:240px;overflow:auto">
+            <span class="meta">暂无已录入的人物卡（群友发送 <code>.st 侦查70 hp12 san60</code> 或 <code>.pc new 角色名</code> 即可录入）。</span>
+          </div>
         </div>
       </details>
     </section>
