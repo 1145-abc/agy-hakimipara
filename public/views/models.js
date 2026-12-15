@@ -322,21 +322,39 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
   syncResolvedModelInputs();
   const curFam = msFamilies.find((f) => f.baseId === msSelectedBaseId) || null;
 
-  // 按厂商自然分组（Google / Orchestrator / Anthropic / 其他），每组独立排布消除末尾空格
+  // 合并 Google / Orchestrator 为一行，各组按从弱到强排序（氢排第 1）
   msVendorFilter = 'all';
+  const getModelStrengthRank = (fam) => {
+    const id = String(fam?.baseId || '').toLowerCase();
+    const isOrch = id.includes('orchestrator');
+    if (fam?.vendor === 'gemini' || isOrch) {
+      if (!isOrch && id.includes('hydrogen')) return 10;
+      if (!isOrch && id.includes('carbon')) return 20;
+      if (!isOrch && id.includes('neon')) return 30;
+      if (isOrch && id.includes('carbon')) return 40;
+      if (isOrch && id.includes('neon')) return 50;
+      return 60;
+    }
+    if (fam?.vendor === 'claude') {
+      if (id.includes('haiku')) return 10;
+      if (id.includes('sonnet')) return 20;
+      if (id.includes('opus')) return 30;
+      return 40;
+    }
+    return 50;
+  };
   const groupDefs = [
-    { key: 'google', label: 'Google', match: (f) => f.vendor === 'gemini' && !String(f.baseId || '').toLowerCase().includes('orchestrator') },
-    { key: 'orchestrator', label: 'Orchestrator', match: (f) => String(f.baseId || '').toLowerCase().includes('orchestrator') },
+    { key: 'google', label: 'Google / Orchestrator', match: (f) => f.vendor === 'gemini' || String(f.baseId || '').toLowerCase().includes('orchestrator') },
     { key: 'anthropic', label: 'Anthropic', match: (f) => f.vendor === 'claude' },
     { key: 'other', label: '其他模型', match: (f) => f.vendor !== 'gemini' && f.vendor !== 'claude' && !String(f.baseId || '').toLowerCase().includes('orchestrator') },
   ];
   const groupedRows = [];
   for (const gd of groupDefs) {
-    const items = msFamilies.filter(gd.match);
+    const items = msFamilies.filter(gd.match).sort((a, b) => getModelStrengthRank(a) - getModelStrengthRank(b));
     if (items.length > 0) groupedRows.push({ key: gd.key, label: gd.label, items });
   }
   const orderedFams = groupedRows.flatMap((g) => g.items);
-  const layoutSig = groupedRows.map((g) => `${g.key}:${g.items.length}`).join('|');
+  const layoutSig = groupedRows.map((g) => `${g.key}:${g.items.map((x) => x.baseId).join(',')}`).join('|');
   const existingCards = Array.from(grid.querySelectorAll('button.ms-model-card'));
   const sameModelLayout =
     orderedFams.length > 0 &&
@@ -374,7 +392,7 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
 
       const grpGrid = document.createElement('div');
       grpGrid.className = 'ms-vendor-group-grid';
-      grpGrid.dataset.cols = String(grp.items.length <= 2 ? grp.items.length : 3);
+      grpGrid.dataset.cols = String(Math.min(Math.max(grp.items.length, 1), 5));
 
       for (const fam of grp.items) {
         const isSel = fam.baseId === msSelectedBaseId;
