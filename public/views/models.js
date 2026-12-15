@@ -331,10 +331,10 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
     const isOrch = id.includes('orchestrator');
     if (fam?.vendor === 'gemini' || isOrch) {
       if (!isOrch && id.includes('hydrogen')) return 10;
-      if (!isOrch && id.includes('carbon')) return 20;
-      if (!isOrch && id.includes('neon')) return 30;
-      if (isOrch && id.includes('carbon')) return 40;
-      if (isOrch && id.includes('neon')) return 50;
+      if (!isOrch && id.includes('neon')) return 20;
+      if (!isOrch && id.includes('carbon')) return 30;
+      if (isOrch && id.includes('neon')) return 40;
+      if (isOrch && id.includes('carbon')) return 50;
       return 60;
     }
     if (fam?.vendor === 'claude') {
