@@ -1262,7 +1262,7 @@ function renderModelScopeSidebar() {
         `<button type="button" class="ms-scope-item${isActive ? ' is-active' : ''}" data-ms-scope-key="${esc(info.key)}" role="option" aria-selected="${isActive ? 'true' : 'false'}">`
         + `<div class="ms-scope-item-top"><span class="ms-scope-name" title="${esc(info.displayName)} (${esc(scopeTypeFull)})">${esc(info.displayName)}</span>`
         + `${badgeHtml}</div>`
-        + `<div class="ms-scope-sub"><span class="ms-scope-meta" title="${esc(scopeTypeFull)}">${esc(scopeTypeShort)}</span><span class="ms-scope-model" title="${esc(eff.summary)}">${esc(eff.shortSummary)}</span></div>`
+        + `<div class="ms-scope-sub"><span class="ms-scope-meta" title="${esc(scopeTypeFull)}">${esc(scopeTypeShort)}</span>${eff.isCustom ? `<span class="ms-scope-model" title="${esc(eff.summary)}">${esc(eff.shortSummary)}</span>` : ''}<span hidden aria-hidden="true"></span></div>`
         + `</button>`
       );
     }
@@ -1420,6 +1420,16 @@ function populateDshModelSelect(models, currentModel, { stagger = false } = {}) 
   }
 }
 
+function formatProviderDisplayLabel(provider, backend) {
+  const p = String(provider || '').trim().toLowerCase();
+  const b = String(backend || '').trim().toLowerCase();
+  if (p === 'gemini-api' || b === 'gemini-api') return 'Gemini API 直连';
+  if (p === 'openai-compat' || b === 'openai-compat') return 'OpenAI API 直连';
+  if (b === 'agy-cli') return 'CLI 引擎';
+  if (!p || p === 'antigravity' || p === 'client-ls' || b === 'client-ls' || b === 'auto') return '客户端引擎';
+  return String(provider || backend || '-').trim();
+}
+
 async function refreshDshModel(force = false, opts = {}) {
   const msgEl = document.getElementById('dshEffortMsg');
   try {
@@ -1432,7 +1442,12 @@ async function refreshDshModel(force = false, opts = {}) {
     const spActive = splitModelAndEffort(r.model || '', r.model || '');
     const activeEffort = spActive.suffixEffort || String(r.reasoningEffort || 'medium');
 
-    document.getElementById('dshProviderText').textContent = r.provider || (isAgy ? 'antigravity' : '-');
+    const providerEl = document.getElementById('dshProviderText');
+    if (providerEl) {
+      const rawProvider = r.provider || (isAgy ? 'antigravity' : '-');
+      providerEl.textContent = formatProviderDisplayLabel(rawProvider, currentBackend);
+      providerEl.title = `引擎提供方：${rawProvider}`;
+    }
 
     const models = Array.isArray(r.models) ? r.models : [];
     msAdvertisedEfforts = Array.isArray(r.options) && r.options.length ? r.options : ['low', 'medium', 'high', 'xhigh'];

@@ -960,10 +960,15 @@ button.ms-model-card.is-selected {
 #section-engine .ms-config-grid > .ms-model-studio-body, #section-engine .ms-config-grid #msModelGrid { display: contents; }
 #section-engine .ms-config-grid .ms-vendor-group { min-width: 0; }
 .ms-effort-row { display: flex; flex-direction: column; min-width: 0; margin: 0; }
-.ms-effort-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 2px 5px; min-height: 14px; }
-#section-engine .ms-effort-head .ms-step-title { font-size: 11px; font-weight: 600; color: var(--muted); letter-spacing: 0.03em; }
-.ms-effort-head > .ms-effort-hint { font-size: 11px; white-space: nowrap; }
-.ms-effort-row > .ms-effort-track { max-width: none; width: 100%; margin: auto 0; }
+.ms-effort-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 2px 5px; min-height: 14px; }
+#section-engine .ms-effort-label-row .ms-step-title { font-size: 11px; font-weight: 600; color: var(--muted); letter-spacing: 0.03em; }
+.ms-effort-label-row > .ms-effort-hint { font-size: 11px; white-space: nowrap; }
+.ms-effort-row > .ms-effort-track { max-width: none; width: 100%; margin: 0; }
+.ms-effort-row.is-inline > .ms-effort-track { min-height: 54px; padding: 4px; border-radius: 14px; }
+.ms-effort-row.is-inline > .ms-effort-track > .ms-lg-thumb { border-radius: 10px; }
+.ms-effort-row.is-inline > .ms-effort-track button.ms-effort-pill { min-height: 44px; border-radius: 10px !important; }
+.ms-effort-row.is-inline > .ms-effort-track button.ms-effort-pill strong { font-size: 13.5px; }
+.ms-effort-row.is-inline > .ms-effort-track .ms-effort-head > .lg-sf-ico { width: 14.5px; height: 14.5px; }
 .ms-effort-row:not(.is-inline) > .ms-effort-track { max-width: 400px; margin: 0; }
 @media (max-width: 1120px) {
   #section-engine .ms-config-grid { grid-template-columns: 1fr; }
@@ -3865,8 +3870,18 @@ html:not([data-theme-variant^="google-"]) .sidebar .nav-item { border-radius: 14
 #section-observability .ov-live-list { gap: 14px; }
 #section-observability .ov-live-item { min-height: 0; padding: 9px 13px; gap: 4px; border-radius: 14px; }
 #section-observability .ov-tile-val { font-size: 13.5px; }
-#ovClientLsSpeedupDrawer { margin-top: 6px !important; padding: 5px 11px !important; border-radius: 10px !important; }
-#ovClientLsSpeedupDrawer[open] { margin-top: 8px !important; padding: 10px 14px !important; border-radius: 13px !important; }
+#ovClientLsSpeedupDrawer { width: fit-content; max-width: 100%; margin-top: 8px !important; padding: 0 !important; }
+#ovClientLsSpeedupDrawer:not([open]) { background: transparent !important; border: 0 !important; box-shadow: none !important; }
+#ovClientLsSpeedupDrawer[open] { width: 100%; margin-top: 9px !important; padding: 10px 14px !important; border-radius: 13px !important; }
+#ovClientLsSpeedupDrawer > summary.ov-cls-summary { cursor: pointer; display: inline-flex; align-items: center; gap: 10px; min-height: 28px; padding: 5px 28px 5px 10px; font-size: 12px; font-weight: 560; user-select: none; list-style: none; position: relative; border-radius: 9px; }
+#ovClientLsSpeedupDrawer[open] > summary.ov-cls-summary { display: flex; justify-content: space-between; width: 100%; padding-left: 2px; padding-right: 26px; }
+#ovClientLsSpeedupDrawer > summary.ov-cls-summary::-webkit-details-marker { display: none; }
+#ovClientLsSpeedupDrawer > summary.ov-cls-summary::after { content: ""; position: absolute; right: 11px; top: 50%; width: 6.5px; height: 6.5px; margin-top: -4.5px; border-right: 1.6px solid var(--muted-soft); border-bottom: 1.6px solid var(--muted-soft); transform: rotate(45deg); transition: transform 0.22s ease; }
+#ovClientLsSpeedupDrawer[open] > summary.ov-cls-summary::after { transform: rotate(-135deg); margin-top: -2px; }
+.ov-cls-title { display: inline-flex; align-items: center; gap: 5px; color: var(--text-strong); }
+.ov-cls-title > .lg-sf-ico { width: 13px; height: 13px; margin: 0; }
+.ov-cls-status { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 500; color: var(--muted); }
+.ov-cls-status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #10b981; box-shadow: 0 0 6px rgba(16, 185, 129, 0.45); }
 html:not([data-theme-variant^="google-"]) section#section-engine.card { padding: 13px 18px; border-radius: 20px; }
 #section-engine .ms-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 #section-engine .ms-card-head > h2 { margin: 0; font-size: 15.5px; }
@@ -5959,10 +5974,13 @@ html:not([data-theme-variant^="google-"]) #section-observability .ov-live-list {
 html:not([data-theme-variant^="google-"]) #section-observability .ov-live-item { padding: 10px 13px; gap: 4px; min-height: 0; border-radius: 14px; }
 html:not([data-theme-variant^="google-"]) #section-observability #ovPresetTile .ov-flag-row { gap: 4px; }
 html:not([data-theme-variant^="google-"]) #section-observability #ovPresetTile .ov-flag { padding: 0.5px 5.5px; font-size: 11px; }
-html:not([data-theme-variant^="google-"]) #section-observability #ovPresetTile .ov-quota-row { margin-top: 4px; }
-html:not([data-theme-variant^="google-"]) #section-observability #ovMemoryTile .ov-flag-row { gap: 4px; }
-html:not([data-theme-variant^="google-"]) #section-observability #ovMemoryTile .ov-flag { padding: 1px 6px; font-size: 11px; }
-html:not([data-theme-variant^="google-"]) #section-observability .ov-ch-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; padding: 0; margin-top: auto; }
+html:not([data-theme-variant^="google-"]) #section-observability #ovPresetTile .ov-quota-row { margin-top: 2px; gap: 6px; }
+#section-observability .ov-preset-summary { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+#section-observability .ov-quota-sep { color: var(--muted-soft); opacity: 0.6; font-size: 11px; }
+html:not([data-theme-variant^="google-"]) #section-observability #ovMemoryTile .ov-flag-row { gap: 0; align-items: center; }
+html:not([data-theme-variant^="google-"]) #section-observability #ovMemoryTile .ov-flag { background: transparent !important; border: 0 !important; box-shadow: none !important; padding: 0; font-size: 11.5px; font-weight: 500; color: var(--muted); opacity: 1 !important; }
+html:not([data-theme-variant^="google-"]) #section-observability #ovMemoryTile .ov-flag + .ov-flag::before { content: "·"; margin: 0 5px; opacity: 0.45; }
+html:not([data-theme-variant^="google-"]) #section-observability .ov-ch-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; padding: 0; margin-top: 4px; }
 html:not([data-theme-variant^="google-"]) #section-observability button.ov-ch-row { padding: 4px 7px; border-radius: 8px; border: 0 !important; background: rgba(15, 23, 42, 0.036); box-shadow: none !important; font-size: 11px; line-height: 1.3; }
 html[data-theme="dark"]:not([data-theme-variant^="google-"]) #section-observability button.ov-ch-row { background: rgba(255, 255, 255, 0.045); }
 html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) #section-observability button.ov-ch-row:hover:not(:disabled) { background: rgba(255, 255, 255, 0.72); box-shadow: inset 0 0 0 0.75px rgba(59, 102, 245, 0.24), 0 2px 6px rgba(15, 23, 42, 0.04) !important; }

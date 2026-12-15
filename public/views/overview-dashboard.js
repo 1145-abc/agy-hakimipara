@@ -94,11 +94,17 @@ function renderObservabilityCard(obs) {
   }
   const statRateEl = document.getElementById('ovStatRate');
   if (statRateEl) {
-    statRateEl.textContent = t.replyRatePct != null ? `${t.replyRatePct}%` : '—';
+    const hasRate = t.replyRatePct != null;
+    statRateEl.textContent = hasRate ? `${t.replyRatePct}%` : '—';
+    const rateChip = statRateEl.closest('.ov-stat-chip');
+    if (rateChip) rateChip.hidden = !hasRate;
   }
   const statLatEl = document.getElementById('ovStatLat');
   if (statLatEl) {
-    statLatEl.textContent = lat.sampleCount > 0 ? formatObsMs(lat.avgMs) : '—';
+    const hasLat = lat.sampleCount > 0;
+    statLatEl.textContent = hasLat ? formatObsMs(lat.avgMs) : '—';
+    const latChip = statLatEl.closest('.ov-stat-chip');
+    if (latChip) latChip.hidden = !hasLat;
   }
   const ffMod = (Array.isArray(obs.modules) ? obs.modules : []).find((m) => m && m.id === 'ffmpeg');
   if (ffMod) {
@@ -469,6 +475,7 @@ function renderFfmpegCapabilityStatus(ff) {
     statEl.className = available ? 'ok' : '';
   }
   if (chipEl) {
+    chipEl.hidden = available;
     chipEl.title = available
       ? `FFmpeg 已就绪（${ff.path || 'PATH'}）：QQ 动态 GIF 自动抽帧拼成多帧网格识别`
       : '未检测到本机 ffmpeg：QQ 动态 GIF 已自动启用内置首帧 PNG 解码兜底；安装 ffmpeg 加入 PATH（或在 config.json 配置 socialV2.voice.ffmpegPath）可开启多帧网格识别与语音音量调节';
@@ -640,6 +647,21 @@ function renderOverviewPresetTile(cfg, paused, extra = {}) {
   setOvFlag('ovFlagProactive', '主动冒泡', paOn);
   setOvFlag('ovFlagSlang', '黑话学习', slangOn);
   setOvFlag('ovFlagWait', '5分蹲守', waitOn);
+
+  const capPairs = [
+    ['表情包', stkOn],
+    ['颜文字', kmOn],
+    ['语音', ttsOn],
+    ['冒泡', paOn],
+    ['黑话', slangOn],
+    ['蹲守', waitOn],
+  ];
+  const onCaps = capPairs.filter(([, on]) => on).map(([label]) => label);
+  const sumCapEl = document.getElementById('ovPresetSummary');
+  if (sumCapEl) {
+    sumCapEl.textContent = `已开 ${onCaps.length} 项能力`;
+    sumCapEl.title = onCaps.length ? `已开启：${onCaps.join('、')}` : '未开启附加表达能力';
+  }
 
   const wh = extra.wakeHourly || __ovLastWakeHourly;
   if (quotaTextEl && quotaFillEl) {
@@ -905,9 +927,11 @@ function formatOvLiveClock(ts) {
 }
 
 function summarizeOvLiveSessionName(key, sessionNames) {
-  const mapped = sessionNames && typeof sessionNames === 'object' ? sessionNames[key] : '';
+  const k = String(key || '').trim();
+  if (k === 'slang:learner') return '黑话学习';
+  const mapped = sessionNames && typeof sessionNames === 'object' ? sessionNames[k] : '';
   if (mapped) return String(mapped);
-  return String(key || '未知会话').replace(/^(qq|wechat):(group|private):/, '');
+  return (k || '未知会话').replace(/^(qq|wechat):(group|private):/, '');
 }
 
 const OV_LIVE_TOOL_LABELS = Object.freeze({
@@ -1018,21 +1042,27 @@ function cleanOvLiveSnippet(raw, maxLen = 140) {
     .replace(/\[CQ:video(?:,[^\]]*)?\]/gi, '[视频]')
     .replace(/\[CQ:at(?:,[^\]]*)?\]/gi, '@某人')
     .replace(/\[CQ:[^\]]*\]/gi, '');
-  // 3) 清理 JSON 对象碎片与字面转义换行
+  // 3) 清理完整/残缺 JSON 碎片（如 slice 截断后的 eid": "13"),,,,]）、函数尾括号与字面转义换行
   for (let i = 0; i < 3; i += 1) {
     const next = text.replace(/\{[^{}]*"[^"]+"\s*:[^{}]*\}/g, ' ');
     if (next === text) break;
     text = next;
   }
-  text = text.replace(/\\[nrt]/g, ' ');
+  text = text
+    .replace(/[a-zA-Z0-9_]+"\s*:\s*(?:"[^"]*"|true|false|null|\d+|\[|\{)?[)\]\},\s]*/g, ' ')
+    .replace(/"[^"\r\n]{1,40}"\s*:\s*(?:"[^"\r\n]*"|true|false|null|\d+)?[)\]\},\s]*/g, ' ')
+    .replace(/\\[nrt]/g, ' ');
   // 4) 清理 Markdown 标记
   text = text
     .replace(/```[a-zA-Z0-9_-]*/g, ' ')
     .replace(/[`*_~]+/g, '')
     .replace(/^[ \t]*[#>]+/gm, ' ');
-  // 5) 压缩空白并按码点安全截断（不劈开 emoji 代理对）
+  // 5) 压缩空白；若只剩标点、括号或 JSON 残渣则清空
   text = text.replace(/\s+/g, ' ').trim();
   if (!text) return '';
+  if (/^[\s,\[\]{}()"':;.\-_/\\]+$/.test(text) || /[,\]\)}]{3,}/.test(text)) return '';
+  const stripped = text.replace(/[\s,\[\]{}()"':;.\-_/\\0-9a-zA-Z]+/g, '');
+  if (!stripped && (/":/.test(text) || /[\]\)}]+\s*$/.test(text))) return '';
   const chars = Array.from(text);
   if (chars.length <= maxLen) return text;
   return `${chars.slice(0, maxLen).join('').trim()}…`;
@@ -1157,11 +1187,13 @@ async function refreshOverviewLivePreview() {
           const respClean = cleanOvLiveSnippet(ev.response);
           const candidate = item.replyPreview || cleanOvLiveSnippet(item.replyText) || respClean;
           if (item.didReply || (candidate && !isOvDivingReceipt(candidate))) {
-            item.stateLabel = '已回复';
-            item.displayLine = candidate && !isOvDivingReceipt(candidate) ? candidate : '已完成本轮回复';
+            item.stateLabel = item.sessionKey === 'slang:learner' ? '已完成' : '已回复';
+            item.displayLine = candidate && !isOvDivingReceipt(candidate)
+              ? candidate
+              : (item.sessionKey === 'slang:learner' ? '已完成黑话学习' : '已完成本轮回复');
           } else {
-            item.stateLabel = '潜水';
-            item.displayLine = '本轮选择潜水';
+            item.stateLabel = item.sessionKey === 'slang:learner' ? '已完成' : '潜水';
+            item.displayLine = item.sessionKey === 'slang:learner' ? '已完成黑话学习' : '本轮选择潜水';
           }
         }
       } else if (type === 'turn_error') {
@@ -1206,11 +1238,13 @@ async function refreshOverviewLivePreview() {
         it.state = 'done';
         const candidate = it.replyPreview || cleanOvLiveSnippet(it.replyText);
         if (it.didReply || (candidate && !isOvDivingReceipt(candidate))) {
-          it.stateLabel = '已回复';
-          it.displayLine = candidate && !isOvDivingReceipt(candidate) ? candidate : '已完成本轮回复';
+          it.stateLabel = it.sessionKey === 'slang:learner' ? '已完成' : '已回复';
+          it.displayLine = candidate && !isOvDivingReceipt(candidate)
+            ? candidate
+            : (it.sessionKey === 'slang:learner' ? '已完成黑话学习' : '已完成本轮回复');
         } else {
-          it.stateLabel = '潜水';
-          it.displayLine = '本轮选择潜水';
+          it.stateLabel = it.sessionKey === 'slang:learner' ? '已完成' : '潜水';
+          it.displayLine = it.sessionKey === 'slang:learner' ? '已完成黑话学习' : '本轮选择潜水';
         }
       }
     }

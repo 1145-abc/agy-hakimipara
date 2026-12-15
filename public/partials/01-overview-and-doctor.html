@@ -35,7 +35,7 @@
               </div>
               <div class="ov-tile-main"><i class="ov-dot is-idle" id="ovPresetDot"></i><span class="ov-tile-val" id="ovPresetName">—</span><span class="ov-tile-state" id="ovPresetTools">工具 —</span></div>
               <div class="ov-tile-sub">
-                <div class="ov-flag-row" id="ovPresetSub">
+                <div class="ov-flag-row" id="ovPresetSub" hidden>
                   <span class="ov-flag" id="ovFlagSticker">表情包</span>
                   <span class="ov-flag" id="ovFlagKaomoji">颜文字</span>
                   <span class="ov-flag" id="ovFlagTts">语音</span>
@@ -44,6 +44,8 @@
                   <span class="ov-flag" id="ovFlagWait">蹲守</span>
                 </div>
                 <div class="ov-quota-row">
+                  <span class="ov-preset-summary" id="ovPresetSummary">—</span>
+                  <span class="ov-quota-sep" aria-hidden="true">·</span>
                   <span class="ov-quota-text" id="ovPresetQuotaText">本小时唤醒 —</span>
                   <span class="ov-quota-bar"><i class="ov-quota-fill" id="ovPresetQuotaFill" style="width:0%"></i></span>
                 </div>
@@ -89,9 +91,9 @@
             </div>
           </div>
           <details id="ovClientLsSpeedupDrawer" class="lg-inset-box u-mt-8">
-            <summary style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600;font-size:12px;user-select:none">
-              <span style="display:inline-flex;align-items:center"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="margin-right:5px;width:13px;height:13px"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/></svg>极速链路监控与测速</span>
-              <span class="pill" id="ovClsBadge" style="font-weight:500;font-size:11px;padding:1px 8px">待采样</span>
+            <summary class="ov-cls-summary">
+              <span class="ov-cls-title"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/></svg>极速链路</span>
+              <span class="ov-cls-status" id="ovClsBadge">待采样</span>
             </summary>
             <div style="margin-top:10px;display:flex;flex-direction:column;gap:10px">
               <div class="ov-stat-bar" style="margin:0;flex-wrap:wrap;gap:6px">
