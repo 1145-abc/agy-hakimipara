@@ -1273,7 +1273,7 @@ async function refreshOverviewLivePreview() {
           return `<button type="button" class="ov-live-item${itemCls}" data-live-key="${esc(it.sessionKey)}" title="点击进入实时围观（${esc(it.stateLabel)}）">`
             + `<div class="ov-tile-kicker"><span>${liveKickerIcon} 最新动态</span><span class="ov-tile-kicker-right"><span class="ov-tile-time">${esc(formatOvLiveClock(it.ts))}</span><span class="ov-tile-arrow" aria-hidden="true">↗</span></span></div>`
             + `<div class="ov-tile-main"><i class="${dotCls}"></i><span class="ov-tile-val">${esc(name)}</span><span class="ov-tile-state">${esc(it.stateLabel)}</span></div>`
-            + `<div class="ov-tile-sub"><span class="ov-tile-ellipsis">${esc(it.displayLine || '—')}</span></div>`
+            + `<div class="ov-tile-sub"><span class="ov-tile-ellipsis" title="${esc(it.displayLine || '')}">${esc(it.displayLine || '—')}</span></div>`
             + `</button>`;
         }).join('')
       : '<button type="button" class="ov-live-item is-idle" data-live-open="1" title="点击进入实时围观">'

@@ -382,7 +382,10 @@ export function buildAgyCliEnv({
   if (dataDir && !safeBase.QQ_CAT_DATA_DIR) {
     safeBase.QQ_CAT_DATA_DIR = path.resolve(String(dataDir));
   }
-  const effectiveHome = String(botAgyHome || safeBase.BOT_AGY_HOME || '').trim();
+  const normalizedBotHome = (botAgyHome && typeof botAgyHome === 'object')
+    ? (botAgyHome.enabled ? String(botAgyHome.effectiveHome || '') : '')
+    : String(botAgyHome || '');
+  const effectiveHome = String(normalizedBotHome || safeBase.BOT_AGY_HOME || '').trim();
   if (effectiveHome) {
     const absHome = path.resolve(effectiveHome);
     try { fs.mkdirSync(absHome, { recursive: true }); } catch {}

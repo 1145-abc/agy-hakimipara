@@ -30,7 +30,7 @@ import {
   stripKaomojiPlaceholders,
   stripKaomojiFromText,
 } from '../kaomoji-lib.js';
-import { shouldConvertReplyToAutoVoice } from '../group-enhancements.js';
+import { shouldConvertReplyToAutoVoice, pickContextualAutoSticker } from '../group-enhancements.js';
 import { SENSITIVE_RE } from '../sensitive.js';
 
 export function createMuxAndNoticeRuntime({
@@ -48,6 +48,8 @@ export function createMuxAndNoticeRuntime({
   getSocial,
   getSocialV2,
   getSlangEntries,
+  getStickerEntries = null,
+  getVisibleStickerEntries = null,
   reverse,
   pending,
   collectors,
@@ -1007,11 +1009,38 @@ export function createMuxAndNoticeRuntime({
                                 if (resolved?.messageId) actualReplyId = resolved.messageId;
                               } catch {}
                             }
-                            const effStickerId = fastEnv.stickerId || '';
+                            let effStickerId = fastEnv.stickerId || '';
                             let shouldSendFastSticker = false;
                             if (effStickerId && cfg.socialV2?.sticker?.enabled !== false && v2ToolEnabled('sendSticker')) {
                               const sGate = evaluateStickerTurnGate(stFast, cfg.socialV2?.sticker?.sendProbability);
                               if (sGate.allowed) shouldSendFastSticker = true;
+                            } else if (
+                              !effStickerId
+                              && cfg.socialV2?.smartChime && typeof cfg.socialV2.smartChime === 'object'
+                              && cfg.socialV2?.sticker?.enabled !== false
+                              && v2ToolEnabled('sendSticker')
+                              && typeof getStickerEntries === 'function'
+                            ) {
+                              const rawEntries = getStickerEntries() || [];
+                              const visibleStickers = typeof getVisibleStickerEntries === 'function'
+                                ? getVisibleStickerEntries(rawEntries, key)
+                                : rawEntries;
+                              const pickedSticker = pickContextualAutoSticker({
+                                kind: parsedTarget?.kind || 'group',
+                                config: cfg.socialV2.smartChime,
+                                stickerEntries: visibleStickers,
+                                replyText: (bubbles.length ? bubbles : [streamSt?.lastSentText || '']).join(' '),
+                                recentMessages: stFast.recentMessages,
+                                lastStickerId: stFast.lastAutoStickerId || '',
+                              });
+                              if (pickedSticker?.id) {
+                                const sGate = evaluateStickerTurnGate(stFast, cfg.socialV2?.sticker?.sendProbability);
+                                if (sGate.allowed) {
+                                  effStickerId = String(pickedSticker.id);
+                                  stFast.lastAutoStickerId = effStickerId;
+                                  shouldSendFastSticker = true;
+                                }
+                              }
                             }
                             const stickerGap = Number.isFinite(Number(sendCfg.stickerGapMs))
                               ? Math.min(3000, Math.max(0, Math.round(Number(sendCfg.stickerGapMs))))

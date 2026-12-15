@@ -1083,13 +1083,17 @@ export function createRemoteTaskRunner({
       const runViaAgyCli = async (sourceTag) => {
         task.standbySource = sourceTag;
         const agyCfg = getCfg()?.agy || {};
-        const botAgyHome = resolveEffectiveBotAgyHome(agyCfg, { dataDir: ROOT });
+        const botAgyHomeInfo = resolveEffectiveBotAgyHome(agyCfg, { dataDir: ROOT });
+        const botAgyHome = botAgyHomeInfo?.enabled ? (botAgyHomeInfo.effectiveHome || '') : '';
+        const cliModel = (!/[-\/]/.test(String(model || '')) && agyCfg.model)
+          ? String(agyCfg.model).trim()
+          : model;
         return executeAgyCliTurnFn({
           binaryPath: agyCfg.binaryPath || '',
           dataDir: ROOT,
           workspaceDir,
           botAgyHome,
-          model,
+          model: cliModel,
           effort: String(agyCfg.effort || 'medium').trim() || 'medium',
           promptText,
           timeoutMs,

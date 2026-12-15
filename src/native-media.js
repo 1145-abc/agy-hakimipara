@@ -155,7 +155,8 @@ function runFfmpegAsync(ffmpegPath, args, timeoutMs) {
     let timer = null;
     let proc;
     try {
-      proc = spawn(ffmpegPath, args, {
+      const isJsScript = /\.(?:m?js|cjs)$/i.test(String(ffmpegPath || ''));
+      proc = spawn(isJsScript ? process.execPath : ffmpegPath, isJsScript ? [ffmpegPath, ...args] : args, {
         stdio: 'ignore',
         windowsHide: true,
       });

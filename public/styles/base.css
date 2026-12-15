@@ -2120,7 +2120,7 @@ button.ov-live-item.is-error::before {
   line-height: 1.4;
 }
 .ov-live-item .ov-tile-ellipsis {
-  -webkit-line-clamp: 4;
+  -webkit-line-clamp: 2;
 }
 i.ov-dot {
   display: inline-block;

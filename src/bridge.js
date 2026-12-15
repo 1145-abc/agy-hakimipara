@@ -1693,6 +1693,8 @@ async function main() {
     getSocial: () => social,
     getSocialV2: () => socialV2,
     getSlangEntries: () => slangEntries,
+    getStickerEntries: () => stickerEntries,
+    getVisibleStickerEntries,
     reverse, pending, collectors, v2TurnStartAt, turnLeaseNoted, sendToolSucceededSessions,
     pendingSendToolCalls, toolCallNames, learnerSessions, learnerCollectors, learnerWaiters,
     biliRuntime, replyInfoCache, messageMediaStore, seenForwardIds, markReadCalledKeys,

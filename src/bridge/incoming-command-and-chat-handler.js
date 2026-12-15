@@ -557,7 +557,8 @@ export function createIncomingCommandAndChatHandler({
       || cmd === '/speak'
       || cmd === '/life'
       || cmd === '/life on'
-      || cmd === '/life off';
+      || cmd === '/life off'
+      || /^\/model(?:\s|$)/i.test(cmd);
   }
 
   async function handleAdminSlashCommand({ key, kind, id, incomingChannel, plainContent, isOwner, roleState, cfg }) {
