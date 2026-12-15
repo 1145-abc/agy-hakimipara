@@ -1794,7 +1794,7 @@ async function saveModelAndEffortNow() {
     const savedEffort = r.reasoningEffort === 'none' ? '不指定（跟随模型）' : (r.reasoningEffort || effort);
     if (r.ok) {
       if (msg) {
-        msg.textContent = `已自动保存 · 全局 ${savedModel} (${savedEffort})，下一条消息生效`;
+        msg.textContent = '已自动保存 · 下一条消息生效';
         msg.className = 'meta ok';
       }
       updateLiveModelChip(savedModel, r.reasoningEffort || effort);
