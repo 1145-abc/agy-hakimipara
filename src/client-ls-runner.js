@@ -1619,6 +1619,20 @@ export async function executeClientLsTurn(options = {}) {
   }
 }
 
+/**
+ * Antigravity 2.41.0+ 在会话运行中调用 UpdateConversation(archived=true) 会立即以
+ * EXECUTOR_TERMINATION_REASON_USER_CANCELED 中止当前推理回合。
+ * 对 >= 2.41.0 客户端统一将静默归档推迟至回合结束（IDLE）后再执行。
+ */
+export function shouldDeferArchiveUntilIdle(endpoint) {
+  const raw = String(endpoint?.lsVersion || endpoint?.version || endpoint?.ideVersion || '').trim();
+  const m = /^(\d+)\.(\d+)/.exec(raw);
+  if (!m) return false;
+  const major = Number(m[1]);
+  const minor = Number(m[2]);
+  return major > 2 || (major === 2 && minor >= 41);
+}
+
 async function runClientTurn({
   perf, timeline, archive, hasForegroundWaiter,
   workspaceDir,
@@ -1705,6 +1719,7 @@ async function runClientTurn({
   let wasCreatedFresh = false;
   const shouldRegisterSandbox = registerSandbox !== undefined ? Boolean(registerSandbox) : !rawEnvelope;
   const shouldArchive = archiveConversation !== false;
+  let deferMidTurnArchive = shouldArchive && shouldDeferArchiveUntilIdle(endpoint);
   const effectiveTags = Array.isArray(customTags) && customTags.length > 0
     ? customTags
     : (shouldRegisterSandbox ? ['qq-cat'] : ['im-task']);
@@ -1853,14 +1868,16 @@ async function runClientTurn({
         await turnState.cancelClientLs?.();
         return { conversationId: convId, model: effectiveModel, aborted: true };
       }
-      // Antigravity 客户端收到 SendUserCascadeMessage 会自动把会话取消归档，
-      // 猫猫聊天压回 archived: true 防通知刷屏；远程任务 (shouldArchive=false) 则显式挂上任务标题与标签。
-      pendingArchivePromise = archive.update(endpoint, convId, shouldArchive, {
-        title: convTitle,
-        tags: effectiveTags,
-        fetchImpl,
-        log,
-      });
+      // Antigravity 客户端收到 SendUserCascadeMessage 会自动把会话取消归档；
+      // < 2.41.0 立即压回 archived: true 防通知刷屏；>= 2.41.0 运行中归档会触发 USER_CANCELED 中止，改至回合结束后归档。
+      if (!deferMidTurnArchive) {
+        pendingArchivePromise = archive.update(endpoint, convId, shouldArchive, {
+          title: convTitle,
+          tags: effectiveTags,
+          fetchImpl,
+          log,
+        });
+      }
     } catch (err) {
       // 如果旧会话已被删除或不存在，自动回退新建会话
       if (err?.status === 404 || /not[_\s-]?found|unknown|does not exist/i.test(String(err?.message || ''))) {
@@ -1915,6 +1932,7 @@ async function runClientTurn({
     rpcDispatchedAt = Date.now();
     convId = bootstrap.convId;
     endpoint = bootstrap.endpoint;
+    deferMidTurnArchive = shouldArchive && shouldDeferArchiveUntilIdle(endpoint);
     effectiveModel = bootstrap.effectiveModel;
 
     if (bootstrap.aborted || turnState?.aborted) {
@@ -1931,13 +1949,15 @@ async function runClientTurn({
       else unregisterCatClientConversation(stateDir, convId);
     }
 
-    // 自动设置标题标签与归档状态（猫猫聊天静默归档；远程派活保持左侧栏可见）
-    pendingArchivePromise = archive.update(endpoint, convId, shouldArchive, {
-      title: freshTitle,
-      tags: effectiveTags,
-      fetchImpl,
-      log,
-    });
+    // 自动设置标题标签与归档状态（>= 2.41.0 推迟至回合结束归档，防止运行中归档触发 USER_CANCELED）
+    if (!deferMidTurnArchive) {
+      pendingArchivePromise = archive.update(endpoint, convId, shouldArchive, {
+        title: freshTitle,
+        tags: effectiveTags,
+        fetchImpl,
+        log,
+      });
+    }
   } else {
     reportConversationIdOnce(convId);
   }
@@ -2463,7 +2483,7 @@ async function runClientTurn({
           asyncImageSubagentWoke = true;
           idleDeadline = Math.min(absoluteMaxDeadline, Date.now() + stepIdleTimeoutMs);
         }
-        if (shouldArchive && !waitingApproval && !unarchivedForApproval) {
+        if (shouldArchive && !deferMidTurnArchive && !waitingApproval && !unarchivedForApproval) {
           if (!wasCreatedFresh && !followUpRunningReArchived) {
             followUpRunningReArchived = true;
             pendingArchivePromise = archive.update(endpoint, convId, true, {
@@ -2634,12 +2654,14 @@ async function runClientTurn({
         fetchImpl
       );
       confirmed();
-      pendingArchivePromise = archive.update(endpoint, convId, shouldArchive, {
-        title: freshTitle || convTitle,
-        tags: effectiveTags,
-        fetchImpl,
-        log,
-      });
+      if (!deferMidTurnArchive) {
+        pendingArchivePromise = archive.update(endpoint, convId, shouldArchive, {
+          title: freshTitle || convTitle,
+          tags: effectiveTags,
+          fetchImpl,
+          log,
+        });
+      }
       await runPollLoop();
     }
   }
@@ -2663,11 +2685,11 @@ async function runClientTurn({
   }
 
   // Only successful, ordinary follow-ups may release their slot before final confirmation.
-  if (convId && (unarchivedForApproval || pendingArchivePromise)) {
+  if (convId && (deferMidTurnArchive || unarchivedForApproval || pendingArchivePromise)) {
     const settle = async () => {
-      const result = await pendingArchivePromise;
+      const result = pendingArchivePromise ? await pendingArchivePromise : null;
       if (!archive.current() || result?.superseded || (turnState?.aborted && unarchivedForApproval)) return;
-      if (unarchivedForApproval || !result?.ok) {
+      if (deferMidTurnArchive || unarchivedForApproval || !result?.ok) {
         await archive.update(endpoint, convId, shouldArchive, {
           title: freshTitle || convTitle, tags: effectiveTags, fetchImpl, log,
         });

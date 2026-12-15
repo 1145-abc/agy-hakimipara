@@ -617,9 +617,23 @@ export function createSnapshotAndNoticesRuntime({
   async function preCacheWakeSnapshotImages(key, wakeSnapshot, { maxImages = 2, timeoutMs = 2200, timing = null } = {}) {
     if (typeof findMessageMedia !== 'function' || typeof fetchMediaData !== 'function') return [];
     const msgs = wakeSnapshot?.messages || [];
+    const pendingFc = pendingFactCheckByKey?.get?.(key);
+    const fcLockedRefs = (
+      pendingFc
+      && (Date.now() - Number(pendingFc.at || 0)) < 10 * 60_000
+      && Array.isArray(pendingFc.targetMessageRefs)
+      && pendingFc.targetMessageRefs.length > 0
+    )
+      ? new Set(pendingFc.targetMessageRefs.map((r) => String(r)))
+      : null;
     const jobs = [];
     let remaining = maxImages;
     for (let i = msgs.length - 1; i >= 0 && remaining > 0; i--) {
+      if (fcLockedRefs) {
+        const msgIdStr = msgs[i]?.messageId != null ? String(msgs[i].messageId) : '';
+        const seqStr = msgs[i]?.seq != null ? String(msgs[i].seq) : '';
+        if (!fcLockedRefs.has(msgIdStr) && !fcLockedRefs.has(seqStr)) continue;
+      }
       const ref = msgs[i]?.messageId ?? msgs[i]?.seq;
       if (ref == null || ref === '') continue;
       const media = findMessageMedia(key, String(ref));

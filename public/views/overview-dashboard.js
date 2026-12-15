@@ -999,7 +999,7 @@ function isOvReplyTool(toolName) {
   return OV_LIVE_REPLY_TOOLS.has(normalizeOvLiveToolName(toolName));
 }
 
-function cleanOvLiveSnippet(raw, maxLen = 60) {
+function cleanOvLiveSnippet(raw, maxLen = 140) {
   let text = String(raw ?? '');
   if (!text) return '';
   // 1) 移除完整或未闭合思考块与内部猫猫协议标签（<cat-reply> / <cat-silent> / || 分段符等）
@@ -1167,7 +1167,7 @@ async function refreshOverviewLivePreview() {
       } else if (type === 'turn_error') {
         item.state = 'error';
         item.stateLabel = '出错';
-        const errClean = cleanOvLiveSnippet(ev.error, 50);
+        const errClean = cleanOvLiveSnippet(ev.error, 140);
         item.displayLine = errClean || '回合执行出错';
       } else if (type === 'turn_aborted') {
         item.state = 'error';

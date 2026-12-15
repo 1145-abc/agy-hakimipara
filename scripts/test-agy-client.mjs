@@ -2818,6 +2818,15 @@ process.stdin.on('end', () => {
     void fakeHold;
   });
 
+  await test('Antigravity 2.41.0+ shouldDeferArchiveUntilIdle defers mid-turn archive until IDLE', async () => {
+    const { shouldDeferArchiveUntilIdle } = await import('../src/client-ls-runner.js');
+    assert.equal(shouldDeferArchiveUntilIdle({ lsVersion: '2.40.9' }), false);
+    assert.equal(shouldDeferArchiveUntilIdle({ lsVersion: '2.41.0' }), true);
+    assert.equal(shouldDeferArchiveUntilIdle({ version: '2.42.1' }), true);
+    assert.equal(shouldDeferArchiveUntilIdle({ ideVersion: '3.0.0' }), true);
+    assert.equal(shouldDeferArchiveUntilIdle({}), false);
+  });
+
   console.log(`\nAll ${passed} agy-client tests passed!`);
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

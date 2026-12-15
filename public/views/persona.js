@@ -1318,29 +1318,22 @@ function setPetElTextKeepSvg(el, text) {
 
 function isEmbeddedConsoleFrame() {
   try {
-    return typeof window !== 'undefined' && Boolean(window.top && window.self !== window.top);
+    if (typeof window === 'undefined') return false;
+    if (window.__CAT_SIDECAR__ || window.__CAT_MCP_APP__) return true;
+    if (window.top && window.self !== window.top) return true;
+    if (typeof navigator !== 'undefined' && /Electron/i.test(navigator.userAgent || '')) return true;
+    return false;
   } catch {
     return true;
   }
 }
 
-function syncPetOverlayCompositorGuard(isEnabled, floatSnap = null) {
+function syncPetOverlayCompositorGuard() {
   const root = typeof document !== 'undefined' ? document.documentElement : null;
   if (!root?.dataset) return;
-  if (!isEmbeddedConsoleFrame()) {
-    root.dataset.petOverlay = '0';
-    return;
-  }
-  if (isEnabled === false) {
-    root.dataset.petOverlay = '0';
-    return;
-  }
-  const where = floatSnap?.sidecar?.where || '';
-  if (where === 'desktop' || where === 'pane') {
-    root.dataset.petOverlay = '0';
-    return;
-  }
-  root.dataset.petOverlay = '1';
+  // 凡运行于 Antigravity 客户端内嵌环境（cat_studio Electron <webview>、MCP App <iframe> 或客户端主窗口），
+  // 无论内置桌宠或外部独立 hagemi-pet 插件是否开启，统一保持合成防线常驻，仅在外部系统浏览器全屏打开时放开原生 backdrop-filter
+  root.dataset.petOverlay = isEmbeddedConsoleFrame() ? '1' : '0';
 }
 
 function renderPetFloatStatus(fl) {
@@ -2088,18 +2081,6 @@ function setPersonaMainTab(tab, { animate = true } = {}) {
 })();
 
 (function initPetOverlayCompositorGuard() {
-  if (!isEmbeddedConsoleFrame() || typeof api !== 'function') return;
-  syncPetOverlayCompositorGuard(true, null);
-  setTimeout(async () => {
-    try {
-      const [snap, floatSnap] = await Promise.all([
-        api('/api/pet/status').catch(() => null),
-        api('/api/pet/float-status').catch(() => null),
-      ]);
-      if (snap?.ok) {
-        syncPetOverlayCompositorGuard(snap.config?.enabled !== false, floatSnap);
-      }
-    } catch {}
-  }, 320);
+  syncPetOverlayCompositorGuard();
 })();
 

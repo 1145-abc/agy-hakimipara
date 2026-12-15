@@ -2115,6 +2115,13 @@ button.ov-live-item.is-error::before {
   white-space: normal;
   word-break: break-word;
 }
+.ov-live-item .ov-tile-sub {
+  margin-top: 6px;
+  line-height: 1.4;
+}
+.ov-live-item .ov-tile-ellipsis {
+  -webkit-line-clamp: 4;
+}
 i.ov-dot {
   display: inline-block;
   width: 7px;

@@ -288,20 +288,59 @@ export function createIncomingCommandAndChatHandler({
     };
     const quotedForwardIds = [];
     const quotedMediaList = [];
+    const quotedMetaList = [];
     const replyPromiseById = new Map();
     let resolvedReplyInfoCount = 0;
+    const lookupLocalRecentReplyInfo = (msgKey) => {
+      if (!msgKey || currentMode !== 'reserved2' || typeof getSocialV2State !== 'function') return null;
+      const stLocal = getSocialV2State(key);
+      const pools = [stLocal?.recentMessages, stLocal?.unread];
+      for (const pool of pools) {
+        if (!Array.isArray(pool)) continue;
+        const hit = pool.findLast((m) => m && !m.recalled && String(m.messageId ?? '') === msgKey);
+        if (!hit) continue;
+        const cleanText = String(hit.plain || hit.text || '')
+          .replace(/\s*\[画面:[^\]]*\]/g, '')
+          .trim()
+          .slice(0, 200);
+        const fallbackUid = hit.userId != null
+          ? String(hit.userId)
+          : (hit.isSelf && (event.self_id ?? getSelfUserId?.()) != null ? String(event.self_id ?? getSelfUserId()) : null);
+        return {
+          sender: String(hit.sender || ''),
+          text: cleanText,
+          userId: fallbackUid,
+          forwardIds: Array.isArray(hit.forwardIds) ? [...hit.forwardIds] : [],
+          media: Array.isArray(hit.media) ? [...hit.media] : [],
+          seq: hit.seq ?? null,
+        };
+      }
+      return null;
+    };
     const resolveReply = (messageId) => {
       const msgKey = String(messageId ?? '');
       if (replyPromiseById.has(msgKey)) return replyPromiseById.get(msgKey);
       const p = (async () => {
-        const info = bounded
+        let info = bounded
           ? await readBefore('intakeQuoteMs', start + QUOTE_BUDGET_MS, () => ticket.quotes.has(msgKey) && current(), commits,
             scope => resolveReplyInfo(kind, id, messageId, event.self_id, incomingChannel, { ...scope, resolveAtName }))
           : await resolveReplyInfo(kind, id, messageId, event.self_id, incomingChannel);
         if (bounded && !ticket.quotes.has(msgKey)) return null;
+        if (!info && current()) {
+          info = lookupLocalRecentReplyInfo(msgKey);
+        }
         if (info && typeof info === 'object') {
           if (bounded) ticket.resolvedQuotes.add(msgKey);
           resolvedReplyInfoCount += 1;
+          quotedMetaList.push({
+            messageId: msgKey,
+            seq: info.seq ?? null,
+            sender: String(info.sender || ''),
+            text: String(info.text || ''),
+            userId: info.userId ?? null,
+            forwardIds: Array.isArray(info.forwardIds) ? [...info.forwardIds] : [],
+            media: Array.isArray(info.media) ? [...info.media] : [],
+          });
         }
         if (info?.forwardIds?.length) {
           for (const fid of info.forwardIds) {
@@ -497,6 +536,7 @@ export function createIncomingCommandAndChatHandler({
       mediaList,
       messageRef,
       quotedForwardIds,
+      quotedMetaList,
       quoteTargetIsSelf,
       isOwner,
       roleState,
@@ -841,6 +881,7 @@ export function createIncomingCommandAndChatHandler({
       mediaList,
       messageRef,
       quotedForwardIds,
+      quotedMetaList = [],
       quoteTargetIsSelf,
       isOwner,
       roleState,
@@ -1012,11 +1053,49 @@ export function createIncomingCommandAndChatHandler({
       const explicitAtSelfForRepeat = Boolean(effectiveSelfIdForRepeat)
         && Array.isArray(event?.message)
         && event.message.some((seg) => seg?.type === 'at' && String(seg.data?.qq) === effectiveSelfIdForRepeat);
-      const fcTrigger = detectFactCheckTrigger({
+      const replySegIds = Array.isArray(event?.message)
+        ? [...new Set(event.message.filter((s) => s?.type === 'reply' && s?.data?.id != null).map((s) => String(s.data.id).trim()).filter(Boolean))]
+        : [];
+      const extractStableMediaKeys = (items) => (Array.isArray(items)
+        ? [...new Set(items.map((m) => {
+          const rawFile = String(m?.file || m?.fileId || '').trim();
+          if (rawFile && !/^base64:\/\//i.test(rawFile)) {
+            return path.basename(rawFile.split('?')[0]);
+          }
+          return '';
+        }).filter((s) => s.length >= 6))]
+        : []);
+
+      let effFcTextContent = textContent;
+      let effFcMediaList = Array.isArray(mediaList) ? [...mediaList] : [];
+      let effFcForwardIds = [...allForwardIds];
+      let resolvedQuoteMeta = quotedMetaList[0] || null;
+      const findLocalMsgByMessageId = (msgId) => {
+        if (!msgId) return null;
+        for (const pool of [st.recentMessages, st.unread]) {
+          if (!Array.isArray(pool)) continue;
+          const hit = pool.findLast((m) => m && !m.recalled && String(m.messageId ?? '') === String(msgId));
+          if (hit) return hit;
+        }
+        return null;
+      };
+      const localQuotedMsg = replySegIds.length > 0 ? findLocalMsgByMessageId(replySegIds[0]) : null;
+      if (replySegIds.length > 0 && localQuotedMsg) {
+        if (!effFcMediaList.length && Array.isArray(localQuotedMsg.media) && localQuotedMsg.media.length) {
+          effFcMediaList = [...localQuotedMsg.media].slice(0, MAX_MEDIA_COUNT);
+        }
+        if (Array.isArray(localQuotedMsg.forwardIds) && localQuotedMsg.forwardIds.length) {
+          effFcForwardIds = [...new Set([...effFcForwardIds, ...localQuotedMsg.forwardIds])];
+        }
+      }
+
+      // 先探测是否命中求真；若用户引用了更早历史消息且 280ms 入站预算内超时未取到引用详情，在主动求真分支放宽至 1800ms 二次补取
+      let fcTrigger = detectFactCheckTrigger({
         plainContent,
-        textContent,
-        hasForward: allForwardIds.length > 0,
-        hasMedia: mediaList.length > 0,
+        textContent: effFcTextContent,
+        hasForward: effFcForwardIds.length > 0,
+        hasMedia: effFcMediaList.length > 0,
+        mediaKeys: extractStableMediaKeys(effFcMediaList),
         sessionKey: key,
         config: isAtOnlyForFc ? { ...fcCfg, autoSniff: false } : fcCfg,
         atOnly: isAtOnlyForFc,
@@ -1024,8 +1103,85 @@ export function createIncomingCommandAndChatHandler({
         now: Date.now(),
         lastAutoAt: factCheckAutoCooldown.get(key) || 0,
       });
+
+      if (
+        fcTrigger.triggered
+        && fcTrigger.mode === 'manual'
+        && replySegIds.length > 0
+        && !resolvedQuoteMeta
+        && !localQuotedMsg
+        && typeof resolveReplyInfo === 'function'
+      ) {
+        try {
+          const lateInfo = await withTimeout(
+            resolveReplyInfo(kind, id, replySegIds[0], event.self_id, incomingChannel),
+            1800,
+            'factCheckQuoteFallback',
+          );
+          if (lateInfo && typeof lateInfo === 'object') {
+            resolvedQuoteMeta = {
+              messageId: replySegIds[0],
+              seq: null,
+              sender: String(lateInfo.sender || ''),
+              text: String(lateInfo.text || ''),
+              userId: lateInfo.userId ?? null,
+              forwardIds: Array.isArray(lateInfo.forwardIds) ? [...lateInfo.forwardIds] : [],
+              media: Array.isArray(lateInfo.media) ? [...lateInfo.media] : [],
+            };
+            if (resolvedQuoteMeta.media.length && !effFcMediaList.length) {
+              effFcMediaList = resolvedQuoteMeta.media.slice(0, MAX_MEDIA_COUNT);
+            }
+            if (resolvedQuoteMeta.forwardIds.length) {
+              effFcForwardIds = [...new Set([...effFcForwardIds, ...resolvedQuoteMeta.forwardIds])];
+            }
+            if (effFcTextContent.includes('[引用消息]') && (resolvedQuoteMeta.sender || resolvedQuoteMeta.text)) {
+              const qParts = [resolvedQuoteMeta.sender, resolvedQuoteMeta.text].filter(Boolean);
+              effFcTextContent = effFcTextContent.replace('[引用消息]', `[引用 ${qParts.join('：')}]`);
+            }
+            fcTrigger = detectFactCheckTrigger({
+              plainContent,
+              textContent: effFcTextContent,
+              hasForward: effFcForwardIds.length > 0,
+              hasMedia: effFcMediaList.length > 0,
+              mediaKeys: extractStableMediaKeys(effFcMediaList),
+              sessionKey: key,
+              config: isAtOnlyForFc ? { ...fcCfg, autoSniff: false } : fcCfg,
+              atOnly: isAtOnlyForFc,
+              explicitAtBot: explicitAtSelfForRepeat,
+              now: Date.now(),
+              lastAutoAt: factCheckAutoCooldown.get(key) || 0,
+            });
+          }
+        } catch {}
+      }
+
       if (fcTrigger.triggered) {
-        const cachedFc = fcTrigger.fingerprint
+        // 若引用解析或二次补取拿到了被引用图片/转发，同步写回当前入库消息与 messageMediaStore，确保快照预缓存与 qq_get_message_images 均可直接读取
+        if (replySegIds.length > 0) {
+          if (incoming && effFcTextContent !== incoming.text) {
+            incoming.text = effFcTextContent;
+          }
+          if (effFcMediaList.length > 0) {
+            if (incoming && (!Array.isArray(incoming.media) || incoming.media.length === 0)) {
+              incoming.media = [...effFcMediaList];
+              incoming.hasMedia = true;
+            }
+            let mediaByRef = messageMediaStore.get(key);
+            if (!mediaByRef) {
+              mediaByRef = new Map();
+              messageMediaStore.set(key, mediaByRef);
+            }
+            for (const refKey of [messageRef, incoming?.seq != null ? String(incoming.seq) : '', replySegIds[0], localQuotedMsg?.seq != null ? String(localQuotedMsg.seq) : ''].filter(Boolean)) {
+              if (!mediaByRef.has(refKey)) mediaByRef.set(refKey, effFcMediaList);
+            }
+          }
+          if (effFcForwardIds.length > 0 && incoming && (!Array.isArray(incoming.forwardIds) || incoming.forwardIds.length === 0)) {
+            incoming.forwardIds = [...effFcForwardIds];
+            incoming.hasForward = true;
+          }
+        }
+
+        const cachedFc = fcTrigger.fingerprint && factCheckStore
           ? factCheckStore.lookupCache(fcTrigger.fingerprint, fcCfg.cacheHours)
           : null;
         if (cachedFc) {
@@ -1052,25 +1208,77 @@ export function createIncomingCommandAndChatHandler({
             return;
           }
         } else {
-          const recentUnread = Array.isArray(st.unread) ? st.unread.slice(-5) : [];
-          const mergedForwardIds = [...new Set([
-            ...allForwardIds,
-            ...recentUnread.flatMap((m) => (Array.isArray(m?.forwardIds) ? m.forwardIds : [])),
-          ])];
-          const anyMedia = mediaList.length > 0
-            || recentUnread.some((m) => m?.hasMedia || (Array.isArray(m?.media) && m.media.length > 0));
+          const hasExplicitQuote = replySegIds.length > 0;
+          const selfCarriesPayload = effFcMediaList.length > 0 || effFcForwardIds.length > 0;
+          let targetForwardIds = [];
+          let targetHasMedia = false;
+          let quotedTarget = null;
+          let targetMessageRefs = [];
+
+          if (hasExplicitQuote) {
+            const qId = replySegIds[0];
+            targetForwardIds = [...effFcForwardIds];
+            targetHasMedia = effFcMediaList.length > 0 || Boolean(localQuotedMsg?.hasMedia);
+            const imgMsgId = effFcMediaList.length > 0 && messageRef
+              ? messageRef
+              : String(localQuotedMsg?.messageId || qId);
+            quotedTarget = {
+              messageId: qId,
+              seq: localQuotedMsg?.seq ?? resolvedQuoteMeta?.seq ?? null,
+              imageMessageId: targetHasMedia ? imgMsgId : '',
+              sender: String(resolvedQuoteMeta?.sender || localQuotedMsg?.sender || ''),
+              preview: String(resolvedQuoteMeta?.text || localQuotedMsg?.plain || localQuotedMsg?.text || '')
+                .replace(/\s*\[画面:[^\]]*\]/g, '')
+                .trim()
+                .slice(0, 120),
+              hasMedia: targetHasMedia,
+              forwardIds: targetForwardIds,
+            };
+            targetMessageRefs = [...new Set([
+              messageRef,
+              incoming?.seq != null ? String(incoming.seq) : '',
+              qId,
+              localQuotedMsg?.seq != null ? String(localQuotedMsg.seq) : '',
+            ].filter(Boolean))];
+          } else if (selfCarriesPayload) {
+            targetForwardIds = [...effFcForwardIds];
+            targetHasMedia = effFcMediaList.length > 0;
+            targetMessageRefs = [...new Set([
+              messageRef,
+              incoming?.seq != null ? String(incoming.seq) : '',
+            ].filter(Boolean))];
+          } else {
+            const priorUnread = (Array.isArray(st.unread) ? st.unread : [])
+              .filter((m) => m && !m.isSelf && m !== incoming)
+              .slice(-3);
+            const latestPayloadMsg = [...priorUnread].reverse().find(
+              (m) => m?.hasMedia || (Array.isArray(m?.media) && m.media.length > 0) || (Array.isArray(m?.forwardIds) && m.forwardIds.length > 0),
+            );
+            if (latestPayloadMsg) {
+              targetForwardIds = Array.isArray(latestPayloadMsg.forwardIds) ? [...latestPayloadMsg.forwardIds] : [];
+              targetHasMedia = Boolean(latestPayloadMsg.hasMedia || (Array.isArray(latestPayloadMsg.media) && latestPayloadMsg.media.length > 0));
+              targetMessageRefs = [...new Set([
+                latestPayloadMsg.messageId != null ? String(latestPayloadMsg.messageId) : '',
+                latestPayloadMsg.seq != null ? String(latestPayloadMsg.seq) : '',
+              ].filter(Boolean))];
+            }
+          }
+
           const directive = buildFactCheckDirective({
             mode: fcTrigger.mode,
             sender,
-            hasForward: mergedForwardIds.length > 0,
-            forwardIds: mergedForwardIds,
-            hasMedia: anyMedia,
+            hasForward: targetForwardIds.length > 0,
+            forwardIds: targetForwardIds,
+            hasMedia: targetHasMedia,
+            quotedTarget,
           });
           pendingFactCheckByKey.set(key, {
             fingerprint: fcTrigger.fingerprint,
             mode: fcTrigger.mode,
             preview: plainContent.slice(0, 80),
             directive,
+            quotedTarget,
+            targetMessageRefs,
             at: Date.now(),
           });
           if (fcTrigger.mode === 'auto') {

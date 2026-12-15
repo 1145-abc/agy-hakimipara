@@ -2074,6 +2074,7 @@ export class AgyApiClient {
       this._desiredFollows.delete(sessionId);
       this._sessions.delete(sessionId);
       this._saveState();
+      await this.flushStateAsync();
       return this._ok({ archived: true, sessionId });
     },
   };

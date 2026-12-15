@@ -55,6 +55,18 @@
       }
     } catch (e) {}
   }
+  try {
+    if (
+      window.__CAT_SIDECAR__ ||
+      window.__CAT_MCP_APP__ ||
+      (window.top && window.self !== window.top) ||
+      (typeof navigator !== 'undefined' && /Electron/i.test(navigator.userAgent || ''))
+    ) {
+      root.dataset.petOverlay = '1';
+    }
+  } catch (e) {
+    root.dataset.petOverlay = '1';
+  }
 })();
 </script>
 <link rel="stylesheet" href="/styles/base.css">
