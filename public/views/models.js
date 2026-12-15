@@ -365,8 +365,7 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
     for (const grp of groupedRows) {
       const grpWrap = document.createElement('div');
       grpWrap.className = 'ms-vendor-group';
-      const grpSpan = Math.min(Math.max(grp.items.length, 1), MS_CONFIG_GRID_COLS);
-      grpWrap.style.gridColumn = grpSpan >= MS_CONFIG_GRID_COLS ? '1 / -1' : `span ${grpSpan}`;
+      grpWrap.style.gridColumn = '1 / -1';
 
       const grpHead = document.createElement('div');
       grpHead.className = 'ms-vendor-group-head';
@@ -383,6 +382,7 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
         btn.type = 'button';
         btn.dataset.baseId = fam.baseId;
         btn.className = 'ms-model-card' + (isSel ? ' is-selected' : '');
+        btn.title = fam.desc ? `${fam.cleanName} — ${fam.desc}` : fam.cleanName;
         btn.setAttribute('role', 'radio');
         btn.setAttribute('aria-checked', String(isSel));
 

@@ -428,8 +428,9 @@ async function loadOnboardingConfig() {
         : '（当前未设密码，本机直连可用）';
       badge.className = ob.hasToken ? 'meta ok' : 'meta';
       syncObModeVisibility(ob.mode || 'ws-reverse');
+      const hadObPresets = Boolean(document.querySelector('#obPresetGrid .ob-preset-card'));
       renderObPresets();
-      if (currentConsolePage === 'onboarding' && typeof window.staggerRevealCards === 'function') {
+      if (!hadObPresets && currentConsolePage === 'onboarding' && typeof window.staggerRevealCards === 'function') {
         window.staggerRevealCards(document.querySelectorAll('#obPresetGrid .ob-preset-card'), { baseDelay: 40, stepMs: 32, maxDelay: 380 });
       }
 

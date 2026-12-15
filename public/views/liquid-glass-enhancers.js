@@ -1292,7 +1292,7 @@
     for (var i = 0; i < cards.length; i++) {
       var c = cards[i];
       if (!c || c.hidden) continue;
-      if (c.classList) {
+      if (c.classList && !c.classList.contains("is-stagger-pop")) {
         c.classList.add("is-lg-page-entering");
         count += 1;
       }

@@ -249,16 +249,15 @@ test('Bug 4 & Bug 5: 全站 .has-lg-thumb 定位与层级统一 + 省电/磨砂�
     ':is(.lg-seg-pills, .lg-tag-seg, .wp-kind-tabs, .market-module-chips, .v2-hub-tabs, .v2-op-tabs, .cc-fit-tabs, .cc-tier-seg).has-lg-thumb',
     'section#section-engine.card',
     'section#section-observability.card',
-    '#section-engine button.ms-effort-pill',
     '.ms-scope-name',
     '#section-observability .ov-ch-list',
   ]) {
     assert.ok(gdCss.includes(sel), `google-dark.css 缺少统一规则: ${sel}`);
   }
 
-  // 模型卡顶部与思考强度档位响应式三列过渡
+  // 模型卡顶部省略号与容器自适应防截断网格
   assert.match(lgCss, /\.ms-tier-hint\s*\{[^}]*text-overflow:\s*ellipsis/);
-  assert.match(lgCss, /@container main-canvas \(max-width:\s*1060px\)\s*\{\s*\.ms-model-rows,\s*\.ms-model-grid\s*\{\s*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)\s*!important;\s*\}/);
+  assert.match(lgCss, /\.ms-vendor-group-grid[\s\S]{0,160}grid-template-columns:\s*repeat\(auto-fill,\s*minmax\(192px,\s*1fr\)\)/);
 });
 
 test('Bug 6: 桌宠右键大小菜单对齐控制台 5 档 (XS/S/M/L/XL) 且 interop-weaver 自动前向编织上游 3 档代码', () => {

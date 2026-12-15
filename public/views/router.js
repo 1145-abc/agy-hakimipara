@@ -278,17 +278,22 @@ function staggerRevealCards(nodeList, { baseDelay = 0, stepMs = 26, maxDelay = 1
     if (hasCustomY) el.style.setProperty('--lg-page-shift-y', `${Math.round(shiftY)}px`);
     el.classList.add('is-stagger-pop');
 
+    const onAnimEnd = (ev) => {
+      if (ev && ev.target !== el) return;
+      cleanup();
+    };
     const cleanup = () => {
       const t = __staggerTimers.get(el);
       if (t) {
         clearTimeout(t);
         __staggerTimers.delete(el);
       }
+      el.removeEventListener?.('animationend', onAnimEnd);
       el.classList.remove('is-stagger-pop');
       el.style.removeProperty('--stagger-delay');
       el.style.removeProperty('--lg-page-shift-y');
     };
-    el.addEventListener('animationend', cleanup, { once: true });
+    el.addEventListener('animationend', onAnimEnd);
     const fallbackMs = hasNativeCssAnim ? (delay + 390) : Math.min(285, delay + 205);
     __staggerTimers.set(el, setTimeout(cleanup, fallbackMs));
   });
@@ -460,15 +465,20 @@ function animateSubPanel(el) {
   el.classList.remove('is-subpanel-pop');
   void el.offsetWidth;
   el.classList.add('is-subpanel-pop');
+  const onDoneAnimEnd = (ev) => {
+    if (ev && ev.target !== el) return;
+    done();
+  };
   const done = () => {
     const t = __subPanelTimers.get(el);
     if (t) {
       clearTimeout(t);
       __subPanelTimers.delete(el);
     }
+    el.removeEventListener?.('animationend', onDoneAnimEnd);
     el.classList.remove('is-subpanel-pop');
   };
-  el.addEventListener('animationend', done, { once: true });
+  el.addEventListener('animationend', onDoneAnimEnd);
   __subPanelTimers.set(el, setTimeout(done, 360));
 }
 window.animateSubPanel = animateSubPanel;

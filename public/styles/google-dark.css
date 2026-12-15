@@ -277,10 +277,10 @@
   html[data-theme][data-theme-variant^="google-"] body {
     background: var(--bg);
     color: var(--text);
-    font-family: "Google Sans", "Noto Sans SC", "PingFang SC", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
-    letter-spacing: 0;
-    -webkit-font-smoothing: auto;
-    -moz-osx-font-smoothing: auto;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", sans-serif;
+    letter-spacing: -0.01em;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
   html[data-theme][data-theme-variant="google-dark"] *,
   html[data-theme][data-theme-variant="google-light"] * {
@@ -1240,9 +1240,6 @@
   html[data-theme][data-theme-variant^="google-"] #section-silent,
   html[data-theme][data-theme-variant^="google-"] #section-feedback {
     padding: 15px 19px;
-  }
-  html[data-theme][data-theme-variant^="google-"] #section-engine button.ms-effort-pill {
-    padding: 6px 5px;
   }
   html[data-theme][data-theme-variant^="google-"] .ms-scope-name {
     display: block;

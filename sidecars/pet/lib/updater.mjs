@@ -21,6 +21,7 @@ export const HAGEMI_BASELINE_VERSION = '0.2.5';
 
 const API = `https://api.github.com/repos/${UPSTREAM_REPO_SLUG}`;
 const RAW_BASE = `https://raw.githubusercontent.com/${UPSTREAM_REPO_SLUG}`;
+const JSDELIVR_BASE = `https://cdn.jsdelivr.net/gh/${UPSTREAM_REPO_SLUG}`;
 const SHA = /^[a-f0-9]{40}$/;
 const TAG = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
 export const UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -182,6 +183,36 @@ export class Updater {
     return response.text();
   }
 
+  async fetchUpstreamFile(targetTag, item) {
+    const encodedPath = item.path.split('/').map(encodeURIComponent).join('/');
+    const encodedTag = encodeURIComponent(targetTag);
+    const sources = [
+      () => this.text(`${RAW_BASE}/${encodedTag}/${encodedPath}`),
+      () => this.text(`${RAW_BASE}/${encodedTag}/${encodedPath}`),
+      () => this.text(`${JSDELIVR_BASE}@${encodedTag}/${encodedPath}`),
+      ...(SHA.test(item.sha || '')
+        ? [async () => {
+          const blob = await this.json(`${API}/git/blobs/${item.sha}`);
+          if (!blob || typeof blob.content !== 'string') throw new Error('network');
+          return Buffer.from(blob.content.replace(/\s+/g, ''), blob.encoding === 'base64' ? 'base64' : 'utf8').toString('utf8');
+        }]
+        : []),
+    ];
+    let lastError = null;
+    for (let i = 0; i < sources.length; i += 1) {
+      try {
+        return await sources[i]();
+      } catch (err) {
+        lastError = err;
+        if (err?.message === 'rate_limited') throw err;
+        if (i < sources.length - 1) {
+          await new Promise(r => setTimeout(r, 250 * (i + 1)));
+        }
+      }
+    }
+    throw lastError || new Error('network');
+  }
+
   // Checks KCFindstr/hagemi-pet-agy's latest published GitHub Release, falling back to latest tag if no formal Release exists.
   async latestRelease() {
     let release = null;
@@ -333,14 +364,13 @@ export class Updater {
       });
       if (!syncItems.length) throw new Error('empty_upstream_tree');
 
-      // 2) Download upstream source blobs concurrently (small text files, ~100KB total)
+      // 2) Download upstream source blobs with moderate concurrency + automatic retry / jsDelivr / API blob fallback
       const rawFiles = new Map();
-      const CONCURRENCY = 6;
+      const CONCURRENCY = 3;
       for (let i = 0; i < syncItems.length; i += CONCURRENCY) {
         const batch = syncItems.slice(i, i + CONCURRENCY);
         await Promise.all(batch.map(async item => {
-          const encodedPath = item.path.split('/').map(encodeURIComponent).join('/');
-          const content = await this.text(`${RAW_BASE}/${encodeURIComponent(targetTag)}/${encodedPath}`);
+          const content = await this.fetchUpstreamFile(targetTag, item);
           rawFiles.set(item.path, content);
         }));
       }
@@ -421,10 +451,16 @@ export class Updater {
       return done;
     } catch (error) {
       const code = String(error?.message || '');
-      this.log(`upstream smart update failed: ${code}`);
+      const causeCode = String(error?.cause?.code || error?.cause?.message || '');
+      const detail = causeCode ? `${code} (${causeCode})` : code;
+      this.log(`upstream smart update failed: ${detail}`);
+      const isNetworkErr = code === 'network'
+        || error?.name === 'TimeoutError'
+        || error?.name === 'AbortError'
+        || /fetch failed|timeout|aborted|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket|TLS|UND_ERR/i.test(`${code} ${causeCode}`);
       const reason = code === 'rate_limited'
         ? 'rate_limited'
-        : code === 'network'
+        : isNetworkErr
           ? 'network'
           : /missing|SyntaxError|ERR_MODULE|import|bundle/i.test(code)
             ? 'merge_conflict'
