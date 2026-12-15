@@ -955,10 +955,21 @@ button.ms-model-card.is-selected {
 }
 .ms-effort-track > .ms-lg-thumb { border-radius: 9px; }
 /* 思考强度：标题 · 分段控件 · 提示 同行排布，避免右侧留白 */
-.ms-effort-row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin: 10px 0 8px; }
-.ms-effort-row > .ms-step-title { flex: 0 0 auto; }
-.ms-effort-row > .ms-effort-track { flex: 0 1 400px; margin-bottom: 0; }
-.ms-effort-row > .ms-effort-hint { margin-left: auto; white-space: nowrap; }
+/* 模型分组与思考强度共用 5 列网格：各卡等宽，思考强度占最后一组右侧剩余列 */
+#section-engine .ms-config-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px 8px; margin-bottom: 4px; }
+#section-engine .ms-config-grid > .ms-model-studio-body, #section-engine .ms-config-grid #msModelGrid { display: contents; }
+#section-engine .ms-config-grid .ms-vendor-group { min-width: 0; }
+.ms-effort-row { display: flex; flex-direction: column; min-width: 0; margin: 0; }
+.ms-effort-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 2px 5px; min-height: 14px; }
+#section-engine .ms-effort-head .ms-step-title { font-size: 11px; font-weight: 600; color: var(--muted); letter-spacing: 0.03em; }
+.ms-effort-head > .ms-effort-hint { font-size: 11px; white-space: nowrap; }
+.ms-effort-row > .ms-effort-track { max-width: none; width: 100%; margin: auto 0; }
+.ms-effort-row:not(.is-inline) > .ms-effort-track { max-width: 400px; margin: 0; }
+@media (max-width: 1120px) {
+  #section-engine .ms-config-grid { grid-template-columns: 1fr; }
+  #section-engine .ms-config-grid .ms-vendor-group, #section-engine .ms-config-grid .ms-effort-row { grid-column: 1 / -1 !important; }
+  #section-engine .ms-effort-row > .ms-effort-track { max-width: 400px; margin: 0; }
+}
 .ms-effort-hint { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
 .ms-effort-hint > .ms-route-id-meta { font-size: 11px; opacity: 0.62; padding: 0; background: none; }
 .ms-effort-hint > .ms-route-id-meta::before { content: "·"; margin-right: 8px; font-family: inherit; }

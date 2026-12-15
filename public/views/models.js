@@ -311,6 +311,8 @@ function pulseElementClass(el, cls = 'is-just-selected', dur = 600) {
   }, dur);
 }
 
+const MS_CONFIG_GRID_COLS = 5;
+
 function renderModelStudioUI({ reason = 'init' } = {}) {
   const grid = document.getElementById('msModelGrid');
   const track = document.getElementById('msEffortTrack');
@@ -325,7 +327,7 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
   // 合并 Google / Orchestrator 为一行，各组按从弱到强排序（氢排第 1）
   msVendorFilter = 'all';
   const getModelStrengthRank = (fam) => {
-    const id = String(fam?.baseId || '').toLowerCase();
+    const id = `${fam?.baseId || ''} ${fam?.cleanName || ''}`.toLowerCase();
     const isOrch = id.includes('orchestrator');
     if (fam?.vendor === 'gemini' || isOrch) {
       if (!isOrch && id.includes('hydrogen')) return 10;
@@ -384,6 +386,8 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
     for (const grp of groupedRows) {
       const grpWrap = document.createElement('div');
       grpWrap.className = 'ms-vendor-group';
+      const grpSpan = Math.min(Math.max(grp.items.length, 1), MS_CONFIG_GRID_COLS);
+      grpWrap.style.gridColumn = grpSpan >= MS_CONFIG_GRID_COLS ? '1 / -1' : `span ${grpSpan}`;
 
       const grpHead = document.createElement('div');
       grpHead.className = 'ms-vendor-group-head';
@@ -432,6 +436,16 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
       grpWrap.appendChild(grpGrid);
       grid.appendChild(grpWrap);
     }
+  }
+
+  // 思考强度放到最后一组模型右侧的剩余列（剩余不足 2 列时独占一行）
+  const effortRow = document.querySelector('#section-engine .ms-effort-row');
+  if (effortRow && effortRow.style && groupedRows.length) {
+    const lastCount = groupedRows[groupedRows.length - 1].items.length;
+    const used = lastCount % MS_CONFIG_GRID_COLS || MS_CONFIG_GRID_COLS;
+    const remain = MS_CONFIG_GRID_COLS - used;
+    effortRow.style.gridColumn = remain >= 2 ? `span ${remain}` : '1 / -1';
+    effortRow.classList.toggle('is-inline', remain >= 2);
   }
 
   // 2. 原地复用或渲染独立思考程度档位卡
