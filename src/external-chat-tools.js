@@ -332,6 +332,7 @@ const EXT_MEMORY_INTENT_RE = /记得|还记不记|忘了吗|忘记|喜好|喜欢
 const EXT_STICKER_INTENT_RE = /表情|贴纸|斗图/i;
 const EXT_REMINDER_INTENT_RE = /提醒|闹钟|叫我|喊我|定时|每天.*点|明早.*点|今晚.*点/i;
 const EXT_BILI_INTENT_RE = /bilibili\.com|b23\.tv|bili2233\.cn|\bBV[0-9A-Za-z]{10}\b|\bav\d{4,}\b|B站|哔哩哔哩|UP主|弹幕/i;
+const EXT_COMPOSE_INTENT_RE = /(?:编曲|作曲|写(?:一)?首(?:曲|歌|BGM|旋律|钢琴|音乐)|编(?:一)?首|弹(?:一)?首|配乐|伴奏|八音盒|\bmidi\b|hakimi_score)/i;
 
 export function sniffExternalToolIntents(promptText = '', { hasBridgeSessionAuth = false } = {}) {
   const activeText = extractActiveUserTextForToolSniff(promptText);
@@ -358,6 +359,9 @@ export function sniffExternalToolIntents(promptText = '', { hasBridgeSessionAuth
   if (hasBridgeSessionAuth && EXT_BILI_INTENT_RE.test(activeText)) {
     matchedTools.add('bili_read_video');
     matchedTools.add('bili_search_videos');
+  }
+  if (hasBridgeSessionAuth && EXT_COMPOSE_INTENT_RE.test(activeText)) {
+    matchedTools.add('qq_compose_music');
   }
   return { matchedTools, hasAnyIntent: matchedTools.size > 0, activeText };
 }
@@ -491,6 +495,18 @@ export function buildDefaultExternalChatToolset({
             query: { type: 'string', description: 'keyword 的别名：搜索关键词' },
             limit: { type: 'integer', description: '返回条数（1~15，默认 8）' },
           },
+        },
+      },
+      {
+        name: 'qq_compose_music',
+        description: '向 AI 编曲工坊提交结构化多轨 MIDI 乐谱对象或 JSON 字符串后台渲染音频并投递到当前聊天（乐谱勿发聊天框）。',
+        parameters: {
+          type: 'object',
+          properties: {
+            score: { type: 'string', description: '标准乐谱 JSON 字符串：{ "title": "...", "tempo": 92, "tracks": [{ "instrument": "acoustic_grand_piano", "notes": [["E4",0,1,88]] }] }' },
+            replyText: { type: 'string', description: '可选：随曲发送的简短聊天回复' },
+          },
+          required: ['score'],
         },
       },
       {
@@ -630,6 +646,21 @@ export function buildDefaultExternalChatToolset({
       const limit = Math.min(15, Math.max(1, Number(args?.limit) || 8));
       const q = new URLSearchParams({ keyword, limit: String(limit) });
       return callBridgeApi(`/api/bili/agent/search?${q.toString()}`, { timeoutMs: 25_000 });
+    }
+
+    if (toolName === 'qq_compose_music') {
+      if (args?.score === undefined || args?.score === null || String(args.score).trim() === '') {
+        return { ok: false, code: 'no_score', error: '缺少乐谱参数 score' };
+      }
+      return callBridgeApi('/api/socialV2/compose-music', {
+        method: 'POST',
+        timeoutMs: 120_000,
+        body: {
+          key: cleanSessionKey,
+          score: args.score,
+          ...(args?.replyText ? { replyText: String(args.replyText).slice(0, 300) } : {}),
+        },
+      });
     }
 
     if (toolName === 'qq_reminder_add') {

@@ -259,6 +259,7 @@ const TOOL_CONFIG_FLAGS = {
   music_listen: 'music',
   music_search: 'music',
   qq_share_music: 'music',
+  qq_compose_music: 'composeMusic',
   bili_read_video: 'biliReadVideo',
   bili_search_videos: 'biliSearchVideos',
 };
@@ -282,6 +283,7 @@ const TOOL_ARGUMENT_ALIASES = {
   qq_send_poke: { key: ['target'], targetUserId: ['userId', 'qq', 'uid', 'to'], throughSeq: ['readThroughSeq', 'seq'] },
   qq_send_sticker: { key: ['target'], stickerId: ['id', 'emojiId'], replyToMessageId: ['replyTo'] },
   qq_mark_read: { key: ['target'], throughSeq: ['readThroughSeq', 'seq'] },
+  qq_compose_music: { key: ['target'], replyText: ['comment', 'message', 'text'], throughSeq: ['readThroughSeq', 'seq'] },
 };
 
 function foldArgumentAliases(args, aliases, required = new Set()) {
@@ -443,6 +445,7 @@ const GROUP_ACTION_TOOL_CATEGORY = new Map([
   ['qq_send_web_image', 'imageGen'],
   ['qq_codex_generate_image', 'imageGen'],
   ['qq_share_music', 'music'],
+  ['qq_compose_music', 'music'],
   ['music_listen', 'music'],
   ['music_search', 'music'],
   ['ncm_analyze_track', 'music'],
@@ -529,6 +532,7 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
   music_listen: '解析网易云/QQ音乐歌曲信息、歌词、热评及试听音频 filePath（供 read_file 原生收听）。',
   music_search: '在网易云与 QQ 音乐搜索歌曲。',
   qq_share_music: '搜歌并向当前会话发送可播放音乐分享卡片（支持 comment 与 throughSeq）。',
+  qq_compose_music: '向 AI 编曲工坊提交结构化乐谱 JSON 后台编译 MIDI 并渲染音频发回当前会话（免角色卡、防聊天刷屏截断）。',
   desktop_hakimi_memory_list: '【仅限IDE编程窗口·聊天会话禁调】无会话key时读共享记忆（聊天请调qq_shared_memory_list）。',
   desktop_hakimi_memory_add: '【仅限IDE编程窗口·聊天会话禁调】无会话key时写共享记忆（聊天请调qq_shared_memory_add）。',
   desktop_hakimi_memory_delete: '【仅限IDE编程窗口·聊天会话禁调】按id删除跨端共享记忆。',
@@ -655,6 +659,22 @@ function detectDefaultGroupAdminActive() {
   }
 }
 
+function detectDefaultComposerActive() {
+  try {
+    const extDir = path.join(ROOT, 'extensions', 'fluidsynth-composer');
+    if (!fs.existsSync(extDir)) return false;
+    const statePath = path.join(ROOT, 'state', 'extensions-state.json');
+    if (fs.existsSync(statePath)) {
+      const parsed = JSON.parse(fs.readFileSync(statePath, 'utf8').replace(/^\uFEFF/, ''));
+      const disabled = Array.isArray(parsed?.disabled) ? parsed.disabled : [];
+      if (disabled.includes('fluidsynth-composer')) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function detectDefaultQzoneActive(c = cfg) {
   return c?.qzone?.enabled === true;
 }
@@ -665,6 +685,7 @@ const BOOT_NCM_ACTIVE = detectDefaultNcmActive(cfg);
 const BOOT_REMOTE_TASK_ACTIVE = detectDefaultRemoteTaskActive(cfg);
 const BOOT_GROUP_ADMIN_ACTIVE = detectDefaultGroupAdminActive();
 const BOOT_QZONE_ACTIVE = detectDefaultQzoneActive(cfg);
+const BOOT_COMPOSER_ACTIVE = detectDefaultComposerActive();
 
 export function resolveMcpToolRegistrationPolicy(name, {
   selfKey = SELF_KEY,
@@ -682,6 +703,7 @@ export function resolveMcpToolRegistrationPolicy(name, {
   remoteTaskActive = BOOT_REMOTE_TASK_ACTIVE,
   groupAdminActive = BOOT_GROUP_ADMIN_ACTIVE,
   qzoneActive = BOOT_QZONE_ACTIVE,
+  composerActive = BOOT_COMPOSER_ACTIVE,
 } = {}) {
   const normSelf = canonicalKey(selfKey) || String(selfKey || '').trim().toLowerCase();
   const normProfile = String(mcpProfile || '').trim().toLowerCase();
@@ -712,6 +734,9 @@ export function resolveMcpToolRegistrationPolicy(name, {
   }
   if (name === 'qq_qzone' && !qzoneActive) {
     return { allowed: false, reason: 'qzonePhysicalOff', profile: effectiveProfile };
+  }
+  if (name === 'qq_compose_music' && !composerActive) {
+    return { allowed: false, reason: 'composerPhysicalOff', profile: effectiveProfile };
   }
 
   if ((isGroupSelf || forceGroupProfile) && effectiveProfile !== 'full') {

@@ -457,6 +457,9 @@ export function extractStreamableFastReplyPrefix(rawPartialText, {
   const closeMatch = closeRe.exec(afterOpen);
   const isClosed = Boolean(closeMatch);
   const bodyPortion = closeMatch ? afterOpen.slice(0, closeMatch.index) : afterOpen;
+  if (/\[HAKIMI_(?:SCORE)?|```\s*hakimi-score/i.test(bodyPortion)) {
+    return { matched: false, completedBubbles: [], attrs: {}, splitMode: 'none', sentencePrefix: '' };
+  }
 
   if (consumedPrefix) {
     const safeXml = bodyPortion.replace(/&[a-zA-Z0-9#]{0,7}$/, '');
@@ -781,6 +784,7 @@ const ROUTE_PATH_TO_MCP_TOOL = Object.freeze({
   '/api/socialV2/send-self-image': 'qq_send_self_image',
   '/api/images/generate': 'codex_generate_image',
   '/api/socialV2/share-music': 'qq_share_music',
+  '/api/socialV2/compose-music': 'qq_compose_music',
   '/api/music/agent/share': 'qq_share_music',
   '/api/ncm/agent/listen': 'music_listen',
   '/api/socialV2/reminders/add': 'qq_reminder_add',
@@ -810,6 +814,7 @@ const ACTION_TOOL_TO_CATEGORY = new Map([
   ['qq_send_self_image', 'imageGen'],
   ['codex_generate_image', 'imageGen'],
   ['qq_share_music', 'music'],
+  ['qq_compose_music', 'music'],
   ['music_listen', 'music'],
   ['qq_reminder_add', 'reminder'],
   ['qq_reminder_delete', 'reminder'],
@@ -1112,7 +1117,8 @@ export function executeHostLookup({
 
 const BILI_INTENT_RE = /bilibili\.com|b23\.tv|bili2233\.cn|\bBV[0-9A-Za-z]{10}\b|\bav\d{4,}\b|B站|哔哩哔哩|看片|刷视频|UP主|弹幕/i;
 const IMAGE_GEN_INTENT_RE = /(?<![动插漫])画(?:一?[张幅个下点]|图|画(?!面|风|质)|你|自己|本人|自画像|头像|猫猫|小猫|猫咪|哈基米|基米|立绘|壁纸|表情)|(?:把|给)(?:你自己|自己|你|本人|猫猫|哈基米|基米)画|给我画(?:一?[张幅个下点]|图|画|你|自己|头像|自拍|照片|猫|哈基米)|生(?:图|成一?[张幅个]?(?:图|图片|画)|一?[张幅个](?:图|画))|(?:来|发|拍|整|搞|出)一?[张幅个](?:图|画|照|照片|自拍|写真|立绘|合照)|改图|二创|重绘|换装|自拍|自画像|看看你|发张照|发个照|拍张照|拍个照|穿搭|照片|写真|codex|generate_image/i;
-const MUSIC_INTENT_RE = /点歌|推歌|推荐.*歌|分享.*歌|发首?歌|播首?歌|听听?这?首歌|听歌|唱歌|来首歌|放首歌|搜歌|查歌|歌词|music\.163\.com|y\.qq\.com|163cn\.tv|\[音乐分享|网易云|QQ音乐|一起听/i;
+export const COMPOSE_MUSIC_INTENT_RE = /(?:编曲|作曲|写(?:一)?首(?:曲|歌|BGM|旋律|钢琴|音乐)|编(?:一)?首|弹(?:一)?首|作(?:一)?首(?:曲|歌)|配乐|伴奏|八音盒|和弦|\bmidi\b|\blofi\b|hakimi_score|fluidsynth)/i;
+const MUSIC_INTENT_RE = /点歌|推歌|推荐.*歌|分享.*歌|发首?歌|播首?歌|听听?这?首歌|听歌|唱歌|来首歌|放首歌|搜歌|查歌|歌词|music\.163\.com|y\.qq\.com|163cn\.tv|\[音乐分享|网易云|QQ音乐|一起听|编曲|作曲|写(?:一)?首(?:曲|歌|BGM|旋律|钢琴|音乐)|编(?:一)?首|弹(?:一)?首|配乐|\bmidi\b/i;
 const REMINDER_INTENT_RE = /提醒我|叫我起床|设个?闹钟|定个?闹钟|定时提醒|每天\s*\d{1,2}\s*[点:：]|工作日.*[点:：]|明早.*叫我|几点叫/i;
 const TRPG_INTENT_RE = /(?:^|\s)[.。]r[a-z0-9]*\b|骰子|跑团|检定|暗骰|先攻|\b(?:COC|DND|d20|d100)\b|投个骰/i;
 const VOICE_INTENT_RE = /发(?:个|条)?语音|说句话|念一下|讲句|语音条|听你(?:的)?声音|开口说/i;
@@ -1162,7 +1168,8 @@ export function sniffWakePromptIntents({
 
   const needsBili = /^bili/i.test(reason) || BILI_INTENT_RE.test(corpus);
   const needsImageGen = isBootstrap || IMAGE_GEN_INTENT_RE.test(corpus) || hasDynamicRoleDrawIntent(corpus, selfNames);
-  const needsMusic = /^ncm/i.test(reason) || MUSIC_INTENT_RE.test(corpus);
+  const needsCompose = COMPOSE_MUSIC_INTENT_RE.test(corpus);
+  const needsMusic = /^ncm/i.test(reason) || needsCompose || MUSIC_INTENT_RE.test(corpus);
   const needsReminder = /^owner(?:Morning|Event)Alarm\b/i.test(reason) || REMINDER_INTENT_RE.test(corpus);
   const needsTrpg = /trpg/i.test(reason) || TRPG_INTENT_RE.test(corpus);
   const needsVoice = VOICE_INTENT_RE.test(corpus);
@@ -1178,6 +1185,7 @@ export function sniffWakePromptIntents({
       needsBili: true,
       needsImageGen: true,
       needsMusic: true,
+      needsCompose: true,
       needsReminder: true,
       needsTrpg: true,
       needsVoice: true,
@@ -1207,6 +1215,7 @@ export function sniffWakePromptIntents({
     needsBili,
     needsImageGen,
     needsMusic,
+    needsCompose,
     needsReminder,
     needsTrpg,
     needsVoice,
@@ -1542,5 +1551,83 @@ export function createAsyncAtomicJsonWriter(filePath, {
     flushSync,
     flushAsync,
     isPending,
+  };
+}
+
+const HAKIMI_SCORE_TAG_RE = /\[HAKIMI_SCORE\]([\s\S]*?)\[\/HAKIMI_SCORE\]|```hakimi-score\s*([\s\S]*?)```/gi;
+
+/**
+ * 在消息按单条字数上限裁剪与送显前提取并剥离 [HAKIMI_SCORE]...[/HAKIMI_SCORE] 乐谱块（Issue #66）：
+ * - 避免极速回复路径 truncateText 截断长乐谱闭标签导致解析失败；
+ * - 避免群聊直接刷出整段原始 JSON 乐谱。
+ */
+export function extractAndStripHakimiScoreBlocks(rawText = '') {
+  const source = String(rawText ?? '');
+  if (!source || (!/\[HAKIMI_SCORE\]/i.test(source) && !/```hakimi-score/i.test(source))) {
+    return { cleanText: source, scoreBlocks: [] };
+  }
+  const scoreBlocks = [];
+  const stripped = source.replace(HAKIMI_SCORE_TAG_RE, (_, tagBody, fenceBody) => {
+    const body = String(tagBody ?? fenceBody ?? '').trim();
+    if (body) scoreBlocks.push(body);
+    return '';
+  });
+  const cleanText = stripped.replace(/\n{3,}/g, '\n\n').trim();
+  return { cleanText, scoreBlocks };
+}
+
+/**
+ * 绑定当前唤醒回合的编曲触发人鉴权上下文（Issue #66）：
+ * - 私聊主人会话恒为 isOwner=true；
+ * - 群聊按本轮未读快照（优先带编曲意图的消息，否则取本轮未读发起人）锁定 isOwner，
+ *   绝不因回合生成期间或之后的路人插话丢失主人权限，也不因非主人请求后主人随口插话而误授权限。
+ */
+export function resolveTurnComposerOwnerContext({ st, cfg, key = '', isOwnerSession = false } = {}) {
+  if (isOwnerSession) {
+    return { isOwner: true, triggerUserId: String(cfg?.ownerQQ || ''), source: 'owner_session', at: Date.now() };
+  }
+  const ownerQq = String(cfg?.ownerQQ ?? '').trim();
+  const ownerWx = String(cfg?.wechatDual?.ownerId ?? cfg?.wechat?.ownerId ?? '').trim();
+  const isWx = String(key || '').startsWith('wechat:');
+  const checkMsgOwner = (m) => {
+    if (!m || m.isSelf) return false;
+    if (m.isOwner === true) return true;
+    const uid = String(m.userId ?? m.senderId ?? '').trim();
+    if (!uid) return false;
+    return isWx ? Boolean(ownerWx && uid === ownerWx) : Boolean(ownerQq && uid === ownerQq);
+  };
+  const unread = (Array.isArray(st?.unread) ? st.unread : []).filter((m) => m && !m.isSelf);
+  const pool = unread.length > 0
+    ? unread
+    : (Array.isArray(st?.recentMessages) ? st.recentMessages : []).filter((m) => m && !m.isSelf).slice(-4);
+  if (pool.length === 0) {
+    return { isOwner: false, triggerUserId: '', source: 'empty_pool', at: Date.now() };
+  }
+  const composeMsgs = pool.filter((m) => COMPOSE_MUSIC_INTENT_RE.test(String(m.plain || m.text || '')));
+  if (composeMsgs.length > 0) {
+    const ownerHit = composeMsgs.find((m) => checkMsgOwner(m));
+    if (ownerHit) {
+      return {
+        isOwner: true,
+        triggerUserId: String(ownerHit.userId ?? ownerHit.senderId ?? ownerQq),
+        source: 'compose_intent_owner',
+        at: Date.now(),
+      };
+    }
+    const firstNonOwner = composeMsgs[0];
+    return {
+      isOwner: false,
+      triggerUserId: String(firstNonOwner?.userId ?? firstNonOwner?.senderId ?? ''),
+      source: 'compose_intent_non_owner',
+      at: Date.now(),
+    };
+  }
+  const initiator = pool[0];
+  const initiatorIsOwner = checkMsgOwner(initiator);
+  return {
+    isOwner: initiatorIsOwner,
+    triggerUserId: String(initiator?.userId ?? initiator?.senderId ?? ''),
+    source: initiatorIsOwner ? 'turn_initiator_owner' : 'turn_initiator_non_owner',
+    at: Date.now(),
   };
 }

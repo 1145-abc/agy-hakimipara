@@ -324,7 +324,7 @@ function buildExtensionSettingsHtml(ext, { idPrefix = 'ext_cfg_' } = {}) {
 
 function buildExtensionActionsHtml(ext) {
   const id = esc(ext.id);
-  const actions = Array.isArray(ext.actions) ? ext.actions : [];
+  const actions = (Array.isArray(ext.actions) ? ext.actions : []).filter((a) => !a?.hidden);
   if (!actions.length) return '';
   return `<div class="ext-subpanel">
     <div class="ext-subpanel-head"><strong>${MKT_ICO.bolt}快捷调试动作</strong></div>

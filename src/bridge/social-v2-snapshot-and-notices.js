@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { extractAndStripHakimiScoreBlocks } from '../v2-hybrid-speedup.js';
 
 export function createSnapshotAndNoticesRuntime({
   STATE_DIR,
@@ -239,8 +240,17 @@ export function createSnapshotAndNoticesRuntime({
         });
       }
     }
-    if (list.length > 0 && extensionManager) {
-      void extensionManager.runHook('onAfterReply', { sessionKey: key, messages: list });
+    const pendingScores = Array.isArray(st._pendingScoreBlocks) && st._pendingScoreBlocks.length > 0
+      ? st._pendingScoreBlocks.splice(0, st._pendingScoreBlocks.length)
+      : extractAndStripHakimiScoreBlocks(joinedSent).scoreBlocks;
+    const turnOwnerCtx = st.lastWakeOwnerCtx;
+    if ((list.length > 0 || pendingScores.length > 0) && extensionManager) {
+      void extensionManager.runHook('onAfterReply', {
+        sessionKey: key,
+        messages: list,
+        ...(pendingScores.length > 0 ? { rawScoreBlocks: pendingScores } : {}),
+        ...(typeof turnOwnerCtx?.isOwner === 'boolean' ? { triggerIsOwner: turnOwnerCtx.isOwner, triggerUserId: turnOwnerCtx.triggerUserId || '' } : {}),
+      });
     }
     if (
       list.length > 0

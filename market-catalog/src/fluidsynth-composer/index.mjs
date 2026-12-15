@@ -34,6 +34,8 @@ const OFFICIAL_URLS = {
 };
 
 const sessionContextCache = new Map(); // sessionKey -> { isOwner, kind, id, userId, at }
+const sessionTurnWindows = new Map(); // sessionKey -> Array<{ isOwner, userId, text, hasComposeIntent, at }>
+const COMPOSE_INTENT_RE = /(?:编曲|作曲|写(?:一)?首(?:曲|歌|BGM|旋律|钢琴|音乐)|编(?:一)?首|弹(?:一)?首|配乐|伴奏|八音盒|和弦|\bmidi\b|\blofi\b|hakimi_score)/i;
 const processedScoreHashes = new Map(); // sha256 -> timestamp
 const deliveryTimestamps = [];
 let renderQueue = Promise.resolve();
@@ -275,25 +277,68 @@ function listRenderedTracks(outputDir, limit = 10) {
   return entries.slice(0, Math.max(1, Number(limit) || 10));
 }
 
-function isSessionOwnerAllowed(sessionKey, config) {
-  if (config?.ownerOnly === false) return true;
-  const cached = sessionContextCache.get(sessionKey);
-  if (cached && Date.now() - cached.at < 3600_000 && cached.isOwner) return true;
-  const target = parseSessionTarget(sessionKey);
+function isConfiguredOwnerUserId(userId, config) {
+  const uid = String(userId || '').trim();
   const configuredOwner = String(config?.ownerQQ || '').trim();
-  if (target?.kind === 'private' && configuredOwner && target.id === configuredOwner) {
-    return true;
-  }
-  return false;
+  return Boolean(uid && configuredOwner && uid === configuredOwner);
 }
 
-async function compileRenderAndDeliver({ score, sessionKey, config, log }) {
-  const env = inspectEnvironment({ config });
+function resolveTurnOwnerAuthorization({ sessionKey, config, triggerIsOwner, consumeWindow = false } = {}) {
+  const key = String(sessionKey || '').trim();
+  const now = Date.now();
+  const rawWindow = key ? (sessionTurnWindows.get(key) || []) : [];
+  const validWindow = rawWindow.filter((item) => item && (now - item.at) < 1800_000);
+  if (key) {
+    if (consumeWindow) sessionTurnWindows.delete(key);
+    else if (validWindow.length !== rawWindow.length) sessionTurnWindows.set(key, validWindow);
+  }
+
+  if (config?.ownerOnly === false) {
+    return { allowed: true, reason: 'owner_only_disabled' };
+  }
+  if (typeof triggerIsOwner === 'boolean') {
+    return { allowed: triggerIsOwner, reason: triggerIsOwner ? 'host_turn_owner' : 'host_turn_non_owner' };
+  }
+  const target = parseSessionTarget(key);
+  const configuredOwner = String(config?.ownerQQ || '').trim();
+  if (target?.kind === 'private' && configuredOwner && target.id === configuredOwner) {
+    return { allowed: true, reason: 'private_configured_owner' };
+  }
+  if (validWindow.length > 0) {
+    const intentEntries = validWindow.filter((m) => m.hasComposeIntent);
+    if (intentEntries.length > 0) {
+      const ownerAsked = intentEntries.some((m) => m.isOwner || isConfiguredOwnerUserId(m.userId, config));
+      return { allowed: ownerAsked, reason: ownerAsked ? 'turn_intent_owner' : 'turn_intent_non_owner' };
+    }
+    const first = validWindow[0];
+    const initiatorOwner = Boolean(first.isOwner || isConfiguredOwnerUserId(first.userId, config));
+    return { allowed: initiatorOwner, reason: initiatorOwner ? 'turn_initiator_owner' : 'turn_initiator_non_owner' };
+  }
+  const cached = key ? sessionContextCache.get(key) : null;
+  if (target?.kind === 'private' && cached && (now - cached.at) < 3600_000 && cached.isOwner) {
+    return { allowed: true, reason: 'private_cached_owner' };
+  }
+  return { allowed: false, reason: 'no_owner_trigger' };
+}
+
+function isSessionOwnerAllowed(sessionKey, config) {
+  return resolveTurnOwnerAuthorization({ sessionKey, config, consumeWindow: false }).allowed;
+}
+
+function taggedStageError(diagCode, message, extra = {}) {
+  const err = new Error(message);
+  err.diagCode = diagCode;
+  Object.assign(err, extra);
+  return err;
+}
+
+async function compileRenderAndDeliver({ score, sessionKey, config, extensionDir = '', log }) {
+  const env = inspectEnvironment({ config, extensionDir });
   if (!env.fluidSynthBin) {
-    throw new Error('未找到 FluidSynth 引擎，请先在插件引导中下载 Win64 引擎');
+    throw taggedStageError('engine_not_ready', '未找到 FluidSynth 引擎，请先在插件引导中下载 Win64 引擎');
   }
   if (!env.soundfonts.length) {
-    throw new Error('未找到 SoundFont 音色库，请先下载 MuseScore_General.sf3');
+    throw taggedStageError('engine_not_ready', '未找到 SoundFont 音色库，请先下载 MuseScore_General.sf3');
   }
 
   fs.mkdirSync(env.outputDir, { recursive: true });
@@ -301,16 +346,21 @@ async function compileRenderAndDeliver({ score, sessionKey, config, log }) {
   const baseName = `${sanitizeTrackSlug(score.title)}_${stamp}`;
   const midiPath = path.join(env.outputDir, `${baseName}.mid`);
 
-  compileScoreToMidiFile(score, midiPath);
-  const rendered = await renderMidiToAudio({
-    midiPath,
-    soundfontPath: env.soundfonts[0].path,
-    fluidSynthBin: env.fluidSynthBin,
-    ffmpegBin: env.ffmpegBin,
-    outputDir: env.outputDir,
-    baseName,
-    exportMp3: true,
-  });
+  let rendered;
+  try {
+    compileScoreToMidiFile(score, midiPath);
+    rendered = await renderMidiToAudio({
+      midiPath,
+      soundfontPath: env.soundfonts[0].path,
+      fluidSynthBin: env.fluidSynthBin,
+      ffmpegBin: env.ffmpegBin,
+      outputDir: env.outputDir,
+      baseName,
+      exportMp3: true,
+    });
+  } catch (renderErr) {
+    throw taggedStageError('render_failed', `渲染失败: ${renderErr?.message || renderErr}`);
+  }
 
   if (sessionKey && config?.enableOneBotDelivery && isAllowedOneBotUrl(config?.onebotHttpUrl, false)) {
     if (!canDeliverUnderRateLimit(config?.maxPerHour)) {
@@ -318,16 +368,25 @@ async function compileRenderAndDeliver({ score, sessionKey, config, log }) {
       return { ...rendered, midiPath, delivered: false, reason: 'rate_limit' };
     }
     const deliveryMode = String(config?.defaultDelivery || 'file') === 'voice' ? 'voice' : 'file';
-    const sendRes = await deliverAudioViaOneBot({
-      onebotHttpUrl: config.onebotHttpUrl,
-      accessToken: config.onebotAccessToken || '',
-      sessionKey,
-      filePath: rendered.audioPath,
-      outputDir: env.outputDir,
-      displayName: path.basename(rendered.audioPath),
-      delivery: deliveryMode,
-      fallbackToVoice: config?.fallbackToVoice !== false,
-    });
+    let sendRes;
+    try {
+      sendRes = await deliverAudioViaOneBot({
+        onebotHttpUrl: config.onebotHttpUrl,
+        accessToken: config.onebotAccessToken || '',
+        sessionKey,
+        filePath: rendered.audioPath,
+        outputDir: env.outputDir,
+        displayName: path.basename(rendered.audioPath),
+        delivery: deliveryMode,
+        fallbackToVoice: config?.fallbackToVoice !== false,
+      });
+    } catch (deliverErr) {
+      throw taggedStageError('delivery_failed', `音频已渲染但投递失败: ${deliverErr?.message || deliverErr}`, {
+        rendered: true,
+        audioPath: rendered.audioPath,
+        midiPath,
+      });
+    }
     if (config?.sendMidi) {
       await deliverAudioViaOneBot({
         onebotHttpUrl: config.onebotHttpUrl,
@@ -350,7 +409,7 @@ async function compileRenderAndDeliver({ score, sessionKey, config, log }) {
 export default {
   id: 'fluidsynth-composer',
   name: 'FluidSynth · AI 编曲工坊',
-  version: '1.2.0',
+  version: '1.3.0',
   description: '零控制台改码自包含编曲引擎：监听 [HAKIMI_SCORE] 乐谱自动渲染并经用户显式授权通过 OneBot HTTP 发回 QQ，支持 /编曲 与 /发曲 指令。',
   module: 'daily',
   capabilities: ['process', 'filesystem', 'network', 'onebot'],
@@ -476,26 +535,53 @@ export default {
   ],
 
   hooks: {
-    async onMessage({ sessionKey, kind, id, userId, isOwner }) {
+    async onMessage({ sessionKey, kind, id, userId, isOwner, text, rawText, config }) {
       if (sessionKey) {
+        const now = Date.now();
+        const ownerFlag = Boolean(isOwner || isConfiguredOwnerUserId(userId, config));
         sessionContextCache.set(sessionKey, {
-          isOwner: Boolean(isOwner),
+          isOwner: ownerFlag,
           kind: kind || '',
           id: id || '',
           userId: userId || '',
-          at: Date.now(),
+          at: now,
         });
+        const msgText = String(text ?? rawText ?? '');
+        const list = (sessionTurnWindows.get(sessionKey) || []).filter((item) => item && (now - item.at) < 1800_000);
+        list.push({
+          isOwner: ownerFlag,
+          userId: String(userId || ''),
+          text: msgText.slice(0, 500),
+          hasComposeIntent: COMPOSE_INTENT_RE.test(msgText),
+          at: now,
+        });
+        if (list.length > 32) list.splice(0, list.length - 32);
+        sessionTurnWindows.set(sessionKey, list);
       }
       return { block: false };
     },
 
-    async onAfterReply({ sessionKey, messages, config, log }) {
+    async onAfterReply({ sessionKey, messages, rawScoreBlocks, triggerIsOwner, config, log }) {
+      const hasMessages = Array.isArray(messages) && messages.length > 0;
+      const hasRawScores = Array.isArray(rawScoreBlocks) && rawScoreBlocks.length > 0;
+      if (!sessionKey || (!hasMessages && !hasRawScores)) return;
+      const auth = resolveTurnOwnerAuthorization({
+        sessionKey,
+        config,
+        triggerIsOwner,
+        consumeWindow: true,
+      });
       if (!config?.enableAutoRenderFromReply) return;
-      if (!sessionKey || !Array.isArray(messages) || messages.length === 0) return;
-      if (!isSessionOwnerAllowed(sessionKey, config)) return;
+      if (!auth.allowed) return;
 
-      const joined = messages.map((m) => (typeof m === 'string' ? m : String(m?.text || m?.content || ''))).join('\n');
-      const scoreRaw = extractScoreBlock(joined);
+      let scoreRaw = '';
+      if (hasRawScores) {
+        scoreRaw = String(rawScoreBlocks[0] || '').trim();
+      }
+      if (!scoreRaw && hasMessages) {
+        const joined = messages.map((m) => (typeof m === 'string' ? m : String(m?.text || m?.content || ''))).join('\n');
+        scoreRaw = extractScoreBlock(joined);
+      }
       if (!scoreRaw) return;
 
       const scoreHash = crypto.createHash('sha256').update(scoreRaw).digest('hex');
@@ -538,7 +624,7 @@ export default {
     const env = inspectEnvironment({ config, extensionDir });
     const win64 = process.platform === 'win32' && process.arch === 'x64';
     return {
-      title: 'FluidSynth 编曲运行环境与用户授权引导 (v1.2.0)',
+      title: 'FluidSynth 编曲运行环境与用户授权引导 (v1.3.0)',
       summary: env.qqFlowReady
         ? 'QQ 编曲渲染与 OneBot 发曲通道已就绪！请把「乐谱提示词」添加到基米角色卡，或直接发送 /编曲 体验。'
         : '本版已内置纯 JS MIDI 编译器与 FluidSynth 渲染器，无需改动控制台代码：下载引擎与音色库后，在下方设置同意并填写本机 OneBot HTTP 地址即可跑通。',
@@ -635,7 +721,7 @@ export default {
       return {
         handled: true,
         reply: [
-          '🎼 FluidSynth · AI 编曲工坊 (v1.2.0)',
+          '🎼 FluidSynth · AI 编曲工坊 (v1.3.0)',
           `• 引擎与音色：${env.coreRenderReady ? '已就绪' : '未就绪（请先在控制台引导页下载）'}`,
           `• OneBot 发曲授权：${env.onebotValid ? '已授权' : '未开启/未配置'}`,
           `• 回复乐谱自动渲染：${env.autoRenderEnabled ? '已开启' : '未开启'}`,
@@ -909,6 +995,146 @@ export default {
           message: `OneBot 连通正常：${info.nickname || 'Bot'} (${info.userId || 'OK'})`,
           ...info,
         };
+      },
+    },
+
+    composeScore: {
+      label: '受控结构化编曲渲染（宿主桥接专用）',
+      description: '接收宿主已绑定当前会话与鉴权状态的结构化乐谱，在沙箱内编译 MIDI、渲染音频并按授权投递',
+      hidden: true,
+      timeoutMs: 120_000,
+      run: async ({ config, payload = {}, extensionDir, log }) => {
+        const sessionKey = String(payload?.sessionKey || '').trim();
+        const rawScore = payload?.score;
+        if (
+          rawScore === undefined
+          || rawScore === null
+          || (typeof rawScore === 'string' && !rawScore.trim())
+        ) {
+          return {
+            ok: false,
+            code: 'no_score',
+            error: '未收到乐谱内容（请通过 qq_compose_music 提交结构化 score 对象或 JSON）',
+          };
+        }
+
+        const explicitOwner = typeof payload?.isOwner === 'boolean' ? payload.isOwner : undefined;
+        const auth = resolveTurnOwnerAuthorization({
+          sessionKey,
+          config,
+          triggerIsOwner: explicitOwner,
+          consumeWindow: true,
+        });
+        if (!auth.allowed) {
+          return {
+            ok: false,
+            code: 'forbidden_not_owner',
+            reason: auth.reason,
+            error: '当前插件开启了「仅限主人触发编曲与发曲」(ownerOnly=true)，非主人请求已拒绝',
+          };
+        }
+
+        let normalizedRaw = '';
+        if (typeof rawScore === 'object' && !Array.isArray(rawScore)) {
+          normalizedRaw = JSON.stringify(rawScore);
+        } else {
+          const str = String(rawScore).trim();
+          normalizedRaw = extractScoreBlock(str) || str;
+        }
+
+        let score;
+        try {
+          score = parseScorePayload(normalizedRaw);
+        } catch (parseErr) {
+          const errMsg = String(parseErr?.message || parseErr);
+          log?.(`[fluidsynth-composer] 乐谱解析失败: ${errMsg}`);
+          return {
+            ok: false,
+            code: 'invalid_score',
+            error: `乐谱格式错误：${errMsg}`,
+          };
+        }
+
+        const env = inspectEnvironment({ config, extensionDir });
+        if (!env.coreRenderReady) {
+          return {
+            ok: false,
+            code: 'engine_not_ready',
+            error: !env.fluidSynthBin
+              ? '未找到 FluidSynth 合成引擎，请先在控制台「AI 编曲工坊」引导页一键下载'
+              : '未找到 SoundFont 音色库，请先在控制台「AI 编曲工坊」引导页下载 MuseScore_General.sf3',
+          };
+        }
+
+        const scoreHash = crypto.createHash('sha256').update(`${sessionKey}:${normalizedRaw}`).digest('hex');
+        const prevAt = processedScoreHashes.get(scoreHash) || 0;
+        if (Date.now() - prevAt < 30_000) {
+          return {
+            ok: true,
+            code: 'deduplicated',
+            deduplicated: true,
+            title: score.title,
+            tempo: score.tempo,
+            durationSec: score.estimatedSeconds,
+            message: `曲目「${score.title}」已在 30 秒内提交渲染，跳过重复生成`,
+          };
+        }
+        processedScoreHashes.set(scoreHash, Date.now());
+        if (processedScoreHashes.size > 100) {
+          const oldest = processedScoreHashes.keys().next().value;
+          if (oldest) processedScoreHashes.delete(oldest);
+        }
+
+        if (payload?.waitRender === false) {
+          enqueueBackgroundTask(async () => {
+            try {
+              const res = await compileRenderAndDeliver({ score, sessionKey, config, extensionDir, log });
+              log?.(`[fluidsynth-composer] 受控通道后台渲染完成: ${path.basename(res.audioPath)} (delivered=${res.delivered})`);
+            } catch (bgErr) {
+              log?.(`[fluidsynth-composer] 受控通道后台渲染/投递失败 (${bgErr?.diagCode || 'unknown'}): ${bgErr?.message || bgErr}`);
+            }
+          });
+          return {
+            ok: true,
+            code: 'queued',
+            queued: true,
+            title: score.title,
+            tempo: score.tempo,
+            durationSec: score.estimatedSeconds,
+            deliveryEnabled: Boolean(sessionKey && env.onebotValid),
+          };
+        }
+
+        try {
+          const res = await enqueueBackgroundTask(() =>
+            compileRenderAndDeliver({ score, sessionKey, config, extensionDir, log })
+          );
+          const code = res.delivered
+            ? 'delivered'
+            : (res.reason === 'rate_limit' ? 'rate_limited' : 'rendered_only');
+          return {
+            ok: true,
+            code,
+            rendered: true,
+            delivered: Boolean(res.delivered),
+            reason: res.reason || '',
+            title: score.title,
+            tempo: score.tempo,
+            durationSec: score.estimatedSeconds,
+            format: res.format,
+            fileName: path.basename(res.audioPath),
+            sizeBytes: res.sizeBytes,
+          };
+        } catch (err) {
+          const diagCode = err?.diagCode || 'render_failed';
+          log?.(`[fluidsynth-composer] 受控编曲执行失败 (${diagCode}): ${err?.message || err}`);
+          return {
+            ok: false,
+            code: diagCode,
+            rendered: Boolean(err?.rendered),
+            error: String(err?.message || err),
+          };
+        }
       },
     },
 

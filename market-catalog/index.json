@@ -6,8 +6,8 @@
     {
       "id": "fluidsynth-composer",
       "name": "FluidSynth · AI 编曲工坊",
-      "version": "1.2.0",
-      "description": "零控制台改码自包含编曲引擎：支持监听猫猫回复中的 [HAKIMI_SCORE] 乐谱自动编译 MIDI、调用本机 FluidSynth/FFmpeg 渲染，并经用户显式授权通过 OneBot HTTP 发回 QQ；同时提供 /编曲、/发曲 指令与可选桌面端 MCP 引导。",
+      "version": "1.3.0",
+      "description": "零控制台改码自包含编曲引擎：支持受控 qq_compose_music 结构化乐谱通道与 [HAKIMI_SCORE] 自动编译 MIDI、调用本机 FluidSynth/FFmpeg 渲染，绑定回合主人鉴权并经显式授权通过 OneBot HTTP 发回 QQ。",
       "module": "daily",
       "capsuleId": "fluidsynth-composer",
       "capsuleLabel": "AI 编曲工坊",
@@ -30,9 +30,9 @@
         "network",
         "onebot"
       ],
-      "path": "packages/fluidsynth-composer-v1.2.0.zip",
-      "sha256": "1098fa14be48ae00be97ad5857f0e4a2758397858bdd5e4685637253c0442ba9",
-      "sizeBytes": 39007,
+      "path": "packages/fluidsynth-composer-v1.3.0.zip",
+      "sha256": "c8ac29de7f6e7bb564e142e27dce29599e7dea4816d7ddc13471035641c7bf55",
+      "sizeBytes": 41121,
       "publishedAt": "2026-12-13"
     },
     {

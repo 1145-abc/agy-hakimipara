@@ -130,6 +130,7 @@ function normalizeActionDefs(rawActions) {
         id,
         label: String(rawSpec.label || id).trim().slice(0, 48),
         description: String(rawSpec.description || '').trim().slice(0, 160),
+        hidden: Boolean(rawSpec.hidden),
         ...(timeoutMs ? { timeoutMs } : {}),
         run: rawSpec.run,
       };
@@ -816,7 +817,7 @@ export function createExtensionManager({
             id: act.id,
             label: act.label || act.id,
             description: act.description || '',
-            ...(act.timeoutMs ? { timeoutMs: act.timeoutMs } : {}),
+            ...(act.hidden ? { hidden: true } : {}), ...(act.timeoutMs ? { timeoutMs: act.timeoutMs } : {}),
           };
         }
       }
@@ -1329,7 +1330,7 @@ export function createExtensionManager({
         id: a.id,
         label: a.label,
         description: a.description,
-        ...(a.timeoutMs ? { timeoutMs: a.timeoutMs } : {}),
+        ...(a.hidden ? { hidden: true } : {}), ...(a.timeoutMs ? { timeoutMs: a.timeoutMs } : {}),
       })),
       errorCount: r.errorCount || 0,
       lastError: r.lastError || '',

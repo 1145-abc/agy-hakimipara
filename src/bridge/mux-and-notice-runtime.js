@@ -13,6 +13,7 @@ import {
   parseV2FastEnvelope,
   extractStreamableFastReplyPrefix,
   evaluateReplyGuard,
+  extractAndStripHakimiScoreBlocks,
   executeHostLookup,
   isDefaultInternalSummaryOutput,
   sanitizeInterceptPreview,
@@ -943,7 +944,16 @@ export function createMuxAndNoticeRuntime({
                         const sendCfg = cfg.socialV2?.send ?? {};
                         const maxMsgs = sendCfg.burstEnabled === false ? 1 : Math.max(1, Number(sendCfg.burstMaxMessages) || 8);
                         const maxChars = Math.max(1, Number(sendCfg.maxMessageChars) || 500);
-                        let reconciledRawMessages = fastEnv.messages;
+                        const preExtractedScores = extractAndStripHakimiScoreBlocks(fastEnv.rawBody || '').scoreBlocks;
+                        let reconciledRawMessages = preExtractedScores.length > 0
+                          ? fastEnv.messages.map((m) => extractAndStripHakimiScoreBlocks(m).cleanText).filter(Boolean)
+                          : fastEnv.messages;
+                        if (preExtractedScores.length > 0 && reconciledRawMessages.length === 0) {
+                          reconciledRawMessages = ['🎼 正在为你编曲渲染，稍等一下下喵～'];
+                        }
+                        if (preExtractedScores.length > 0) {
+                          stFast._pendingScoreBlocks = preExtractedScores;
+                        }
                         if (streamSt?.sentSentencePrefix && streamedRawCnt > 0) {
                           const trimmedFullBody = String(fastEnv.rawBody || '').trimStart();
                           if (trimmedFullBody.startsWith(streamSt.sentSentencePrefix)) {

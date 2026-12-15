@@ -652,6 +652,41 @@ export function registerBiliAndDouyinMcpTools({
   );
 
   server.tool(
+    'qq_compose_music',
+    '调用已安装的「AI 编曲工坊 (fluidsynth-composer)」受控通道：直接提交结构化多轨 MIDI 乐谱 JSON（不发进聊天框、不受单条消息字数截断限制），由宿主绑定当前会话并校验主人授权，在沙箱内编译 MIDI、调用 FluidSynth 渲染音频并按插件授权发回当前聊天。可选附带简短 replyText 与 throughSeq 一步收尾。',
+    {
+      key: z.string().describe('目标会话 key，例如 group:123456 或 private:123456'),
+      token: z.string().describe('当前唤醒会话令牌（见提示词【会话身份与令牌】）'),
+      score: z.union([
+        z.record(z.any()),
+        z.string(),
+      ]).describe('结构化乐谱对象或 JSON 字符串：{ title, tempo: 30..240, timeSignature?: [4,4], tracks: [{ instrument, volume?: 0..127, notes: [[pitch, beat, duration, velocity?], ...] }] }'),
+      replyText: z.string().max(400).optional().describe('可选：先向聊天发送的简短自然语言回复（切勿包含乐谱 JSON）'),
+      throughSeq: z.number().int().nonnegative().optional().describe('可选：顺带标记已读的最大消息 seq，实现一步编曲发话收尾'),
+    },
+    async ({ key, token, score, replyText, throughSeq }) => {
+      try {
+        const tok = String(token || '').trim();
+        const data = await agentApi('/api/socialV2/compose-music', {
+          method: 'POST',
+          timeoutMs: 125_000,
+          ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+          body: {
+            key: String(key || '').trim(),
+            token: tok,
+            score,
+            ...(replyText ? { replyText: String(replyText) } : {}),
+            ...(throughSeq !== undefined ? { throughSeq } : {}),
+          },
+        });
+        return { content: [{ type: 'text', text: serializeModelData(data) }] };
+      } catch (error) {
+        return { content: [{ type: 'text', text: `编曲渲染或提交失败：${error?.message ?? error}` }], isError: true };
+      }
+    },
+  );
+
+  server.tool(
     'bili_read_video',
     '读取 B 站视频的标题、UP主、统计、简介、官方/AI 中文字幕时间轴、热门评论，以及 FFmpeg 3×3 九宫格画面雪碧图或高清封面（只读）。当群友或主人在聊天/私信中发来 BV 号、av 号或 bilibili.com / b23.tv / bili2233.cn 链接（含 QQ 哔哩哔哩小程序卡片）时调用。默认 visual="auto" 会在视频无字幕时自动抽取 3×3 九宫格画面雪碧图（仅耗 1 张图 Token 即可看清分镜与硬字幕），有字幕时附带封面；也可显式传 visual="grid" 强制看九宫格画面。',
     {
