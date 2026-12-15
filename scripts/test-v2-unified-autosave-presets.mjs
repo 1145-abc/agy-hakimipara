@@ -253,7 +253,7 @@ test('后端会话同步：自动收尾会话跟随全局更新，单群管理�
     assert.equal(convs.get('group:admin_custom').wakeConfig.maxWakePerHour, undefined);
     assert.equal(convs.get('group:speak_closed').wakeConfig.maxWakePerHour, undefined);
   } finally {
-    try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 }); } catch {}
   }
 });
 

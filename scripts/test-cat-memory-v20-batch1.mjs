@@ -96,7 +96,7 @@ test('1. SelfFacts 猫猫自述一致性记忆：0-Token 自动捕获、排除�
     assert.match(thunderInj, /\[我自己说过的·害怕\].*打雷/);
   } finally {
     mem.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 });
   }
 });
 
@@ -163,7 +163,7 @@ test('2. Promises 未了约定账本：中文口语相对时间解析、到期�
     assert.match(doneList[0].content, /周报/);
   } finally {
     mem.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 });
   }
 });
 
@@ -302,7 +302,7 @@ test('3. 前瞻检索钩子 Hooks + 6 跳循环安全 superseded_by 追新 + 短
     assert.match(turnAfter21m, /分体水冷 ITX 主机/);
   } finally {
     mem.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 });
   }
 });
 
@@ -365,7 +365,7 @@ test('4. groundSleepFact 后台提炼确定性防幻觉核验：拦截编造数�
     assert.match(saved[0].quote, /养了两只银渐层小猫/);
   } finally {
     mem.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 });
   }
 });
 
@@ -423,7 +423,7 @@ test('5. 双权重解耦 (intrinsic_weight) + FSRS <lookup/> 解冻回弹 + epis
     assert.equal(afterThaw[0]?.importance, 4, '主动回想命中后应回弹至初始固有权重 ★4');
   } finally {
     mem.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 });
   }
 });
 
@@ -477,14 +477,14 @@ test('6. 情绪同频召回加成 (1.15x Mood-Congruent Recall) 与沉睡记忆�
     assert.ok(privDormant && (privDormant.id === posFact.id || privDormant.id === negFact.id));
   } finally {
     mem.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 });
   }
 });
 
 test('预召回补全指代、发送确认、按会话清理和过期结果复核', async t => {
   const stateDir = makeTempDir();
   const mem = createSqliteMemoryEngine({stateDir});
-  t.after(() => { mem.close(); fs.rmSync(stateDir,{recursive:true,force:true}); });
+  t.after(() => { mem.close(); fs.rmSync(stateDir,{ recursive: true, force: true, maxRetries: 5, retryDelay: 60 }); });
   for (const id of ['11','22']) {
     const scope = 'private:'+id;
     mem.addFact({scope, ownerUid:id, importance:4, content:'小夏的布偶猫雪球正在家里养病',quote:'布偶猫雪球生病了'});
@@ -528,7 +528,7 @@ test('冲突裁决写入失败时回滚归档，重复裁决不能翻转取代�
   const stateDir = makeTempDir();
   const mem = createSqliteMemoryEngine({ stateDir });
   const db = new DatabaseSync(mem.dbPath);
-  t.after(()=>{db.close(); mem.close(); fs.rmSync(stateDir,{recursive:true,force:true});});
+  t.after(()=>{db.close(); mem.close(); fs.rmSync(stateDir,{ recursive: true, force: true, maxRetries: 5, retryDelay: 60 });});
   db.exec(`INSERT INTO memory_facts (id,scope,content,created_at,updated_at)
     VALUES (1,'group:12','爱喝牛奶',1,1),(2,'group:12','不喝牛奶',2,2);
     INSERT INTO memory_conflicts (scope,left_fact_id,right_fact_id,created_at) VALUES ('group:12',1,2,3);
@@ -544,7 +544,7 @@ test('冲突裁决写入失败时回滚归档，重复裁决不能翻转取代�
 test('预算截断不能抑制没有显示的事实，编辑正文后原话失效', t => {
   const stateDir = makeTempDir();
   const mem = createSqliteMemoryEngine({stateDir});
-  t.after(()=>{mem.close();fs.rmSync(stateDir,{recursive:true,force:true});});
+  t.after(()=>{mem.close();fs.rmSync(stateDir,{ recursive: true, force: true, maxRetries: 5, retryDelay: 60 });});
   const scope='group:593';
   const rows = ['业余时间喜欢参加城市定向越野活动','家里的白色猫咪叫小满','经常去西湖拍摄晚霞','周末喜欢去图书馆看书','喜欢听古典音乐交响曲','刚开始学钢琴练习曲','计划月底去青海湖旅行','养了一只叫小橘的猫'].map((content,i)=>
     mem.addFact({scope,content:content+'，这是第'+i+'条独立的测试记忆',quote:content,importance:4}));
@@ -561,7 +561,7 @@ test('预算截断不能抑制没有显示的事实，编辑正文后原话失�
 test('显式日期能找到正文不含日期的记忆，群内按说话人和注入权限筛选', t => {
   const stateDir = makeTempDir();
   const mem = createSqliteMemoryEngine({stateDir});
-  t.after(()=>{mem.close();fs.rmSync(stateDir,{recursive:true,force:true});});
+  t.after(()=>{mem.close();fs.rmSync(stateDir,{ recursive: true, force: true, maxRetries: 5, retryDelay: 60 });});
   const scope='qq:group:521';
   const common={scope,ownerUid:'83',eventDate:'2026-03-05',kind:'episodic'};
   const wanted=mem.addFact({...common,content:'去西湖边拍了一组白鹭照片'});

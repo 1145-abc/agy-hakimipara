@@ -407,5 +407,5 @@ try {
 
   console.log('\n🎉 All 5 Autonomy v20 suites passed!');
 } finally {
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 });
 }

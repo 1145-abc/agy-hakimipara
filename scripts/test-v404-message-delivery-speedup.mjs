@@ -933,3 +933,44 @@ test('CSS Decoupling Stage 1 & Paired-State Specificity Guard: 纯布局防溢�
     }
   }
 });
+
+test('Issue #62 Complete Closure: 全仓测试脚本零遗漏接线、跨主题自动保存零拦截、零孤儿 #liveConnPill 与亮/暗零双写重复盒模型门禁', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  const testCmd = String(pkg?.scripts?.test || '');
+  const scriptTests = fs.readdirSync(path.join(REPO_ROOT, 'scripts'))
+    .filter((n) => /^test-.*\.mjs$/.test(n))
+    .map((n) => `scripts/${n}`);
+  for (const rel of scriptTests) {
+    assert.ok(testCmd.includes(rel), `package.json scripts.test 不得遗漏测试套件: ${rel}`);
+  }
+  assert.ok(testCmd.includes('src/core/session-router.test.mjs'), 'session-router.test.mjs 必须纳入 npm test');
+
+  const compCss = fs.readFileSync(path.join(REPO_ROOT, 'public', 'styles', 'components.css'), 'utf8');
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public', 'styles', 'liquid-glass.css'), 'utf8');
+  const enhJs = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'liquid-glass-enhancers.js'), 'utf8');
+
+  for (const anchor of [
+    '.live-inject-bar.lg-imessage-composer > .live-inject-capsule',
+    '.slang-batch-bar',
+    '.lg-settings-rows > .row + .row',
+    '.mem-detail-pane .mem-sub-section:is(.mem-public-section, .mem-dm-section)',
+    ':is(.lg-media-capsule, .lg-seg-pills, .lg-tag-seg)',
+  ]) {
+    assert.ok(compCss.includes(anchor), `components.css 应承载 Stage 5 跨主题盒模型规则: ${anchor}`);
+  }
+  assert.equal(lgCss.includes('#liveConnPill'), false, 'liquid-glass.css 不应残留无 DOM 引用的 #liveConnPill 孤儿选择器');
+
+  const slangLightDark = lgCss.match(/html(?::not\(\[data-theme="dark"\]\)|\[data-theme="dark"\]):not\(\[data-theme-variant\^="google-"\]\)\s+\.slang-batch-bar\s*\{[^}]*\}/g) || [];
+  assert.equal(slangLightDark.length, 2);
+  for (const blk of slangLightDark) {
+    assert.equal(/(?:padding|margin-top|gap|flex-wrap)\s*:/.test(blk), false, `.slang-batch-bar 亮/暗皮肤块不应再双写布局属性: ${blk}`);
+  }
+
+  const autoSaveFnMatch = enhJs.match(/function scheduleSectionAutoSave\([\s\S]*?\n  \}/);
+  assert.ok(autoSaveFnMatch, '应存在 scheduleSectionAutoSave 实现');
+  assert.equal(
+    /isGoogleVariantMode|data-theme-variant/.test(autoSaveFnMatch[0]),
+    false,
+    'scheduleSectionAutoSave 严禁因省电/磨砂主题分支拦截自动保存业务逻辑'
+  );
+});
