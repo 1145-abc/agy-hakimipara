@@ -455,10 +455,8 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
 
   if (hint) {
     const extMode = getEffectiveEngineMode();
-    const nextHint = curFam
-      ? (isExternalEngineActive()
-        ? `${extMode === 'gemini-api' ? 'Gemini API' : 'OpenAI 兼容 API'} 直连 · 由服务端决定`
-        : `${activeSupportedKeys.length} 档可用`)
+    const nextHint = (curFam && isExternalEngineActive())
+      ? `${extMode === 'gemini-api' ? 'Gemini API' : 'OpenAI 兼容 API'} 直连 · 由服务端决定`
       : '';
     if (hint.textContent !== nextHint) {
       hint.textContent = nextHint;

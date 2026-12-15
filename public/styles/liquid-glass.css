@@ -974,6 +974,7 @@ button.ms-model-card.is-selected {
 .ms-effort-hint > .ms-route-id-meta { font-size: 11px; opacity: 0.62; padding: 0; background: none; }
 .ms-effort-hint > .ms-route-id-meta::before { content: "·"; margin-right: 8px; font-family: inherit; }
 #dshEffortMsg:not(.err) { display: none; }
+#msEffortSupportHint:empty { display: none; }
 #dshEffortNote, #section-engine .ms-save-row { display: none !important; }
 .ms-lg-thumb {
   position: absolute;
@@ -5994,6 +5995,10 @@ html:not([data-theme-variant^="google-"]) #section-engine .ms-step-title { font-
 html:not([data-theme-variant^="google-"]) #section-engine .ms-provider-meta, html:not([data-theme-variant^="google-"]) #section-engine .ms-route-id-meta { font-size: 11.5px; opacity: 0.66; }
 html:not([data-theme-variant^="google-"]) #dshEffortNote { font-size: 11.5px; opacity: 0.72; margin-top: 6px !important; }
 html:not([data-theme-variant^="google-"]) #section-silent, html:not([data-theme-variant^="google-"]) #section-feedback { padding: 15px 19px; }
+html:not([data-theme-variant^="google-"]) #section-silent { padding: 9px 18px !important; min-height: 0; align-self: start; }
+#section-silent .silent-head-info { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+#section-silent h2 { font-size: 14.5px; margin: 0 !important; }
+#section-silent .meta { font-size: 12px; margin: 0 !important; }
 html:not([data-theme-variant^="google-"]) #feedbackQrThumbBtn img { width: 52px !important; }
 html:not([data-theme-variant^="google-"]) .topbar-actions #themeToggle { display: none; }
 html:not([data-theme-variant^="google-"]) .topbar .breadcrumb { color: color-mix(in srgb, var(--muted) 78%, transparent); font-weight: 500; }
