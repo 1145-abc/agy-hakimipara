@@ -464,7 +464,7 @@ test('3. 零常驻 Token IDE 技能与 scripts/soul-card-cli.mjs 子进程全生
   const skillPath = path.join(REPO_ROOT, 'skills', 'soul-card-studio', 'SKILL.md');
   assert.ok(fs.existsSync(skillPath), 'skills/soul-card-studio/SKILL.md 必须存在');
   const skillText = fs.readFileSync(skillPath, 'utf8');
-  assert.match(skillText, /^---\nname:\s*soul-card-studio\n/m);
+  assert.match(skillText, /^---\r?\nname:\s*soul-card-studio\r?\n/m);
   assert.ok(skillText.includes('soul-card-cli.mjs'));
 
   const tmpDataDir = makeTempDir('agy-soul-cli-');
