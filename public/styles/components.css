@@ -4381,11 +4381,16 @@ input[type="number"]::-webkit-outer-spin-button {
   height: 32px;
   min-height: 32px;
   margin-top: 0;
+  margin-bottom: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 5.5px;
+  line-height: 1;
+  box-sizing: border-box;
+  vertical-align: middle;
 }
-.mem-shell > .mem-topbar > .mem-top-metrics > :is(#memV2SleepNowBtn, #memV2FlushBtn) svg {
+.mem-shell > .mem-topbar > .mem-top-metrics > :is(#memV2FlushBtn, #memV2SleepNowBtn, #memV2RefreshBtn) :is(svg, .lg-sf-ico) {
   width: 14px;
   height: 14px;
   flex-shrink: 0;
@@ -4393,4 +4398,64 @@ input[type="number"]::-webkit-outer-spin-button {
 .mem-shell > .mem-sleep-strip {
   padding: 0 2px;
   margin-top: -2px;
+}
+
+/* ── Issue #62 CSS Decoupling Stage 1: 跨主题纯布局、防溢出与桌宠舞台骨架 ── */
+:is(label.bili-switch-item, div.bili-switch-item > label:first-child) > div,
+label.v2-tool-item > span:not(.lg-toggle) {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+:is(.lg-inset-row, .setting-row, .setting-row-ctrl) > .aq-select {
+  width: auto;
+  min-width: 176px;
+  max-width: min(360px, 100%);
+  flex: 0 1 auto;
+}
+.lg-capsule-group > :is(.icon-button, .update-pill-btn, button) {
+  box-sizing: border-box;
+  margin: 0;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+#section-onboarding-step2 > :is(.ob-import-hero, details.settings-group, .ob-mode-tabs) {
+  margin-top: 12px;
+  margin-bottom: 16px;
+}
+#section-onboarding-step2 :is(#obReverseBox, #obForwardBox) {
+  margin-top: 4px;
+  margin-bottom: 16px;
+}
+:is(.tool-log-table, .slang-scroll) > table {
+  margin: 0;
+}
+:is(.lg-media-capsule, .lg-seg-pills) > button {
+  padding: 4px 11px;
+  min-height: 28px;
+  font-size: 12px;
+}
+:is(.lg-tag-seg, .lg-seg-pills, .wp-kind-tabs).has-lg-thumb {
+  position: relative;
+  overflow: visible;
+}
+.lg-pet-hero-card {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.lg-pet-stage-card {
+  flex: 1;
+  min-width: 310px;
+  min-height: 460px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.lg-pet-bubble {
+  width: 100%;
+  padding: 11px 14px;
+  border-radius: 14px;
+  line-height: 1.55;
+  font-size: 13px;
 }

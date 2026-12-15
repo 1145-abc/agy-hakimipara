@@ -3203,7 +3203,7 @@ test('Liquid Glass v3.5.0-beta.44: 桌宠内嵌舞台与桌面悬浮窗液态玻
 test('Liquid Glass v3.5.0-beta.45: 苹果 HIG 六项收官 — 标题去工程术语、macOS ⌘K 快捷键自适应、偏好开关即时自动落盘、编辑器阅读底衬、11px 字号底线与无横线内嵌横幅', () => {
   const repoDir = fs.existsSync(path.join(process.cwd(), 'public', 'console.html'))
     ? process.cwd()
-    : path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+    : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const pubStyles = path.join(repoDir, 'public', 'styles');
   const baseCss = fs.readFileSync(path.join(pubStyles, 'base.css'), 'utf8');
   const compCss = fs.readFileSync(path.join(pubStyles, 'components.css'), 'utf8');
@@ -3324,7 +3324,7 @@ test('Liquid Glass v3.5.0-beta.45: 苹果 HIG 六项收官 — 标题去工程�
 test('Liquid Glass v3.5.0-beta.46: 全量清零 <11px 微字、#onebotWarn 无竖线横幅、17 处内层按钮单色 SF 图标与 18 分区精准防误触自动落盘', () => {
   const repoDir = fs.existsSync(path.join(process.cwd(), 'public', 'console.html'))
     ? process.cwd()
-    : path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+    : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const pubStyles = path.join(repoDir, 'public', 'styles');
   for (const cssFile of ['base.css', 'components.css', 'liquid-glass.css']) {
     const css = fs.readFileSync(path.join(pubStyles, cssFile), 'utf8');
@@ -3435,7 +3435,7 @@ test('Liquid Glass v3.5.0-beta.46: 全量清零 <11px 微字、#onebotWarn 无�
 test('Liquid Glass v3.5.0-beta.47: 弹窗按钮 macOS 右主左消语序、catModal 液态玻璃与全局 Esc、隐藏数字微调箭头、JS 动态模板零微字/零虚线、清空微红防呆与滚动防穿透', () => {
   const repoDir = fs.existsSync(path.join(process.cwd(), 'public', 'console.html'))
     ? process.cwd()
-    : path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+    : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const consoleHtml = assembleConsoleTemplate(path.join(repoDir, 'public', 'console.html'));
   const liquidCss = fs.readFileSync(path.join(repoDir, 'public', 'styles', 'liquid-glass.css'), 'utf8');
   const coreJs = fs.readFileSync(path.join(repoDir, 'public', 'views', 'core.js'), 'utf8');
@@ -3476,7 +3476,7 @@ test('Liquid Glass v3.5.0-beta.47: 弹窗按钮 macOS 右主左消语序、catMo
 test('Liquid Glass v3.5.0-beta.48: 五项苹果流体动效收官 — <details> 平滑高度插值、View Transition 主题交叉溶解、自动保存静默微回执、一级切页焦平面凝结与悬浮桌宠气泡弹簧', () => {
   const repoDir = fs.existsSync(path.join(process.cwd(), 'public', 'console.html'))
     ? process.cwd()
-    : path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+    : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const liquidCss = fs.readFileSync(path.join(repoDir, 'public', 'styles', 'liquid-glass.css'), 'utf8');
   const routerJs = (fs.readFileSync(path.join(repoDir, 'public', 'views', 'router.js'), 'utf8') + '\n' + fs.readFileSync(path.join(repoDir, 'public', 'views', 'overview-dashboard.js'), 'utf8'));
   const petSidecarCss = fs.readFileSync(path.join(repoDir, 'sidecars', 'pet', 'renderer', 'styles.js'), 'utf8');
@@ -3583,7 +3583,7 @@ test('Liquid Glass v3.5.0-beta.48: 五项苹果流体动效收官 — <details> 
 test('Liquid Glass v3.5.0-beta.49: 浅色模式五维高可读性光学与排版升级 — brightness(1.09) contrast(0.92) 匀光托底、冰瓷底衬、微米白芯双层字影、去蓝深石板墨色与内嵌分层', () => {
   const repoDir = fs.existsSync(path.join(process.cwd(), 'public', 'console.html'))
     ? process.cwd()
-    : path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+    : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const liquidCss = fs.readFileSync(path.join(repoDir, 'public', 'styles', 'liquid-glass.css'), 'utf8');
   const liquidJs = fs.readFileSync(path.join(repoDir, 'public', 'views', 'liquid-glass.js'), 'utf8');
   const petHtml = fs.readFileSync(path.join(repoDir, 'public', 'pet.html'), 'utf8');
@@ -3620,7 +3620,7 @@ test('Liquid Glass v3.5.0-beta.49: 浅色模式五维高可读性光学与排版
 test('Liquid Glass v3.5.0-beta.50: Apple HIG 顶栏操作区去套娃描边、组内子按钮零位移同心中轴锁定、只读状态点去胶囊化与呼吸间距', () => {
   const repoDir = fs.existsSync(path.join(process.cwd(), 'public', 'console.html'))
     ? process.cwd()
-    : path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+    : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const liquidCss = fs.readFileSync(path.join(repoDir, 'public', 'styles', 'liquid-glass.css'), 'utf8');
 
   // 0) 全局样式护栏校验：花括号配平、零刺眼荧光绿、零虚线框、零 <11px 微小字号

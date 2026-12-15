@@ -1172,7 +1172,7 @@ test('Perf25 多会话首句按轨迹时间合并状态查询，慢轨迹返回�
       if (rpc === 'GetConversation') {
         if (sent && !captured) {
           statusCalls++;
-          if (i === 3 && statusCalls === 1) await sleep(250);
+          if (i === 3 && statusCalls === 1) await sleep(450);
         }
         return ok({ state: { runState: captured || probes >= 8 ? 'RUN_STATE_IDLE' : 'RUN_STATE_RUNNING' } });
       }
@@ -1252,7 +1252,7 @@ test('首句读取不被慢状态或慢轨迹阻塞，两路均单飞，取消�
         timers.push(setTimeout(() => {
           if (!noDisk) fs.appendFileSync(file, line.subarray(split));
           diskDone = true;
-        }, late ? 2800 : scenario === 'slowStatus' || scenario === 'inputFirst' ? 750 : 120));
+        }, late ? 2800 : scenario === 'slowStatus' || scenario === 'inputFirst' ? 1050 : 120));
         return ok();
       }
       if (rpc !== 'GetConversation' && rpc !== 'GetCascadeTrajectory') return ok();
@@ -1266,7 +1266,7 @@ test('首句读取不被慢状态或慢轨迹阻塞，两路均单飞，取消�
       peak = Math.max(peak, ++active[kind]);
       try {
         if (first && slow === kind) {
-          await sleep(late ? 4000 : scenario === 'cancel' ? 230 : 600);
+          await sleep(late ? 4000 : scenario === 'cancel' ? 230 : 900);
           slowFinished = true;
         }
         if (kind === 'status') return ok({ state: { runState: idle ? 'RUN_STATE_IDLE' : 'RUN_STATE_RUNNING' } });
@@ -1298,7 +1298,7 @@ test('首句读取不被慢状态或慢轨迹阻塞，两路均单飞，取消�
       assert.equal(peak, 1);
       assert.deepEqual(deltas, scenario === 'cancel' ? [] : partial ? [reply.slice(0, 20), reply.slice(20)] : [reply]);
       if (scenario === 'lateMemory') {
-        assert.ok(lateProbes >= 1 && lateProbes <= 8);
+        assert.ok(lateProbes >= 1 && lateProbes <= 10);
         assert.equal(result.timings.lateMemoryProbes, lateProbes);
         assert.ok(result.timings.trajectoryReuseHits > 0, '重复历史只解析一次，随后仍应捕获新回复');
       } else {

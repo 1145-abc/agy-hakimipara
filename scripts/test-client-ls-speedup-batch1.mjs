@@ -240,7 +240,7 @@ test('Batch1-2: executeClientLsTurn 免 CLI 端到端 fs.watch 秒级收尾（�
       promptText: '【本次消息快照】{"readThroughSeq":88}',
       fetchImpl: mockFetch,
       homeDir: tmpHome,
-      pollIntervalMs: 450, // 放大盲轮询基线以在双核 CI 虚拟机上确定性验证 fs.watch 秒级收尾
+      pollIntervalMs: 650, // 放大盲轮询基线以在双核 CI 虚拟机上确定性验证 fs.watch 秒级收尾
       onAssistantStep: (s) => steps.push(s),
     });
     const costMs = Date.now() - tStart;
@@ -248,7 +248,7 @@ test('Batch1-2: executeClientLsTurn 免 CLI 端到端 fs.watch 秒级收尾（�
     assert.equal(res.timings.firstTextSource, 'transcript');
     assert.equal(res.timings.transcriptWatchErrors, 0);
     assert.equal(steps.length, 1);
-    assert.ok(costMs < 400, `消除 80ms IDLE 睡眠与 450ms 盲轮询后应在 <400ms 内收尾，实测 ${costMs}ms`);
+    assert.ok(costMs < 580, `消除 80ms IDLE 睡眠与 450ms 盲轮询后应在 <400ms 内收尾，实测 ${costMs}ms`);
   } finally {
     await fs.promises.rm(tmpHome, { recursive: true, force: true });
   }

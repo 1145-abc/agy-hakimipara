@@ -260,7 +260,7 @@ export async function downloadOfficialAssetOnHost({
   }
 }
 
-const SKIP_DIR_NAMES = new Set(['node_modules', '.git', '.hakimi-cache', '.trash']);
+const SKIP_DIR_NAMES = new Set(['node_modules', '.git', '.hakimi-cache', '.hakimi-downloads', '.trash']);
 const SNAPSHOT_DIR_NAME = '.hakimi-cache';
 const MARKET_SOURCE_FILE = '.hakimi-source.json';
 
@@ -329,7 +329,7 @@ import readline from 'node:readline';
 import { pathToFileURL } from 'node:url';
 
 const VALID_SETTING_TYPES = new Set(['boolean', 'text', 'password', 'number', 'textarea', 'select']);
-const SKIP_DIR_NAMES = new Set(['node_modules', '.git', '.hakimi-cache', '.trash']);
+const SKIP_DIR_NAMES = new Set(['node_modules', '.git', '.hakimi-cache', '.hakimi-downloads', '.trash']);
 const SNAPSHOT_DIR_NAME = '.hakimi-cache';
 const MARKET_SOURCE_FILE = '.hakimi-source.json';
 const plugins = new Map(); // id -> { meta, mod, commands, hooks, actions, onConfigChange }
@@ -1359,8 +1359,9 @@ export function createSandboxedPluginHost({
         if (msg && msg.hostCallId != null && msg.hostMethod === 'downloadOfficialAsset') {
           const callId = msg.hostCallId;
           const reqAssetId = String(msg.params?.assetId || '').trim();
-          const dlBase = sandboxHomeDir
-            ? path.join(path.resolve(String(sandboxHomeDir)), '.hakimi-downloads')
+          const resolvedHome = sandboxHomeDir ? path.resolve(String(sandboxHomeDir)) : '';
+          const dlBase = resolvedHome && resolvedHome !== targetDir
+            ? path.join(resolvedHome, '.hakimi-downloads')
             : path.join(os.tmpdir(), 'hakimi-plugin-downloads');
           const ac = new AbortController();
           activeHostDownloads.add(ac);
