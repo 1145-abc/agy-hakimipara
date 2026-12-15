@@ -4597,3 +4597,104 @@ button.sess-detail-chevron {
   overflow-x: auto;
   scrollbar-width: none;
 }
+
+/* ── Issue #62 CSS Decoupling Stage 4: 猫的记忆、运行总览、模型工作台、围观输入舱与表情卡片结构层 ── */
+#section-observability #ovMemoryTile .ov-flag + .ov-flag::before {
+  content: "·";
+  margin: 0 5px;
+}
+#ovActivityInline.ov-stat-bar {
+  gap: 0;
+  row-gap: 3px;
+  margin-top: 0;
+  align-items: center;
+}
+#ovActivityInline > .ov-stat-chip > .lg-sf-ico {
+  width: 13px;
+  height: 13px;
+}
+#ovActivityInline > .ov-stat-chip + .ov-stat-chip::before {
+  content: "·";
+  margin: 0 8px;
+  font-weight: 600;
+}
+#dshEffortNote {
+  font-size: 11.5px;
+  margin-top: 6px;
+}
+button.ms-scope-item:hover:not(:disabled),
+button.ms-scope-item.is-active:hover:not(:disabled) {
+  z-index: 2;
+}
+.ms-scope-name > .lg-sf-ico {
+  width: 13.5px;
+  height: 13.5px;
+  display: inline-block;
+  vertical-align: -2px;
+  margin-right: 5px;
+}
+#officialStickerPacksBox {
+  padding: 14px 18px;
+  border-radius: 18px;
+}
+.official-pack-card {
+  padding: 13px 15px;
+  border-radius: 15px;
+}
+.mem-sub-tabs {
+  padding: 3.5px;
+  gap: 3px;
+  border-radius: 12px;
+}
+.v2-hub-tabs {
+  padding: 4px;
+  gap: 3px;
+  border-radius: 999px;
+}
+.mem-tag-chip > button {
+  padding: 0 3px;
+  min-height: 0;
+  height: auto;
+  border-radius: 999px;
+}
+.mem-shell .mem-split > .mem-detail-pane {
+  padding: 18px 20px;
+}
+.mem-shell .mem-metric-pill {
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  gap: 5px;
+}
+.mem-shell .mem-metric-pill + .mem-metric-pill::before {
+  content: "·";
+  margin: 0 9px;
+  font-weight: 600;
+}
+.mem-shell > .mem-topbar > .mem-top-metrics > :is(#memV2FlushBtn, #memV2SleepNowBtn) {
+  padding: 0 13.5px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.wake-monitor-item .wake-group-tune {
+  padding: 11px 2px 3px;
+  margin-top: 4px;
+  gap: 9px;
+}
+.live-inject-bar.lg-imessage-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 0 0;
+}
+.live-inject-bar.lg-imessage-composer #liveInjectText {
+  flex: 1 1 220px;
+  min-height: 32px;
+  padding: 6px 8px;
+  resize: none;
+}
+.slang-batch-count {
+  font-size: 12px;
+  font-weight: 600;
+  margin-right: 4px;
+}

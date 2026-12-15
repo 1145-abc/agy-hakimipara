@@ -882,7 +882,11 @@ test('CSS Decoupling Stage 1 & Paired-State Specificity Guard: 纯布局防溢�
     !compCss.includes('data-theme-variant'),
     'components.css 结构层必须保持 0 条主题否定/限定选择器',
   );
+  const baseCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/base.css'), 'utf8');
+  assert.ok(!baseCss.includes('data-theme-variant'), 'base.css 必须保持 0 条主题否定/限定选择器');
+  assert.ok(baseCss.includes('--layout-row-pad:'), 'base.css 应定义 Stage 2 跨主题行密度令牌 --layout-row-pad');
   for (const anchor of [
+    // Stage 1
     'label.v2-tool-item > span:not(.lg-toggle)',
     ':is(.lg-inset-row, .setting-row, .setting-row-ctrl) > .aq-select',
     '.lg-capsule-group > :is(.icon-button, .update-pill-btn, button)',
@@ -890,6 +894,20 @@ test('CSS Decoupling Stage 1 & Paired-State Specificity Guard: 纯布局防溢�
     '.lg-pet-hero-card',
     '.lg-pet-stage-card',
     '.lg-pet-bubble',
+    // Stage 2
+    ':is(.bili-switch-grid, .setting-list, .lg-inset-group, .v2-tool-list)',
+    ':is(.setting-row, .lg-inset-row)',
+    '.lg-callout-banner',
+    // Stage 3
+    'button.sess-detail-chevron',
+    '#sdCloseBtn.sess-drawer-close',
+    '#memoryJumpNav.v2-main-tabs',
+    ':is(.tool-log-table, .slang-scroll) :is(thead th, tr:first-child > th)',
+    // Stage 4
+    '#ovActivityInline.ov-stat-bar',
+    '#officialStickerPacksBox',
+    '.official-pack-card',
+    '.live-inject-bar.lg-imessage-composer',
   ]) {
     assert.ok(compCss.includes(anchor), `components.css 缺少 Stage 1 下沉跨主题结构规则: ${anchor}`);
   }
