@@ -244,45 +244,54 @@ function animateMemPane(paneEl, subOnly = false) {
 }
 
 const memAvatarDataUriCache = new Map();
+const memAvatarInFlightMap = new Map();
+
+function fetchMemAvatarDataUriMcp(uid) {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid) return Promise.resolve('ERR');
+  const cached = memAvatarDataUriCache.get(cleanUid);
+  if (cached) return Promise.resolve(cached);
+  const existing = memAvatarInFlightMap.get(cleanUid);
+  if (existing) return existing;
+  const p = api(`/api/memory-v2/avatar?uid=${encodeURIComponent(cleanUid)}&format=json`)
+    .then((r) => {
+      const val = (r?.ok && r.dataUri) ? r.dataUri : 'ERR';
+      memAvatarDataUriCache.set(cleanUid, val);
+      return val;
+    })
+    .catch(() => {
+      memAvatarDataUriCache.set(cleanUid, 'ERR');
+      return 'ERR';
+    })
+    .finally(() => {
+      memAvatarInFlightMap.delete(cleanUid);
+    });
+  memAvatarInFlightMap.set(cleanUid, p);
+  return p;
+}
+
+function applyResolvedAvatarToImg(img, val) {
+  if (!img || !img.isConnected) return;
+  if (!val || val === 'ERR') {
+    img.style.display = 'none';
+    if (img.nextElementSibling) img.nextElementSibling.style.display = '';
+  } else {
+    img.src = val;
+    img.style.display = 'block';
+    if (img.nextElementSibling) img.nextElementSibling.style.display = 'none';
+  }
+}
 
 function loadAvatarViaMcpProxy(img, uid) {
   if (!uid || !img || !img.isConnected) return;
   const cached = memAvatarDataUriCache.get(uid);
   if (cached) {
-    if (cached === 'ERR') {
-      img.style.display = 'none';
-      if (img.nextElementSibling) img.nextElementSibling.style.display = '';
-    } else {
-      img.src = cached;
-      img.style.display = 'block';
-      if (img.nextElementSibling) img.nextElementSibling.style.display = 'none';
-    }
+    applyResolvedAvatarToImg(img, cached);
     return;
   }
-  api(`/api/memory-v2/avatar?uid=${encodeURIComponent(uid)}&format=json`)
-    .then((r) => {
-      if (r?.ok && r.dataUri) {
-        memAvatarDataUriCache.set(uid, r.dataUri);
-        if (img.isConnected) {
-          img.src = r.dataUri;
-          img.style.display = 'block';
-          if (img.nextElementSibling) img.nextElementSibling.style.display = 'none';
-        }
-      } else {
-        memAvatarDataUriCache.set(uid, 'ERR');
-        if (img.isConnected) {
-          img.style.display = 'none';
-          if (img.nextElementSibling) img.nextElementSibling.style.display = '';
-        }
-      }
-    })
-    .catch(() => {
-      memAvatarDataUriCache.set(uid, 'ERR');
-      if (img.isConnected) {
-        img.style.display = 'none';
-        if (img.nextElementSibling) img.nextElementSibling.style.display = '';
-      }
-    });
+  void fetchMemAvatarDataUriMcp(uid).then((val) => {
+    applyResolvedAvatarToImg(img, val);
+  });
 }
 
 function bindAvatarFallbacks(root) {
@@ -655,7 +664,17 @@ function setMemTopTab(tab, { animate = true, forceRefresh = false } = {}) {
     clearTimeout(__memTabHydrateTimer);
     __memTabHydrateTimer = 0;
   }
-  if (tab !== 'users') {
+  if (tab === 'users') {
+    const profList = document.getElementById('memV2ProfileList');
+    if (profList?.__memAvatarsDeferred) {
+      profList.__memAvatarsDeferred = false;
+      bindAvatarFallbacks(profList);
+    }
+    if (profList?.__memDetailDeferred) {
+      profList.__memDetailDeferred = false;
+      renderMemDetailPane(null, true);
+    }
+  } else {
     const lastAt = Number(__memTabFetchAt[tab]) || 0;
     const isFresh = !forceRefresh && lastAt > 0 && (Date.now() - lastAt) < 30000;
     if (!isFresh) {
@@ -1589,9 +1608,22 @@ function renderMemMemberList({ skipDetailRender = false } = {}) {
       </div>
     </button>`;
   }).join('');
-  bindAvatarFallbacks(profList);
+  const usersTabVisible = memUiState.topTab === 'users';
+  if (usersTabVisible || !window.__CAT_SIDECAR__?.mcpApp) {
+    profList.__memAvatarsDeferred = false;
+    bindAvatarFallbacks(profList);
+  } else {
+    profList.__memAvatarsDeferred = true;
+  }
   profList.scrollTop = prevScrollTop;
-  if (!skipDetailRender) renderMemDetailPane(null, true);
+  if (!skipDetailRender) {
+    if (usersTabVisible) {
+      profList.__memDetailDeferred = false;
+      renderMemDetailPane(null, true);
+    } else {
+      profList.__memDetailDeferred = true;
+    }
+  }
 }
 
 function syncMemGroupDropdowns(r) {
@@ -1722,11 +1754,21 @@ function applySqliteMemoryOverviewData(r, { skipDetailRender = false, loadActive
 }
 
 async function refreshSqliteMemoryOverview({ skipDetailRender = false } = {}) {
-  if (typeof loadSemanticAuxPanel === 'function') void loadSemanticAuxPanel();
-  if (typeof loadMemIdentityLinksPanel === 'function') void loadMemIdentityLinksPanel();
+  const semSec = document.getElementById('section-semantic-aux');
+  if (semSec && !semSec.hidden && typeof loadSemanticAuxPanel === 'function') void loadSemanticAuxPanel();
+  if (memUiState.topTab === 'users' && typeof loadMemIdentityLinksPanel === 'function') void loadMemIdentityLinksPanel();
   const profList = document.getElementById('memV2ProfileList');
   const factList = document.getElementById('memV2FactList');
   if (!profList && !factList) return;
+  if (
+    memUiState.topTab === 'starmap'
+    && typeof memStarmapState !== 'undefined'
+    && typeof loadMemStarmapTab === 'function'
+    && !memStarmapState.nodes.length
+    && !memStarmapState.inFlight
+  ) {
+    void loadMemStarmapTab({ softRefresh: false });
+  }
   if (!memUiState.overview && typeof __ovLastMemOverview === 'object' && __ovLastMemOverview?.ok) {
     try {
       applySqliteMemoryOverviewData(__ovLastMemOverview, { skipDetailRender: true, loadActiveSubTab: false, isOptimisticWarm: true });

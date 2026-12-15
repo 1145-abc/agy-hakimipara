@@ -535,25 +535,58 @@ export function buildMcpConsoleHtml() {
     return p === 'api/status';
   }
 
+  function isLowPriorityMediaTask(task) {
+    var m = String((task && task.args && task.args.method) || 'GET').toUpperCase();
+    if (m !== 'GET') return false;
+    var p = String((task && task.args && task.args.path) || '');
+    while (p.charAt(0) === '/') p = p.slice(1);
+    return p.indexOf('api/memory-v2/avatar') === 0 || p.indexOf('api/stickers/image') === 0;
+  }
+
   function pumpQueue() {
     while (queue.length > 0 && (inFlight + statusInFlight) < MAX_TOTAL_INFLIGHT) {
       var dispatched = false;
-      for (var i = 0; i < queue.length; i += 1) {
-        var cand = queue[i];
-        if (isStatusProbeTask(cand)) {
-          if (statusInFlight < MAX_STATUS_CONCURRENT) {
+      var i;
+      var cand;
+      // 1) 优先派发 api/status 探活快车道
+      if (statusInFlight < MAX_STATUS_CONCURRENT) {
+        for (i = 0; i < queue.length; i += 1) {
+          cand = queue[i];
+          if (isStatusProbeTask(cand)) {
             queue.splice(i, 1);
             statusInFlight += 1;
             runTask(cand, true);
             dispatched = true;
             break;
           }
-        } else if (inFlight < MAX_CONCURRENT) {
-          queue.splice(i, 1);
-          inFlight += 1;
-          runTask(cand, false);
-          dispatched = true;
-          break;
+        }
+        if (dispatched) continue;
+      }
+      // 2) 优先派发前台交互数据请求（如 starmap / overview / 配置保存），绝不被批量头像或贴纸缩略图队头阻塞
+      if (inFlight < MAX_CONCURRENT) {
+        for (i = 0; i < queue.length; i += 1) {
+          cand = queue[i];
+          if (!isStatusProbeTask(cand) && !isLowPriorityMediaTask(cand)) {
+            queue.splice(i, 1);
+            inFlight += 1;
+            runTask(cand, false);
+            dispatched = true;
+            break;
+          }
+        }
+        if (dispatched) continue;
+      }
+      // 3) 后台缩略图/头像请求仅在前台完全空闲（inFlight === 0）时单槽涓流拉取，始终预留 1 个交互槽位秒响应点击
+      if (inFlight === 0) {
+        for (i = 0; i < queue.length; i += 1) {
+          cand = queue[i];
+          if (isLowPriorityMediaTask(cand)) {
+            queue.splice(i, 1);
+            inFlight += 1;
+            runTask(cand, false);
+            dispatched = true;
+            break;
+          }
         }
       }
       if (!dispatched) break;

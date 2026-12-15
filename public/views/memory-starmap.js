@@ -158,7 +158,28 @@ function ensureStarmapAvatarImage(uid) {
     memStarmapState.avatarImgs.set(rawUid, 'ERR');
     return null;
   }
-  if (window.__CAT_SIDECAR__?.mcpApp && !dataUri) return null;
+  if (window.__CAT_SIDECAR__?.mcpApp && !dataUri) {
+    if (typeof fetchMemAvatarDataUriMcp === 'function') {
+      memStarmapState.avatarImgs.set(rawUid, 'LOADING');
+      void fetchMemAvatarDataUriMcp(rawUid).then((uri) => {
+        if (!uri || uri === 'ERR') {
+          memStarmapState.avatarImgs.set(rawUid, 'ERR');
+          return;
+        }
+        const mcpImg = new Image();
+        mcpImg.decoding = 'async';
+        mcpImg.onload = () => {
+          memStarmapState.avatarImgs.set(rawUid, mcpImg);
+          if (memUiState.topTab === 'starmap') drawMemStarmapFrame();
+        };
+        mcpImg.onerror = () => {
+          memStarmapState.avatarImgs.set(rawUid, 'ERR');
+        };
+        mcpImg.src = uri;
+      });
+    }
+    return null;
+  }
 
   memStarmapState.avatarImgs.set(rawUid, 'LOADING');
   const img = new Image();
