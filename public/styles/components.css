@@ -4459,3 +4459,78 @@ label.v2-tool-item > span:not(.lg-toggle) {
   line-height: 1.55;
   font-size: 13px;
 }
+
+/* ── Issue #62 CSS Decoupling Stage 2: 通用表单分组、设置行、空状态与提示横幅结构层 ── */
+:is(.bili-switch-grid, .setting-list, .lg-inset-group, .v2-tool-list) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+label.bili-switch-item,
+label.v2-tool-item {
+  display: flex;
+  flex-direction: row-reverse;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--layout-switch-row-gap, 16px);
+  margin: 0;
+}
+div.bili-switch-item {
+  margin: 0;
+}
+:is(.setting-row, .lg-inset-row) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--layout-row-gap, 14px);
+  margin: 0;
+  flex-wrap: wrap;
+}
+details.settings-group > .settings-content > .row + .row {
+  margin-top: 0;
+  padding-top: 9px;
+}
+:is(.bili-switch-item .meta, .setting-row-desc, .v2-tool-item .meta) {
+  font-size: 11.5px;
+  line-height: 1.42;
+  margin-top: 2px;
+}
+.empty-state {
+  padding: 36px 22px;
+}
+.empty-state-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  margin: 0 auto 10px;
+  border-radius: 12px;
+}
+section.card hr {
+  margin: 16px 0;
+}
+.lg-callout-banner {
+  margin-top: 10px;
+  padding: var(--layout-callout-pad, 11px 15px);
+}
+button.bg-slider-inline-reset {
+  min-height: 19px;
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+#dySocialDetails > summary::after {
+  content: "";
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  border-right: 1.6px solid var(--text-secondary);
+  border-bottom: 1.6px solid var(--text-secondary);
+  transform: translateY(-60%) rotate(45deg);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+#dySocialDetails[open]:not(.is-closing) > summary::after {
+  transform: translateY(-30%) rotate(-135deg);
+}

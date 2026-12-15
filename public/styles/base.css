@@ -10,6 +10,10 @@
   --layout-seg-pill-min-h: 28px;
   --layout-seg-pill-pad: 4px 11px;
   --layout-dock-tab-min-h: 33px;
+  --layout-row-pad: 11px 16px;
+  --layout-row-gap: 14px;
+  --layout-switch-row-gap: 16px;
+  --layout-callout-pad: 11px 15px;
   --layout-dock-tab-pad: 6.5px 12px;
   --z-seg-thumb: 0;
   --z-seg-item: 2;
