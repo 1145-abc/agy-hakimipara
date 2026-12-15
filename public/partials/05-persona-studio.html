@@ -9,6 +9,7 @@
         <h3 class="u-m-0">人格列表 <span class="meta" id="roleListHint"></span></h3>
         <div class="row" style="gap:6px;flex-wrap:wrap">
           <button type="button" class="small primary" id="openSoulMarketBtn" title="浏览并领养 agy-soul-cards 官方与社区角色卡，或粘贴 GitHub 链接导入"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l1.8-5h14.4L21 9"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>人格集市 (agy-soul)</button>
+          <button type="button" class="small" id="openRoleCoCreateBtn" title="发一张角色参考图或一句话灵感，与 AI 共创写卡或调教现有角色卡"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 1.8 4.6L18.5 9.4l-4.7 1.8L12 15.8l-1.8-4.6L5.5 9.4l4.7-1.8Z"/><path d="M18.5 16.5v4M16.5 18.5h4"/></svg>AI 共创写卡 / 改卡</button>
           <input type="file" id="roleImportCardInput" data-no-autosave="1" accept=".png,.json,.md,image/png,application/json,text/markdown" hidden>
           <input type="file" id="roleAvatarUploadInput" data-no-autosave="1" accept="image/png,image/jpeg,image/webp,image/svg+xml,.png,.jpg,.jpeg,.webp,.svg" hidden>
           <button type="button" class="small" id="roleImportCardBtn" title="导入 SillyTavern V2/V3 PNG/JSON 或 agy-soul YAML Frontmatter (.md) 角色卡"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>导入角色卡 (.png/.json/.md)</button>
@@ -57,6 +58,67 @@
         </div>
       </details>
 
+      <details class="settings-group u-mt-10" id="roleCoCreateDetails">
+        <summary><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 1.8 4.6L18.5 9.4l-4.7 1.8L12 15.8l-1.8-4.6L5.5 9.4l4.7-1.8Z"/><path d="M18.5 16.5v4M16.5 18.5h4"/></svg>AI 多模态共创写卡 / 改卡（发一张图 + 一句话设定）</summary>
+        <div class="settings-content">
+          <div class="meta u-mb-8">上传角色立绘/头像或输入一句话设定，自动按 <code>agy-soul</code> YAML Frontmatter + <code>{{char}}</code> / <code>{{user}}</code> 宏规范生成角色卡与高浓度一句话 <code>anchor</code>（灵魂锚点）；也支持在 Antigravity IDE 主对话触发零常驻 Token 的 <code>soul-card-studio</code> 技能边聊边改。</div>
+          <div class="soul-cocreate-grid">
+            <div>
+              <label for="coCreateModeSelect">共创模式</label>
+              <select id="coCreateModeSelect" data-no-autosave="1">
+                <option value="create" selected>从零共创写新卡</option>
+                <option value="revise">按指令改写当前编辑器角色卡</option>
+              </select>
+            </div>
+            <div>
+              <label for="coCreateParadigmSelect">声线写卡工艺范式</label>
+              <select id="coCreateParadigmSelect" data-no-autosave="1">
+                <option value="gemineko_thin_mask" selected>薄专业面具 · Gemineko 范式（禁动作旁白 · 首尾轻露特征）</option>
+                <option value="companion_warm">日常温度陪伴范式（熟人短句呼吸感）</option>
+                <option value="immersive_rp">沉浸感角色扮演范式（高辨识度性格张力）</option>
+              </select>
+            </div>
+            <div>
+              <label for="coCreateRoleNameInput">期望角色名（留空由 AI 拟名）</label>
+              <input type="text" id="coCreateRoleNameInput" data-no-autosave="1" placeholder="如：屋顶黑猫">
+            </div>
+          </div>
+          <div class="soul-cocreate-img-box lg-inset-box u-mt-8">
+            <input type="file" id="coCreateImageInput" data-no-autosave="1" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" hidden>
+            <div class="persona-avatar-wrap" id="coCreateImgThumbWrap" hidden>
+              <img id="coCreateImgThumb" class="persona-avatar-thumb" alt="共创角色参考图">
+            </div>
+            <div style="flex:1;min-width:180px">
+              <div style="font-size:12.5px;font-weight:600;color:var(--text-strong)">可选角色参考图 / 专属头像</div>
+              <div class="meta" id="coCreateImgNameMeta">未选择图片（上传后 AI 会观察发色、瞳色、穿搭气质融入设定，并自动绑定为角色头像）</div>
+            </div>
+            <div class="row" style="gap:6px;flex-wrap:wrap">
+              <button type="button" class="small" id="coCreatePickImgBtn">选择参考图</button>
+              <button type="button" class="small is-subtle-danger" id="coCreateClearImgBtn" hidden>移除图片</button>
+            </div>
+          </div>
+          <div class="u-mt-8">
+            <label for="coCreatePromptInput">一句话设定灵感 / 改卡调教要求</label>
+            <textarea id="coCreatePromptInput" data-no-autosave="1" rows="2" placeholder="例：蹲在天台吹晚风的金瞳黑猫搭档，平时嫌麻烦嘴硬心软，帮我排错时干脆利落，深夜收工才会轻声喵一句…"></textarea>
+          </div>
+          <div class="row u-mt-8" style="gap:10px;align-items:center;flex-wrap:wrap">
+            <label class="inline-check-label" style="display:inline-flex;align-items:center;gap:5px;margin:0;width:auto;cursor:pointer">
+              <input type="checkbox" id="coCreateSaveNowChk" data-no-autosave="1" checked style="width:auto">
+              <span>生成后直接保存落盘（自动备份旧版快照）</span>
+            </label>
+            <label class="inline-check-label" style="display:inline-flex;align-items:center;gap:5px;margin:0;width:auto;cursor:pointer">
+              <input type="checkbox" id="coCreateSyncSelfChk" data-no-autosave="1" checked style="width:auto">
+              <span>若有参考图则同步为生图工作室「本人」主设</span>
+            </label>
+            <div class="row" style="gap:6px;margin-left:auto;flex-wrap:wrap">
+              <button type="button" class="small" id="coCreateCopyCliPromptBtn" title="复制一段发给 Antigravity IDE Agent 的口令，使用零常驻 Token 技能边聊边改卡">复制 IDE 共创口令</button>
+              <button type="button" class="small primary" id="coCreateRunBtn">开始 AI 共创写卡</button>
+            </div>
+          </div>
+          <div class="meta u-mt-6" id="coCreateStatusMsg" role="status"></div>
+        </div>
+      </details>
+
       <details class="settings-group" id="roleEditorDetails">
         <summary>编辑 / 新建人格提示词</summary>
         <div class="settings-content">
@@ -91,6 +153,59 @@
               </div>
             </div>
           </div>
+          <div id="roleTrialBindBar" class="lg-inset-box soul-trial-bind-bar u-mb-8">
+            <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;justify-content:space-between">
+              <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;flex:1;min-width:240px">
+                <span style="font-size:12px;font-weight:600;color:var(--text-strong);white-space:nowrap">指定会话试聊预选：</span>
+                <select id="roleTrialSessionSelect" data-no-autosave="1" aria-label="选择试聊会话" style="min-width:190px;max-width:280px;flex:1">
+                  <option value="desktop:pet">桌面萌宠 (desktop:pet)</option>
+                  <option value="__custom__">手动输入会话 Key…</option>
+                </select>
+                <input type="text" id="roleTrialCustomKeyInput" data-no-autosave="1" placeholder="如 private:123456 或 group:789012" style="width:195px" hidden>
+                <button type="button" class="small primary" id="roleTrialBindBtn" title="仅在所选会话使用此角色卡试聊，不改变全局默认人格">绑定此卡试聊</button>
+                <button type="button" class="small" id="roleTrialUnbindBtn" title="解除所选会话的专属角色绑定，恢复跟随全局默认人格">恢复跟随全局</button>
+              </div>
+              <span class="meta" id="roleTrialBoundMeta">选择角色后可将新卡单独绑定到桌宠或指定私聊/群聊试聊</span>
+            </div>
+          </div>
+          <details class="lg-inset-box soul-meta-quick-box u-mb-8" id="roleMetaQuickDetails">
+            <summary style="cursor:pointer;font-size:12.5px;font-weight:600;color:var(--text-strong)">灵魂锚点 (anchor) 与集市署名元数据快捷栏 <span class="meta" style="font-weight:400">（与下方 YAML Frontmatter 同步，长对话省流轮次常驻锚点防漂移）</span></summary>
+            <div class="u-mt-8">
+              <label for="roleQuickAnchorInput">一句话灵魂锚点 (anchor · 推荐 30~90 字浓缩外貌特征、性格反差与说话语气边界)</label>
+              <input type="text" id="roleQuickAnchorInput" data-no-autosave="1" placeholder="如：金瞳黑毛夜行猫搭档，嘴硬心软、禁星号动作旁白，只在打招呼与收尾轻露猫系尾音">
+            </div>
+            <div class="soul-meta-quick-grid u-mt-8">
+              <div>
+                <label for="roleQuickTaglineInput">一句话简介 (tagline)</label>
+                <input type="text" id="roleQuickTaglineInput" data-no-autosave="1" placeholder="集市列表展示的一句话亮点">
+              </div>
+              <div>
+                <label for="roleQuickTagsInput">标签 (tags · 逗号分隔)</label>
+                <input type="text" id="roleQuickTagsInput" data-no-autosave="1" placeholder="猫系, 日常搭档, 薄专业面具">
+              </div>
+              <div>
+                <label for="roleQuickAuthorInput">作者署名 (author)</label>
+                <input type="text" id="roleQuickAuthorInput" data-no-autosave="1" placeholder="创作者昵称或 GitHub ID">
+              </div>
+              <div>
+                <label for="roleQuickLicenseInput">共享协议 (license)</label>
+                <input type="text" id="roleQuickLicenseInput" list="roleLicenseDatalist" data-no-autosave="1" placeholder="如 CC-BY-4.0">
+                <datalist id="roleLicenseDatalist">
+                  <option value="CC-BY-4.0"></option>
+                  <option value="CC-BY-NC-4.0"></option>
+                  <option value="CC-BY-SA-4.0"></option>
+                  <option value="CC0-1.0"></option>
+                </datalist>
+              </div>
+              <div>
+                <label for="roleQuickAvatarCreditInput">头像画师/来源署名 (avatarCredit)</label>
+                <input type="text" id="roleQuickAvatarCreditInput" data-no-autosave="1" placeholder="画师 @ID / 本人原创 / AI 生成二创">
+              </div>
+              <div style="display:flex;align-items:flex-end">
+                <button type="button" class="small primary" id="roleQuickApplyMetaBtn" style="width:100%">同步写入下方 YAML 头部</button>
+              </div>
+            </div>
+          </details>
           <label>人格提示词（Markdown · 支持 YAML Frontmatter 与 {{char}} / {{user}} 宏）</label>
           <div class="role-editor-wrap">
             <div id="newRoleBackdrop" class="role-editor-backdrop" aria-hidden="true"></div>
@@ -100,9 +215,43 @@
             <button id="roleSaveAndApply" class="primary">保存并设为当前人格</button>
             <button id="roleCreate">新建人格</button>
             <button id="roleDuplicate">另存为副本</button>
+            <button type="button" id="roleOpenShareBtn" title="复制纯净分享 Markdown 或打包导出 agy-soul-cards 投稿包（含隐私与画师署名自检）">分享与集市投稿包</button>
             <button id="roleDelete" class="danger">删除</button>
             <button id="roleFormReset">切回新建模式</button>
             <span class="meta" id="roleCreateMsg"></span>
+          </div>
+          <div id="roleShareDrawerBox" class="lg-inset-box soul-share-box u-mt-8" hidden>
+            <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+              <strong style="font-size:13px;color:var(--text-strong)">分享 Markdown 与 agy-soul-cards 投稿包隐私 / 署名自检</strong>
+              <button type="button" class="small" id="roleCloseShareBoxBtn">收起</button>
+            </div>
+            <div class="meta u-mt-4" id="roleShareAuditSummary">点击「重新自检」扫描卡片中的管理员 QQ 号、手机号、本机路径、密钥凭据以及作者/协议/头像署名完整性。</div>
+            <div id="roleShareAuditList" class="soul-audit-list u-mt-6"></div>
+            <div class="row u-mt-8" style="gap:8px;align-items:center;flex-wrap:wrap">
+              <select id="roleShareLangSelect" data-no-autosave="1" aria-label="投稿包语言代码" style="width:126px">
+                <option value="zh-CN" selected>card.zh-CN.md</option>
+                <option value="en">card.en.md</option>
+                <option value="ja">card.ja.md</option>
+              </select>
+              <select id="roleShareCategorySelect" data-no-autosave="1" aria-label="集市分类" style="width:124px">
+                <option value="companion" selected>日常陪伴</option>
+                <option value="coding">编程搭档</option>
+                <option value="creative">创作灵感</option>
+                <option value="immersive">沉浸扮演</option>
+                <option value="assistant">实用助手</option>
+              </select>
+              <input type="text" id="roleShareGithubInput" data-no-autosave="1" placeholder="可选 GitHub ID（写入 meta.json）" style="width:205px">
+              <label class="inline-check-label" style="display:inline-flex;align-items:center;gap:5px;margin:0;width:auto;cursor:pointer">
+                <input type="checkbox" id="roleShareAutoRedactChk" data-no-autosave="1" checked style="width:auto">
+                <span>自动脱敏 QQ号 / 手机号 / 本机路径</span>
+              </label>
+            </div>
+            <div class="row u-mt-8" style="gap:8px;align-items:center;flex-wrap:wrap">
+              <button type="button" class="small" id="roleShareInspectBtn">重新自检</button>
+              <button type="button" class="small" id="roleCopyShareMdBtn">复制分享 Markdown</button>
+              <button type="button" class="small primary" id="roleExportPackZipBtn">下载 agy-soul-cards 投稿包 (.zip)</button>
+              <a class="meta" href="https://github.com/SparkBubble/agy-soul-cards/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer" style="margin-left:auto">查看 PR 投稿规范</a>
+            </div>
           </div>
           <div class="meta err" id="roleEditorWarnings"></div>
           <div class="role-filter-panel" id="roleFilterDetail" hidden></div>

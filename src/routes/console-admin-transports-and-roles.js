@@ -54,6 +54,7 @@ import {
   roleSectionReport,
   saveRoleSnapshot,
 } from '../role-card.js';
+import { computeRoleContentSha256 } from '../role-cocreate-and-share.js';
 import { filterRealFriends } from '../contacts-filter.js';
 
 const AGY_DEFAULT_MODEL = DEFAULT_AGY_MODEL;
@@ -1223,6 +1224,7 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
         ok: true,
         name,
         content,
+        sha256: computeRoleContentSha256(content),
         meta: { ...meta, body: undefined, hasAvatar },
         chars: meta.body.length,
         rawChars: content.length,
@@ -1250,6 +1252,10 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/roles/create') {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
       const body = await readBody();
       let name; let content;
       try { name = ctx.validateRoleName(body.name); content = ctx.validateRoleContent(body.content); }
@@ -1257,25 +1263,51 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
       if (fs.existsSync(ctx.roleFilePath(name))) { sendJson({ ok: false, error: `人格「${name}」已存在` }, 400); return true; }
       ctx.writeRoleContent(name, content);
       log(`控制台：创建人格「${name}」（${content.length} 字符）`);
-      sendJson({ ok: true, role: name, warnings: ctx.roleWarnings(content) });
+      sendJson({ ok: true, role: name, sha256: computeRoleContentSha256(content), warnings: ctx.roleWarnings(content) });
       return true;
     }
 
-    if (req.method === 'POST' && url.pathname === '/api/roles/update') {
+    if (req.method === 'POST' && (url.pathname === '/api/roles/update' || url.pathname === '/api/roles')) {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
       const body = await readBody();
       let name; let content;
       try { name = ctx.validateRoleName(body.name); content = ctx.validateRoleContent(body.content); }
       catch (error) { sendJson({ ok: false, error: error.message }, 400); return true; }
-      if (!fs.existsSync(ctx.roleFilePath(name))) { sendJson({ ok: false, error: `人格「${name}」不存在` }, 404); return true; }
-      try {
+      const existsOnDisk = fs.existsSync(ctx.roleFilePath(name));
+      if (!existsOnDisk && url.pathname === '/api/roles/update') {
+        sendJson({ ok: false, error: `人格「${name}」不存在` }, 404);
+        return true;
+      }
+      if (existsOnDisk) {
         const prevContent = ctx.readRoleContent(name);
-        if (prevContent !== content) {
-          saveRoleSnapshot(ctx.ROLE_SNAPSHOTS_DIR, name, prevContent, { reason: 'before_update' });
+        const currentSha256 = computeRoleContentSha256(prevContent);
+        const expectedSha256 = String(body.expectedSha256 || '').trim().toLowerCase();
+        if (expectedSha256 && expectedSha256 !== currentSha256 && body.forceOverwrite !== true) {
+          sendJson({
+            ok: false,
+            conflict: true,
+            code: 'ERR_ROLE_SHA256_MISMATCH',
+            currentSha256,
+            error: '该角色卡已在外部（CLI 或其他窗口）被修改，请先重新载入最新版，或选择备份磁盘版并强制保存',
+          }, 409);
+          return true;
         }
-      } catch {}
+        try {
+          if (prevContent !== content) {
+            const snapReason = (expectedSha256 && expectedSha256 !== currentSha256)
+              ? 'before_force_overwrite'
+              : String(body.reason || 'before_update');
+            saveRoleSnapshot(ctx.ROLE_SNAPSHOTS_DIR, name, prevContent, { reason: snapReason });
+          }
+        } catch {}
+      }
       ctx.writeRoleContent(name, content);
-      log(`控制台：更新人格「${name}」（${content.length} 字符）`);
-      sendJson({ ok: true, role: name, chars: content.length, warnings: ctx.roleWarnings(content) });
+      const nextSha256 = computeRoleContentSha256(content);
+      log(`控制台：${existsOnDisk ? '更新' : '导入创建'}人格「${name}」（${content.length} 字符）`);
+      sendJson({ ok: true, role: name, created: !existsOnDisk, chars: content.length, sha256: nextSha256, warnings: ctx.roleWarnings(content) });
       return true;
     }
 
@@ -1336,6 +1368,25 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
       return true;
     }
 
+    if (req.method === 'GET' && url.pathname === '/api/roles/snapshot-content') {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      let name;
+      try { name = ctx.validateRoleName(url.searchParams.get('name')); } catch (error) { sendJson({ ok: false, error: error.message }, 400); return true; }
+      const snapshotId = String(url.searchParams.get('snapshotId') || url.searchParams.get('id') || '').trim();
+      const snap = readRoleSnapshot(ctx.ROLE_SNAPSHOTS_DIR, name, snapshotId);
+      if (!snap) { sendJson({ ok: false, error: '找不到指定的人设历史快照' }, 404); return true; }
+      sendJson({
+        ok: true,
+        name,
+        snapshot: snap,
+        sha256: computeRoleContentSha256(snap.content),
+      });
+      return true;
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/roles/rollback') {
       const body = await readBody();
       let name;
@@ -1361,6 +1412,7 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
         ok: true,
         name,
         content: restoredDoc,
+        sha256: computeRoleContentSha256(restoredDoc),
         chars: restoredDoc.length,
         warnings: ctx.roleWarnings(restoredDoc),
         snapshots: listRoleSnapshots(ctx.ROLE_SNAPSHOTS_DIR, name),

@@ -1,4 +1,5 @@
 import { createDomainContextFacade } from './domain-context-facade.js';
+import { createRoleCoCreateLlmRunner } from '../role-cocreate-and-share.js';
 import { assembleConsoleTemplate } from '../console-template-assembler.js';
 import { readConsoleHtmlCached } from '../console-template-assembler.js';
 import fs from 'node:fs';
@@ -676,6 +677,19 @@ export function startConsoleServerRuntime(deps) {
     syncQzoneAutoScheduler: deps.syncQzoneAutoScheduler,
     desktopPetRuntime: deps.desktopPetRuntime,
     chatWithDesktopPet: deps.chatWithDesktopPet,
+    roleCoCreateLlmFn: deps.roleCoCreateLlmFn || createRoleCoCreateLlmRunner({
+      getCfg,
+      getDshReady,
+      getIsAgyBackend,
+      getApi,
+      semanticAux,
+      genericChannelLocks: deps.genericChannelLocks,
+      learnerSessions: deps.learnerSessions,
+      learnerCollectors: deps.learnerCollectors,
+      waitLearnerTurn: deps.waitLearnerTurn,
+      ensureChatModel: deps.ensureChatModel,
+      log,
+    }),
     resolveSelfAvatarPath: deps.resolveSelfAvatarPath,
     getConsoleToken,
     appendActivity,

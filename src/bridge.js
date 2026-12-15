@@ -1474,7 +1474,7 @@ async function main() {
       getConsoleToken: () => consoleToken, setConsoleToken: (v) => { consoleToken = v; },
       hasActiveNonOwnerCatTurn, resolveSessionDisplayMeta, buildLiveSessionDisplayPayload,
       adminOnlyV2Paths, tokenlessAgentAllowedPrefixes, remoteTaskRunner, joinRequestManager, sessionRegistry,
-      desktopPetRuntime, chatWithDesktopPet, resolveSelfAvatarPath,
+      desktopPetRuntime, chatWithDesktopPet, resolveSelfAvatarPath, genericChannelLocks, learnerSessions, learnerCollectors, waitLearnerTurn: (...a) => waitLearnerTurn(...a), ensureChatModel: (...a) => ensureChatModel(...a),
       isBlockedAvatarUid: (uid) => { if (isVirtualSystemUid(uid)) return true; return false; },
       guardResponseAlive: (res) => { if (res.headersSent || res.writableEnded || res.destroyed) return; return true; },
       markConnectionClose: (res) => { res.setHeader('Connection', 'close'); },

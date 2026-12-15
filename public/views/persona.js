@@ -316,8 +316,9 @@ async function openRoleForEdit(name, { scrollToEditor = false } = {}) {
     document.getElementById('newRoleContent').value = res.content;
     const roleInp = document.getElementById('roleInput');
     if (roleInp) roleInp.value = name;
-    roleEditorState = { mode: 'edit', name };
+    roleEditorState = { mode: 'edit', name, sha256: res.sha256 || '' };
     renderRoleEditor();
+    syncQuickMetaFromEditorText(res.content);
     updateRoleEditorWarnings();
     const details = document.getElementById('roleEditorDetails');
     if (details) details.open = true;
@@ -326,6 +327,9 @@ async function openRoleForEdit(name, { scrollToEditor = false } = {}) {
     });
     setRoleMsg(`已载入「${name}」（${res.chars} 字符），修改后点左侧按钮保存`, true);
     refreshRoleEditorAvatarBar(name);
+    refreshRoleTrialSessionBar(name);
+    const shareDrawer = document.getElementById('roleShareDrawerBox');
+    if (shareDrawer && !shareDrawer.hidden) void runRoleShareInspect();
     void loadRoleSnapshots(name, seq);
     void loadRoleLorebook(name, seq);
     if (scrollToEditor && details) {
@@ -361,13 +365,17 @@ function resetRoleForm() {
   roleEditReqSeq += 1;
   document.getElementById('newRoleName').value = '';
   document.getElementById('newRoleContent').value = '';
-  roleEditorState = { mode: 'new', name: '' };
+  roleEditorState = { mode: 'new', name: '', sha256: '' };
   const details = document.getElementById('roleEditorDetails');
   if (details) details.open = true;
   document.querySelectorAll('#roleList .persona-item').forEach((el) => el.classList.remove('editing'));
   renderRoleEditor();
+  syncQuickMetaFromEditorText('');
   updateRoleEditorWarnings();
   refreshRoleEditorAvatarBar('');
+  refreshRoleTrialSessionBar('');
+  const shareDrawer = document.getElementById('roleShareDrawerBox');
+  if (shareDrawer) shareDrawer.hidden = true;
   clearRoleSnapshotsView('选择编辑某个人格后查看历史版本（每次保存前自动留档，最多保留 20 份）。');
   clearRoleLorebookView('选择编辑某个人格后查看专属世界书词条。');
   setRoleMsg('已切回新建人格模式');
@@ -377,6 +385,10 @@ const SNAPSHOT_REASON_LABELS = {
   before_update: '保存前留档',
   before_delete: '删除前留档',
   before_rollback: '回滚前留档',
+  before_cocreate: 'AI 共创前留档',
+  before_cli_edit: 'IDE 共创前留档',
+  before_force_overwrite: '冲突覆盖前留档',
+  before_soul_market_overwrite: '集市重领前留档',
 };
 
 function clearRoleSnapshotsView(hint = '') {
@@ -424,29 +436,58 @@ async function loadRoleSnapshots(name, expectedSeq = roleEditReqSeq) {
       prev.textContent = snap.preview || '(空)';
       left.append(head, prev);
 
+      const btnWrap = document.createElement('div');
+      btnWrap.className = 'row';
+      btnWrap.style.gap = '6px';
+
+      const pvBtn = document.createElement('button');
+      pvBtn.type = 'button';
+      pvBtn.className = 'small';
+      pvBtn.textContent = '预览载入对比';
+      pvBtn.title = '将该历史快照全文载入编辑器预览，不会立即覆盖磁盘，点保存才正式生效';
+      pvBtn.addEventListener('click', async () => {
+        const sr = await api(`/api/roles/snapshot-content?name=${encodeURIComponent(name)}&snapshotId=${encodeURIComponent(snap.id)}`);
+        if (!sr?.ok || !sr.snapshot) {
+          showConsoleToast(sr?.error || '读取历史快照内容失败');
+          return;
+        }
+        const ta = document.getElementById('newRoleContent');
+        if (ta) {
+          ta.value = sr.snapshot.content || '';
+          syncQuickMetaFromEditorText(ta.value);
+          updateRoleEditorWarnings();
+          ta.focus();
+        }
+        setRoleMsg(`已载入 ${timeStr} 的历史快照到编辑器预览（尚未覆盖磁盘，点「保存」生效）`, true);
+        showConsoleToast('已载入历史快照至编辑器预览');
+      });
+
       const rbBtn = document.createElement('button');
       rbBtn.type = 'button';
       rbBtn.className = 'small';
       rbBtn.textContent = '↩ 恢复此版本';
       rbBtn.addEventListener('click', async () => {
-        if (!(await uiConfirm(`确定将「${name}」回滚至 ${timeStr} 的历史快照（当前版本会先自动备份）？`))) return;
+        if (!(await uiConfirm(`确定将「${name}」回滚至 ${timeStr} 的历史快照（当前版本会先自动备份，且保留现有绑定头像）？`))) return;
         const rr = await api('/api/roles/rollback', 'POST', { name, snapshotId: snap.id });
         if (!rr?.ok) {
           showConsoleToast('❌ ' + (rr?.error || '回滚失败'));
           return;
         }
         if (roleEditorState.mode === 'edit' && roleEditorState.name === name) {
+          roleEditorState.sha256 = rr.sha256 || roleEditorState.sha256 || '';
           const ta = document.getElementById('newRoleContent');
           if (ta) ta.value = rr.content || '';
+          syncQuickMetaFromEditorText(rr.content || '');
           updateRoleEditorWarnings();
-          setRoleMsg(`✅ 已将「${name}」恢复到 ${timeStr} 的快照`, true);
+          setRoleMsg(`✅ 已将「${name}」恢复到 ${timeStr} 的快照（保留当前绑定头像）`, true);
           void loadRoleSnapshots(name, roleEditReqSeq);
         }
         showConsoleToast(`✅ 已回滚「${name}」至历史快照`);
         if (typeof refreshRoles === 'function') void refreshRoles({ force: true });
       });
 
-      row.append(left, rbBtn);
+      btnWrap.append(pvBtn, rbBtn);
+      row.append(left, btnWrap);
       box.appendChild(row);
     }
   } catch {
@@ -954,14 +995,20 @@ async function refreshRoles({ force = false } = {}) {
       if (input && document.activeElement !== input) input.value = String(roleInjectMax);
     }
     const names = Array.isArray(r.roles) ? r.roles : [];
+    if (r.overrides && typeof r.overrides === 'object' && typeof sessionRoleOverridesCache !== 'undefined') {
+      sessionRoleOverridesCache = r.overrides;
+    }
+    const activeOverrides = (r.overrides && typeof r.overrides === 'object') ? r.overrides : {};
     roleCache = Array.isArray(r.summaries) && r.summaries.length === names.length
       ? r.summaries
       : names.map((name) => ({ name, chars: 0, bytes: 0, excerpt: '', truncated: false }));
     if (roleEditorState.mode === 'edit' && roleEditorState.name) {
       refreshRoleEditorAvatarBar(roleEditorState.name);
     }
+    refreshRoleTrialSessionBar(roleEditorState.mode === 'edit' ? roleEditorState.name : '');
     const nextSig = JSON.stringify({
       current: r.current || '',
+      overrides: activeOverrides,
       editMode: roleEditorState.mode,
       editName: roleEditorState.name || '',
       injectMax: roleInjectMax,
@@ -1034,6 +1081,15 @@ async function refreshRoles({ force = false } = {}) {
         vBadge.style.fontSize = '11px';
         vBadge.textContent = `v${role.version}`;
         head.appendChild(vBadge);
+      }
+      const boundKeysForCard = Object.entries(activeOverrides).filter(([, rn]) => rn === role.name).map(([k]) => k);
+      if (boundKeysForCard.length > 0) {
+        const sBadge = document.createElement('span');
+        sBadge.className = 'pill b';
+        sBadge.style.fontSize = '11px';
+        sBadge.title = '专属试聊会话：' + boundKeysForCard.join(', ');
+        sBadge.textContent = `试聊绑定 ${boundKeysForCard.length}`;
+        head.appendChild(sBadge);
       }
       if (role.truncated) {
         const badge = document.createElement('span');
@@ -1553,6 +1609,635 @@ document.getElementById('soulMarketUrlInput')?.addEventListener('keydown', (ev) 
     void previewSoulMarketGitHubUrl();
   }
 });
+
+// ── 结构化灵魂锚点 (anchor) 快捷栏与 YAML Frontmatter 双向同步 ──────────────────
+function parseRoleYamlQuickFieldsClient(rawMd) {
+  const norm = String(rawMd ?? '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const lines = norm.split('\n');
+  const endIdx = detectLeadingFrontmatterEndClient(lines);
+  const out = {
+    hasFrontmatter: endIdx > 0,
+    endIdx,
+    lines,
+    fields: { anchor: '', tagline: '', tags: '', author: '', license: '', avatarCredit: '' },
+    rawKeys: [],
+    extraMap: {},
+  };
+  if (endIdx <= 0) return out;
+  for (let i = 1; i < endIdx; i += 1) {
+    const line = lines[i];
+    const m = /^([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.*)$/.exec(line);
+    if (!m) continue;
+    const key = m[1];
+    let val = m[2].trim();
+    if (!val) {
+      const listItems = [];
+      let j = i + 1;
+      while (j < endIdx && /^\s*-\s+/.test(lines[j])) {
+        listItems.push(lines[j].replace(/^\s*-\s+/, '').trim().replace(/^["']|["']$/g, ''));
+        j += 1;
+      }
+      if (listItems.length) {
+        val = listItems.join(', ');
+        i = j - 1;
+      }
+    } else if (val.startsWith('[') && val.endsWith(']')) {
+      val = val.slice(1, -1).split(',').map((x) => x.trim().replace(/^["']|["']$/g, '')).filter(Boolean).join(', ');
+    } else if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      try {
+        val = val.startsWith('"') ? JSON.parse(val) : val.slice(1, -1).replace(/''/g, "'");
+      } catch {
+        val = val.slice(1, -1);
+      }
+    }
+    out.rawKeys.push(key);
+    out.extraMap[key] = val;
+    if (Object.hasOwn(out.fields, key)) {
+      out.fields[key] = String(val ?? '');
+    }
+  }
+  return out;
+}
+
+function formatYamlScalarClient(val) {
+  const s = String(val ?? '').trim();
+  if (!s) return '""';
+  if (/[:#\[\]{}&*!|>'"%@`]|^[-?]|\n/.test(s) || /^\s|\s$/.test(s)) {
+    return JSON.stringify(s);
+  }
+  return s;
+}
+
+function syncQuickMetaFromEditorText(mdText) {
+  const parsed = parseRoleYamlQuickFieldsClient(mdText);
+  const map = {
+    roleQuickAnchorInput: parsed.fields.anchor,
+    roleQuickTaglineInput: parsed.fields.tagline,
+    roleQuickTagsInput: parsed.fields.tags,
+    roleQuickAuthorInput: parsed.fields.author,
+    roleQuickLicenseInput: parsed.fields.license,
+    roleQuickAvatarCreditInput: parsed.fields.avatarCredit,
+  };
+  for (const [id, val] of Object.entries(map)) {
+    const el = document.getElementById(id);
+    if (el && document.activeElement !== el) el.value = val || '';
+  }
+}
+
+function collectQuickMetaInputsClient() {
+  return {
+    anchor: document.getElementById('roleQuickAnchorInput')?.value?.trim() || '',
+    tagline: document.getElementById('roleQuickTaglineInput')?.value?.trim() || '',
+    tags: document.getElementById('roleQuickTagsInput')?.value?.trim() || '',
+    author: document.getElementById('roleQuickAuthorInput')?.value?.trim() || '',
+    license: document.getElementById('roleQuickLicenseInput')?.value?.trim() || '',
+    avatarCredit: document.getElementById('roleQuickAvatarCreditInput')?.value?.trim() || '',
+  };
+}
+
+function applyQuickMetaToEditorText() {
+  const ta = document.getElementById('newRoleContent');
+  if (!ta) return;
+  const quick = collectQuickMetaInputsClient();
+  const roleName = document.getElementById('newRoleName')?.value?.trim() || roleEditorState.name || '自定义角色';
+  const parsed = parseRoleYamlQuickFieldsClient(ta.value);
+  const bodyLines = parsed.hasFrontmatter ? parsed.lines.slice(parsed.endIdx + 1) : parsed.lines;
+  const bodyText = bodyLines.join('\n').replace(/^\n+/, '');
+
+  const merged = { ...(parsed.hasFrontmatter ? parsed.extraMap : {}) };
+  if (!merged.schemaVersion) merged.schemaVersion = '1';
+  if (!merged.kind) merged.kind = 'character';
+  if (!merged.name) merged.name = roleName;
+  for (const k of ['tagline', 'anchor', 'author', 'license', 'avatarCredit']) {
+    if (quick[k]) merged[k] = quick[k];
+    else delete merged[k];
+  }
+  const tagArr = quick.tags.split(/[,，]+/).map((t) => t.trim()).filter(Boolean);
+  if (tagArr.length) merged.tags = `[${tagArr.map((t) => formatYamlScalarClient(t)).join(', ')}]`;
+  else delete merged.tags;
+
+  const preferredOrder = [
+    'schemaVersion', 'id', 'kind', 'name', 'tagline', 'avatar', 'avatarCredit',
+    'avatarCreditNote', 'author', 'license', 'defaultMode', 'anchor', 'tags',
+    'source', 'version', 'createdAt', 'updatedAt',
+  ];
+  const seen = new Set();
+  const yamlLines = ['---'];
+  const emitKey = (k) => {
+    if (seen.has(k) || merged[k] === undefined || merged[k] === '') return;
+    seen.add(k);
+    if (k === 'schemaVersion' && /^\d+$/.test(String(merged[k]))) {
+      yamlLines.push(`schemaVersion: ${merged[k]}`);
+    } else if (k === 'tags' && String(merged[k]).startsWith('[')) {
+      yamlLines.push(`tags: ${merged[k]}`);
+    } else {
+      yamlLines.push(`${k}: ${formatYamlScalarClient(merged[k])}`);
+    }
+  };
+  preferredOrder.forEach(emitKey);
+  Object.keys(merged).forEach(emitKey);
+  yamlLines.push('---');
+
+  ta.value = `${yamlLines.join('\n')}\n\n${bodyText}`;
+  updateRoleEditorWarnings();
+  setRoleMsg('已将灵魂锚点与署名元数据写入 YAML 头部，点「保存」落盘生效', true);
+  showConsoleToast('已同步至 YAML Frontmatter');
+}
+
+document.getElementById('roleQuickApplyMetaBtn')?.addEventListener('click', () => {
+  applyQuickMetaToEditorText();
+});
+
+document.getElementById('newRoleContent')?.addEventListener('change', function () {
+  syncQuickMetaFromEditorText(this.value);
+});
+
+// ── 指定会话试聊预选绑定（不改动全局默认人格） ─────────────────────────────────
+function resolveSelectedTrialSessionKey() {
+  const sel = document.getElementById('roleTrialSessionSelect');
+  if (!sel) return '';
+  if (sel.value === '__custom__') {
+    return document.getElementById('roleTrialCustomKeyInput')?.value?.trim() || '';
+  }
+  return String(sel.value || '').trim();
+}
+
+function refreshRoleTrialSessionBar(activeRoleName = '') {
+  const sel = document.getElementById('roleTrialSessionSelect');
+  const metaEl = document.getElementById('roleTrialBoundMeta');
+  if (!sel) return;
+  const prevVal = sel.value || 'desktop:pet';
+  const overrides = (typeof sessionRoleOverridesCache === 'object' && sessionRoleOverridesCache) ? sessionRoleOverridesCache : {};
+  const sessions = (typeof sessionListCache !== 'undefined' && Array.isArray(sessionListCache)) ? sessionListCache : [];
+
+  const optionMap = new Map();
+  const petBound = overrides['desktop:pet'] ? ` [当前绑定: ${overrides['desktop:pet']}]` : '';
+  optionMap.set('desktop:pet', `桌面萌宠 (desktop:pet)${petBound}`);
+
+  for (const row of sessions.slice(0, 40)) {
+    const k = String(row?.key || '').trim();
+    if (!k || optionMap.has(k)) continue;
+    const title = String(row?.displayTitle || row?.name || k).trim();
+    const bound = overrides[k] ? ` [当前绑定: ${overrides[k]}]` : '';
+    optionMap.set(k, `${title} (${k})${bound}`);
+  }
+  for (const [k, rn] of Object.entries(overrides)) {
+    if (!optionMap.has(k)) {
+      optionMap.set(k, `${k} [当前绑定: ${rn}]`);
+    }
+  }
+
+  sel.replaceChildren();
+  for (const [val, label] of optionMap.entries()) {
+    const opt = document.createElement('option');
+    opt.value = val;
+    opt.textContent = label;
+    sel.appendChild(opt);
+  }
+  const customOpt = document.createElement('option');
+  customOpt.value = '__custom__';
+  customOpt.textContent = '手动输入会话 Key…';
+  sel.appendChild(customOpt);
+
+  if (optionMap.has(prevVal) || prevVal === '__custom__') {
+    sel.value = prevVal;
+  } else {
+    sel.value = 'desktop:pet';
+  }
+  const customInput = document.getElementById('roleTrialCustomKeyInput');
+  if (customInput) customInput.hidden = sel.value !== '__custom__';
+
+  if (metaEl) {
+    const targetRole = activeRoleName || document.getElementById('newRoleName')?.value?.trim() || '';
+    const boundHere = targetRole
+      ? Object.entries(overrides).filter(([, rn]) => rn === targetRole).map(([k]) => k)
+      : [];
+    metaEl.textContent = boundHere.length
+      ? `「${targetRole}」当前已专属绑定试聊：${boundHere.join('、')}`
+      : '可将当前编辑角色单独绑定到桌宠或指定私聊/群聊试聊，不影响全局人格';
+  }
+}
+
+document.getElementById('roleTrialSessionSelect')?.addEventListener('change', function () {
+  const customInput = document.getElementById('roleTrialCustomKeyInput');
+  if (customInput) {
+    customInput.hidden = this.value !== '__custom__';
+    if (!customInput.hidden) customInput.focus();
+  }
+});
+
+document.getElementById('roleTrialBindBtn')?.addEventListener('click', async function () {
+  const roleName = (roleEditorState.mode === 'edit' && roleEditorState.name)
+    ? roleEditorState.name
+    : (document.getElementById('newRoleName')?.value?.trim() || '');
+  if (!roleName || !roleCache.some((it) => it.name === roleName)) {
+    showConsoleToast('请先保存当前角色卡，再绑定到指定会话试聊');
+    return;
+  }
+  const key = resolveSelectedTrialSessionKey();
+  if (!key) {
+    showConsoleToast('请选择或输入要试聊的会话 Key（如 desktop:pet 或 private:QQ号）');
+    return;
+  }
+  this.disabled = true;
+  try {
+    const r = await api('/api/roles/session', 'POST', { key, role: roleName });
+    if (!r?.ok) {
+      showConsoleToast(r?.error || '绑定试聊会话失败');
+      return;
+    }
+    if (r.overrides && typeof r.overrides === 'object' && typeof sessionRoleOverridesCache !== 'undefined') {
+      sessionRoleOverridesCache = r.overrides;
+    }
+    const msg = `已将会话 ${r.key || key} 专属绑定为「${roleName}」（下轮试聊立即生效，不影响全局人格）`;
+    setRoleMsg(msg, true);
+    showConsoleToast(msg);
+    await refreshRoles({ force: true });
+    if (typeof renderUnifiedSessionsTable === 'function') renderUnifiedSessionsTable();
+  } catch (err) {
+    showConsoleToast('绑定失败：' + (err?.message ?? err));
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('roleTrialUnbindBtn')?.addEventListener('click', async function () {
+  const key = resolveSelectedTrialSessionKey();
+  if (!key) {
+    showConsoleToast('请先选择要解除绑定的会话');
+    return;
+  }
+  this.disabled = true;
+  try {
+    const r = await api('/api/roles/session', 'POST', { key, role: '' });
+    if (!r?.ok) {
+      showConsoleToast(r?.error || '恢复默认失败');
+      return;
+    }
+    if (r.overrides && typeof r.overrides === 'object' && typeof sessionRoleOverridesCache !== 'undefined') {
+      sessionRoleOverridesCache = r.overrides;
+    }
+    const msg = `会话 ${r.key || key} 已恢复跟随全局默认人格`;
+    setRoleMsg(msg, true);
+    showConsoleToast(msg);
+    await refreshRoles({ force: true });
+    if (typeof renderUnifiedSessionsTable === 'function') renderUnifiedSessionsTable();
+  } catch (err) {
+    showConsoleToast('操作失败：' + (err?.message ?? err));
+  } finally {
+    this.disabled = false;
+  }
+});
+
+// ── AI 多模态共创写卡 / 改卡工作室 ──────────────────────────────────────────────
+let coCreatePendingImage = null; // { dataUrl, fileName }
+
+function setCoCreateStatus(text, ok) {
+  const el = document.getElementById('coCreateStatusMsg');
+  if (!el) return;
+  el.textContent = text;
+  el.className = ok === undefined ? 'meta u-mt-6' : (ok ? 'meta ok u-mt-6' : 'meta err u-mt-6');
+}
+
+function clearCoCreatePickedImage() {
+  coCreatePendingImage = null;
+  const inp = document.getElementById('coCreateImageInput');
+  const wrap = document.getElementById('coCreateImgThumbWrap');
+  const img = document.getElementById('coCreateImgThumb');
+  const meta = document.getElementById('coCreateImgNameMeta');
+  const clearBtn = document.getElementById('coCreateClearImgBtn');
+  if (inp) inp.value = '';
+  if (img) img.removeAttribute('src');
+  if (wrap) wrap.hidden = true;
+  if (clearBtn) clearBtn.hidden = true;
+  if (meta) meta.textContent = '未选择图片（上传后 AI 会观察发色、瞳色、穿搭气质融入设定，并自动绑定为角色头像）';
+}
+
+document.getElementById('openRoleCoCreateBtn')?.addEventListener('click', () => {
+  const det = document.getElementById('roleCoCreateDetails');
+  if (!det) return;
+  det.open = true;
+  if (roleEditorState.mode === 'edit' && roleEditorState.name) {
+    const nameInp = document.getElementById('coCreateRoleNameInput');
+    if (nameInp && !nameInp.value.trim()) nameInp.value = roleEditorState.name;
+  }
+  det.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  document.getElementById('coCreatePromptInput')?.focus({ preventScroll: true });
+});
+
+document.getElementById('coCreateModeSelect')?.addEventListener('change', function () {
+  const btn = document.getElementById('coCreateRunBtn');
+  if (btn) btn.textContent = this.value === 'revise' ? '开始 AI 共创改卡' : '开始 AI 共创写卡';
+  if (this.value === 'revise' && roleEditorState.mode === 'edit' && roleEditorState.name) {
+    const nameInp = document.getElementById('coCreateRoleNameInput');
+    if (nameInp) nameInp.value = roleEditorState.name;
+  }
+});
+
+document.getElementById('coCreatePickImgBtn')?.addEventListener('click', () => {
+  document.getElementById('coCreateImageInput')?.click();
+});
+
+document.getElementById('coCreateClearImgBtn')?.addEventListener('click', () => {
+  clearCoCreatePickedImage();
+});
+
+document.getElementById('coCreateImageInput')?.addEventListener('change', async function () {
+  const file = this.files && this.files[0];
+  this.value = '';
+  if (!file) return;
+  if (file.size > 3 * 1024 * 1024) {
+    showConsoleToast('共创参考图大小上限为 3MB');
+    return;
+  }
+  try {
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('读取参考图失败'));
+      reader.readAsDataURL(file);
+    });
+    coCreatePendingImage = { dataUrl, fileName: file.name };
+    const wrap = document.getElementById('coCreateImgThumbWrap');
+    const img = document.getElementById('coCreateImgThumb');
+    const meta = document.getElementById('coCreateImgNameMeta');
+    const clearBtn = document.getElementById('coCreateClearImgBtn');
+    if (img) img.src = dataUrl;
+    if (wrap) wrap.hidden = false;
+    if (clearBtn) clearBtn.hidden = false;
+    if (meta) meta.textContent = `已就绪：${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB) · 将用于视觉共创并绑定为角色头像`;
+  } catch (err) {
+    showConsoleToast('读取图片失败：' + (err?.message ?? err));
+  }
+});
+
+document.getElementById('coCreateCopyCliPromptBtn')?.addEventListener('click', async () => {
+  const mode = document.getElementById('coCreateModeSelect')?.value || 'create';
+  const roleName = document.getElementById('coCreateRoleNameInput')?.value?.trim()
+    || (mode === 'revise' ? roleEditorState.name : '')
+    || '';
+  const prompt = document.getElementById('coCreatePromptInput')?.value?.trim() || '帮我设计一位有反差萌、说话自然的猫系终端搭档';
+  const cliInstruction = mode === 'revise' && roleName
+    ? `请使用 soul-card-studio 技能帮我修改角色卡「${roleName}」：先运行 inspect 读取最新内容和 sha256，按以下要求改卡并用乐观锁安全写回（保留现头像）：\n${prompt}`
+    : `请使用 soul-card-studio 技能与我共创一张新的 agy-soul 角色卡${roleName ? `「${roleName}」` : ''}（采用薄专业面具范式，附一句话 anchor 灵魂锚点与 3 组对话示例，若我附了图请绑定为头像并同步本人参考图）：\n${prompt}`;
+  try {
+    await navigator.clipboard.writeText(cliInstruction);
+    setCoCreateStatus('已复制 IDE 共创口令：回到 Antigravity 主聊天粘贴（可顺手拖入角色图片）即可边聊边改卡', true);
+    showConsoleToast('已复制 IDE 共创口令');
+  } catch {
+    setCoCreateStatus('复制失败，请手动复制提示词发给 Antigravity Agent', false);
+  }
+});
+
+document.getElementById('coCreateRunBtn')?.addEventListener('click', async function () {
+  const mode = document.getElementById('coCreateModeSelect')?.value === 'revise' ? 'revise' : 'create';
+  const paradigm = document.getElementById('coCreateParadigmSelect')?.value || 'gemineko_thin_mask';
+  const roleName = document.getElementById('coCreateRoleNameInput')?.value?.trim()
+    || (mode === 'revise' ? (document.getElementById('newRoleName')?.value?.trim() || roleEditorState.name || '') : '');
+  const prompt = document.getElementById('coCreatePromptInput')?.value?.trim() || '';
+  const saveNow = Boolean(document.getElementById('coCreateSaveNowChk')?.checked);
+  const syncSelfRef = Boolean(document.getElementById('coCreateSyncSelfChk')?.checked);
+
+  if (!prompt && !coCreatePendingImage) {
+    setCoCreateStatus('请填写一句话设定灵感/改卡要求，或先选择一张角色参考图', false);
+    showConsoleToast('请填写设定灵感或选择一张参考图');
+    return;
+  }
+  const existingContent = mode === 'revise'
+    ? (document.getElementById('newRoleContent')?.value || '')
+    : '';
+
+  this.disabled = true;
+  setCoCreateStatus(coCreatePendingImage ? 'AI 正在观察参考图并撰写角色卡与灵魂锚点…' : 'AI 正在共创撰写角色卡与灵魂锚点…');
+  try {
+    const payload = {
+      mode,
+      paradigm,
+      roleName,
+      prompt,
+      existingContent,
+      saveNow,
+      syncSelfRef,
+      ...(coCreatePendingImage ? {
+        imageDataUrl: coCreatePendingImage.dataUrl,
+        fileName: coCreatePendingImage.fileName,
+      } : {}),
+      ...(saveNow && mode === 'revise' && roleEditorState.name === roleName && roleEditorState.sha256
+        ? { expectedSha256: roleEditorState.sha256 }
+        : {}),
+    };
+    let r = await api('/api/roles/co-create', 'POST', payload);
+    if (!r?.ok && r?.conflict && r?.code === 'ERR_ROLE_SHA256_MISMATCH') {
+      const okForce = await uiConfirm('该角色卡在外部已被修改。是否先自动备份外部版本到历史快照，再应用本次 AI 共创结果？');
+      if (!okForce) {
+        setCoCreateStatus('已取消覆盖外部修改版本', false);
+        return;
+      }
+      r = await api('/api/roles/co-create', 'POST', { ...payload, forceOverwrite: true });
+    }
+    if (!r?.ok) {
+      setCoCreateStatus(r?.error || 'AI 共创生成失败', false);
+      showConsoleToast(r?.error || 'AI 共创生成失败');
+      return;
+    }
+
+    const finalRole = r.role || roleName || '共创角色';
+    const nameInput = document.getElementById('newRoleName');
+    const contentTa = document.getElementById('newRoleContent');
+    if (nameInput) nameInput.value = finalRole;
+    if (contentTa) contentTa.value = r.content || '';
+    syncQuickMetaFromEditorText(r.content || '');
+    updateRoleEditorWarnings();
+
+    const editorDet = document.getElementById('roleEditorDetails');
+    if (editorDet) editorDet.open = true;
+
+    if (r.saved) {
+      invalidateRoleAvatarCache(finalRole);
+      if (r.selfRefSync?.synced) notifySelfRefSynced();
+      roleEditorState = { mode: 'edit', name: finalRole, sha256: r.sha256 || '' };
+      renderRoleEditor();
+      await refreshRoles({ force: true });
+      refreshRoleEditorAvatarBar(finalRole);
+      refreshRoleTrialSessionBar(finalRole);
+      void loadRoleSnapshots(finalRole, roleEditReqSeq);
+      const engineTip = r.usedFallback ? '本地离线模板' : r.engine;
+      const doneMsg = `已完成共创并保存「${finalRole}」（引擎：${engineTip}${r.selfRefSync?.synced ? ' · 已同步生图本人主设' : ''}）`;
+      setCoCreateStatus(doneMsg, true);
+      setRoleMsg(doneMsg, true);
+      showConsoleToast(doneMsg);
+    } else {
+      setCoCreateStatus(`已生成草稿「${finalRole}」到下方编辑器，检查无误后点「保存」即可落盘生效`, true);
+      setRoleMsg(`AI 共创草稿「${finalRole}」已载入编辑器，请审阅后保存`, true);
+      showConsoleToast('共创草稿已载入编辑器');
+    }
+  } catch (err) {
+    setCoCreateStatus('共创请求异常：' + (err?.message ?? err), false);
+    showConsoleToast('共创失败：' + (err?.message ?? err));
+  } finally {
+    this.disabled = false;
+  }
+});
+
+// ── 分享 Markdown 与 agy-soul-cards 投稿包隐私 / 画师署名自检面板 ─────────────
+let lastShareAuditCache = null;
+
+function buildSharePatchMetaFromQuickBar() {
+  const quick = collectQuickMetaInputsClient();
+  const patch = {};
+  for (const [k, v] of Object.entries(quick)) {
+    if (v) patch[k] = v;
+  }
+  return patch;
+}
+
+function renderRoleShareAuditResult(audit) {
+  lastShareAuditCache = audit || null;
+  const summaryEl = document.getElementById('roleShareAuditSummary');
+  const listEl = document.getElementById('roleShareAuditList');
+  if (!summaryEl || !listEl) return;
+  listEl.replaceChildren();
+  if (!audit) {
+    summaryEl.textContent = '尚未执行自检';
+    summaryEl.className = 'meta u-mt-4';
+    return;
+  }
+  const blockers = Array.isArray(audit.blockers) ? audit.blockers : [];
+  const warnings = Array.isArray(audit.warnings) ? audit.warnings : [];
+
+  if (blockers.length > 0) {
+    summaryEl.textContent = `检出 ${blockers.length} 项高危隐私或密钥风险（勾选「自动脱敏」或手动清理后再公开分享）`;
+    summaryEl.className = 'meta err u-mt-4';
+  } else if (audit.readyForPr) {
+    summaryEl.textContent = `自检通过（slug: ${audit.slug}）：未发现隐私泄露，且作者署名、协议与素材来源齐全，可直接复制分享或下载投稿包`;
+    summaryEl.className = 'meta ok u-mt-4';
+  } else {
+    summaryEl.textContent = `隐私扫描通过（slug: ${audit.slug}），另有 ${warnings.length} 项投稿建议可按需在上方元数据快捷栏补充`;
+    summaryEl.className = 'meta u-mt-4';
+  }
+
+  for (const b of blockers) {
+    const row = document.createElement('div');
+    row.className = 'soul-audit-item is-blocker';
+    row.innerHTML = `<span class="pill">阻断项</span><span>${esc(b.message)}</span>`;
+    listEl.appendChild(row);
+  }
+  for (const w of warnings) {
+    const row = document.createElement('div');
+    row.className = 'soul-audit-item' + (w.severity === 'info' ? '' : ' is-warn');
+    row.innerHTML = `<span class="pill ${w.severity === 'info' ? 'g' : ''}">${w.severity === 'info' ? '已脱敏' : '提示'}</span><span>${esc(w.message)}</span>`;
+    listEl.appendChild(row);
+  }
+}
+
+async function runRoleShareInspect() {
+  const roleName = document.getElementById('newRoleName')?.value?.trim() || roleEditorState.name || '未命名角色';
+  const content = document.getElementById('newRoleContent')?.value || '';
+  if (!content.trim()) {
+    showConsoleToast('编辑器中还没有角色卡内容');
+    return null;
+  }
+  const autoRedact = Boolean(document.getElementById('roleShareAutoRedactChk')?.checked);
+  const r = await api('/api/roles/share-inspect', 'POST', {
+    name: roleName,
+    content,
+    patchMeta: buildSharePatchMetaFromQuickBar(),
+    autoRedact,
+  });
+  if (!r?.ok) {
+    showConsoleToast(r?.error || '隐私自检失败');
+    return null;
+  }
+  renderRoleShareAuditResult(r);
+  return r;
+}
+
+document.getElementById('roleOpenShareBtn')?.addEventListener('click', () => {
+  const box = document.getElementById('roleShareDrawerBox');
+  if (!box) return;
+  box.hidden = !box.hidden;
+  if (!box.hidden) {
+    box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    void runRoleShareInspect();
+  }
+});
+
+document.getElementById('roleCloseShareBoxBtn')?.addEventListener('click', () => {
+  const box = document.getElementById('roleShareDrawerBox');
+  if (box) box.hidden = true;
+});
+
+document.getElementById('roleShareInspectBtn')?.addEventListener('click', () => {
+  void runRoleShareInspect();
+});
+
+document.getElementById('roleShareAutoRedactChk')?.addEventListener('change', () => {
+  void runRoleShareInspect();
+});
+
+document.getElementById('roleCopyShareMdBtn')?.addEventListener('click', async () => {
+  const audit = await runRoleShareInspect();
+  if (!audit) return;
+  if (audit.blockers?.length > 0) {
+    const proceed = await uiConfirm(`当前卡片仍存在 ${audit.blockers.length} 项隐私/密钥风险，确定仍要复制 Markdown 吗？`);
+    if (!proceed) return;
+  }
+  try {
+    await navigator.clipboard.writeText(audit.shareMarkdown || '');
+    showConsoleToast(`已复制「${audit.displayName}」纯净分享 Markdown`);
+  } catch {
+    showConsoleToast('复制到剪贴板失败');
+  }
+});
+
+document.getElementById('roleExportPackZipBtn')?.addEventListener('click', async function () {
+  const roleName = document.getElementById('newRoleName')?.value?.trim() || roleEditorState.name || '未命名角色';
+  const content = document.getElementById('newRoleContent')?.value || '';
+  if (!content.trim()) {
+    showConsoleToast('请先填写或载入角色卡内容');
+    return;
+  }
+  const lang = document.getElementById('roleShareLangSelect')?.value || 'zh-CN';
+  const category = document.getElementById('roleShareCategorySelect')?.value || 'companion';
+  const githubHandle = document.getElementById('roleShareGithubInput')?.value?.trim() || '';
+  const autoRedact = Boolean(document.getElementById('roleShareAutoRedactChk')?.checked);
+
+  this.disabled = true;
+  try {
+    const r = await api('/api/roles/export-submission-pack', 'POST', {
+      name: roleName,
+      content,
+      lang,
+      category,
+      githubHandle,
+      patchMeta: buildSharePatchMetaFromQuickBar(),
+      autoRedact,
+    });
+    if (r?.audit) renderRoleShareAuditResult(r.audit);
+    if (!r?.ok) {
+      showConsoleToast(r?.error || '导出投稿包失败');
+      return;
+    }
+    const binStr = atob(r.zipBase64);
+    const bytes = new Uint8Array(binStr.length);
+    for (let i = 0; i < binStr.length; i += 1) bytes[i] = binStr.charCodeAt(i);
+    const blob = new Blob([bytes], { type: 'application/zip' });
+    const dlUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = dlUrl;
+    a.download = r.fileName || `agy-soul-card-${r.slug}.zip`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(dlUrl), 3000);
+    showConsoleToast(`已导出投稿包 ${r.fileName}（含 ${r.files?.length || 3} 个标准文件）`);
+  } catch (err) {
+    showConsoleToast('导出失败：' + (err?.message ?? err));
+  } finally {
+    this.disabled = false;
+  }
+});
+
 
 // ── 仿真提示词管理 ──────────────────────────────────────────────────────────
 let simPromptOriginal = '';

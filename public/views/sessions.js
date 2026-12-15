@@ -1564,24 +1564,43 @@ document.getElementById('roleClear').addEventListener('click', async () => {
   await applyActiveRole(null);
 });
 
-async function saveRoleEditorForm({ applyAfterSave = false } = {}) {
+async function saveRoleEditorForm({ applyAfterSave = false, forceOverwrite = false } = {}) {
   const name = document.getElementById('newRoleName').value.trim();
   const content = document.getElementById('newRoleContent').value.trim();
   if (!name) { setRoleMsg('请先填人格名', false); return; }
   const editing = roleEditorState.mode === 'edit';
   const exists = roleCache.some((role) => role.name === name);
+  const sameEditedTarget = editing && roleEditorState.name === name;
   if (editing && roleEditorState.name !== name) {
     const renamed = await api('/api/roles/rename', 'POST', { from: roleEditorState.name, to: name });
     if (!renamed.ok) { setRoleMsg('❌ ' + (renamed.error || '重命名失败'), false); return; }
   }
   const endpoint = editing || exists ? '/api/roles/update' : '/api/roles/create';
-  const r = await api(endpoint, 'POST', { name, content });
+  const payload = { name, content };
+  if (endpoint === '/api/roles/update' && sameEditedTarget && roleEditorState.sha256) {
+    payload.expectedSha256 = roleEditorState.sha256;
+    if (forceOverwrite) payload.forceOverwrite = true;
+  }
+  const r = await api(endpoint, 'POST', payload);
+  if (!r.ok && r.conflict && r.code === 'ERR_ROLE_SHA256_MISMATCH') {
+    const confirmForce = await uiConfirm(
+      `检测到人格「${name}」在外部（如 IDE CLI 或其他窗口）已被修改。\n\n`
+      + '点击「确定」将先自动备份磁盘上的外部版本到历史快照，再保存当前编辑器内容；\n'
+      + '点击「取消」则暂不覆盖（您可另存为副本或重新点击角色卡片载入磁盘最新版）。',
+    );
+    if (confirmForce) {
+      await saveRoleEditorForm({ applyAfterSave, forceOverwrite: true });
+    } else {
+      setRoleMsg('已取消覆盖：该角色在磁盘上有外部新版本，可另存为副本或重新点击卡片载入最新版', false);
+    }
+    return;
+  }
   if (!r.ok) {
     setRoleMsg('❌ ' + (r.error || '保存失败'), false);
     showConsoleToast('❌ ' + (r.error || '保存失败'));
     return;
   }
-  roleEditorState = { mode: 'edit', name };
+  roleEditorState = { mode: 'edit', name, sha256: r.sha256 || '' };
   updateRoleEditorWarnings();
   if ((r.warnings || []).length) {
     const warnEl = document.getElementById('roleEditorWarnings');
@@ -1609,7 +1628,7 @@ document.getElementById('roleDuplicate').addEventListener('click', async () => {
   const r = await api('/api/roles/create', 'POST', { name: target, content });
   if (!r.ok) { setRoleMsg('❌ ' + (r.error || '另存失败'), false); return; }
   document.getElementById('newRoleName').value = target;
-  roleEditorState = { mode: 'edit', name: target };
+  roleEditorState = { mode: 'edit', name: target, sha256: r.sha256 || '' };
   renderRoleEditor();
   setRoleMsg(`✅ 已另存为「${target}」`, true);
   showConsoleToast(`✅ 已另存为「${target}」`);

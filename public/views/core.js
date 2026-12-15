@@ -204,7 +204,7 @@ window.renderAppleEmptyState = renderAppleEmptyState;
 
 function getMcpFrontendTimeoutMs(relPath) {
   if (relPath.startsWith('api/system/update-apply')) return 305_000;
-  if (relPath.startsWith('api/system/update-check') || relPath.includes('codex-generate-image')) return 125_000;
+  if (relPath.startsWith('api/system/update-check') || relPath.includes('codex-generate-image') || relPath.startsWith('api/roles/co-create')) return 125_000;
   if (relPath === 'api/status') return 6_500;
   return 34_000;
 }

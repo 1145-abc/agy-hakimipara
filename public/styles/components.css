@@ -4960,3 +4960,60 @@ section.card .v2-hub {
   align-items: center;
   justify-content: space-between;
 }
+
+.soul-cocreate-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  gap: 10px;
+}
+.soul-cocreate-img-box {
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.soul-trial-bind-bar {
+  padding: 9px 12px;
+}
+.soul-meta-quick-box {
+  padding: 9px 12px;
+}
+.soul-meta-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr));
+  gap: 8px;
+}
+.soul-share-box {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+}
+.soul-audit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.soul-audit-list:empty {
+  display: none;
+}
+.soul-audit-item {
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-chip);
+  background: var(--surface);
+  font-size: 12px;
+  line-height: 1.45;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.soul-audit-item.is-blocker {
+  border-color: rgba(239, 68, 68, 0.42);
+  background: rgba(239, 68, 68, 0.08);
+}
+.soul-audit-item.is-warn {
+  border-color: rgba(245, 158, 11, 0.38);
+  background: rgba(245, 158, 11, 0.08);
+}
