@@ -4534,3 +4534,66 @@ button.bg-slider-inline-reset {
 #dySocialDetails[open]:not(.is-closing) > summary::after {
   transform: translateY(-30%) rotate(-135deg);
 }
+
+/* ── Issue #62 CSS Decoupling Stage 3: 抽屉/弹窗动作钮、吸顶表头与顶栏/底部 Dock 壳层几何 ── */
+#bgSettingsPopover .bg-tone-tabs {
+  padding: 3px;
+  border-radius: 999px;
+}
+.cat-modal-card {
+  position: relative;
+  border-radius: 24px;
+}
+button.sess-detail-chevron {
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  line-height: 1;
+}
+#sdCloseBtn.sess-drawer-close {
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 999px;
+}
+.topbar-actions > .status-badge:not(.offline) {
+  gap: 7px;
+}
+.topbar-actions > .status-badge.online::before {
+  width: 7px;
+  height: 7px;
+}
+.lg-capsule-group > .update-pill-btn + .icon-button::before {
+  left: -2.5px;
+  top: 25%;
+  bottom: 25%;
+}
+:is(.tool-log-table, .slang-scroll) :is(thead th, tr:first-child > th) {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+}
+.lg-bottom-dock :is(.v2-main-tab, .mem-top-tab, .slang-tab) .lg-sf-ico {
+  width: 14.5px;
+  height: 14.5px;
+}
+:is(.lg-tag-seg, .lg-seg-pills, .wp-kind-tabs).has-lg-thumb > :is(button, .tag, .wp-kind-tab),
+:is(.lg-tag-seg, .lg-seg-pills, .wp-kind-tabs).has-lg-thumb > :is(button, .tag, .wp-kind-tab):is(.active, .is-active, .primary, :hover) {
+  position: relative;
+  z-index: var(--z-seg-item, 2);
+}
+#memoryJumpNav.v2-main-tabs {
+  width: fit-content;
+  max-width: 100%;
+  border-radius: 999px;
+  padding: 4px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
