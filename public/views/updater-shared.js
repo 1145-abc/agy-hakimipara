@@ -179,6 +179,9 @@ function setLgSliderPct(el) {
       wrap._lgLastDisabled = isDis;
       wrap.classList.toggle('is-disabled', isDis);
     }
+    if (typeof window !== 'undefined' && window.__lgSliderEngine?.syncValue) {
+      window.__lgSliderEngine.syncValue(wrap, el);
+    }
   }
 }
 
@@ -190,6 +193,7 @@ function setLgSliderPct(el) {
   let rafId = 0;
   let lastTs = 0;
   let activeDragHost = null;
+  let lastKeyNavTs = 0;
   // c = 2*sqrt(k) 严格临界阻尼：按下 ~110ms 快速隆起零缩放超调，松手 ~330ms 从容消融
   const K_SCALE = 560;
   const D_SCALE = 47.3;
@@ -241,6 +245,9 @@ function setLgSliderPct(el) {
         overX: 0, vOverX: 0, tOverX: 0,
         hovered: false, active: false,
         lastVal: Number(input?.value) || 0,
+        lastCommittedVal: String(input?.value ?? ''),
+        pointerId: null,
+        mouseHoverNoButtonAt: 0,
         lastInputTs: 0,
         snapRect: null,
         lastSubsiding: false,
@@ -430,6 +437,12 @@ function setLgSliderPct(el) {
     kick(host.wrap);
   });
 
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'Home' || e.key === 'End' || e.key === 'PageUp' || e.key === 'PageDown') {
+      lastKeyNavTs = performance.now();
+    }
+  }, true);
+
   document.addEventListener('pointerdown', (e) => {
     if (e.button !== undefined && e.button !== 0) return;
     const host = getHost(e.target);
@@ -437,6 +450,14 @@ function setLgSliderPct(el) {
     syncLgSliderWidth(host.wrap, { useRect: true });
     const st = getState(host.wrap, host.input);
     st.snapRect = host.wrap.getBoundingClientRect?.() || null;
+    st.lastCommittedVal = String(host.input.value ?? '');
+    st.pointerId = e.pointerId ?? null;
+    st.mouseHoverNoButtonAt = 0;
+    try {
+      if (e.pointerId !== undefined && typeof host.input.setPointerCapture === 'function') {
+        host.input.setPointerCapture(e.pointerId);
+      }
+    } catch {}
     activeDragHost = host;
     if (typeof window !== 'undefined') window.__lgRangeDragging = true;
     pressedSet.add(host.wrap);
@@ -452,6 +473,19 @@ function setLgSliderPct(el) {
   });
 
   window.addEventListener('pointermove', (e) => {
+    // 嵌入式 WebView / iframe 中拖出边界松手可能丢失 pointerup，检测到鼠标左键已松开 (buttons & 1 === 0) 时立即解除粘连拖拽
+    if (e.pointerType === 'mouse' && typeof e.buttons === 'number' && (e.buttons & 1) === 0) {
+      if (activeDragHost || pressedSet.size > 0) {
+        releaseAllActive();
+      }
+      const hoverHost = getHost(e.target);
+      if (hoverHost && !hoverHost.input.disabled) {
+        const hst = getState(hoverHost.wrap, hoverHost.input);
+        hst.mouseHoverNoButtonAt = performance.now();
+        if (!hst.active) hst.lastCommittedVal = String(hoverHost.input.value ?? '');
+      }
+      return;
+    }
     if (!activeDragHost) return;
     const { wrap, input } = activeDragHost;
     const st = states.get(wrap);
@@ -481,9 +515,34 @@ function setLgSliderPct(el) {
     }
   }, { passive: true });
 
-  const releaseAllActive = () => {
+  const releaseAllActive = (opts) => {
+    const resetNativeDrag = Boolean(opts && typeof opts === 'object' && opts.resetNativeDrag === true);
+    if (activeDragHost?.input) {
+      const stCur = states.get(activeDragHost.wrap);
+      if (stCur && stCur.pointerId !== null) {
+        try { activeDragHost.input.releasePointerCapture?.(stCur.pointerId); } catch {}
+        stCur.pointerId = null;
+      }
+      if (stCur) stCur.lastCommittedVal = String(activeDragHost.input.value ?? '');
+    }
     activeDragHost = null;
     if (typeof window !== 'undefined') window.__lgRangeDragging = false;
+    if (resetNativeDrag && typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+      document.querySelectorAll('input[type="range"].lg-slider').forEach((inp) => {
+        if (!inp || inp.disabled) return;
+        try {
+          inp.disabled = true;
+          inp.disabled = false;
+        } catch {}
+        const w = inp.closest?.('.lg-lens-slider');
+        const stW = w ? states.get(w) : null;
+        if (stW) {
+          stW.lastCommittedVal = String(inp.value ?? '');
+          stW.active = false;
+          stW.pointerId = null;
+        }
+      });
+    }
     if (pressedSet.size === 0) return;
     const list = [...pressedSet];
     pressedSet.clear();
@@ -493,6 +552,7 @@ function setLgSliderPct(el) {
       if (!st) continue;
       st.active = false;
       st.snapRect = null;
+      st.pointerId = null;
       st.tOverX = 0;
       st.tGel = 0;
       syncTargets(st);
@@ -502,12 +562,32 @@ function setLgSliderPct(el) {
   window.addEventListener('pointerup', releaseAllActive);
   window.addEventListener('pointercancel', releaseAllActive);
   window.addEventListener('blur', releaseAllActive);
+  document.addEventListener('lostpointercapture', releaseAllActive);
 
   document.addEventListener('input', (e) => {
     const host = getHost(e.target);
     if (!host) return;
-    setLgSliderPct(host.input);
     const st = getState(host.wrap, host.input);
+    const now = performance.now();
+    // 阻断 Chromium/Blink 原生 range 在丢失 mouseup 后未按左键仍跟随鼠标移动（自动吸附）的异常 input 事件
+    if (!activeDragHost && !st.active && e.isTrusted !== false
+      && (now - (st.mouseHoverNoButtonAt || 0)) < 120
+      && (now - lastKeyNavTs) > 260) {
+      const restoreVal = st.lastCommittedVal;
+      if (restoreVal !== '' && restoreVal !== undefined) {
+        host.input.value = restoreVal;
+      }
+      try {
+        host.input.disabled = true;
+        host.input.disabled = false;
+        host.input.blur?.();
+      } catch {}
+      setLgSliderPct(host.input);
+      e.stopImmediatePropagation?.();
+      return;
+    }
+    st.lastCommittedVal = String(host.input.value ?? '');
+    setLgSliderPct(host.input);
     const min = Number(host.input.min);
     const max = Number(host.input.max);
     const lo = Number.isFinite(min) ? min : 0;
@@ -516,7 +596,6 @@ function setLgSliderPct(el) {
     const cur = Number(host.input.value) || 0;
     const normDelta = (cur - st.lastVal) / span;
     const absNorm = Math.abs(normDelta);
-    const now = performance.now();
     const dtIn = Math.max(0.008, (now - (st.lastInputTs || now)) / 1000);
     st.lastVal = cur;
     st.lastInputTs = now;
@@ -531,13 +610,20 @@ function setLgSliderPct(el) {
       }
       kick(host.wrap);
     }
-  });
+  }, true);
 
   if (typeof window !== 'undefined') {
     window.__lgSliderEngine = {
       getState: (wrap) => states.get(wrap),
       isRunning: () => rafId !== 0,
       activeCount: () => activeSet.size,
+      releaseAll: releaseAllActive,
+      syncValue: (wrap, input) => {
+        const st = states.get(wrap);
+        if (!st || st.active || activeDragHost?.wrap === wrap) return;
+        st.lastCommittedVal = String(input?.value ?? '');
+        st.lastVal = Number(input?.value) || 0;
+      },
     };
   }
 
@@ -753,6 +839,13 @@ function collectWakeSlidersPayload(forceSyncMode = true) {
 }
 
 let __v2WakeSlidersAutoSaveTimer = null;
+function cancelWakeSlidersAutoSave() {
+  if (__v2WakeSlidersAutoSaveTimer) {
+    clearTimeout(__v2WakeSlidersAutoSaveTimer);
+    __v2WakeSlidersAutoSaveTimer = null;
+  }
+}
+if (typeof window !== 'undefined') window.__cancelWakeSlidersAutoSave = cancelWakeSlidersAutoSave;
 function scheduleWakeSlidersAutoSave() {
   if (typeof window !== 'undefined' && window.__v2HydratingForm) return;
   if (__v2WakeSlidersAutoSaveTimer) clearTimeout(__v2WakeSlidersAutoSaveTimer);
@@ -768,8 +861,9 @@ function scheduleWakeSlidersAutoSave() {
     try {
       const r = await api('/api/socialV2/config', 'POST', snap.body);
       if (r && r.ok) {
-        if (typeof markV2ManualPresetState === 'function') markV2ManualPresetState();
-        else if (typeof syncV2PresetCards === 'function') syncV2PresetCards('');
+        const resolvedPreset = typeof r?.config?.activePreset === 'string' ? r.config.activePreset : '';
+        if (typeof syncV2PresetCards === 'function') syncV2PresetCards(resolvedPreset);
+        else if (typeof markV2ManualPresetState === 'function') markV2ManualPresetState();
         if (typeof updateV2PromptOverheadCard === 'function') updateV2PromptOverheadCard();
         if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
         if (typeof window !== 'undefined' && window.__lgAppleMotion?.showAutoSaveWhisper) {
@@ -854,8 +948,9 @@ document.getElementById('v2ConcurrencySlider')?.addEventListener('change', sched
         const scPayload = collectSmartChimeFormPayload();
         const r = await api('/api/socialV2/config', 'POST', { smartChime: scPayload, activePreset: '' });
         if (r && r.ok) {
-          if (typeof markV2ManualPresetState === 'function') markV2ManualPresetState();
-          else if (typeof syncV2PresetCards === 'function') syncV2PresetCards('');
+          const resolvedPreset = typeof r?.config?.activePreset === 'string' ? r.config.activePreset : '';
+          if (typeof syncV2PresetCards === 'function') syncV2PresetCards(resolvedPreset);
+          else if (typeof markV2ManualPresetState === 'function') markV2ManualPresetState();
           if (typeof window !== 'undefined' && window.__lgAppleMotion?.showAutoSaveWhisper) {
             window.__lgAppleMotion.showAutoSaveWhisper('section-social-v2');
           }

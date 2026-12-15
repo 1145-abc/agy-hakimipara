@@ -918,9 +918,11 @@
         else el.appendChild(dot0);
         return true;
       } else if (SF_DYNAMIC_PATHS[tok0]) {
-        var svg0 = document.createElement('svg');
-        svg0.className = 'lg-sf-ico';
+        var svg0 = typeof document.createElementNS === 'function'
+          ? document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+          : document.createElement('svg');
         if (svg0.setAttribute) {
+          svg0.setAttribute('class', 'lg-sf-ico');
           svg0.setAttribute('viewBox', '0 0 24 24');
           svg0.setAttribute('aria-hidden', 'true');
           svg0.setAttribute('fill', 'none');
@@ -928,6 +930,11 @@
           svg0.setAttribute('stroke-width', '1.8');
           svg0.setAttribute('stroke-linecap', 'round');
           svg0.setAttribute('stroke-linejoin', 'round');
+        }
+        if (svg0.classList && typeof svg0.classList.add === 'function') {
+          svg0.classList.add('lg-sf-ico');
+        } else if (typeof svg0.className === 'string') {
+          svg0.className = 'lg-sf-ico';
         }
         svg0.innerHTML = SF_DYNAMIC_PATHS[tok0];
         if (typeof el.prepend === 'function') el.prepend(svg0);
@@ -1097,7 +1104,7 @@
   }
 
   function scheduleSectionAutoSave(sectionId, saveBtnId, delayMs) {
-    if (isGoogleVariantMode() || !saveBtnId) return false;
+    if (!saveBtnId) return false;
     var btn = document.getElementById(saveBtnId);
     if (!btn || btn.disabled) return false;
     var setTimer = (typeof window !== "undefined" && typeof window.__lgSetTimeout === "function")
@@ -1133,7 +1140,6 @@
       }
       if (!sec || typeof sec.addEventListener !== "function") return;
       sec.addEventListener("change", function (ev) {
-        if (isGoogleVariantMode()) return;
         if (ev && ev.__v2AutoSaveHandled) return;
         var t = ev && ev.target;
         if (!t || !t.tagName) return;
@@ -1160,7 +1166,7 @@
   var whisperTimers = new Map();
 
   function showAutoSaveWhisper(sectionId) {
-    if (isGoogleVariantMode() || !sectionId) return false;
+    if (!sectionId) return false;
     var sec = document.getElementById(sectionId);
     if (!sec || typeof sec.querySelector !== "function") return false;
     var host = sec.querySelector("h2, h3, .card-head-unified h2, summary") || sec;
@@ -1305,18 +1311,18 @@
 
   if (typeof document.addEventListener === "function") {
     if (typeof document.querySelector === "function") {
-      var initNav = document.querySelector(".sidebar [data-page].active, .nav-item[data-page].active");
-      if (initNav && initNav.dataset && initNav.dataset.page) {
-        lastEnteredPrimaryPage = initNav.dataset.page;
+      var initNav = document.querySelector(".sidebar [data-view].active, .nav-item[data-view].active, .sidebar [data-page].active, .nav-item[data-page].active");
+      var initPage = initNav && initNav.dataset ? (initNav.dataset.view || initNav.dataset.page || "") : "";
+      if (initPage) {
+        lastEnteredPrimaryPage = initPage;
       }
     }
     document.addEventListener("click", function (ev) {
       var navBtn = ev && ev.target && typeof ev.target.closest === "function"
-        ? ev.target.closest(".sidebar [data-page], .nav-item[data-page]")
+        ? ev.target.closest(".sidebar [data-view], .nav-item[data-view], .sidebar [data-page], .nav-item[data-page]")
         : null;
-      if (!navBtn || !navBtn.dataset || !navBtn.dataset.page) return;
-      var targetPage = navBtn.dataset.page;
-      if (targetPage === lastEnteredPrimaryPage) return;
+      var targetPage = navBtn && navBtn.dataset ? (navBtn.dataset.view || navBtn.dataset.page || "") : "";
+      if (!targetPage || targetPage === lastEnteredPrimaryPage) return;
       Promise.resolve().then(function () {
         triggerPrimaryPageFocalEntrance(targetPage);
       });

@@ -2046,7 +2046,8 @@ function setPersonaMainTab(tab, { animate = true } = {}) {
         void loadAgySchedule();
       }
     } else if (targetTabNow === 'stickers') {
-      if (!stickerMgrLastData || nowTs - (__personaTabFetchAt.stickers || 0) > 45000) {
+      const hasStickerData = typeof stickerMgrLastData !== 'undefined' && Boolean(stickerMgrLastData);
+      if (!hasStickerData || nowTs - (__personaTabFetchAt.stickers || 0) > 45000) {
         __personaTabFetchAt.stickers = nowTs;
         if (typeof loadStickerManager === 'function') void loadStickerManager();
         if (typeof loadKaomojiConfig === 'function') void loadKaomojiConfig();

@@ -1698,6 +1698,14 @@ async function applyV2WakeEcoPreset(presetId) {
   };
   const chosen = presets[presetId];
   if (!chosen) return;
+  if (typeof window !== 'undefined') {
+    window.__cancelWakeSlidersAutoSave?.();
+    window.__cancelScopedV2AutoSave?.();
+    window.__lgSliderEngine?.releaseAll?.({ resetNativeDrag: true });
+    if (document.activeElement?.matches?.('input[type="range"].lg-slider')) {
+      try { document.activeElement.blur(); } catch {}
+    }
+  }
   v2PresetApplying = true;
   if (typeof syncV2PresetCards === 'function') {
     syncV2PresetCards(presetId);

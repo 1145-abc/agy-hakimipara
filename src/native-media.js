@@ -77,7 +77,7 @@ export function detectAudioFormat(buf) {
   return '';
 }
 
-const CACHE_FILE_RE = /^(?:vid|aud)_[0-9a-f]{12,40}\.(?:mp4|webm|mov|mp3|wav|m4a|ogg|aac)$/i;
+const CACHE_FILE_RE = /^(?:vid|aud)_[0-9a-f]{12,40}(?:_s\d+_t\d+)?\.(?:mp4|webm|mov|mp3|wav|m4a|ogg|aac)$/i;
 
 /**
  * 清理受控音视频缓存目录中的过期或超总容量上限的文件。
@@ -155,11 +155,18 @@ function runFfmpegAsync(ffmpegPath, args, timeoutMs) {
     let timer = null;
     let proc;
     try {
-      const isJsScript = /\.(?:m?js|cjs)$/i.test(String(ffmpegPath || ''));
-      proc = spawn(isJsScript ? process.execPath : ffmpegPath, isJsScript ? [ffmpegPath, ...args] : args, {
-        stdio: 'ignore',
-        windowsHide: true,
-      });
+      const ffStr = String(ffmpegPath || '');
+      const useWinCmdShell = process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(ffStr);
+      const isJsScript = /\.(?:m?js|cjs)$/i.test(ffStr);
+      proc = useWinCmdShell
+        ? spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/c', ffmpegPath, ...args], {
+          stdio: 'ignore',
+          windowsHide: true,
+        })
+        : spawn(isJsScript ? process.execPath : ffmpegPath, isJsScript ? [ffmpegPath, ...args] : args, {
+          stdio: 'ignore',
+          windowsHide: true,
+        });
     } catch {
       resolve({ status: -1 });
       return;

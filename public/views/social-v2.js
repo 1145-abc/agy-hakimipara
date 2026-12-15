@@ -430,9 +430,10 @@ async function loadV2Config(options = {}) {
     const probSlider = document.getElementById('v2ProbSlider');
     const hourSlider = document.getElementById('v2HourLimitSlider');
     const concSlider = document.getElementById('v2ConcurrencySlider');
-    if (probSlider) probSlider.value = String(Math.min(30, Math.max(0, Math.round(Number(w.recommendedProbability ?? 0.05) * 100))));
-    if (hourSlider) hourSlider.value = String(Math.min(60, Math.max(5, Math.round(Number(w.maxWakePerHour ?? 12)))));
-    if (concSlider) {
+    const isActivelyDraggingSlider = (el) => Boolean(el && typeof window !== 'undefined' && window.__lgRangeDragging && document.activeElement === el);
+    if (probSlider && !isActivelyDraggingSlider(probSlider)) probSlider.value = String(Math.min(30, Math.max(0, Math.round(Number(w.recommendedProbability ?? 0.05) * 100))));
+    if (hourSlider && !isActivelyDraggingSlider(hourSlider)) hourSlider.value = String(Math.min(60, Math.max(5, Math.round(Number(w.maxWakePerHour ?? 12)))));
+    if (concSlider && !isActivelyDraggingSlider(concSlider)) {
       const rawC = r.maxConcurrentTurns;
       const cVal = rawC === 0 ? 0 : (Number.isFinite(Number(rawC)) && Number(rawC) > 0 ? Math.min(16, Math.max(1, Math.round(Number(rawC)))) : 2);
       concSlider.value = String(cVal);
@@ -732,7 +733,8 @@ async function saveV2Config(options = {}) {
   if (r && r.ok) {
     v2AutoSaveFailed = false;
     if (silentAutoSave) {
-      if (!preserveActivePreset) syncV2PresetCards('');
+      const resolvedPreset = typeof r?.config?.activePreset === 'string' ? r.config.activePreset : '';
+      if (!preserveActivePreset) syncV2PresetCards(resolvedPreset);
       updateV2PromptOverheadCard();
       renderV2FeatureHub();
       if (typeof syncWakeSliderLabels === 'function') syncWakeSliderLabels();
@@ -742,7 +744,8 @@ async function saveV2Config(options = {}) {
       }
     } else {
       await loadV2Config({ preserveFocused: true });
-      if (!preserveActivePreset) syncV2PresetCards('');
+      const resolvedPreset = typeof r?.config?.activePreset === 'string' ? r.config.activePreset : '';
+      if (!preserveActivePreset) syncV2PresetCards(resolvedPreset);
     }
   } else {
     v2AutoSaveFailed = true;
@@ -1156,6 +1159,13 @@ function syncV2SaveBar() {
   }
   updateV2PromptOverheadCard();
 }
+function cancelScopedV2AutoSave() {
+  if (__v2ScopedAutoSaveTimer) {
+    clearTimeout(__v2ScopedAutoSaveTimer);
+    __v2ScopedAutoSaveTimer = null;
+  }
+}
+if (typeof window !== 'undefined') window.__cancelScopedV2AutoSave = cancelScopedV2AutoSave;
 function scheduleScopedV2AutoSave(delayMs = 300) {
   if (__v2ScopedAutoSaveTimer) clearTimeout(__v2ScopedAutoSaveTimer);
   __v2ScopedAutoSaveTimer = setTimeout(async () => {
@@ -1739,11 +1749,13 @@ async function v2HubToggleGroup(catId, btn) {
       if (!r || !r.ok) throw new Error(r?.error || '黑话配置保存失败');
     }
     v2Patch.activePreset = '';
+    let presetRes = null;
     if (hasV2) {
       const r = await api('/api/socialV2/config', 'POST', v2Patch);
       if (!r || !r.ok) throw new Error(r?.error || '功能开关批量保存失败');
+      presetRes = r;
     } else if (hasSlang) {
-      try { await api('/api/socialV2/config', 'POST', { activePreset: '' }); } catch {}
+      try { presetRes = await api('/api/socialV2/config', 'POST', { activePreset: '' }); } catch {}
     }
     for (const f of targets) {
       if (f.slang) {
@@ -1757,7 +1769,7 @@ async function v2HubToggleGroup(catId, btn) {
     }
     updateV2PromptOverheadCard();
     renderV2FeatureHub({ force: true });
-    syncV2PresetCards('');
+    syncV2PresetCards(typeof presetRes?.config?.activePreset === 'string' ? presetRes.config.activePreset : '');
     showConsoleToast(`${nextOn ? '✅ 已整组开启' : '⏸ 已整组关闭'}「${cat?.name || catId}」(${targets.length} 项)${catId === 'tools' ? '（重启 AGY 后生效）' : ''}`);
   } catch (err) {
     showConsoleToast('❌ 整组切换失败：' + (err?.message ?? err));
@@ -1789,11 +1801,13 @@ async function v2HubToggle(f, input) {
   input.setAttribute('aria-checked', String(on));
   try {
     let r;
+    let presetRes = null;
     if (f.slang) {
       r = await api('/api/slang/config', 'POST', { [f.slang]: on });
-      try { await api('/api/socialV2/config', 'POST', { activePreset: '' }); } catch {}
+      try { presetRes = await api('/api/socialV2/config', 'POST', { activePreset: '' }); } catch {}
     } else {
       r = await api('/api/socialV2/config', 'POST', { ...f.body(on), activePreset: '' });
+      presetRes = r;
     }
     if (!r || !r.ok) throw new Error(r?.error || '保存失败');
     if (f.slang) {
@@ -1806,7 +1820,7 @@ async function v2HubToggle(f, input) {
     }
     updateV2PromptOverheadCard();
     renderV2FeatureHub();
-    syncV2PresetCards('');
+    syncV2PresetCards(typeof presetRes?.config?.activePreset === 'string' ? presetRes.config.activePreset : '');
     showConsoleToast(`${on ? '✅ 已开启' : '⏸ 已关闭'}「${f.name}」${f.tool ? '（重启 AGY 后从工具清单生效）' : ''}`);
   } catch (err) {
     input.checked = !on;

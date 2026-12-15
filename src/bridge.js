@@ -250,7 +250,7 @@ async function main() {
   let dshDefaultPreset = '';
   let sessionEpoch = 0;
   let pending = new Map();
-  let selfNickname = 'deepseek';
+  let selfNickname = '';
   let selfDisplayName = '';
   let selfUserId = '';
 
