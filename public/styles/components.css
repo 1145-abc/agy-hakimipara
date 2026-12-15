@@ -3919,24 +3919,18 @@ button:active:not(:disabled) {
     padding: 0 2px;
   }
   #section-engine details.ms-engine-details {
-    width: fit-content;
-    max-width: 100%;
+    width: 100%;
     margin-top: 8px;
-    border-radius: 9px !important;
+    border-radius: 10px !important;
     overflow: hidden;
-    border: 0 !important;
-    background: transparent !important;
-    box-shadow: none !important;
   }
   #section-engine details.ms-engine-details[open] {
     width: 100%;
     border-radius: 12px !important;
-    background: var(--surface-subtle) !important;
-    box-shadow: inset 0 0 0 0.5px var(--border-subtle) !important;
   }
   #section-engine details.ms-engine-details > summary {
     border-radius: inherit !important;
-    padding: 5px 28px 5px 10px;
+    padding: 5px 28px 5px 12px;
     font-size: 12px;
     font-weight: 560;
   }

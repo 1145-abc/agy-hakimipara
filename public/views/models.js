@@ -97,10 +97,10 @@ function applyBackendBranding(status) {
 
 const MS_EFFORT_DEFS = [
   { id: 'low',    paths: ['M13 2 4 14h7l-1 8 9-12h-7l1-8z'], title: '低',    badge: '',     desc: '秒回，适合日常闲聊' },
-  { id: 'medium', paths: ['M4 7h16', 'M4 17h16', 'M9 4v6', 'M15 14v6'], title: '中', badge: '',     desc: '均衡，推荐默认' },
-  { id: 'high',   paths: ['M9.5 3a3.5 3.5 0 0 0-3.3 4.7A3.5 3.5 0 0 0 5 14.3 3.5 3.5 0 0 0 9.5 21h.5V3h-.5Z', 'M14.5 3a3.5 3.5 0 0 1 3.3 4.7 3.5 3.5 0 0 1 1.2 6.6A3.5 3.5 0 0 1 14.5 21H14V3h.5Z'], title: '高',   badge: '慢速', desc: '深度思考，群聊较慢' },
-  { id: 'xhigh',  paths: ['m12 2.5 2.1 5.4 5.4 2.1-5.4 2.1-2.1 5.4-2.1-5.4-5.4-2.1 5.4-2.1 2.1-5.4Z', 'M19 16v4', 'M17 18h4'], title: '极高', badge: '慢速', desc: '最深推演，群聊很慢' },
-  { id: 'max',    paths: ['M12 2.5c2.2 3.4 5.5 5.6 5.5 10.2a5.5 5.5 0 1 1-11 0c0-2.6 1.3-4.8 2.8-6.4.4 1.8 1.5 2.7 2.7 2.7.5-2.1.4-4.3 0-6.5Z'], title: '最大',   badge: '',     desc: '极限思考预算' },
+  { id: 'medium', paths: ['M4.5 17.5a8.5 8.5 0 1 1 15 0', 'M12 16.5V9.5', 'M10.5 16.5a1.5 1.5 0 1 0 3 0'], title: '中', badge: '',     desc: '均衡，推荐默认' },
+  { id: 'high',   paths: ['M9 18h6', 'M10 21h4', 'M12 3a6 6 0 0 0-3.8 10.6c.7.6 1.3 1.4 1.5 2.4h4.6c.2-1 .8-1.8 1.5-2.4A6 6 0 0 0 12 3Z'], title: '高',   badge: '慢速', desc: '深度思考，群聊较慢' },
+  { id: 'xhigh',  paths: ['M12 3c2.2 3.2 5.5 5.4 5.5 10a5.5 5.5 0 1 1-11 0c0-2.5 1.3-4.6 2.8-6.2.4 1.7 1.4 2.6 2.6 2.6.5-2 .4-4.2.1-6.4Z'], title: '极高', badge: '慢速', desc: '最深推演，群聊很慢' },
+  { id: 'max',    paths: ['M3 18h18', 'M4.5 15 7 7l5 4 5-4 2.5 8H4.5Z'], title: '最大',   badge: '',     desc: '极限思考预算' },
 ];
 
 function buildEffortSfGlyph(paths) {
@@ -438,14 +438,11 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
     }
   }
 
-  // 思考强度放到最后一组模型右侧的剩余列（剩余不足 2 列时独占一行）
+  // 思考强度独立成一行（不与 Anthropic 模型卡挤在同一行）
   const effortRow = document.querySelector('#section-engine .ms-effort-row');
-  if (effortRow && effortRow.style && groupedRows.length) {
-    const lastCount = groupedRows[groupedRows.length - 1].items.length;
-    const used = lastCount % MS_CONFIG_GRID_COLS || MS_CONFIG_GRID_COLS;
-    const remain = MS_CONFIG_GRID_COLS - used;
-    effortRow.style.gridColumn = remain >= 2 ? `span ${remain}` : '1 / -1';
-    effortRow.classList.toggle('is-inline', remain >= 2);
+  if (effortRow && effortRow.style) {
+    effortRow.style.gridColumn = '1 / -1';
+    effortRow.classList.remove('is-inline');
   }
 
   // 2. 原地复用或渲染独立思考程度档位卡
