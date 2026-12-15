@@ -383,26 +383,19 @@
       </div>
     </section>
 <section id="section-feedback" data-page="overview" class="card">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap">
-        <div style="flex:1;min-width:210px">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:2px">
-            <h2 class="u-m-0" style="display:inline-flex;align-items:center;gap:6px"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 14.5a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>反馈与交流通道</h2>
-            <span class="pill g">Agy哈基米交流群</span>
-          </div>
-          <p class="meta" style="margin:3px 0 8px;line-height:1.5">遇到接入报错、Bug 反馈或功能建议，欢迎扫码或搜索群号加入官方交流群，也可以前往 GitHub Issues 提交反馈。</p>
-          <div class="u-flex-row">
-            <span class="apple-qq-group-chip">QQ 群号：<strong style="font-variant-numeric:tabular-nums;letter-spacing:.3px">1139415109</strong></span>
-            <button type="button" class="small primary" id="copyFeedbackGroupCardBtn">复制群号</button>
-            <button type="button" class="small" id="openFeedbackFromCardBtn">放大二维码</button>
-            <a href="https://github.com/LeisureLake/agy-hakimipara/issues" target="_blank" rel="noopener noreferrer" class="small apple-link-btn">GitHub Issues <span aria-hidden="true">↗</span></a>
-          </div>
+      <div class="fb-row">
+        <div class="fb-info">
+          <h2 class="u-m-0">反馈与交流</h2>
+          <span class="meta u-m-0 fb-sub">Agy哈基米交流群 · <strong>1139415109</strong></span>
         </div>
-        <div style="flex:0 0 auto;text-align:center">
-          <button type="button" id="feedbackQrThumbBtn" class="lg-qr-frame apple-qr-thumb-btn" aria-label="点击放大查看 QQ 群二维码" title="点击放大查看 QQ 群二维码">
+        <div class="fb-actions">
+          <button type="button" class="small" id="copyFeedbackGroupCardBtn">复制群号</button>
+          <a href="https://github.com/LeisureLake/agy-hakimipara/issues" target="_blank" rel="noopener noreferrer" class="small apple-link-btn">GitHub Issues <span aria-hidden="true">↗</span></a>
+          <button type="button" class="small" id="openFeedbackFromCardBtn" hidden>放大二维码</button>
+          <button type="button" id="feedbackQrThumbBtn" class="lg-qr-frame apple-qr-thumb-btn fb-qr-crop" aria-label="点击放大查看 QQ 群二维码" title="QQ 扫码入群 · 点击放大">
             <img class="feedback-qr-img is-light" src="/feedback-qq-qr-light.jpg?v=1" alt="Agy哈基米交流群 QQ 二维码 (1139415109)">
             <img class="feedback-qr-img is-dark" src="/feedback-qq-qr.jpg?v=2" alt="Agy哈基米交流群 QQ 二维码 (1139415109)">
           </button>
-          <span class="meta" style="display:block;margin-top:3px;font-size:11px">QQ 扫码入群</span>
         </div>
       </div>
     </section>

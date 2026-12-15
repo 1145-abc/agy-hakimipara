@@ -3920,7 +3920,7 @@ html:not([data-theme-variant^="google-"]) section#section-engine.card { padding:
 #obAgyEngineDetails[open] { width: 100%; margin-top: 9px !important; padding: 0 !important; border-radius: 12px !important; }
 #section-silent { display: flex; flex-direction: column; justify-content: center; }
 #section-feedback p.meta { margin: 2px 0 6px !important; font-size: 12px !important; line-height: 1.42 !important; }
-#feedbackQrThumbBtn img { width: 60px !important; }
+#feedbackQrThumbBtn:not(.fb-qr-crop) img { width: 60px !important; }
 .overview-footnote { margin-top: 10px; padding-top: 8px; }
 .page-footer { margin-top: 12px; padding-top: 10px; }
 main.grid, .grid { gap: 12px; }
@@ -6036,7 +6036,8 @@ html:not([data-theme-variant^="google-"]) #section-silent { padding: 8px 18px !i
 .silent-ctrl-row { display: inline-flex; align-items: center; gap: 10px; }
 .silent-state-label { font-size: 12px; font-weight: 560; color: var(--muted); white-space: nowrap; }
 .silent-state-label.is-silent { color: #f59e0b; }
-html:not([data-theme-variant^="google-"]) #feedbackQrThumbBtn img { width: 52px !important; }
+html:not([data-theme-variant^="google-"]) #feedbackQrThumbBtn:not(.fb-qr-crop) img { width: 52px !important; }
+html:not([data-theme-variant^="google-"]) #section-feedback { padding: 8px 18px !important; }
 html:not([data-theme-variant^="google-"]) .topbar-actions #themeToggle { display: none; }
 html:not([data-theme-variant^="google-"]) .topbar .breadcrumb { color: color-mix(in srgb, var(--muted) 78%, transparent); font-weight: 500; }
 html:not([data-theme-variant^="google-"]) .topbar .breadcrumb #breadcrumbPage { color: var(--text-strong); font-weight: 600; }
@@ -6512,6 +6513,18 @@ html:not([data-theme-variant^="google-"]) :is(.lg-inset-box, .settings-content, 
 .apple-qq-group-chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px; border-radius: var(--apple-r-pill); background: var(--surface); box-shadow: inset 0 0 0 0.75px var(--card-border); font-size: 12.5px; }
 .apple-qr-thumb-btn { padding: 4px !important; border-radius: 13px !important; cursor: pointer; display: block; }
 .apple-qr-thumb-btn > .feedback-qr-img { width: 84px; height: auto; border-radius: 9px; display: block; }
+/* 反馈卡：单行紧凑栏 + 二维码缩略图仅裁出方形码区，点击放大仍显示完整原图 */
+.fb-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+.fb-info { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; min-width: 0; }
+#section-feedback .fb-info h2 { font-size: 14.5px; margin: 0 !important; }
+.fb-sub { font-size: 12px; }
+.fb-sub strong { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--text-strong); }
+.fb-actions { display: inline-flex; align-items: center; gap: 8px; }
+.apple-qr-thumb-btn.fb-qr-crop { width: 40px; height: 40px; padding: 0 !important; border-radius: 9px !important; overflow: hidden; position: relative; flex: 0 0 auto; background: #fff; }
+.apple-qr-thumb-btn.fb-qr-crop > .feedback-qr-img { position: absolute; max-width: none; height: auto; border-radius: 0; }
+.apple-qr-thumb-btn.fb-qr-crop > .feedback-qr-img.is-light { width: 122.7%; left: -11.5%; top: -62.3%; }
+.apple-qr-thumb-btn.fb-qr-crop > .feedback-qr-img.is-dark { width: 124.7%; left: -12.5%; top: -46.2%; }
+[data-theme="dark"] .apple-qr-thumb-btn.fb-qr-crop { background: #222; }
 .apple-qr-modal-frame { display: inline-block; padding: 8px; border-radius: 16px; margin-bottom: 12px; }
 .apple-qr-modal-frame > .feedback-qr-img { width: 240px; max-width: 100%; height: auto; border-radius: 8px; display: block; }
 .apple-inline-cmd-pre { user-select: all; overflow: auto; margin: 4px 0; padding: 7px 10px; background: rgba(127, 127, 127, 0.12); border-radius: var(--apple-r-inset); }
