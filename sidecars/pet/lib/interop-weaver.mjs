@@ -26,6 +26,15 @@ export const PROTECTED_LOCAL_FILES = new Set([
   'desktop/main.mjs',
 ]);
 
+export function weaveCdpMjs(src) {
+  let out = String(src || '');
+  out = out.replace(
+    /(?:export\s+)?const APP_DOCUMENT = `!!\(window\.__APP_CONFIG__ && document\.querySelector\('script\[src="\/main\.js"\]'\)\)`;/,
+    'export const APP_DOCUMENT = `!!(window.__APP_CONFIG__ && document.querySelector(\'script[src="/main.js"], script[src^="/main.js?"]\'))`;',
+  );
+  return out;
+}
+
 export function weaveSettingsMjs(src) {
   let out = String(src || '').replace(/\r\n/g, '\n');
   if (!out.includes('masterEnabled:')) {
