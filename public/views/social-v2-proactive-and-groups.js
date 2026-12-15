@@ -598,7 +598,9 @@ document.getElementById('v2OpMasterSwitch')?.addEventListener('change', async (e
     if (!r?.ok) throw new Error(r?.error || '保存失败');
     const srcEl = document.getElementById('v2ProactiveOwnerPrivate');
     if (srcEl) srcEl.checked = on;
-    markV2ManualPresetState();
+    const resolvedPreset = typeof r?.config?.activePreset === 'string' ? r.config.activePreset : '';
+    if (typeof syncV2PresetCards === 'function') syncV2PresetCards(resolvedPreset);
+    else markV2ManualPresetState();
     await fetchOwnerProactiveStatus({ hydrateForm: false });
     showConsoleToast(on ? '✅ 已开启管理员私聊主动搭话' : '⏸ 已关闭管理员私聊主动搭话');
   } catch (err) {

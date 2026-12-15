@@ -356,7 +356,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     item('🤚', t('pat', 'Pat her head'), () => petted());
     divider();
     segments('🌐', [['en', 'EN'], ['zhs', '中文'], ['auto', t('language_auto_short', 'Auto')]], settings.language, value => patch({ language: value }));
-    segments('📏', [['s', t('size_s', 'Small')], ['m', t('size_m', 'Medium')], ['l', t('size_l', 'Large')]], settings.size, value => patch({ size: value }));
+    segments('📏', [['xs', t('size_xs', 'Tiny')], ['s', t('size_s', 'Small')], ['m', t('size_m', 'Medium')], ['l', t('size_l', 'Large')], ['xl', t('size_xl', 'Huge')]], settings.size, value => patch({ size: value }));
     divider();
     const float = floatAction();
     if (float) item(float.icon, float.label, float.run);

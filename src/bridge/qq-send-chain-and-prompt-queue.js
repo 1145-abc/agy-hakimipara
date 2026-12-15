@@ -117,7 +117,7 @@ export function createSendChainAndPromptQueue(deps) {
   let currentMode = 'chat';
   let selfUserId = '';
   let selfDisplayName = '';
-  let selfNickname = 'deepseek';
+  let selfNickname = '';
 
   const sendChains = new Map();
   const activeSendChainStore = typeof AsyncLocalStorage === 'function'

@@ -134,9 +134,9 @@ HAGEMI.css = `
 .item.lead { font-weight: 650; color: var(--lg-accent); background: var(--lg-accent-soft); }
 .item.lead:hover { background: rgba(37, 99, 235, 0.18); }
 .divider { height: 0.5px; margin: 5px 6px; background: var(--lg-divider); }
-.seg { display: flex; align-items: center; gap: 4px; padding: 3px 6px 3px 10px; }
+.seg { display: flex; align-items: center; gap: 3px; padding: 3px 6px 3px 10px; }
 .seg .icon { width: 18px; flex: 0 0 18px; text-align: center; font-size: 13px; margin-right: 4px; }
-.seg button { flex: 1 1 auto; padding: 4px 8px; border: 0; background: var(--lg-surface-inset); color: inherit; font: inherit; font-size: 11.5px; border-radius: 999px; cursor: pointer; white-space: nowrap; }
+.seg button { flex: 1 1 auto; padding: 4px 6px; border: 0; background: var(--lg-surface-inset); color: inherit; font: inherit; font-size: 11px; border-radius: 999px; cursor: pointer; white-space: nowrap; }
 .seg button:hover { background: var(--lg-accent-soft); }
 .seg button[aria-pressed="true"] { background: linear-gradient(135deg, var(--lg-accent), var(--lg-accent-2)); color: #fff; font-weight: 650; box-shadow: inset 0 0.5px 0.5px rgba(255, 255, 255, 0.4); }
 

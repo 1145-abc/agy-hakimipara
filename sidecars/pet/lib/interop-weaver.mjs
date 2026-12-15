@@ -328,6 +328,14 @@ export function weavePetJs(src) {
     );
   }
 
+  // 5) Right-click context menu size row aligned with 5 tiers (xs / s / m / l / xl)
+  if (!out.includes("['xs', t('size_xs'")) {
+    out = out.replace(
+      /segments\('📏',\s*\[\['s',\s*t\('size_s',\s*'Small'\)\],\s*\['m',\s*t\('size_m',\s*'Medium'\)\],\s*\['l',\s*t\('size_l',\s*'Large'\)\]\],\s*settings\.size,\s*value => patch\(\{\s*size:\s*value\s*\}\)\);/,
+      "segments('📏', [['xs', t('size_xs', 'Tiny')], ['s', t('size_s', 'Small')], ['m', t('size_m', 'Medium')], ['l', t('size_l', 'Large')], ['xl', t('size_xl', 'Huge')]], settings.size, value => patch({ size: value }));",
+    );
+  }
+
   return out;
 }
 

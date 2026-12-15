@@ -7,6 +7,7 @@ import {
   isValidSocialV2ActivePreset,
   parseOptionalFiniteNumber,
   parseRouteMessagesList,
+  resolveMatchingSocialPreset,
 } from './social-v2-route-helpers.js';
 /**
  * 二代自主社交配置管理、唤醒状态机、已读水位推进与互动动作子路由 (src/routes/social-v2-wake-and-wait.js)
@@ -395,17 +396,27 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
       if (merged.enabled !== undefined) merged.enabled = merged.enabled === true;
       if (merged.provideRecommendations !== undefined) merged.provideRecommendations = merged.provideRecommendations === true;
       if (merged.agentPreset !== undefined) merged.agentPreset = String(merged.agentPreset ?? '');
-      if (body.activePreset !== undefined) {
-        const nextPreset = String(body.activePreset || '').trim();
-        merged.activePreset = isValidSocialV2ActivePreset(nextPreset) ? nextPreset : '';
-      } else {
-        merged.activePreset = current.activePreset ?? ctx.cfg.socialV2?.activePreset ?? '';
-      }
       if (body.customPreset === undefined) {
         merged.customPreset = current.customPreset ?? ctx.cfg.socialV2?.customPreset ?? null;
       }
       if (body.customPresets === undefined) {
         merged.customPresets = resolveNormalizedCustomPresets(current, ctx.cfg.socialV2);
+      }
+      const effectiveMaxConcurrentTurns = body.maxConcurrentTurns !== undefined
+        ? normalizeMaxConcurrentTurns(body.maxConcurrentTurns, 2)
+        : normalizeMaxConcurrentTurns(ctx.cfg.agy?.maxConcurrentTurns, 2);
+      if (body.activePreset !== undefined) {
+        const nextPreset = String(body.activePreset || '').trim();
+        if (nextPreset === '') {
+          merged.activePreset = resolveMatchingSocialPreset(merged, {
+            slang: ctx.cfg.slang,
+            maxConcurrentTurns: effectiveMaxConcurrentTurns,
+          });
+        } else {
+          merged.activePreset = isValidSocialV2ActivePreset(nextPreset) ? nextPreset : '';
+        }
+      } else {
+        merged.activePreset = current.activePreset ?? ctx.cfg.socialV2?.activePreset ?? '';
       }
       merged.identityLinks = normalizeIdentityLinks(
         body.identityLinks !== undefined

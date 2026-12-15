@@ -282,9 +282,9 @@ test('Request 3b: 音乐收听时长支持 0=整首不设限与最高 1800s，FF
     process.env.QQ_CAT_DATA_DIR = tmpDir;
     const cacheDir = path.join(tmpDir, 'state', 'media-cache');
     const argsLogFile = path.join(tmpDir, 'ffmpeg-args.json');
-    const fakeFfmpeg = path.join(tmpDir, 'fake-ffmpeg.mjs');
+    const fakeFfmpegScript = path.join(tmpDir, 'fake-ffmpeg.mjs');
     fs.writeFileSync(
-      fakeFfmpeg,
+      fakeFfmpegScript,
       [
         '#!/usr/bin/env node',
         "import fs from 'node:fs';",
@@ -295,6 +295,15 @@ test('Request 3b: 音乐收听时长支持 0=整首不设限与最高 1800s，FF
       ].join('\n'),
       { mode: 0o755 },
     );
+    let fakeFfmpeg = fakeFfmpegScript;
+    if (process.platform === 'win32') {
+      fakeFfmpeg = path.join(tmpDir, 'fake-ffmpeg.cmd');
+      fs.writeFileSync(
+        fakeFfmpeg,
+        `@echo off\r\n"${process.execPath}" "${fakeFfmpegScript}" %*\r\n`,
+        'utf8',
+      );
+    }
 
     const fakeMp3 = Buffer.concat([Buffer.from([0x49, 0x44, 0x33, 0x04, 0x00]), Buffer.alloc(4096, 0x33)]);
     const prepFull = await prepareNativeAudioFile({
