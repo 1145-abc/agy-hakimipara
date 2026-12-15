@@ -377,7 +377,8 @@ function renderOnebotHealth(sl) {
     strong.className = 'err';
     hint.textContent = sl.mode === 'ws-reverse' ? '等待机器人连入反向 WS · 点击配置 ↗' : '尚未连上 OneBot · 点击配置 ↗';
   } else {
-    strong.textContent = selfName ? `在线 · ${sl.self.nickname || sl.self.user_id}` : '已连接';
+    strong.textContent = '已在线';
+    strong.title = selfName || 'OneBot 已连接';
     strong.className = 'ok';
     hint.textContent = [implName, receiving ? fmtAgoMs(ago) + '前活跃' : '连接正常'].filter(Boolean).join(' · ');
   }

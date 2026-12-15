@@ -374,9 +374,11 @@
           <h2 style="margin:0">静默开关</h2>
           <div class="meta u-m-0">静默时群友消息不投递 agent，仅管理员可对话。</div>
         </div>
-        <div class="row u-no-shrink">
-          <button id="silentOn" class="small">开启静默</button>
-          <button id="silentOff" class="small">恢复正常</button>
+        <div class="row u-no-shrink silent-ctrl-row">
+          <span class="silent-state-label" id="silentStateText">正常接话</span>
+          <label class="v2-switch" title="切换静默模式"><input type="checkbox" role="switch" id="silentToggle" aria-label="切换静默模式"><span></span></label>
+          <button id="silentOn" class="small" hidden>开启静默</button>
+          <button id="silentOff" class="small" hidden>恢复正常</button>
         </div>
       </div>
     </section>
@@ -419,6 +421,7 @@
             <span class="meta u-m-0" id="msScopeCount">0 个聊天</span>
           </div>
           <div id="msScopeTargetList" class="ms-scope-list" role="listbox" aria-label="群聊与私聊列表"></div>
+          <div class="meta ms-scope-foot">点击会话可单独指定模型</div>
         </aside>
 
         <div class="ms-studio-main">

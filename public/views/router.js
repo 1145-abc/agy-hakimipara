@@ -2261,6 +2261,8 @@ function updateOverview(status, modeLabel) {
       : (isGeminiApi
         ? 'Gemini API'
         : (quotaFallback ? 'API 兜底' : (useClientLs ? '客户端引擎' : 'AGY CLI')));
+    const provEl = document.getElementById('dshProviderText');
+    if (provEl) provEl.textContent = activeEngineShort;
     if (!agyReady) {
       connection.textContent = isOpenAi
         ? 'OpenAI API 未配置'
@@ -2378,10 +2380,19 @@ function updateOverview(status, modeLabel) {
   document.getElementById('lastUpdated').textContent = '状态同步于 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
   document.getElementById('connectionAlert').hidden = true;
   const silent = status.roleMode === 'silent';
+  const silentToggle = document.getElementById('silentToggle');
+  if (silentToggle) silentToggle.checked = silent;
+  const silentStateText = document.getElementById('silentStateText');
+  if (silentStateText) {
+    silentStateText.textContent = silent ? '已静默' : '正常接话';
+    silentStateText.classList.toggle('is-silent', silent);
+  }
   for (const [id, active] of [['silentOn', silent], ['silentOff', !silent]]) {
     const button = document.getElementById(id);
-    button.classList.toggle('active', active);
-    button.setAttribute('aria-pressed', String(active));
+    if (button) {
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-pressed', String(active));
+    }
   }
   renderSidebarServiceMonitor(status);
 }

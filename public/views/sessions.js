@@ -1833,8 +1833,18 @@ document.getElementById('dshEffortSave')?.addEventListener('click', () => {
   if (__msAutoSaveTimer) { clearTimeout(__msAutoSaveTimer); __msAutoSaveTimer = 0; }
   void saveModelAndEffortNow();
 });
-document.getElementById('silentOn').addEventListener('click', async () => { await api('/api/role-mode', 'POST', { mode: 'silent' }); refresh(); });
-document.getElementById('silentOff').addEventListener('click', async () => { await api('/api/role-mode', 'POST', { mode: 'active' }); refresh(); });
+document.getElementById('silentToggle')?.addEventListener('change', async function () {
+  const next = this.checked ? 'silent' : 'active';
+  this.disabled = true;
+  try {
+    await api('/api/role-mode', 'POST', { mode: next });
+    await refresh();
+  } finally {
+    this.disabled = false;
+  }
+});
+document.getElementById('silentOn')?.addEventListener('click', async () => { await api('/api/role-mode', 'POST', { mode: 'silent' }); refresh(); });
+document.getElementById('silentOff')?.addEventListener('click', async () => { await api('/api/role-mode', 'POST', { mode: 'active' }); refresh(); });
 document.getElementById('tsSend').addEventListener('click', async () => {
   const r = await api('/api/test-send', 'POST', {
     kind: document.getElementById('tsKind').value,

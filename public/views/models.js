@@ -1416,12 +1416,15 @@ function populateDshModelSelect(models, currentModel, { stagger = false } = {}) 
 }
 
 function formatProviderDisplayLabel(provider, backend) {
+  if (typeof lastKnownStatus !== 'undefined' && lastKnownStatus?.agy?.quotaFallbackActive) return 'API 兜底';
+  const effMode = (typeof getEffectiveEngineMode === 'function' ? getEffectiveEngineMode() : '').toLowerCase();
   const p = String(provider || '').trim().toLowerCase();
   const b = String(backend || '').trim().toLowerCase();
-  if (p === 'gemini-api' || b === 'gemini-api') return 'Gemini API 直连';
-  if (p === 'openai-compat' || b === 'openai-compat') return 'OpenAI API 直连';
-  if (b === 'agy-cli') return 'CLI 引擎';
-  if (!p || p === 'antigravity' || p === 'client-ls' || b === 'client-ls' || b === 'auto') return '客户端引擎';
+  const mode = effMode || (p === 'gemini-api' || p === 'openai-compat' ? p : b);
+  if (mode === 'gemini-api' || p === 'gemini-api') return 'Gemini API';
+  if (mode === 'openai-compat' || p === 'openai-compat') return 'OpenAI API';
+  if (mode === 'agy-cli') return 'AGY CLI';
+  if (!mode || mode === 'client-ls' || mode === 'auto' || p === 'antigravity') return '客户端引擎';
   return String(provider || backend || '-').trim();
 }
 
