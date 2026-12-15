@@ -259,6 +259,8 @@ const TOOL_CONFIG_FLAGS = {
   music_listen: 'music',
   music_search: 'music',
   qq_share_music: 'music',
+  bili_read_video: 'biliReadVideo',
+  bili_search_videos: 'biliSearchVideos',
 };
 const disabledTools = [];
 // 别名必须同时出现在 schema 与规范化入口中，否则 Zod 会先把它丢弃。
@@ -731,7 +733,7 @@ export function resolveMcpToolRegistrationPolicy(name, {
     if (String(name || '').startsWith('douyin_') && !douyinActive) {
       return { allowed: false, reason: 'clientLsSlimDouyinIdle', profile: effectiveProfile };
     }
-    if (String(name || '').startsWith('bili_') && !biliEnabled) {
+    if (CLIENT_LS_SLIM_BILI_AUTH_TOOLS.has(name) && !biliEnabled) {
       return { allowed: false, reason: 'clientLsSlimBiliOff', profile: effectiveProfile };
     }
     if (CLIENT_LS_SLIM_BILI_AUTH_TOOLS.has(name) && !biliAuthActive) {

@@ -655,7 +655,9 @@ export function registerBiliAndDouyinMcpTools({
     'bili_read_video',
     '读取 B 站视频的标题、UP主、统计、简介、官方/AI 中文字幕时间轴、热门评论，以及 FFmpeg 3×3 九宫格画面雪碧图或高清封面（只读）。当群友或主人在聊天/私信中发来 BV 号、av 号或 bilibili.com / b23.tv / bili2233.cn 链接（含 QQ 哔哩哔哩小程序卡片）时调用。默认 visual="auto" 会在视频无字幕时自动抽取 3×3 九宫格画面雪碧图（仅耗 1 张图 Token 即可看清分镜与硬字幕），有字幕时附带封面；也可显式传 visual="grid" 强制看九宫格画面。',
     {
-      target: z.string().describe('视频 BV 号（如 BV1xx411c7mD）、av 号或完整的 bilibili.com / b23.tv / bili2233.cn 视频链接（支持 ?p=2 指定分集）'),
+      target: z.string().optional().describe('视频 BV 号（如 BV1xx411c7mD）、av 号或完整的 bilibili.com / b23.tv / bili2233.cn 视频链接（也可使用别名 bvid 或 url）'),
+      bvid: z.string().optional().describe('target 的别名：视频 BV 号（如 BV1xx411c7mD）'),
+      url: z.string().optional().describe('target 的别名：完整 bilibili.com / b23.tv / bili2233.cn 视频链接'),
       page: z.number().int().min(1).max(200).optional().describe('可选：多 P 视频的分集页码（默认取链接中的 ?p= 或第 1 集）'),
       visual: z.enum(['auto', 'grid', 'cover', 'none']).optional().describe('画面视觉模式：auto（默认，无字幕自动抽 3×3 九宫格雪碧图，有字幕附封面）、grid（强制抽取 3×3 九宫格画面）、cover（仅封面）、none（纯文本最省流）'),
       includeSubtitles: z.boolean().optional().describe('是否拉取视频字幕，默认 true'),
@@ -664,10 +666,20 @@ export function registerBiliAndDouyinMcpTools({
       maxComments: z.number().int().min(1).max(30).optional().describe('最多返回多少条热评，默认 10'),
       token: z.string().optional().describe('当前唤醒会话令牌（客户端免 CLI 模式下必填，见提示词【会话身份与令牌】）'),
     },
-    async ({ target, page, visual = 'auto', includeSubtitles = true, includeComments = true, maxSubLines = 120, maxComments = 10, token = '' }) => {
+    async ({ target, bvid, url, page, visual = 'auto', includeSubtitles = true, includeComments = true, maxSubLines = 120, maxComments = 10, token = '' }) => {
       try {
+        const suppliedTargets = [target, bvid, url]
+          .filter((v) => v !== undefined && String(v).trim() !== '')
+          .map((v) => String(v).trim());
+        if (suppliedTargets.length === 0) {
+          return { content: [{ type: 'text', text: '读取 B 站视频失败：请提供 target、bvid 或 url 参数' }], isError: true };
+        }
+        if (new Set(suppliedTargets).size > 1) {
+          return { content: [{ type: 'text', text: '读取 B 站视频失败：参数 target / bvid / url 传入了不一致的值，请只传一种写法' }], isError: true };
+        }
+        const resolvedTarget = suppliedTargets[0];
         const q = new URLSearchParams({
-          target: String(target || ''),
+          target: resolvedTarget,
           ...(page ? { page: String(page) } : {}),
           visual: String(visual || 'auto'),
           subtitles: includeSubtitles === false ? '0' : '1',
@@ -710,15 +722,20 @@ export function registerBiliAndDouyinMcpTools({
     'bili_search_videos',
     '按关键词在 B 站搜索相关视频列表（返回标题、BV号、UP主、播放量、时长与简介，只读）。',
     {
-      keyword: z.string().describe('搜索关键词'),
+      keyword: z.string().optional().describe('搜索关键词（也可传 query）'),
+      query: z.string().optional().describe('keyword 的别名：搜索关键词'),
       page: z.number().int().min(1).max(20).optional().describe('页码，默认 1'),
       limit: z.number().int().min(1).max(25).optional().describe('返回条数，默认 10'),
       token: z.string().optional().describe('当前唤醒会话令牌（客户端免 CLI 模式下必填，见提示词【会话身份与令牌】）'),
     },
-    async ({ keyword, page = 1, limit = 10, token = '' }) => {
+    async ({ keyword, query, page = 1, limit = 10, token = '' }) => {
       try {
+        const resolvedKeyword = String(keyword ?? query ?? '').trim();
+        if (!resolvedKeyword) {
+          return { content: [{ type: 'text', text: '搜索 B 站视频失败：请提供 keyword（或 query）搜索关键词' }], isError: true };
+        }
         const q = new URLSearchParams({
-          keyword: String(keyword || ''),
+          keyword: resolvedKeyword,
           page: String(page),
           limit: String(limit),
         });

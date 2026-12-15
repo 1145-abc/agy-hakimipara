@@ -331,6 +331,7 @@ const EXT_IMAGE_INTENT_RE = /搜图|找图|找张|发张|来张|给张|求张|�
 const EXT_MEMORY_INTENT_RE = /记得|还记不记|忘了吗|忘记|喜好|喜欢吃|最爱吃|爱吃|爱玩|讨厌|忌口|过敏|生日|约定|答应|以前|之前|上次|去年|当时|说过|聊过|档案|印象|我是谁|我叫什么|我的名字/i;
 const EXT_STICKER_INTENT_RE = /表情|贴纸|斗图/i;
 const EXT_REMINDER_INTENT_RE = /提醒|闹钟|叫我|喊我|定时|每天.*点|明早.*点|今晚.*点/i;
+const EXT_BILI_INTENT_RE = /bilibili\.com|b23\.tv|bili2233\.cn|\bBV[0-9A-Za-z]{10}\b|\bav\d{4,}\b|B站|哔哩哔哩|UP主|弹幕/i;
 
 export function sniffExternalToolIntents(promptText = '', { hasBridgeSessionAuth = false } = {}) {
   const activeText = extractActiveUserTextForToolSniff(promptText);
@@ -353,6 +354,10 @@ export function sniffExternalToolIntents(promptText = '', { hasBridgeSessionAuth
   if (hasBridgeSessionAuth && EXT_REMINDER_INTENT_RE.test(activeText)) {
     matchedTools.add('qq_reminder_add');
     matchedTools.add('get_current_time');
+  }
+  if (hasBridgeSessionAuth && EXT_BILI_INTENT_RE.test(activeText)) {
+    matchedTools.add('bili_read_video');
+    matchedTools.add('bili_search_videos');
   }
   return { matchedTools, hasAnyIntent: matchedTools.size > 0, activeText };
 }
@@ -461,6 +466,31 @@ export function buildDefaultExternalChatToolset({
             caption: { type: 'string', description: '可选：随图附带的简短配文' },
           },
           required: ['imageUrl'],
+        },
+      },
+      {
+        name: 'bili_read_video',
+        description: '读取 B 站视频标题、UP主、统计、简介、中文字幕与热门评论（只读，支持传 target、bvid 或 url）。',
+        parameters: {
+          type: 'object',
+          properties: {
+            target: { type: 'string', description: '视频 BV 号、av 号或 bilibili.com / b23.tv / bili2233.cn 链接' },
+            bvid: { type: 'string', description: 'target 的别名：视频 BV 号（如 BV1xx411c7mD）' },
+            url: { type: 'string', description: 'target 的别名：完整视频或短链 URL' },
+            page: { type: 'integer', description: '可选：多 P 分集页码（默认 1）' },
+          },
+        },
+      },
+      {
+        name: 'bili_search_videos',
+        description: '按关键词在 B 站搜索视频列表（返回标题、BV号、UP主、播放量与时长，只读）。',
+        parameters: {
+          type: 'object',
+          properties: {
+            keyword: { type: 'string', description: '搜索关键词（也可传 query）' },
+            query: { type: 'string', description: 'keyword 的别名：搜索关键词' },
+            limit: { type: 'integer', description: '返回条数（1~15，默认 8）' },
+          },
         },
       },
       {
@@ -584,6 +614,22 @@ export function buildDefaultExternalChatToolset({
         },
         timeoutMs: 60_000,
       });
+    }
+
+    if (toolName === 'bili_read_video') {
+      const target = String(args?.target || args?.bvid || args?.url || '').trim();
+      if (!target) return { ok: false, error: '请提供 target、bvid 或 url 参数' };
+      const q = new URLSearchParams({ target, visual: 'none' });
+      if (args?.page) q.set('page', String(Math.max(1, Number(args.page) || 1)));
+      return callBridgeApi(`/api/bili/agent/video?${q.toString()}`, { timeoutMs: 45_000 });
+    }
+
+    if (toolName === 'bili_search_videos') {
+      const keyword = String(args?.keyword || args?.query || '').trim();
+      if (!keyword) return { ok: false, error: '请提供 keyword 或 query 搜索关键词' };
+      const limit = Math.min(15, Math.max(1, Number(args?.limit) || 8));
+      const q = new URLSearchParams({ keyword, limit: String(limit) });
+      return callBridgeApi(`/api/bili/agent/search?${q.toString()}`, { timeoutMs: 25_000 });
     }
 
     if (toolName === 'qq_reminder_add') {

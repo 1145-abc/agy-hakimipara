@@ -255,6 +255,18 @@ export function createBilibiliRoutes(ctx) {
         }
         return caller;
       };
+      const rejectIfReadOnlyBiliToolDisabledOrInvalid = (toolFlag) => {
+        const caller = resolveBiliCaller();
+        if (!caller?.valid) {
+          sendJson({ ok: false, error: 'agent token 无效或未授权' }, 403);
+          return null;
+        }
+        if (caller.kind !== 'console' && toolFlag && cfg.socialV2?.tools?.[toolFlag] === false) {
+          sendJson({ ok: false, error: `只读 B 站工具 (${toolFlag}) 已在控制台禁用` }, 403);
+          return null;
+        }
+        return caller;
+      };
 
       if (req.method === 'GET' && url.pathname === '/api/bili/agent/status') {
         const caller = rejectIfBiliDisabledOrInvalid();
@@ -292,10 +304,15 @@ export function createBilibiliRoutes(ctx) {
         return true;
       }
       if (req.method === 'GET' && url.pathname === '/api/bili/agent/video') {
-        const caller = rejectIfBiliDisabledOrInvalid();
+        const caller = rejectIfReadOnlyBiliToolDisabledOrInvalid('biliReadVideo');
         if (!caller) return true;
         try {
-          const target = String(url.searchParams.get('target') || '').trim();
+          const target = String(
+            url.searchParams.get('target')
+            || url.searchParams.get('bvid')
+            || url.searchParams.get('url')
+            || ''
+          ).trim();
           const page = Number(url.searchParams.get('page')) || 0;
           const visual = String(url.searchParams.get('visual') || 'auto').trim();
           const includeSubtitles = url.searchParams.get('subtitles') !== '0';
@@ -317,10 +334,15 @@ export function createBilibiliRoutes(ctx) {
         return true;
       }
       if (req.method === 'GET' && url.pathname === '/api/bili/agent/search') {
-        const caller = rejectIfBiliDisabledOrInvalid();
+        const caller = rejectIfReadOnlyBiliToolDisabledOrInvalid('biliSearchVideos');
         if (!caller) return true;
         try {
-          const kw = String(url.searchParams.get('keyword') || '').trim();
+          const kw = String(
+            url.searchParams.get('keyword')
+            || url.searchParams.get('query')
+            || url.searchParams.get('q')
+            || ''
+          ).trim();
           const page = Number(url.searchParams.get('page')) || 1;
           const limit = Number(url.searchParams.get('limit')) || 10;
           const resSearch = await biliClient.searchVideos(kw, { page, limit });
