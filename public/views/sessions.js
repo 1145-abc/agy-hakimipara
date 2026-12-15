@@ -225,8 +225,50 @@ function toggleKeyInWhitelistDraft(key, nextChecked) {
   writeDraftIdSetSafe(inputId, set);
   if (typeof syncWlSaveBar === 'function') syncWlSaveBar();
   if (typeof evaluateObQuotaRisk === 'function') evaluateObQuotaRisk();
-  renderUnifiedSessionsTable();
+  if (!patchUnifiedSessionRowToggleInPlace(key, enable)) {
+    renderUnifiedSessionsTable();
+  }
   syncDrawerWhitelistButton();
+}
+
+function patchUnifiedSessionRowToggleInPlace(key, enable) {
+  if (sessUiFilter !== 'all') return false;
+  const box = document.getElementById('sessionList');
+  if (!box) return false;
+  const rows = Array.from(box.querySelectorAll('tr.sess-row[data-session-key]'));
+  const tr = rows.find((el) => el.dataset.sessionKey === key);
+  if (!tr) return false;
+  const everyRow = buildUnifiedTargetRows();
+  const target = everyRow.find((r) => r.key === key);
+  if (!target || target.session) return false;
+  const kindCounts = {
+    group: everyRow.filter((r) => rowMatchesKind(r, 'group')).length,
+    private: everyRow.filter((r) => rowMatchesKind(r, 'private')).length,
+  };
+  const allRows = everyRow.filter((r) => rowMatchesKind(r, sessUiKind));
+  const enabledCount = allRows.filter((r) => r.inEnabledBucket).length;
+  syncSessFilterTabsUi({ enabled: enabledCount, disabled: allRows.length - enabledCount, all: allRows.length }, kindCounts);
+  tr.classList.toggle('is-disabled', !enable);
+  const sw = tr.querySelector('label.v2-switch');
+  if (sw) sw.title = enable ? '白名单已开启（点击关闭）' : '未加入白名单（点击开启）';
+  const inp = tr.querySelector('[data-wl-toggle-key]');
+  if (inp) {
+    if (inp.checked !== enable) inp.checked = enable;
+    inp.setAttribute('aria-checked', enable ? 'true' : 'false');
+  }
+  const tds = tr.querySelectorAll('td');
+  if (tds[2]) {
+    tds[2].innerHTML = enable
+      ? '<span class="meta">未激活（收到首条消息后建立）</span>'
+      : '<span class="meta">未启用</span>';
+  }
+  if (tds[3] && !target.v2State) {
+    tds[3].innerHTML = enable
+      ? '<span class="pill b">待激活</span>'
+      : '<span class="pill" style="opacity:.68">未启用</span>';
+  }
+  __lastUnifiedSessionsHtml = '';
+  return true;
 }
 
 function maybeSwitchSessionsFilterForEmptySetup() {
@@ -617,22 +659,23 @@ function renderUnifiedSessionsTable() {
 
 let sessAnimateNextRender = false;
 
+var sessTransitionDir = 1;
+
 /**
- * 切换分类/筛选后让列表行交错淡入，避免整表瞬间替换的生硬感。
+ * 切换分类/筛选后按水滴滑块移动方向执行空间同向凝结滑入，避免整表瞬间替换的生硬感。
  */
 function animateSessListEnter(box) {
-  const rows = box.querySelectorAll('tr.sess-row');
-  const targets = rows.length ? Array.from(rows) : Array.from(box.querySelectorAll(':scope > .empty-state'));
-  targets.forEach((el, i) => {
-    el.classList.remove('sess-row-enter');
-    el.style.setProperty('--row-delay', `${Math.min(i * 26, 300)}ms`);
-    void el.offsetWidth;
-    el.classList.add('sess-row-enter');
-    el.addEventListener('animationend', () => {
-      el.classList.remove('sess-row-enter');
-      el.style.removeProperty('--row-delay');
-    }, { once: true });
-  });
+  const dir = sessTransitionDir < 0 ? -1 : 1;
+  box.classList.remove('is-lg-tab-enter');
+  void box.offsetWidth;
+  box.style.setProperty('--lg-tab-shift', `${dir * 13}px`);
+  box.style.setProperty('--lg-tab-dir', String(dir));
+  box.classList.add('is-lg-tab-enter');
+  box.addEventListener('animationend', () => {
+    box.classList.remove('is-lg-tab-enter');
+    box.style.removeProperty('--lg-tab-shift');
+    box.style.removeProperty('--lg-tab-dir');
+  }, { once: true });
 }
 
 /**
@@ -647,7 +690,11 @@ function ensureSessLiquidTabs() {
       itemSelector: '[data-sess-kind]',
       activeClass: 'is-active',
       onPick: (btn) => {
-        sessUiKind = btn.dataset.sessKind === 'private' ? 'private' : 'group';
+        const nextKind = btn.dataset.sessKind === 'private' ? 'private' : 'group';
+        if (typeof window.resolveTabDirection === 'function') {
+          sessTransitionDir = window.resolveTabDirection(['group', 'private'], sessUiKind, nextKind).dir;
+        }
+        sessUiKind = nextKind;
         sessKindUserTouched = true;
         sessAnimateNextRender = true;
         renderUnifiedSessionsTable();
@@ -660,14 +707,18 @@ function ensureSessLiquidTabs() {
       itemSelector: '[data-sess-filter]',
       activeClass: 'is-active',
       onPick: (btn) => {
-        sessUiFilter = btn.dataset.sessFilter || 'enabled';
+        const nextFilter = btn.dataset.sessFilter || 'enabled';
+        if (typeof window.resolveTabDirection === 'function') {
+          sessTransitionDir = window.resolveTabDirection(['enabled', 'disabled', 'all'], sessUiFilter, nextFilter).dir;
+        }
+        sessUiFilter = nextFilter;
         sessFilterUserTouched = true;
         sessAnimateNextRender = true;
-        renderUnifiedSessionsTable();
       },
     });
   }
 }
+window.ensureSessLiquidTabs = ensureSessLiquidTabs;
 
 function syncSessTabIndicators({ immediate = false } = {}) {
   ensureSessLiquidTabs();
@@ -785,13 +836,16 @@ function renderUnifiedSessionsTableCore() {
   });
 
   let nextHtml = '';
+  const sfUsers = '<svg class="lg-sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>';
+  const sfLock = '<svg class="lg-sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
+  const sfSearch = '<svg class="lg-sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>';
   if (!allRows.length) {
-    nextHtml = `<div class="empty-state"><div class="empty-state-icon">👥</div><strong>暂无${kindName}数据</strong><div class="empty-state-desc">从机器人一键拉取群聊与好友列表，或展开下方手动填入群号 / 私聊 QQ 号。</div><div class="empty-state-actions"><button type="button" class="small primary" data-trigger-click="obLoadContactsBtn">从机器人拉取群与好友</button></div></div>`;
+    nextHtml = `<div class="empty-state"><div class="empty-state-icon">${sfUsers}</div><strong>暂无${kindName}数据</strong><div class="empty-state-desc">从机器人一键拉取群聊与好友列表，或展开下方手动填入群号 / 私聊 QQ 号。</div><div class="empty-state-actions"><button type="button" class="small primary" data-trigger-click="obLoadContactsBtn">从机器人拉取群与好友</button></div></div>`;
   } else if (!filtered.length) {
     if (!q && sessUiFilter === 'enabled' && disabledCount > 0) {
-      nextHtml = `<div class="empty-state"><div class="empty-state-icon">🔒</div><strong>当前尚未启用任何${kindName}白名单</strong><div class="empty-state-desc">已同步到 ${disabledCount} 个${kindName}，开启行首开关并保存即可生效。</div><div class="empty-state-actions"><button type="button" class="small primary" id="sessEmptyShowAllBtn">查看全部 ${allRows.length} 个${kindName} →</button></div></div>`;
+      nextHtml = `<div class="empty-state"><div class="empty-state-icon">${sfLock}</div><strong>当前尚未启用任何${kindName}白名单</strong><div class="empty-state-desc">已同步到 ${disabledCount} 个${kindName}，开启行首开关并保存即可生效。</div><div class="empty-state-actions"><button type="button" class="small primary" id="sessEmptyShowAllBtn">查看全部 ${allRows.length} 个${kindName} →</button></div></div>`;
     } else {
-      nextHtml = '<div class="empty-state"><div class="empty-state-icon">🔍</div><strong>没有匹配的条目</strong><div class="empty-state-desc">试试切换上方「已启用 / 未启用 / 全部」筛选或清空搜索关键词。</div></div>';
+      nextHtml = `<div class="empty-state"><div class="empty-state-icon">${sfSearch}</div><strong>没有匹配的条目</strong><div class="empty-state-desc">试试切换上方「已启用 / 未启用 / 全部」筛选或清空搜索关键词。</div></div>`;
     }
   }
 
@@ -811,13 +865,13 @@ function renderUnifiedSessionsTableCore() {
       : (x.kind === 'private' ? '<span class="pill b">私聊</span>' : '<span class="pill g">群</span>');
     const ownerTag = x.isOwner ? ' <span class="pill r">管理员</span>' : '';
     const customRole = sessionRoleOverridesCache[x.key] || '';
-    const roleTag = customRole ? ` <span class="pill b" style="font-size:10.5px;padding:1px 6px" title="本会话专属人设">🎭 ${esc(customRole)}</span>` : '';
+    const roleTag = customRole ? ` <span class="pill b" style="font-size:11px;padding:1px 6px" title="本会话专属人设">${esc(customRole)}</span>` : '';
     const wakeOv = x.kind === 'group' ? resolveWakeOverrideEntry(x.key) : null;
     const wakeBadgeMap = {
-      at_only: '<span class="pill y" style="font-size:10.5px;padding:1px 6px" title="本群已锁定：仅@唤醒">🔕 仅@</span>',
-      eco: '<span class="pill" style="font-size:10.5px;padding:1px 6px" title="本群活跃度：极简省流">🌱 省流</span>',
-      balanced: '<span class="pill g" style="font-size:10.5px;padding:1px 6px" title="本群活跃度：日常均衡">⚖️ 均衡</span>',
-      lively: '<span class="pill r" style="font-size:10.5px;padding:1px 6px" title="本群活跃度：活跃群聊">🔥 活跃</span>',
+      at_only: '<span class="pill y" style="font-size:11px;padding:1px 6px" title="本群已锁定：仅@唤醒">仅@</span>',
+      eco: '<span class="pill" style="font-size:11px;padding:1px 6px" title="本群活跃度：极简省流">省流</span>',
+      balanced: '<span class="pill g" style="font-size:11px;padding:1px 6px" title="本群活跃度：日常均衡">均衡</span>',
+      lively: '<span class="pill r" style="font-size:11px;padding:1px 6px" title="本群活跃度：活跃群聊">活跃</span>',
     };
     const wakeOvTag = wakeOv?.preset && wakeBadgeMap[wakeOv.preset] ? ` ${wakeBadgeMap[wakeOv.preset]}` : '';
     const countNote = (x.kind === 'group' && x.memberCount > 0)
@@ -848,7 +902,8 @@ function renderUnifiedSessionsTableCore() {
       const warnTok = !overTok && maxTok > 0 && tok >= maxTok * 0.75;
       const meterCls = overTok ? ' over' : (warnTok ? ' warn' : '');
       const offNote = !x.whitelisted ? ' <span class="pill" style="font-size:11px;opacity:.8">白名单已关</span>' : '';
-      const tokLine = `<span>${esc(fmtCtxTokens(tok))} / ${esc(fmtCtxTokens(maxTok))}${overTok ? ' ⚠️' : ''}</span>`
+      const overBadge = overTok ? ' <span class="pill r" style="font-size:11px;padding:1px 6px">超限</span>' : '';
+      const tokLine = `<span>${esc(fmtCtxTokens(tok))} / ${esc(fmtCtxTokens(maxTok))}${overBadge}</span>`
         + `<span class="meta" style="margin-left:6px">第 ${Number(ctx.convTurns) || 0}/${Number(cg.maxTurnsPerConv) || 25} 轮`
         + (ctx.rotationCount ? ` · 换新 ${Number(ctx.rotationCount)} 次` : '') + '</span>' + offNote;
       ctxCell = `<div>${tokLine}</div><div class="sess-meter"><div class="sess-meter-fill${meterCls}" style="width:${pct}%"></div></div>`;
@@ -874,9 +929,9 @@ function renderUnifiedSessionsTableCore() {
       actionBtns.push(`<button type="button" class="small" data-set-owner="${esc(x.rawId)}" title="设为管理员 QQ 并加入私聊白名单">设为管理员</button>`);
     }
     if (s) {
-      actionBtns.push(`<button type="button" class="small primary" data-compact-key="${esc(x.key)}" data-compact-label="${esc(compactLabel)}" title="归档旧长上下文，保留猫猫记忆、角色卡与近期前情">瘦身</button>`);
+      actionBtns.push(`<button type="button" class="small" data-compact-key="${esc(x.key)}" data-compact-label="${esc(compactLabel)}" title="归档旧长上下文，保留猫猫记忆、角色卡与近期前情">瘦身</button>`);
     }
-    actionBtns.push(`<button type="button" class="small" data-detail-key="${esc(x.key)}">详情 →</button>`);
+    actionBtns.push(`<button type="button" class="small sess-detail-chevron" data-detail-key="${esc(x.key)}" aria-label="打开会话详情" title="查看并配置此会话详情"><span aria-hidden="true">›</span></button>`);
 
     const rowCls = [
       'sess-row',
@@ -981,14 +1036,26 @@ document.getElementById('sessSearchInput')?.addEventListener('input', function (
   renderUnifiedSessionsTable();
 });
 
+let sessionDrawerHideTimer = 0;
 function closeSessionDetailDrawer() {
   activeSessionDrawerKey = '';
   const drawer = document.getElementById('sessionDetailDrawer');
   const backdrop = document.getElementById('sessionDrawerBackdrop');
   backdrop?.classList.remove('is-open');
   if (drawer) {
+    clearTimeout(sessionDrawerHideTimer);
     drawer.classList.remove('is-open');
-    setTimeout(() => { if (!activeSessionDrawerKey) drawer.hidden = true; }, 220);
+    const root = document.documentElement;
+    const variant = root?.dataset?.themeVariant || '';
+    const immediate = Boolean(root?.classList?.contains('spring-reduced-motion') || variant === 'google-dark' || variant === 'google-light');
+    if (immediate) {
+      drawer.hidden = true;
+    } else {
+      if (typeof window.__lgYieldWebglForTransition === 'function') window.__lgYieldWebglForTransition(265);
+      sessionDrawerHideTimer = setTimeout(() => {
+        if (!activeSessionDrawerKey) drawer.hidden = true;
+      }, 280);
+    }
   }
   document.querySelectorAll('#sessionList tr.sess-row').forEach((tr) => tr.classList.remove('is-active'));
 }
@@ -1064,7 +1131,7 @@ function renderDrawerToolLogs(key, entries) {
     .filter((e) => String(e?.key || '') === key)
     .slice(0, 40);
   if (!filtered.length) {
-    box.innerHTML = '<div class="empty-state is-compact"><div class="empty-state-icon">🛠</div><strong>暂无工具调用记录</strong><div class="empty-state-desc">该会话触发 AI 调用工具后将在此展示轨迹。</div></div>';
+    box.innerHTML = '<div class="empty-state is-compact"><div class="empty-state-icon"><svg class="lg-sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18v3h3l6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.5-.5-.5-2.5z"/></svg></div><strong>暂无工具调用记录</strong><div class="empty-state-desc">该会话触发 AI 调用工具后将在此展示轨迹。</div></div>';
     return;
   }
   const statusFn = typeof v2ToolLogStatus === 'function'
@@ -1239,14 +1306,23 @@ async function openSessionDetailDrawer(key) {
 
   const drawer = document.getElementById('sessionDetailDrawer');
   const backdrop = document.getElementById('sessionDrawerBackdrop');
+  const drawerBody = drawer?.querySelector?.('.sess-drawer-body') || null;
   if (drawer) {
+    clearTimeout(sessionDrawerHideTimer);
+    if (typeof window.__lgYieldWebglForTransition === 'function') window.__lgYieldWebglForTransition(265);
     drawer.hidden = false;
     requestAnimationFrame(() => {
       drawer.classList.add('is-open');
       backdrop?.classList.add('is-open');
+      if (drawerBody && window.__lgInternalScrollMask?.syncElement) {
+        window.__lgInternalScrollMask.syncElement(drawerBody);
+      }
     });
   }
   await loadSessionDrawerData(key);
+  if (drawerBody && window.__lgInternalScrollMask?.syncElement) {
+    window.__lgInternalScrollMask.syncElement(drawerBody);
+  }
 }
 
 document.getElementById('sdToggleWlBtn')?.addEventListener('click', () => {
@@ -1675,23 +1751,32 @@ document.getElementById('dshModelRefresh').addEventListener('click', async funct
     this.disabled = false;
   }
 });
-document.getElementById('dshEffortSave').addEventListener('click', async function () {
+let __msAutoSaveTimer = 0;
+let __msSaveSeq = 0;
+async function saveModelAndEffortNow() {
+  const saveBtn = document.getElementById('dshEffortSave');
   const modelSel = document.getElementById('dshModelSelect');
   const model = modelSel ? modelSel.value.trim() : '';
-  const effort = document.getElementById('dshEffortSelect').value;
+  const effort = document.getElementById('dshEffortSelect')?.value || 'medium';
   const msg = document.getElementById('dshEffortMsg');
   const scopeKey = typeof msSelectedScopeKey === 'string' ? msSelectedScopeKey.trim() : '';
-  this.disabled = true;
-  msg.textContent = '保存中…';
-  msg.className = 'meta';
+  const seq = ++__msSaveSeq;
+  if (saveBtn) saveBtn.disabled = true;
+  if (msg) {
+    msg.textContent = '自动保存中…';
+    msg.className = 'meta';
+  }
   try {
     if (scopeKey && typeof saveSessionModelOverride === 'function') {
       const r = await saveSessionModelOverride(scopeKey, { model, effort });
+      if (seq !== __msSaveSeq) return;
       const savedModel = r.model || model || '-';
       const savedEffort = r.reasoningEffort === 'none' ? '不指定（跟随模型）' : (r.reasoningEffort || effort);
       const info = typeof resolveChatTargetMetaInfo === 'function' ? resolveChatTargetMetaInfo(scopeKey) : { displayName: scopeKey };
-      msg.textContent = `✅ 已为「${info.displayName}」独立设置 ${savedModel} · 思考强度 ${savedEffort}，下一条消息生效`;
-      msg.className = 'meta ok';
+      if (msg) {
+        msg.textContent = `已自动保存 · 「${info.displayName}」${savedModel} (${savedEffort})`;
+        msg.className = 'meta ok';
+      }
       if (typeof showConsoleToast === 'function') showConsoleToast(`已为 ${info.displayName} 切换为 ${savedModel}`);
       await refreshDshModel(false, { keepMsg: true });
       pulseElementClass(document.getElementById('dshModelText'), 'is-ms-chip-pulse', 600);
@@ -1704,28 +1789,49 @@ document.getElementById('dshEffortSave').addEventListener('click', async functio
     const payload = { reasoningEffort: effort };
     if (model) payload.model = model;
     const r = await api('/api/engine/model', 'POST', payload);
+    if (seq !== __msSaveSeq) return;
     const savedModel = r.model || model || '-';
     const savedEffort = r.reasoningEffort === 'none' ? '不指定（跟随模型）' : (r.reasoningEffort || effort);
     if (r.ok) {
-      msg.textContent = `✅ 已切换全局默认模型为 ${savedModel} · 思考强度 ${savedEffort}，下一条消息生效`;
-      msg.className = 'meta ok';
+      if (msg) {
+        msg.textContent = `已自动保存 · 全局 ${savedModel} (${savedEffort})，下一条消息生效`;
+        msg.className = 'meta ok';
+      }
       updateLiveModelChip(savedModel, r.reasoningEffort || effort);
-      if (typeof showConsoleToast === 'function') showConsoleToast(`全局模型已切换为 ${savedModel}`);
+      if (typeof showConsoleToast === 'function') showConsoleToast(`全局模型已自动保存为 ${savedModel}`);
       await refreshDshModel(false, { keepMsg: true });
       pulseElementClass(document.getElementById('dshModelText'), 'is-ms-chip-pulse', 600);
       pulseElementClass(document.getElementById('msActiveEffortChip'), 'is-ms-chip-pulse', 600);
       if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
       refresh();
-    } else {
-      msg.textContent = '❌ ' + (r.error || '保存失败');
+    } else if (msg) {
+      msg.textContent = '保存失败：' + (r.error || '未知错误');
       msg.className = 'meta err';
     }
   } catch (error) {
-    msg.textContent = '❌ ' + (error?.message ?? error);
-    msg.className = 'meta err';
+    if (seq === __msSaveSeq && msg) {
+      msg.textContent = '保存失败：' + (error?.message ?? error);
+      msg.className = 'meta err';
+    }
   } finally {
-    this.disabled = false;
+    if (seq === __msSaveSeq && saveBtn) saveBtn.disabled = false;
   }
+}
+window.autoSaveModelSelection = function autoSaveModelSelection({ delayMs = 160 } = {}) {
+  if (__msAutoSaveTimer) clearTimeout(__msAutoSaveTimer);
+  const msg = document.getElementById('dshEffortMsg');
+  if (msg) {
+    msg.textContent = '即将自动保存…';
+    msg.className = 'meta';
+  }
+  __msAutoSaveTimer = setTimeout(() => {
+    __msAutoSaveTimer = 0;
+    void saveModelAndEffortNow();
+  }, Math.max(0, Number(delayMs) || 0));
+};
+document.getElementById('dshEffortSave')?.addEventListener('click', () => {
+  if (__msAutoSaveTimer) { clearTimeout(__msAutoSaveTimer); __msAutoSaveTimer = 0; }
+  void saveModelAndEffortNow();
 });
 document.getElementById('silentOn').addEventListener('click', async () => { await api('/api/role-mode', 'POST', { mode: 'silent' }); refresh(); });
 document.getElementById('silentOff').addEventListener('click', async () => { await api('/api/role-mode', 'POST', { mode: 'active' }); refresh(); });
@@ -1938,8 +2044,8 @@ function renderRemindersList() {
 
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
-    delBtn.className = 'small danger';
-    delBtn.textContent = '🗑 删除';
+    delBtn.className = 'small is-subtle-danger';
+    delBtn.textContent = '删除';
     delBtn.addEventListener('click', async () => {
       delBtn.disabled = true;
       try {

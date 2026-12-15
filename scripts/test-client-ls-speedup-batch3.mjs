@@ -1,3 +1,8 @@
+import { fileURLToPath as __shimFileUrl } from 'node:url';
+import { dirname as __shimDir, resolve as __shimResolve } from 'node:path';
+import { installSplitSourceTestShim as __installSplitShim } from './helpers/split-source-test-shim.mjs';
+__installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
+import { assembleConsoleTemplate } from '../src/console-template-assembler.js';
 import { TURN_CLOCK } from '../src/turn-performance.js';
 import assert from 'node:assert/strict';
 import { createSilenceJudge } from '../src/silence-judge.js';
@@ -561,7 +566,12 @@ test('Batch3-3: createMuxAndNoticeRuntime + createRuntimeMetrics 长单句无 ||
     // 工具发送没有极速标签，也必须按首个成功回执计入耗时。
     emitEv('slow', 'turn/end', { turn: 2, reason: { kind: 'completed' } });
     await waitForCond(() => !v2TurnStartAt.has('slow'));
-    emitEv('slow', 'turn/start', { turn: 3, wakeTiming });
+    const anchor = Date.now();
+    const measuredWake = { ...wakeTiming, receivedAt: anchor - 120, scheduledAt: anchor - 100,
+      wakeAt: anchor - 25, enqueuedAt: anchor - 21, retryWaitMs: 0, retryCount: 0 };
+    const observedClock = { ...measuredWake, backend: 'client-ls', fresh: false,
+      sentAt: anchor - 20, textAt: anchor - 10 };
+    emitEv('slow', 'turn/start', { turn: 3, wakeTiming: measuredWake, [TURN_CLOCK]: observedClock });
     await waitForCond(() => v2TurnStartAt.has('slow'));
     const st = convMap.get(slowKey);
     const confirm = captureTextReceipt(st);
@@ -575,6 +585,15 @@ test('Batch3-3: createMuxAndNoticeRuntime + createRuntimeMetrics 长单句无 ||
     assert.equal(next.outboundCount, 1);
     assert.ok(next.transportMs.p50 >= 8);
     assert.ok(next.beforeSendMs.p50 >= 0 && next.sendQueueMs.p50 >= 0);
+    const [qq] = runtimeMetrics.getSnapshot().clientLsSpeedup.performance.qqFirstReply;
+    assert.equal(qq.backend, 'client-ls');
+    assert.equal(qq.conversation, 'continued');
+    assert.equal(qq.n, 1);
+    assert.equal(qq.stages.mergeMs.p50, 75);
+    assert.equal(qq.stages.firstTextMs.p50, 10);
+    assert.ok(qq.stages.oneBotMs.p50 >= 8);
+    assert.ok(qq.stages.totalMs.p50 >= 120);
+
 
     // 完整短句在 turn/end 前可见，重复帧和最终消息均不得二次发送。
     const shortSid = 'slow';
@@ -773,7 +792,7 @@ test('Batch3-4: probeClientLsSpeedupHealth + /api/system/client-ls-speedup 路�
     assert.ok(mcpGuardCheck && mcpGuardCheck.detail.includes('免CLI瘦身=开启'));
 
     // 验证前端控制台 DOM 与脚本挂载完整性
-    const html = await fs.promises.readFile(path.join(REPO_ROOT, 'public', 'console.html'), 'utf8');
+    const html = assembleConsoleTemplate(path.join(REPO_ROOT, 'public', 'console.html'));
     for (const id of [
       'ovClientLsSpeedupDrawer',
       'ovClsRpcMs',
@@ -1035,8 +1054,8 @@ test('Batch 3+ Multi-profile HOME: probeClientLsSpeedupHealth ascends to shared 
 
 test('Batch 3+ Console UI contract: core.js api() normalizes options object & router.js #btnOvClsPing updates RTT UI + toast', () => {
   const coreSrc = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'core.js'), 'utf8');
-  const routerSrc = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'router.js'), 'utf8');
-  const htmlSrc = fs.readFileSync(path.join(REPO_ROOT, 'public', 'console.html'), 'utf8');
+  const routerSrc = (fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'router.js'), 'utf8') + '\n' + fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'overview-dashboard.js'), 'utf8'));
+  const htmlSrc = assembleConsoleTemplate(path.join(REPO_ROOT, 'public', 'console.html'));
 
   const pingPos = htmlSrc.indexOf('id="btnOvClsPing"');
   const resPos = htmlSrc.indexOf('id="ovClsBenchResult"');
@@ -1048,4 +1067,147 @@ test('Batch 3+ Console UI contract: core.js api() normalizes options object & ro
   assert.match(routerSrc, /api\('\/api\/socialV2\/config',\s*'POST',\s*\{/);
   assert.match(routerSrc, /LS RPC 测速完成：RTT/);
   assert.match(routerSrc, /LS RPC 测速失败：/);
+});
+
+// 本地时钟 + 真正的 per-key 队列。OneBot 仅记录动作并模拟 40ms 回执，不接网络。
+async function burstScenario(t, {
+  key = 'qq:group:100', secondKey = key, enqueueAt = 210, cancel = false, rejectFirst = false,
+  config = {}, sendDelayMs = 300, mode = 'auto', gapMs = NaN, gaps = [], copy = false, manual = false, edit = false, fastPath = true,
+} = {}) {
+  const { createSendChainAndPromptQueue } = await import('../src/bridge/qq-send-chain-and-prompt-queue.js');
+  const send = { burstEnabled: true, fastReturnAfterFirst: true, burstIntervalMinMs: 350,
+    burstIntervalMaxMs: 750, longGapProbability: 0, maxGapMs: 10000, ...config };
+  const cfg = { sendDelayMs, socialV2: { send, fastPath: { enabled: fastPath } } };
+  let generation = 0;
+  const queue = createSendChainAndPromptQueue({
+    cfg, readRoleState: () => ({ mode: 'active' }), sessionPolicy: () => 'allow',
+    isSessionAllowedInCurrentMode: () => true, getBotForKey: () => ({ _connectionEpoch: generation }),
+  });
+  const started = Date.now();
+  const elapsed = () => Date.now() - started;
+  const calls = [], receipts = [], tails = [], failed = [];
+  const sender = createBurstAndV2Sender({
+    ...queue,
+    getCfg: () => cfg, getSocialV2: () => ({ conversations: new Map() }),
+    getBotForKey: k => ({ call: async (_, p) => {
+      const msg = p.message.at(-1).data.text;
+      calls.push([k, msg, elapsed()]);
+      await sleep(40);
+      if (rejectFirst && msg === '甲') throw new Error('拒发');
+      return { message_id: calls.length };
+    } }),
+    runInActiveSendChain: (activeKey, fn) => queue.activeSendChainStore.run(activeKey, fn),
+    rememberSelfSentMessageId() {}, hasKnownTokenFragment: () => false,
+    escapeCqText: s => s, randInt: (_, max) => max, sleep, log() {},
+  });
+  const messages = ['甲', '乙', '丙'];
+  const plan = sender.computeGapsV2(messages, mode, gapMs, gaps, send);
+  if (edit) plan[0] = 710;
+  const delays = manual ? [750, 750] : copy ? [...plan] : plan;
+  const first = sender.sendMessagesV2(key, messages, delays, null, null, {
+    returnAfterFirst: true,
+    onFirstBubbleSent: at => receipts.push(at - started),
+    onTailBubbleSent: msg => tails.push(msg),
+    onTailBubbleFailed: (err, msg) => failed.push([msg, err.code]),
+    afterTail: async () => {
+      if (cancel) return;
+      await sleep(240);
+      calls.push([key, '表情', elapsed()]);
+    },
+  }).then(r => ({ r, at: elapsed() }), e => ({ e, at: elapsed() }));
+  let second;
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  await flush();
+  for (let ms = 0; ms <= 2000; ms += 10) {
+    if (ms === enqueueAt) {
+      if (cancel) generation++;
+      second = sender.sendMessagesV2(secondKey, ['新回复'], [], null, null, {
+        onFirstBubbleSent: at => receipts.push(at - started),
+      });
+      await flush();
+    }
+    t.mock.timers.tick(10);
+    await flush();
+  }
+  assert.equal(queue.sendChains.size, 0);
+  const { r, e, at } = await first;
+  assert.equal(at, 40);
+  if (rejectFirst) assert.match(e.message, /拒发/);
+  else {
+    assert.equal(r.length, 1);
+    assert.equal(r[0], '甲');
+    assert.equal(r.tailScheduled, true);
+    assert.equal(r.queuedTailCount, 2);
+  }
+  if (second) assert.equal((await second)[0], '新回复');
+  return { calls, receipts, tails, failed };
+}
+
+function mockBurstTime(t) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100000 });
+  t.mock.method(performance, 'now', () => Date.now());
+}
+
+test('同会话尾泡：真实积压仅省默认随机余量，保持回执、顺序、尾随表情和冷却', async t => {
+  mockBurstTime(t);
+  const control = await burstScenario(t, { copy: true });
+  const queued = await burstScenario(t);
+  const late = await burstScenario(t, { enqueueAt: 600 });
+  const early = await burstScenario(t, { enqueueAt: 10 });
+  const floor = await burstScenario(t, { sendDelayMs: 600 });
+  const times = x => x.calls.map(c => c[2]);
+  t.diagnostic('同会话：甲/乙/丙/表情/新回复 (ms) ' + JSON.stringify([times(control), times(queued), times(late)]));
+  assert.deepEqual(times(control), [0, 790, 1580, 1860, 1860]);
+  assert.deepEqual(times(queued), [0, 390, 780, 1060, 1060]);
+  assert.deepEqual(times(late), [0, 600, 990, 1270, 1270]);
+  assert.deepEqual(times(early), times(queued));
+  assert.deepEqual(times(await burstScenario(t, { key: 'qq:private:100' })), times(queued));
+  assert.deepEqual(times(floor), [0, 640, 1280, 1560, 1560]);
+  assert.deepEqual(queued.receipts, [40, 1100]);
+  assert.deepEqual(queued.tails, ['乙', '丙']);
+  assert.deepEqual(queued.calls.map(c => c[1]), ['甲', '乙', '丙', '表情', '新回复']);
+});
+
+test('同会话尾泡：不同会话、非 QQ、手填/复制间隔、按字数和自定义节奏不提速', async t => {
+  mockBurstTime(t);
+  const other = await burstScenario(t, { secondKey: 'qq:private:100' });
+  assert.deepEqual(other.calls.map(c => c.slice(1)), [['甲', 0], ['新回复', 210], ['乙', 790], ['丙', 1580], ['表情', 1860]]);
+  const idle = await burstScenario(t, { enqueueAt: null });
+  assert.deepEqual(idle.calls.map(c => c[2]), [0, 790, 1580, 1860]);
+  const edited = await burstScenario(t, { edit: true });
+  assert.deepEqual(edited.calls.map(c => c[2]), [0, 750, 1540, 1820, 1820]);
+  for (const opts of [
+    { fastPath: false }, { key: 'wechat:group:100' }, { mode: 'fixed', gapMs: 750 }, { mode: 'fixed', gaps: [750, 750] },
+    { mode: 'byLength', config: { gapBaseMs: 730, gapPerCharMs: 20 } },
+    { gaps: [750, 750] }, { gapMs: 750 }, { manual: true }, { config: { burstIntervalMinMs: 500 } },
+    { config: { longGapProbability: 1, longGapMinMs: 750, longGapMaxMs: 750 } },
+  ]) {
+    const result = await burstScenario(t, opts);
+    assert.deepEqual(result.calls.map(c => c[2]), [0, 790, 1580, 1860, 1860], JSON.stringify(opts));
+  }
+});
+
+test('同会话尾泡：停止后逐条复核，首泡拒发无回执、无重发或孤立尾泡', async t => {
+  mockBurstTime(t);
+  const cancelled = await burstScenario(t, { cancel: true });
+  assert.deepEqual(cancelled.calls.map(c => c[1]), ['甲', '新回复']);
+  assert.deepEqual(cancelled.failed, [['乙', 'ONEBOT_RECONFIGURED'], ['丙', 'ONEBOT_RECONFIGURED']]);
+  assert.deepEqual(cancelled.tails, []);
+  const denied = await burstScenario(t, { rejectFirst: true, enqueueAt: 10 });
+  assert.deepEqual(denied.calls.map(c => c[1]), ['甲', '新回复']);
+  assert.deepEqual(denied.receipts, [80]);
+  assert.deepEqual(denied.tails, []);
+});
+test('Client-LS 文字来源统计只保留计数，且仅统计明确上报的免 CLI 回合', () => {
+  const m = createRuntimeMetrics({ maxLatencySamples: 10 });
+  for (const source of ['transcript', 'trajectory', 'trajectory', '', 'secret-not-a-category']) {
+    m.recordTurnOutcome({ backend: 'client-ls', stageTimings: {
+      firstTextSource: source, transcriptWatchErrors: source === 'trajectory' ? 2 : 0,
+    }});
+  }
+  m.recordTurnOutcome({ backend: 'agy-cli', stageTimings: { firstTextSource: 'trajectory', transcriptWatchErrors: 10 } });
+  m.recordTurnOutcome({ backend: 'client-ls', stageTimings: { firstTextMs: 5 } });
+  const data = m.getSnapshot().clientLsSpeedup.transcriptSource;
+  assert.deepEqual(data, { samples: 5, disk: 1, trajectory: 2, noText: 2, watchErrorTurns: 2 });
+  assert.ok(!JSON.stringify(data).includes('secret'));
 });

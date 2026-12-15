@@ -445,10 +445,12 @@ export function createWakeAndRoleHelpers({
     return [...unreadTexts, ...recentTexts].join(' ').slice(0, 600);
   }
 
-  function formatMemoryV2(st, contextQuery = '') {
+  function formatMemoryV2(st, contextQuery = '', shortHistory = null) {
     if (!st) return '';
     const queryStr = String(contextQuery || extractContextQueryV2(st) || '').trim();
     const lines = [];
+    // 先沿用原来的筛选、排序和净化；仅裁掉排序靠后的非置顶历史，保留整行。
+    const omit = shortHistory ? new Set() : null;
     const topics = Array.isArray(st.activeTopics) ? st.activeTopics.filter((t) => t && t.text) : [];
     if (topics.length) {
       const pickedTopics = selectHybridMemories(topics, {
@@ -459,9 +461,11 @@ export function createWakeAndRoleHelpers({
         getTime: (t) => Number(t.lastMentionAt) || 0,
       });
       lines.push('【进行中的话题】');
+      let staleCount = 0;
       for (const t of pickedTopics) {
         const ago = t.lastMentionAt ? Math.round((Date.now() - t.lastMentionAt) / 60000) : 0;
         const stale = t.lastMentionAt && Date.now() - Number(t.lastMentionAt) > 2 * 60 * 60 * 1000 ? '（已搁置）' : '';
+        if (omit && stale && !t.pendingQuestion && !t.pinned && ++staleCount > 1) omit.add(lines.length);
         lines.push(`- ${sanitizeUntrustedText(t.text)}${stale}（${ago > 0 ? ago + '分钟前' : '刚刚'}）${t.pendingQuestion ? `；待追问：${sanitizeUntrustedText(t.pendingQuestion)}` : ''}`);
       }
     }
@@ -506,10 +510,15 @@ export function createWakeAndRoleHelpers({
         getTime: (it) => it.updatedAt,
       });
       lines.push('【对群友的印象】');
+      let inactiveCount = 0;
+      const currentUid = shortHistory ? String(st.unread?.[0]?.userId || '') : '';
       for (const it of pickedImps) {
+        if (omit && !it.activeNow && !it.im.pinned && !it.im.isOwner && it.name !== currentUid
+            && String(it.im.userId ?? '') !== currentUid && ++inactiveCount > 1) omit.add(lines.length);
         lines.push(`- ${sanitizeUntrustedText(it.name)}：${it.traits.length ? sanitizeUntrustedText(it.traits.join('、')) : '暂无记录'}（互动 ${Number(it.im.interactionCount) || 0} 次）`);
       }
     }
+    if (omit?.size) shortHistory.text = lines.filter((_, i) => !omit.has(i)).join('\n');
     return lines.join('\n');
   }
 

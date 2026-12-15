@@ -1,8 +1,14 @@
+import { fileURLToPath as __shimFileUrl } from 'node:url';
+import { dirname as __shimDir, resolve as __shimResolve } from 'node:path';
+import { installSplitSourceTestShim as __installSplitShim } from './helpers/split-source-test-shim.mjs';
+__installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
+import { assembleConsoleTemplate } from '../src/console-template-assembler.js';
 // MaiBot 风格六级好感度系统（-20 ~ 100）、高好感阻尼防崩、条目锁定与路由/MCP 接线离线单测。
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { readBridgeSourceTree } from './helpers/read-bridge-source.mjs';
 import {
@@ -289,8 +295,8 @@ test('memory-sqlite + routes: 好感度手动改分、条目锁定保护、被�
 test('MCP, bridge & WebUI affection wiring completeness', () => {
   const mcpSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-onebot-safe.js'), 'utf8');
   const bridgeSrc = readBridgeSourceTree(process.cwd());
-  const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
-  const memViewSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'memory.js'), 'utf8');
+  const htmlSrc = assembleConsoleTemplate(path.join(process.cwd(), 'public', 'console.html'));
+  const memViewSrc = (fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'memory.js'), 'utf8') + '\n' + fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'memory-starmap.js'), 'utf8'));
   assert.match(mcpSrc, /'qq_adjust_affection'/);
   assert.match(mcpSrc, /affectionDelta:/);
   assert.match(bridgeSrc, /六级好感度\(-20~100\)/);
@@ -522,8 +528,8 @@ test('memory-sqlite 3D & ownerQQ 合并：管理员私聊/群聊双向合并、�
 
     // 7) 额外校验 3D UI/路由接线完整性
     const mcpSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-onebot-safe.js'), 'utf8');
-    const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
-    const memViewSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'memory.js'), 'utf8');
+    const htmlSrc = assembleConsoleTemplate(path.join(process.cwd(), 'public', 'console.html'));
+    const memViewSrc = (fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'memory.js'), 'utf8') + '\n' + fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'memory-starmap.js'), 'utf8'));
     const adminSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'console-admin.js'), 'utf8');
     assert.match(mcpSrc, /affectionTrustDelta/);
     assert.match(mcpSrc, /affectionIntimacyDelta/);
@@ -631,5 +637,81 @@ test('memory-sqlite 默认全员跨私聊/群聊合并好感：普通群友按�
   } finally {
     mem.close();
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});
+
+test('跨群好感索引：新旧库按 UID 定位读写，同号跨平台隔离，平局保留旧画像顺序', (t) => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-aff-index-'));
+  const open = () => createSqliteMemoryEngine({
+    stateDir,
+    affectionConfig: { mergeAllUserAffection: false, mergeOwnerAffection: false },
+    getIdentityLinks: () => [{ qq: '166604', wechat: '166603' }],
+  });
+  let mem = open();
+  const db = new DatabaseSync(mem.dbPath);
+  const index = 'idx_profiles_user_group';
+  const columns = () => db.prepare('SELECT name FROM pragma_index_info(?) ORDER BY seqno').all(index).map(c => c.name);
+  const profiles = () => db.prepare('SELECT rowid, * FROM member_profiles ORDER BY rowid').all();
+  try {
+    const seed = () => {
+      const insert = db.prepare(`INSERT OR REPLACE INTO member_profiles
+        (group_id, user_id, affinity, affinity_locked, affinity_note, affinity_updated_at, updated_at)
+        VALUES (?, ?, ?, 1, ?, 30, 30)`);
+      // 插入顺序特意与群号顺序相反。相同时间下，索引不应改变默认目标或锁定分值。
+      insert.run('wechat:9', '166601', 81, '微信');
+      insert.run('1001', '166601', 11, '同号 QQ');
+      insert.run('9001', '166602', 44, '先锁定');
+      insert.run('1001', '166602', 22, '后锁定');
+      insert.run('wechat:private', '166603', 33, '已绑定的微信');
+      insert.run('4001', '166604', 30, '已绑定的 QQ');
+      insert.run('4001', '166603', 12, '无关 QQ');
+      insert.run('wechat:4001', '166604', 13, '无关微信');
+    };
+    const check = () => {
+      const profile = (groupId, userId) => mem.getMemberDetail({ groupId, userId }).profile;
+      assert.equal(mem.setMemberAffection({ userId: '166601', affinity: 69 }).groupId, 'wechat:9');
+      mem.setAffectionConfig({ mergeAllUserAffection: true });
+      mem.mergeAllUsersAffectionNow();
+      assert.equal(profile('1001', '166601').affinity, 11);
+      assert.equal(profile('wechat:9', '166601').affinity, 69);
+      assert.equal(profile('1001', '166602').affinity, 44);
+      assert.equal(profile('1001', '166602').affinityNote, '先锁定');
+      assert.equal(mem.setMemberAffection({ groupId: '4001', userId: '166604', affinity: 58 }).ok, true);
+      assert.equal(profile('wechat:private', '166603').affinity, 58);
+      assert.equal(profile('4001', '166603').affinity, 12);
+      assert.equal(profile('wechat:4001', '166604').affinity, 13);
+    };
+    assert.deepEqual(columns(), ['user_id', 'group_id']);
+    const version = mem.getSchemaVersion();
+    seed();
+    // 只观察实际调用的 SQL，不替换查询结果，避免测试与业务过滤条件各写一份。
+    const statements = new Set();
+    const prepare = DatabaseSync.prototype.prepare;
+    const spy = t.mock.method(DatabaseSync.prototype, 'prepare', function (sql, ...args) {
+      if (sql.includes('member_profiles') && sql.includes('LOWER(group_id)')) statements.add(sql.trim());
+      return prepare.call(this, sql, ...args);
+    });
+    check();
+    spy.mock.restore();
+    for (const prefix of ['SELECT group_id, user_id', 'SELECT *', 'UPDATE member_profiles']) {
+      assert.ok([...statements].some(sql => sql.startsWith(prefix)), prefix);
+    }
+    const plan = sql => db.prepare('EXPLAIN QUERY PLAN ' + sql).all().map(row => row.detail).join('; ');
+
+    mem.close();
+    db.exec(`DROP INDEX ${index}`);
+    seed();
+    const before = profiles();
+    for (const sql of statements) assert.match(plan(sql), /SCAN member_profiles/);
+    mem = open();
+    assert.deepEqual(columns(), ['user_id', 'group_id']);
+    assert.equal(mem.getSchemaVersion(), version);
+    assert.deepEqual(profiles(), before, '旧库补建索引不改写已有画像');
+    for (const sql of statements) assert.match(plan(sql), /SEARCH member_profiles USING (?:COVERING )?INDEX idx_profiles_user_group/);
+    check();
+  } finally {
+    mem.close();
+    db.close();
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 });
   }
 });

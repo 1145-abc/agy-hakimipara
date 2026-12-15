@@ -1,35 +1,39 @@
-# 运行时配置与状态（含令牌、QQ号、会话记录，绝不入库）
+# 杩愯鏃堕厤缃笌鐘舵€侊紙鍚护鐗屻€丵Q鍙枫€佷細璇濊褰曪紝缁濅笉鍏ュ簱锛?
 config.json
 state/
 audio/
 logs/
 *.log
 
-# 依赖与构建缓存
+# 渚濊禆涓庢瀯寤虹紦瀛?
 node_modules/
+node_modules
 .npm-cache/
 .cache/
 dist/
 build/
 coverage/
 
-# 本地隐私扫描自定义规则与备份
+# 鏈湴闅愮鎵弿鑷畾涔夎鍒欎笌澶囦唤
 scripts/privacy-rules.json
 *.bak
 *.bak-*
 roles/*.md.bak*
 assets/stickers/user-custom/
 
-# 私人/自定义人格角色卡绝不入库（仅放行内置公开模板）
+# 绉佷汉/鑷畾涔変汉鏍艰鑹插崱缁濅笉鍏ュ簱锛堜粎鏀捐鍐呯疆鍏紑妯℃澘锛?
 roles/*.md
 !roles/README.md
-!roles/傲娇助手.md
-!roles/宝宝.md
-!roles/小猫.md
-!roles/星空猫娘.md
-!roles/正常群友.md
-!roles/贴吧老哥.md
+!roles/AI娘篝火双子.md
+!roles/双子星猫.md
+!roles/极其星芒猫.md
+!roles/鍌插▏鍔╂墜.md
+!roles/瀹濆疂.md
+!roles/灏忕尗.md
+!roles/鏄熺┖鐚.md
+!roles/姝ｅ父缇ゅ弸.md
+!roles/璐村惂鑰佸摜.md
 
-# 系统杂项
+# 绯荤粺鏉傞」
 .DS_Store
 Thumbs.db

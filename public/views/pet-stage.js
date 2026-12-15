@@ -39,6 +39,23 @@
   const spriteCanvas = document.getElementById('petSpriteCanvas');
   const customAvatarImg = document.getElementById('petCustomAvatar');
 
+  if (isEmbed) {
+    document.documentElement.classList.add('is-embed');
+    try {
+      const parentDocEl = window.parent && window.parent !== window && window.parent.document && window.parent.document.documentElement;
+      if (parentDocEl) {
+        const syncParentTheme = () => {
+          const t = parentDocEl.dataset && parentDocEl.dataset.theme;
+          if (t === 'dark' || t === 'light') document.documentElement.dataset.theme = t;
+        };
+        syncParentTheme();
+        if (typeof MutationObserver === 'function') {
+          new MutationObserver(syncParentTheme).observe(parentDocEl, { attributes: true, attributeFilter: ['data-theme'] });
+        }
+      }
+    } catch {}
+  }
+
   if (isEmbed && popBtn) {
     popBtn.hidden = false;
     popBtn.addEventListener('click', () => {
@@ -374,6 +391,7 @@
     phys.pointerId = ev.pointerId;
     phys.lastClientX = ev.clientX;
     phys.lastClientY = ev.clientY;
+    actorEl.classList.add('is-dragging');
     actorEl.setPointerCapture?.(ev.pointerId);
   });
 
@@ -410,6 +428,7 @@
   function endDrag(ev) {
     if (!phys.dragging || (ev && ev.pointerId !== phys.pointerId)) return;
     phys.dragging = false;
+    actorEl?.classList.remove('is-dragging');
     try { actorEl?.releasePointerCapture?.(phys.pointerId); } catch {}
     phys.pointerId = null;
     if (!phys.dragMoved) {

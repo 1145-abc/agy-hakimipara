@@ -16,6 +16,7 @@ import {
   discoverPrismStatus,
   discoverSteamWallpaperDirs,
   encodeRgbaToPng,
+  estimatePngOpaqueRatio,
   inspectWeProjectDir,
   lz4DecompressBlock,
   normalizeWallpaperPrefs,
@@ -458,7 +459,7 @@ test('双模联动路由：Steam 5 种格式 + agy-wallpaper-prism 实时跟随 
     assert.equal(appliedVid.json.resolvedMediaKind, 'video');
 
     const opticsUpdate = await callRoute('POST', '/api/ui-prefs', {
-      body: { prefs: { blur: 8, scrim: 32 } },
+      body: { optics: { cardAlpha: 0.4, bgScrim: 0.12 } },
     });
     assert.equal(opticsUpdate.statusCode, 200);
     assert.equal(opticsUpdate.json.wallpaper.mode, 'item', '调整毛玻璃光学滑杆不得冲掉当前动态壁纸配置');
@@ -535,4 +536,87 @@ test('MCP 单文件控制台打包完整性：内联 wallpaper-prism.js 与 DOM 
     count += 1;
   }
   assert.ok(count >= 2, '应至少校验 MCP 桥接脚本与合并视图脚本');
+});
+
+test('Issue #55: 内嵌透明前景 PNG 真实 opaqueRatio 采样 + 同分辨率大体积/底层主背景优先 + 纯色底多碎片回退预览图', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-cat-wp-issue55-'));
+  try {
+    // 1) Bug A：32x36 仅 10% 不透明的前景 PNG 绝不能反超 32x32 全不透明主背景 PNG
+    const fgRgba = Buffer.alloc(32 * 36 * 4, 0);
+    for (let y = 0; y < 3; y += 1) {
+      for (let x = 0; x < 32; x += 1) {
+        const idx = (y * 32 + x) * 4;
+        fgRgba[idx] = 250; fgRgba[idx + 1] = 80; fgRgba[idx + 2] = 120; fgRgba[idx + 3] = 255;
+      }
+    }
+    const fgPng = encodeRgbaToPng(fgRgba, 32, 36);
+    const fgRatio = estimatePngOpaqueRatio(fgPng);
+    assert.ok(fgRatio < 0.2, `前景透明 PNG 不透明度应低于 0.2，实际=${fgRatio}`);
+
+    const bgRgba = Buffer.alloc(32 * 32 * 4, 0);
+    for (let i = 0; i < bgRgba.length; i += 4) {
+      bgRgba[i] = 40; bgRgba[i + 1] = 90; bgRgba[i + 2] = 200; bgRgba[i + 3] = 255;
+    }
+    const bgPng = encodeRgbaToPng(bgRgba, 32, 32);
+    assert.equal(estimatePngOpaqueRatio(bgPng), 1);
+
+    const fgTex = buildTexV3Buffer({ width: 32, height: 36, payload: fgPng });
+    const bgTex = buildTexV3Buffer({ width: 32, height: 32, payload: bgPng });
+    assert.ok(decodeTexBuffer(fgTex).opaqueRatio < 0.2, 'decodeTexBuffer 必须对内嵌 PNG 计算真实 opaqueRatio');
+
+    const pkgA = path.join(tmp, 'sceneA.pkg');
+    fs.writeFileSync(pkgA, buildPkgBuffer([
+      { path: 'materials/fg_cutout.tex', data: fgTex },
+      { path: 'materials/main_bg.tex', data: bgTex },
+    ]));
+    const outA = resolveScenePrimaryMedia({ _fs: { projectDir: tmp, scenePkgAbs: pkgA } }, path.join(tmp, 'cacheA'));
+    assert.ok(outA && fs.existsSync(outA.filePath));
+    assert.equal(Buffer.compare(fs.readFileSync(outA.filePath), bgPng), 0, '应命中全不透明主背景而非面积更大的 10% 透明前景 PNG');
+
+    // 2) Bug B：同分辨率两张全不透明 PNG，排在后面的高信息量/大体积真背景应胜过排在前面的小体积单色遮挡层
+    const flatPng = encodeRgbaToPng(bgRgba, 32, 32);
+    const richRgba = Buffer.alloc(32 * 32 * 4);
+    for (let y = 0; y < 32; y += 1) {
+      for (let x = 0; x < 32; x += 1) {
+        const idx = (y * 32 + x) * 4;
+        richRgba[idx] = (x * 73 + y * 41) & 0xff;
+        richRgba[idx + 1] = (x * 29 + y * 97) & 0xff;
+        richRgba[idx + 2] = (x * 53 + y * 13) & 0xff;
+        richRgba[idx + 3] = 255;
+      }
+    }
+    const richPng = encodeRgbaToPng(richRgba, 32, 32);
+    assert.ok(richPng.length > flatPng.length, '高纹理背景 PNG 体积应大于纯色图');
+    const pkgB = path.join(tmp, 'sceneB.pkg');
+    fs.writeFileSync(pkgB, buildPkgBuffer([
+      { path: 'materials/frame_overlay.tex', data: buildTexV3Buffer({ width: 32, height: 32, payload: flatPng }) },
+      { path: 'materials/real_bg.tex', data: buildTexV3Buffer({ width: 32, height: 32, payload: richPng }) },
+    ]));
+    const outB = resolveScenePrimaryMedia({ _fs: { projectDir: tmp, scenePkgAbs: pkgB } }, path.join(tmp, 'cacheB'));
+    assert.ok(outB && fs.existsSync(outB.filePath));
+    assert.equal(Buffer.compare(fs.readFileSync(outB.filePath), richPng), 0, '同分辨率平局时应优先大体积/高信息量真背景');
+
+    // 3) 纯色 solidlayer + 仅有半透明云层碎片时，若有 preview 图则优先回退到完整成品预览图
+    const cloudRgba = Buffer.alloc(32 * 32 * 4, 0);
+    for (let y = 0; y < 10; y += 1) {
+      for (let x = 0; x < 32; x += 1) {
+        const idx = (y * 32 + x) * 4;
+        cloudRgba[idx] = 240; cloudRgba[idx + 1] = 245; cloudRgba[idx + 2] = 255; cloudRgba[idx + 3] = 255;
+      }
+    }
+    const cloudPng = encodeRgbaToPng(cloudRgba, 32, 32);
+    const previewAbs = path.join(tmp, 'preview.jpg');
+    fs.writeFileSync(previewAbs, Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]));
+    const pkgC = path.join(tmp, 'sceneC.pkg');
+    fs.writeFileSync(pkgC, buildPkgBuffer([
+      { path: 'scene.json', data: JSON.stringify({ objects: [{ image: 'models/util/solidlayer.json', visible: true }, { image: 'models/cloud.json', visible: true }] }) },
+      { path: 'models/cloud.json', data: JSON.stringify({ material: 'materials/cloud.json' }) },
+      { path: 'materials/cloud.json', data: JSON.stringify({ passes: [{ textures: ['cloud'] }] }) },
+      { path: 'materials/cloud.tex', data: buildTexV3Buffer({ width: 32, height: 32, payload: cloudPng }) },
+    ]));
+    const outC = resolveScenePrimaryMedia({ _fs: { projectDir: tmp, previewAbs, scenePkgAbs: pkgC } }, path.join(tmp, 'cacheC'));
+    assert.equal(outC?.filePath, previewAbs, '纯色底多碎片 Scene 缺少完整底图时应回退至完整预览图');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

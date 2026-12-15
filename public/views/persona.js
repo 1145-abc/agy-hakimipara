@@ -294,6 +294,7 @@ async function openRoleForEdit(name, { scrollToEditor = false } = {}) {
     });
     setRoleMsg(`已载入「${name}」（${res.chars} 字符），修改后点左侧按钮保存`, true);
     void loadRoleSnapshots(name, seq);
+    void loadRoleLorebook(name, seq);
     if (scrollToEditor && details) {
       details.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       document.getElementById('newRoleContent').focus({ preventScroll: true });
@@ -334,6 +335,7 @@ function resetRoleForm() {
   renderRoleEditor();
   updateRoleEditorWarnings();
   clearRoleSnapshotsView('选择编辑某个人格后查看历史版本（每次保存前自动留档，最多保留 20 份）。');
+  clearRoleLorebookView('选择编辑某个人格后查看专属世界书词条。');
   setRoleMsg('已切回新建人格模式');
 }
 
@@ -418,6 +420,220 @@ async function loadRoleSnapshots(name, expectedSeq = roleEditReqSeq) {
   }
 }
 
+let roleLorebookEntries = [];
+let roleLorebookEditingUid = null;
+
+const LORE_LOGIC_LABELS = {
+  0: '全部包含',
+  1: '不全包含',
+  2: '全部排除',
+  3: '任一包含',
+};
+
+function clearRoleLorebookView(hint = '') {
+  roleLorebookEntries = [];
+  roleLorebookEditingUid = null;
+  const cnt = document.getElementById('roleLorebookCount');
+  const box = document.getElementById('roleLorebookList');
+  const msg = document.getElementById('loreStatusMsg');
+  if (cnt) cnt.textContent = '';
+  if (msg) msg.textContent = '选择或保存角色后即可管理专属世界书';
+  if (box) box.innerHTML = `<span class="meta">${esc(hint || '暂无世界书词条')}</span>`;
+}
+
+function resolveCurrentLoreRoleName() {
+  return (roleEditorState.mode === 'edit' && roleEditorState.name)
+    ? roleEditorState.name
+    : (document.getElementById('newRoleName')?.value?.trim() || '');
+}
+
+function renderRoleLorebookList(roleName) {
+  const cnt = document.getElementById('roleLorebookCount');
+  const box = document.getElementById('roleLorebookList');
+  if (!box) return;
+  const list = Array.isArray(roleLorebookEntries) ? roleLorebookEntries : [];
+  const enabledCnt = list.filter((e) => e.enabled !== false).length;
+  if (cnt) cnt.textContent = list.length ? `（${enabledCnt}/${list.length} 条启用）` : '（暂无）';
+  if (!list.length) {
+    box.innerHTML = `<span class="meta">「${esc(roleName)}」暂无专属世界书词条；可在上方添加关键词按需唤醒设定，或直接导入带世界书的 SillyTavern 角色卡。</span>`;
+    return;
+  }
+  box.innerHTML = list.map((ent, idx) => {
+    const keys = Array.isArray(ent.key) ? ent.key.join(', ') : String(ent.key || '');
+    const secKeys = Array.isArray(ent.keysecondary) && ent.keysecondary.length
+      ? ` · 条件(${LORE_LOGIC_LABELS[ent.selectiveLogic] || '全部包含'}): ${ent.keysecondary.join(', ')}`
+      : '';
+    const sticky = Number(ent.sticky) >= 0 ? Number(ent.sticky) : 2;
+    const on = ent.enabled !== false;
+    const stPill = on ? '<span class="pill g">启用</span>' : '<span class="pill">已停用</span>';
+    return `<div class="v20-row-item" data-lore-idx="${idx}">`
+      + `<div style="flex:1;min-width:200px">`
+      + `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">${stPill}<strong>${esc(keys || '未填关键词')}</strong><span class="meta">余温 ${sticky} 轮${esc(secKeys)}</span></div>`
+      + `<div class="meta" style="margin-top:3px;white-space:pre-wrap;overflow-wrap:anywhere">${esc(String(ent.content || '').slice(0, 180))}</div>`
+      + `</div>`
+      + `<div class="row" style="gap:6px;flex-shrink:0">`
+      + `<button type="button" class="small" data-lore-act="edit" data-lore-idx="${idx}">编辑</button>`
+      + `<button type="button" class="small" data-lore-act="toggle" data-lore-idx="${idx}">${on ? '停用' : '启用'}</button>`
+      + `<button type="button" class="small is-subtle-danger" data-lore-act="delete" data-lore-idx="${idx}">移除</button>`
+      + `</div></div>`;
+  }).join('');
+}
+
+async function persistRoleLorebook(roleName, nextEntries, toastMsg = '') {
+  const msg = document.getElementById('loreStatusMsg');
+  const r = await api('/api/roles/lorebook', 'POST', { role: roleName, entries: nextEntries });
+  if (!r?.ok) {
+    if (msg) { msg.textContent = r?.error || '保存世界书失败'; msg.className = 'meta err'; }
+    showConsoleToast(r?.error || '保存世界书失败');
+    return false;
+  }
+  roleLorebookEntries = Array.isArray(r.entries) ? r.entries : nextEntries;
+  renderRoleLorebookList(roleName);
+  if (msg) { msg.textContent = `已保存「${roleName}」世界书（共 ${roleLorebookEntries.length} 条）`; msg.className = 'meta ok'; }
+  if (toastMsg) showConsoleToast(toastMsg);
+  return true;
+}
+
+async function loadRoleLorebook(name, expectedSeq = roleEditReqSeq) {
+  if (!document.getElementById('roleLorebookList') || !name) return;
+  try {
+    const r = await api('/api/roles/lorebook?role=' + encodeURIComponent(name));
+    if (expectedSeq !== roleEditReqSeq || (roleEditorState.mode === 'edit' && roleEditorState.name !== name)) return;
+    if (!r?.ok) {
+      clearRoleLorebookView('读取世界书失败');
+      return;
+    }
+    roleLorebookEntries = Array.isArray(r.entries) ? r.entries : [];
+    roleLorebookEditingUid = null;
+    const msg = document.getElementById('loreStatusMsg');
+    if (msg) { msg.textContent = `当前管理角色：${name}`; msg.className = 'meta'; }
+    renderRoleLorebookList(name);
+  } catch {
+    clearRoleLorebookView('读取世界书失败');
+  }
+}
+
+document.getElementById('loreAddEntryBtn')?.addEventListener('click', async function () {
+  const roleName = resolveCurrentLoreRoleName();
+  if (!roleName) {
+    showConsoleToast('请先选择或填写人格名后再添加世界书词条');
+    return;
+  }
+  const rawKeys = document.getElementById('loreKeyInput')?.value?.trim() || '';
+  const rawSec = document.getElementById('loreSecKeyInput')?.value?.trim() || '';
+  const content = document.getElementById('loreContentInput')?.value?.trim() || '';
+  const selectiveLogic = Number(document.getElementById('loreLogicSelect')?.value) || 0;
+  const sticky = Math.max(0, Math.min(12, Number(document.getElementById('loreStickyInput')?.value ?? 2)));
+  const keys = rawKeys.split(/[,，]+/).map((s) => s.trim()).filter(Boolean);
+  const keysecondary = rawSec ? rawSec.split(/[,，]+/).map((s) => s.trim()).filter(Boolean) : [];
+  if (!keys.length || !content) {
+    showConsoleToast('请填写触发关键词与唤醒设定正文');
+    return;
+  }
+  this.disabled = true;
+  try {
+    const next = [...roleLorebookEntries];
+    const newItem = {
+      uid: roleLorebookEditingUid ?? (Date.now() % 1000000),
+      key: keys,
+      keysecondary,
+      selectiveLogic,
+      sticky,
+      content,
+      enabled: true,
+      insertion_order: next.length * 10 + 10,
+    };
+    const existIdx = roleLorebookEditingUid != null
+      ? next.findIndex((x) => x.uid === roleLorebookEditingUid)
+      : -1;
+    if (existIdx >= 0) next[existIdx] = { ...next[existIdx], ...newItem };
+    else next.push(newItem);
+    const ok = await persistRoleLorebook(roleName, next, existIdx >= 0 ? '已更新世界书词条' : '已添加世界书词条');
+    if (ok) {
+      roleLorebookEditingUid = null;
+      document.getElementById('loreKeyInput').value = '';
+      document.getElementById('loreSecKeyInput').value = '';
+      document.getElementById('loreContentInput').value = '';
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('roleLorebookList')?.addEventListener('click', async (ev) => {
+  const btn = ev.target.closest('[data-lore-act]');
+  if (!btn) return;
+  const roleName = resolveCurrentLoreRoleName();
+  if (!roleName) return;
+  const idx = Number(btn.dataset.loreIdx);
+  const ent = roleLorebookEntries[idx];
+  if (!ent) return;
+  const act = btn.dataset.loreAct;
+  if (act === 'edit') {
+    roleLorebookEditingUid = ent.uid;
+    document.getElementById('loreKeyInput').value = Array.isArray(ent.key) ? ent.key.join(', ') : String(ent.key || '');
+    document.getElementById('loreSecKeyInput').value = Array.isArray(ent.keysecondary) ? ent.keysecondary.join(', ') : '';
+    document.getElementById('loreLogicSelect').value = String(ent.selectiveLogic ?? 0);
+    document.getElementById('loreStickyInput').value = String(ent.sticky ?? 2);
+    document.getElementById('loreContentInput').value = ent.content || '';
+    document.getElementById('loreContentInput')?.focus();
+    return;
+  }
+  if (act === 'toggle') {
+    const next = roleLorebookEntries.map((item, i) => (i === idx ? { ...item, enabled: item.enabled === false } : item));
+    await persistRoleLorebook(roleName, next, '已切换世界书词条状态');
+    return;
+  }
+  if (act === 'delete') {
+    const next = roleLorebookEntries.filter((_, i) => i !== idx);
+    await persistRoleLorebook(roleName, next, '已移除该世界书词条');
+  }
+});
+
+document.getElementById('roleImportCardBtn')?.addEventListener('click', () => {
+  document.getElementById('roleImportCardInput')?.click();
+});
+
+document.getElementById('roleImportCardInput')?.addEventListener('change', async function () {
+  const file = this.files && this.files[0];
+  this.value = '';
+  if (!file) return;
+  if (file.size > 12 * 1024 * 1024) {
+    showConsoleToast('角色卡文件过大（上限 12MB）');
+    return;
+  }
+  const btn = document.getElementById('roleImportCardBtn');
+  if (btn) btn.disabled = true;
+  setRoleMsg(`正在解析角色卡「${file.name}」…`);
+  try {
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('读取文件失败'));
+      reader.readAsDataURL(file);
+    });
+    const r = await api('/api/roles/import-card', 'POST', { data: dataUrl, overwrite: true });
+    if (!r?.ok) {
+      setRoleMsg(r?.error || '导入角色卡失败', false);
+      showConsoleToast(r?.error || '导入角色卡失败');
+      return;
+    }
+    const loreTip = r.loreEntriesSaved > 0 ? `（含内嵌世界书 ${r.loreEntriesSaved} 条）` : '';
+    showConsoleToast(`已导入角色卡「${r.role}」${loreTip}`);
+    await refreshRoles({ force: true });
+    await openRoleForEdit(r.role, { scrollToEditor: true });
+    if (r.loreEntriesSaved > 0) {
+      const loreDet = document.getElementById('roleLorebookDetails');
+      if (loreDet) loreDet.open = true;
+    }
+  } catch (err) {
+    setRoleMsg('导入失败：' + (err?.message ?? err), false);
+    showConsoleToast('导入失败：' + (err?.message ?? err));
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
 let lastRolesRenderSig = '';
 async function refreshRoles({ force = false } = {}) {
   if (typeof refreshCompanionState === 'function') {
@@ -496,7 +712,7 @@ async function refreshRoles({ force = false } = {}) {
       const applyBtn = document.createElement('button');
       applyBtn.type = 'button';
       applyBtn.className = isCurrent ? 'small' : 'small primary';
-      applyBtn.textContent = isCurrent ? '停用此人格' : '⚡ 启用此人格';
+      applyBtn.textContent = isCurrent ? '停用此人格' : '启用此人格';
       applyBtn.addEventListener('click', (ev) => {
         ev.stopPropagation();
         applyActiveRole(isCurrent ? null : role.name);
@@ -776,9 +992,9 @@ function renderAgySchedule(data, { fillForm = false } = {}) {
       <div class="row" style="justify-content:space-between;align-items:center;gap:6px">
         <strong style="font-size:12px">${escHtml(s.start)} ~ ${escHtml(s.end)}</strong>
         <div class="row" style="gap:4px">
-          ${isNow ? '<span class="pill g" style="font-size:10.5px">此刻</span>' : ''}
-          ${s.adjusted ? '<span class="pill b" style="font-size:10.5px">已微调</span>' : ''}
-          ${s.mood ? `<span class="pill" style="font-size:10.5px">${escHtml(s.mood)}</span>` : ''}
+          ${isNow ? '<span class="pill g" style="font-size:11px">此刻</span>' : ''}
+          ${s.adjusted ? '<span class="pill b" style="font-size:11px">已微调</span>' : ''}
+          ${s.mood ? `<span class="pill" style="font-size:11px">${escHtml(s.mood)}</span>` : ''}
         </div>
       </div>
       <div style="font-size:12.5px;margin-top:6px;font-weight:500">${escHtml(s.activity)}</div>
@@ -899,15 +1115,15 @@ function renderGroupStyles(data) {
   }
   box.innerHTML = items.map((it) => {
     const statusPill = it.status === 'approved'
-      ? '<span class="pill g">✅ 已批准</span>'
-      : (it.status === 'rejected' ? '<span class="pill r">❌ 已拒绝</span>' : '<span class="pill y">⏳ 待审核</span>');
+      ? '<span class="pill g">已批准</span>'
+      : (it.status === 'rejected' ? '<span class="pill r">已拒绝</span>' : '<span class="pill y">待审核</span>');
     const btns = [];
-    if (it.status !== 'approved') btns.push(`<button type="button" class="small primary" data-gs-act="approve" data-gs-id="${esc(it.id)}">✅ 批准</button>`);
-    if (it.status !== 'rejected') btns.push(`<button type="button" class="small" data-gs-act="reject" data-gs-id="${esc(it.id)}">❌ 拒绝</button>`);
-    if (it.status !== 'pending') btns.push(`<button type="button" class="small" data-gs-act="pending" data-gs-id="${esc(it.id)}">↩ 撤回待审</button>`);
-    btns.push(`<button type="button" class="small danger" data-gs-act="delete" data-gs-id="${esc(it.id)}">🗑️</button>`);
+    if (it.status !== 'approved') btns.push(`<button type="button" class="small primary" data-gs-act="approve" data-gs-id="${esc(it.id)}">批准</button>`);
+    if (it.status !== 'rejected') btns.push(`<button type="button" class="small" data-gs-act="reject" data-gs-id="${esc(it.id)}">拒绝</button>`);
+    if (it.status !== 'pending') btns.push(`<button type="button" class="small" data-gs-act="pending" data-gs-id="${esc(it.id)}">撤回待审</button>`);
+    btns.push(`<button type="button" class="small is-subtle-danger" data-gs-act="delete" data-gs-id="${esc(it.id)}">删除</button>`);
     return (
-      `<div style="padding:10px 12px;border-radius:10px;border:1px solid rgba(148,163,184,0.18);background:rgba(148,163,184,0.06);display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center">` +
+      `<div class="lg-inset-box" style="padding:10px 12px;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center">` +
       `<div style="flex:1;min-width:min(220px,100%)">` +
       `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${statusPill}<code>${esc(it.scope)}</code><strong>${esc(it.situation)}</strong> → <span>${esc(it.expression)}</span></div>` +
       (it.sample ? `<div class="meta" style="margin-top:4px">群友原话参考：${esc(it.sample)}</div>` : '') +
@@ -1027,8 +1243,11 @@ const PERSONA_TAB_KEY = 'hakimi_persona_tab';
 let currentPersonaTab = 'role';
 try {
   const savedTab = localStorage.getItem(PERSONA_TAB_KEY);
-  if (['role', 'studio', 'voice', 'mood', 'style', 'stickers'].includes(savedTab)) currentPersonaTab = savedTab;
+  if (['role', 'studio', 'voice', 'mood', 'style', 'stickers', 'pet'].includes(savedTab)) currentPersonaTab = savedTab;
 } catch {}
+
+var __personaLazyTimer = 0;
+var __personaTabFetchAt = { studio: 0, mood: 0, stickers: 0, pet: 0 };
 
 function buildPetEmbedOrPopupUrl(mode = 'embed') {
   if (window.__CAT_MCP_APP__ || !/^https?:$/i.test(window.location.protocol || '')) {
@@ -1085,8 +1304,42 @@ async function loadMcpCrossPetPose(poseName = 'idle') {
   } catch {}
 }
 
+function setPetElTextKeepSvg(el, text) {
+  if (!el) return;
+  const svg = el.querySelector('svg.lg-sf-ico');
+  if (svg) {
+    const clone = svg.cloneNode(true);
+    el.textContent = '';
+    el.append(clone, document.createTextNode(text));
+  } else {
+    el.textContent = text;
+  }
+}
+
+function isEmbeddedConsoleFrame() {
+  try {
+    if (typeof window === 'undefined') return false;
+    if (window.__CAT_SIDECAR__ || window.__CAT_MCP_APP__) return true;
+    if (window.top && window.self !== window.top) return true;
+    if (typeof navigator !== 'undefined' && /Electron/i.test(navigator.userAgent || '')) return true;
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function syncPetOverlayCompositorGuard() {
+  const root = typeof document !== 'undefined' ? document.documentElement : null;
+  if (!root?.dataset) return;
+  // 凡运行于 Antigravity 客户端内嵌环境（cat_studio Electron <webview>、MCP App <iframe> 或客户端主窗口），
+  // 无论内置桌宠或外部独立 hagemi-pet 插件是否开启，统一保持合成防线常驻，仅在外部系统浏览器全屏打开时放开原生 backdrop-filter
+  root.dataset.petOverlay = isEmbeddedConsoleFrame() ? '1' : '0';
+}
+
 function renderPetFloatStatus(fl) {
   if (!fl?.ok) return;
+  const masterChkEl = document.getElementById('petMasterEnableCheckbox');
+  syncPetOverlayCompositorGuard(masterChkEl ? masterChkEl.checked : true, fl);
   const pill = document.getElementById('petFloatRuntimePill');
   const head = document.getElementById('petFloatHeadline');
   const desc = document.getElementById('petFloatDesc');
@@ -1105,22 +1358,22 @@ function renderPetFloatStatus(fl) {
 
   if (artPill) {
     if (fl.artInstalling) {
-      artPill.textContent = '⏳ 正在下载立绘包…';
+      artPill.textContent = '正在下载立绘包…';
       artPill.className = 'pill y';
     } else if (artInstalled) {
       const mb = art.bytesOnDisk ? `${(art.bytesOnDisk / 1024 / 1024).toFixed(1)}MB` : '6.4MB';
       artPill.textContent = art.source === 'shared-local'
-        ? `✅ 已就绪（复用本机缓存 · ${art.installedWebpCount || 238} 张）`
-        : `✅ 已安装 (${art.installedWebpCount || 238} 张 · ${mb})`;
+        ? `已就绪（复用本机缓存 · ${art.installedWebpCount || 238} 张）`
+        : `已安装 (${art.installedWebpCount || 238} 张 · ${mb})`;
       artPill.className = 'pill g';
     } else {
-      artPill.textContent = '☁️ 未下载（当前内置轻量矢量兜底）';
+      artPill.textContent = '未下载（当前内置轻量矢量兜底）';
       artPill.className = 'pill';
     }
   }
   if (artDesc) {
     artDesc.textContent = artInstalled
-      ? `CrossPet 分层立绘包已保存在本地独立数据目录，后续插件在线热更新无需重复下载。`
+      ? 'CrossPet 分层立绘包已保存在本地独立数据目录，后续插件在线热更新无需重复下载。'
       : '主更新包仅含轻量代码（确保日常在线升级秒级完成）；首次使用桌宠可在此单独下载 CrossPet 分层立绘包（约 6.4MB，SHA-256 校验，随时可卸载）。';
   }
   if (artInstallBtn) artInstallBtn.hidden = artInstalled || Boolean(fl.artInstalling);
@@ -1135,29 +1388,35 @@ function renderPetFloatStatus(fl) {
   const curSize = fl.sidecar?.settings?.size || 'm';
 
   document.querySelectorAll('#petFloatSizeGroup [data-pet-size]').forEach((b) => {
-    b.classList.toggle('primary', b.dataset.petSize === curSize);
+    const on = b.dataset.petSize === curSize;
+    b.classList.toggle('primary', on);
+    b.classList.toggle('is-active', on);
   });
+  document.getElementById('petFloatSizeGroup')?.__lgSeg?.sync?.({ immediate: true });
 
   if (installing) {
     const prog = desk.progress || {};
     const pct = prog.total > 0 ? Math.min(99, Math.round((prog.received / prog.total) * 100)) : 0;
     const phaseMap = { download: `正在下载悬浮运行时 ${pct}%`, verify: '正在校验 SHA-256…', unpack: '正在解压安装…' };
     const label = phaseMap[prog.phase] || '正在安装悬浮运行时…';
-    if (pill) { pill.textContent = `⏳ ${label}`; pill.className = 'pill y'; }
-    if (head) head.textContent = `⏳ ${label}`;
-    if (primaryBtn) { primaryBtn.disabled = true; primaryBtn.textContent = `⏳ ${label}`; }
+    if (pill) { setPetElTextKeepSvg(pill, label); pill.className = 'pill y'; }
+    if (head) setPetElTextKeepSvg(head, label);
+    if (primaryBtn) { primaryBtn.disabled = true; setPetElTextKeepSvg(primaryBtn, label); }
     if (mirrorBtn) mirrorBtn.hidden = true;
     if (pauseBtn) pauseBtn.hidden = true;
     if (!petFloatPollTimer) {
+      let __catPetFloatPollBusy = false;
       petFloatPollTimer = setInterval(() => {
-        if (currentPersonaTab !== 'pet') { clearInterval(petFloatPollTimer); petFloatPollTimer = null; return; }
+        if (currentPersonaTab !== 'pet' || (typeof currentConsolePage !== 'undefined' && currentConsolePage !== 'persona')) { clearInterval(petFloatPollTimer); petFloatPollTimer = null; return; }
+        if (document.hidden || __catPetFloatPollBusy) return;
+        __catPetFloatPollBusy = true;
         void api('/api/pet/float-status').then((res) => {
           renderPetFloatStatus(res);
           if (!res?.sidecar?.desktop?.installing && petFloatPollTimer) {
             clearInterval(petFloatPollTimer);
             petFloatPollTimer = null;
           }
-        }).catch(() => {});
+        }).catch(() => {}).finally(() => { __catPetFloatPollBusy = false; });
       }, 1500);
     }
     return;
@@ -1165,30 +1424,30 @@ function renderPetFloatStatus(fl) {
 
   if (primaryBtn) primaryBtn.disabled = false;
   if (floating) {
-    if (pill) { pill.textContent = '🪟 已飘在桌面上'; pill.className = 'pill g'; }
-    if (head) head.textContent = `✨ 哈基米正在桌面上飘着陪你！（按 ${fl.shortcutHint || 'Ctrl+Alt+H'} 一键隐藏/唤出）`;
-    if (desc) desc.textContent = '鼠标穿过空白区域直达下层窗口；拖她会飘、甩她会反弹、塞到屏幕边缘会探头；右键她或点右侧按钮即可和她聊天（点 📷 让她看你的屏幕）或打开设置分页。';
-    if (primaryBtn) primaryBtn.textContent = '🪟 重新唤到最前';
+    if (pill) { setPetElTextKeepSvg(pill, '已飘在桌面上'); pill.className = 'pill g'; }
+    if (head) setPetElTextKeepSvg(head, `哈基米正在桌面上飘着陪你（按 ${fl.shortcutHint || 'Ctrl+Alt+H'} 一键隐藏/唤出）`);
+    if (desc) desc.textContent = '鼠标穿过空白区域直达下层窗口；拖她会飘、甩她会反弹、塞到屏幕边缘会探头；右键她或点右侧按钮即可和她聊天或打开设置分页。';
+    if (primaryBtn) setPetElTextKeepSvg(primaryBtn, '重新唤到最前');
     if (mirrorBtn) mirrorBtn.hidden = true;
     if (pauseBtn) pauseBtn.hidden = false;
   } else if (installed) {
     if (pill) {
-      pill.textContent = artInstalled ? '🐾 悬浮就绪（侧栏待命）' : '🎨 待下载立绘包 (~6.4MB)';
+      setPetElTextKeepSvg(pill, artInstalled ? '悬浮就绪（侧栏待命）' : '待下载立绘包 (~6.4MB)');
       pill.className = 'pill';
     }
-    if (head) head.textContent = '🐾 桌面透明置顶悬浮运行时已就绪';
+    if (head) setPetElTextKeepSvg(head, '桌面透明置顶悬浮运行时已就绪');
     if (desc) {
       desc.textContent = artInstalled
-        ? `点击右侧「🪟 让她飘到桌面上」即可跳出窗口浮在所有应用之上，支持 ${fl.shortcutHint || 'Ctrl+Alt+H'} 一键隐藏与 📷 截图看屏幕。`
-        : 'Electron 悬浮引擎已就绪；点击右侧「🪟 下载立绘并飘到桌面上」自动补齐 6.4MB 立绘包即可跳到桌面！';
+        ? `点击右侧「让她飘到桌面上」即可跳出窗口浮在所有应用之上，支持 ${fl.shortcutHint || 'Ctrl+Alt+H'} 一键隐藏与截图看屏幕。`
+        : 'Electron 悬浮引擎已就绪；点击右侧「下载立绘并飘到桌面上」自动补齐 6.4MB 立绘包即可跳到桌面！';
     }
-    if (primaryBtn) primaryBtn.textContent = artInstalled ? '🪟 让她飘到桌面上' : '🪟 下载立绘并飘到桌面上';
+    if (primaryBtn) setPetElTextKeepSvg(primaryBtn, artInstalled ? '让她飘到桌面上' : '下载立绘并飘到桌面上');
     if (mirrorBtn) mirrorBtn.hidden = artInstalled;
     if (pauseBtn) pauseBtn.hidden = true;
   } else {
-    if (pill) { pill.textContent = '📦 待安装桌面悬浮 (~110MB)'; pill.className = 'pill'; }
-    if (head) head.textContent = '✨ 让她直接飘到桌面上（浮在所有应用之上）';
-    if (primaryBtn) primaryBtn.textContent = artInstalled ? '✨ 安装并飘到桌面上' : '✨ 一键下载全部并飘到桌面';
+    if (pill) { setPetElTextKeepSvg(pill, '待安装桌面悬浮 (~110MB)'); pill.className = 'pill'; }
+    if (head) setPetElTextKeepSvg(head, '让她直接飘到桌面上（浮在所有应用之上）');
+    if (primaryBtn) setPetElTextKeepSvg(primaryBtn, artInstalled ? '安装并飘到桌面上' : '一键下载全部并飘到桌面');
     if (mirrorBtn) mirrorBtn.hidden = false;
     if (pauseBtn) pauseBtn.hidden = true;
   }
@@ -1197,6 +1456,7 @@ function renderPetFloatStatus(fl) {
 const DEFAULT_HAGEMI_UPSTREAM_URL = ['https:/', 'github.com', 'KCFindstr', 'hagemi-pet-agy'].join('/');
 
 function applyPetMasterSwitchDomState(isEnabled, snap = null, floatSnap = null) {
+  syncPetOverlayCompositorGuard(Boolean(isEnabled), floatSnap);
   const masterChk = document.getElementById('petMasterEnableCheckbox');
   const masterTitle = document.getElementById('petMasterEnableTitle');
   const masterBar = document.getElementById('petMasterBar');
@@ -1212,13 +1472,12 @@ function applyPetMasterSwitchDomState(isEnabled, snap = null, floatSnap = null) 
   }
   if (masterChk) masterChk.checked = Boolean(isEnabled);
   if (masterTitle) {
-    masterTitle.textContent = isEnabled
-      ? '🟢 启用哈基米悬浮桌宠（总开关）'
-      : '⏸ 哈基米悬浮桌宠已关闭（开启后立即唤醒）';
+    masterTitle.innerHTML = isEnabled
+      ? '<span class="lg-status-dot is-ok" aria-hidden="true"></span>启用哈基米悬浮桌宠（总开关）'
+      : '<span class="lg-status-dot is-idle" aria-hidden="true"></span>哈基米悬浮桌宠已关闭（开启后立即唤醒）';
   }
   if (masterBar) {
-    masterBar.style.background = isEnabled ? 'rgba(16,185,129,0.07)' : 'rgba(148,163,184,0.08)';
-    masterBar.style.borderColor = isEnabled ? 'rgba(16,185,129,0.26)' : 'rgba(148,163,184,0.28)';
+    masterBar.classList.toggle('is-dormant', !isEnabled);
   }
   if (!isEnabled) {
     if (petFloatPollTimer) { clearInterval(petFloatPollTimer); petFloatPollTimer = null; }
@@ -1232,8 +1491,8 @@ function applyPetMasterSwitchDomState(isEnabled, snap = null, floatSnap = null) 
       frame.style.display = 'none';
     }
     if (mcpInline) { mcpInline.hidden = true; mcpInline.style.display = 'none'; }
-    if (runtimePill) { runtimePill.textContent = '⏸ 桌宠总开关已关闭'; runtimePill.className = 'pill'; }
-    if (statusPill) { statusPill.textContent = '💤 已休眠关闭'; statusPill.className = 'pill'; }
+    if (runtimePill) { setPetElTextKeepSvg(runtimePill, '桌宠总开关已关闭'); runtimePill.className = 'pill'; }
+    if (statusPill) { setPetElTextKeepSvg(statusPill, '已休眠关闭'); statusPill.className = 'pill'; }
     return;
   }
   if (workspace) workspace.hidden = false;
@@ -1297,9 +1556,9 @@ async function loadDesktopPetConsolePanel() {
     setChk('petMirrorBubbleCheckbox', cfg.mirrorCrossChannelBubble !== false);
 
     const mcpTitle = document.getElementById('petMcpInlineTitle');
-    if (mcpTitle) mcpTitle.textContent = `🐾 ${snap.displayName || '哈基米猫娘'}（CrossPet 立绘舞台）`;
+    if (mcpTitle) mcpTitle.textContent = `${snap.displayName || '哈基米猫娘'}（CrossPet 立绘舞台）`;
     const mcpEmo = document.getElementById('petMcpInlineEmotion');
-    if (mcpEmo) mcpEmo.textContent = `✨ ${snap.emotion || 'confident'}`;
+    if (mcpEmo) mcpEmo.textContent = `${snap.emotion || 'confident'}`;
     if (snap.lastBubble?.text) {
       const mcpBub = document.getElementById('petMcpInlineBubble');
       if (mcpBub) mcpBub.textContent = snap.lastBubble.text;
@@ -1308,18 +1567,20 @@ async function loadDesktopPetConsolePanel() {
     const statusPill = document.getElementById('petConsoleStatusPill');
     if (statusPill && isEnabled) {
       statusPill.className = 'pill g';
-      statusPill.textContent = cfg.focusMode
-        ? '🎯 专注免打扰中'
-        : `✨ ${snap.displayName || '哈基米'} · ${snap.workStatus || 'idle'}`;
+      setPetElTextKeepSvg(
+        statusPill,
+        cfg.focusMode ? '专注免打扰中' : `${snap.displayName || '哈基米'} · ${snap.workStatus || 'idle'}`
+      );
     }
     const interopPill = document.getElementById('petConsoleInteropPill');
     if (interopPill && snap.interop) {
       const ch = ['桌面桌宠'];
       if (snap.interop.ownerQqConfigured) ch.push(`QQ(${snap.interop.ownerQq})`);
       if (snap.interop.ownerWechatConfigured) ch.push(`微信(${snap.interop.ownerWechatId})`);
-      interopPill.textContent = snap.interop.syncEnabled
-        ? `🔗 猫的记忆互通：${ch.join(' ↔ ')}`
-        : '🔒 桌宠独立记忆';
+      setPetElTextKeepSvg(
+        interopPill,
+        snap.interop.syncEnabled ? `猫的记忆互通：${ch.join(' ↔ ')}` : '桌宠独立记忆'
+      );
       interopPill.className = snap.interop.syncEnabled ? 'pill g' : 'pill';
     }
   } catch {}
@@ -1396,11 +1657,11 @@ async function loadDesktopPetConsolePanel() {
         }
         await loadDesktopPetConsolePanel();
       } else if (msg) {
-        msg.textContent = `❌ 卸载失败：${r?.error || '操作失败'}`;
+        msg.textContent = `❌ 卸载失败：${r?.error || '未知错误'}`;
         msg.className = 'meta err';
       }
     } catch (err) {
-      if (msg) { msg.textContent = `❌ ${err?.message ?? err}`; msg.className = 'meta err'; }
+      if (msg) { msg.textContent = `❌ 卸载失败：${err?.message ?? err}`; msg.className = 'meta err'; }
     } finally {
       this.disabled = false;
     }
@@ -1476,7 +1737,9 @@ async function loadDesktopPetConsolePanel() {
     const size = btn.dataset.petSize;
     document.querySelectorAll('#petFloatSizeGroup [data-pet-size]').forEach((b) => {
       b.classList.toggle('primary', b === btn);
+      b.classList.toggle('is-active', b === btn);
     });
+    document.getElementById('petFloatSizeGroup')?.__lgSeg?.sync?.();
     void runFloatAction('patch_settings', { patch: { size } }, `📏 已将桌面悬浮桌宠大小切换为 ${size.toUpperCase()}`);
   });
 
@@ -1592,9 +1855,9 @@ async function loadDesktopPetConsolePanel() {
 
   document.getElementById('petCheckUpstreamBtn')?.addEventListener('click', async function () {
     this.disabled = true;
-    const oldText = this.textContent;
-    this.textContent = '⏳ 检查中…';
+    setPetElTextKeepSvg(this, '检查中…');
     const upPill = document.getElementById('petUpstreamVersionPill');
+    const installBtn = document.getElementById('petInstallUpstreamBtn');
     const repoLink = document.getElementById('petOpenUpstreamRepoLink');
     const msg = document.getElementById('petConsoleMsg');
     try {
@@ -1603,37 +1866,80 @@ async function loadDesktopPetConsolePanel() {
         if (upPill) {
           upPill.dataset.checked = '1';
           upPill.className = 'pill y';
-          upPill.textContent = `✨ 原作者有更新 v${r.latestVersion || 'new'} (当前基线 v${r.currentVersion || '0.2.5'})`;
+          upPill.textContent = `原作者有更新 v${r.latestVersion || 'new'} (当前 v${r.currentVersion || '0.2.5'})`;
+        }
+        if (installBtn) {
+          installBtn.hidden = !r.canInstall;
+          installBtn.dataset.targetVer = r.latestVersion || '';
+          setPetElTextKeepSvg(installBtn, r.latestVersion ? `一键更新到 v${r.latestVersion}` : '一键更新桌宠');
         }
         if (repoLink && (r.releaseUrl || r.repoUrl)) {
           repoLink.setAttribute('href', r.releaseUrl || r.repoUrl);
           repoLink.textContent = `↗ 查看原作者 v${r.latestVersion || ''} 发布页`;
         }
-        const tip = `✨ 原作者仓库 (${r.repoSlug || 'KCFindstr/hagemi-pet-agy'}) 有新版 v${r.latestVersion || ''}！点击右上角按钮即可前往查看（本地猫的记忆三端互通已受保护不被直接覆盖）。`;
+        const tip = `发现原作者仓库 (${r.repoSlug || 'KCFindstr/hagemi-pet-agy'}) 新版 v${r.latestVersion || ''}，可点击「一键更新」智能无损合并（自动保留三端记忆互通）。`;
         if (msg) { msg.textContent = tip; msg.className = 'meta ok'; }
         if (typeof showConsoleToast === 'function') showConsoleToast(tip);
       } else if (r && r.ok) {
+        if (installBtn) installBtn.hidden = true;
         if (upPill) {
           upPill.dataset.checked = '1';
           upPill.className = 'pill g';
-          upPill.textContent = `✅ 已对齐原作者最新 v${r.latestVersion || r.currentVersion || '0.2.5'}`;
+          upPill.textContent = `已对齐原作者最新 v${r.latestVersion || r.currentVersion || '0.2.5'}`;
         }
         if (repoLink && r.repoUrl) repoLink.setAttribute('href', r.repoUrl);
-        const tip = `✅ 当前桌宠内核已对齐原作者 ${r.repoSlug || 'KCFindstr/hagemi-pet-agy'} 最新发布版 (v${r.latestVersion || r.currentVersion || '0.2.5'})`;
+        const tip = `桌宠内核已对齐原作者 ${r.repoSlug || 'KCFindstr/hagemi-pet-agy'} 最新版 (v${r.latestVersion || r.currentVersion || '0.2.5'})`;
         if (msg) { msg.textContent = tip; msg.className = 'meta ok'; }
         if (typeof showConsoleToast === 'function') showConsoleToast(tip);
       } else {
-        const errTip = '⚠️ 暂时无法连接 GitHub 检查原作者仓库，可直接点击右侧链接访问';
+        const errTip = '暂时无法连接 GitHub 检查原作者仓库，可点击右侧链接访问';
         if (msg) { msg.textContent = errTip; msg.className = 'meta err'; }
         if (typeof showConsoleToast === 'function') showConsoleToast(errTip);
       }
     } catch (err) {
       if (typeof showConsoleToast === 'function') {
-        showConsoleToast('❌ ' + (err?.message ?? err));
+        showConsoleToast(String(err?.message ?? err));
       }
     } finally {
       this.disabled = false;
-      this.textContent = oldText;
+      setPetElTextKeepSvg(this, '检查原作者更新');
+    }
+  });
+
+  document.getElementById('petInstallUpstreamBtn')?.addEventListener('click', async function () {
+    this.disabled = true;
+    const targetVer = this.dataset.targetVer || '';
+    setPetElTextKeepSvg(this, '智能合并升级中…');
+    const upPill = document.getElementById('petUpstreamVersionPill');
+    const msg = document.getElementById('petConsoleMsg');
+    try {
+      const r = await api('/api/pet/upstream-install', 'POST', {});
+      if (r && r.ok && (r.phase === 'installed' || r.phase === 'current')) {
+        const newVer = r.currentVersion || targetVer || 'latest';
+        this.hidden = true;
+        if (upPill) {
+          upPill.dataset.checked = '1';
+          upPill.className = 'pill g';
+          upPill.textContent = `已升级至原作者 v${newVer}`;
+        }
+        const tip = `桌宠已一键合并升级至 v${newVer}（三端猫的记忆互通与液态玻璃渲染已无损保留），正在自动重启桌宠…`;
+        if (msg) { msg.textContent = tip; msg.className = 'meta ok'; }
+        if (typeof showConsoleToast === 'function') showConsoleToast(tip);
+        setTimeout(() => { void loadDesktopPetConsolePanel(); }, 2200);
+      } else {
+        const errTip = r?.reason === 'merge_conflict'
+          ? '该跨代版本涉及互通接口大改，已自动保护拦截，请通过插件右上角在线更新获取适配版。'
+          : '桌宠一键更新失败，请检查 GitHub 网络后重试。';
+        if (msg) { msg.textContent = errTip; msg.className = 'meta err'; }
+        if (typeof showConsoleToast === 'function') showConsoleToast(errTip);
+      }
+    } catch (err) {
+      const errTip = '桌宠一键更新失败：' + (err?.message ?? err);
+      if (msg) { msg.textContent = errTip; msg.className = 'meta err'; }
+      if (typeof showConsoleToast === 'function') showConsoleToast(errTip);
+    } finally {
+      this.disabled = false;
+      setPetElTextKeepSvg(this, targetVer ? `一键更新到 v${targetVer}` : '一键更新桌宠');
     }
   });
 
@@ -1671,42 +1977,88 @@ async function loadDesktopPetConsolePanel() {
   });
 })();
 
-function setPersonaMainTab(tab) {
+function setPersonaMainTab(tab, { animate = true } = {}) {
   const valid = ['role', 'studio', 'voice', 'mood', 'style', 'stickers', 'pet'];
+  const prevTab = currentPersonaTab || 'role';
   currentPersonaTab = valid.includes(tab) ? tab : 'role';
+  const onPersonaPage = typeof currentConsolePage === 'string' && currentConsolePage === 'persona';
+  const motion = typeof window.resolveTabDirection === 'function'
+    ? window.resolveTabDirection(valid, prevTab, currentPersonaTab)
+    : { dir: 1, span: 1, changed: prevTab !== currentPersonaTab };
   try { localStorage.setItem(PERSONA_TAB_KEY, currentPersonaTab); } catch {}
   document.querySelectorAll('#personaMainTabs [data-persona-tab]').forEach((btn) => {
     const active = btn.dataset.personaTab === currentPersonaTab;
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-selected', String(active));
   });
-  document.querySelectorAll('[data-persona-panel]').forEach((panel) => {
-    const k = panel.dataset.personaPanel;
-    const visible = k === currentPersonaTab;
-    panel.classList.toggle('persona-tab-hidden', !visible);
-    if (k === 'studio' || k === 'voice' || k === 'mood' || k === 'stickers' || k === 'pet') {
-      panel.classList.add('span-all');
-    }
-  });
-  if (currentPersonaTab === 'studio' && typeof loadRefImages === 'function') {
-    void loadRefImages();
+  // Read-Before-Write：先在面板 DOM 显隐变更前读取几何位置启动滑块，杜绝强制同步重排
+  const seg = document.getElementById('personaMainTabs')?.__lgSeg;
+  if (seg && typeof seg.sync === 'function') {
+    seg.sync();
+  }
+  const allPanels = Array.from(document.querySelectorAll('[data-persona-panel]'));
+  const prevPanels = allPanels.filter((p) => !p.hidden && !p.classList.contains('persona-tab-hidden'));
+  const nextPanels = [];
+  const applyDom = () => {
+    allPanels.forEach((panel) => {
+      const k = panel.dataset.personaPanel;
+      const visible = k === currentPersonaTab;
+      panel.classList.toggle('persona-tab-hidden', !visible);
+      if (k === 'studio' || k === 'voice' || k === 'mood' || k === 'stickers' || k === 'pet') {
+        panel.classList.add('span-all');
+      }
+      if (visible) nextPanels.push(panel);
+    });
+  };
+  if (animate && onPersonaPage && motion.changed && typeof window.transitionSubTabPanels === 'function') {
+    window.transitionSubTabPanels({
+      prevEls: prevPanels,
+      nextEls: () => nextPanels,
+      dir: motion.dir,
+      span: motion.span,
+      animate: true,
+      applyVisibility: applyDom,
+    });
+  } else {
+    applyDom();
   }
   if (currentPersonaTab === 'voice' && typeof syncTtsEnginePanels === 'function') {
     syncTtsEnginePanels();
   }
-  if (currentPersonaTab === 'mood' && typeof loadAgySchedule === 'function') {
-    void loadAgySchedule();
+  // 大数据量子面板（生图参考图 / 日程时间轴 / 36 卡片表情库 / 悬浮桌宠）：45s 内已就绪则跳过重复拉取，首次进入错峰至 190ms 滑块着陆后挂载，确保滑块与面板切换 120fps 满帧零阻塞
+  if (typeof __personaLazyTimer === 'number' && __personaLazyTimer) {
+    clearTimeout(__personaLazyTimer);
+    __personaLazyTimer = 0;
   }
-  if (currentPersonaTab === 'stickers') {
-    if (typeof loadStickerManager === 'function') void loadStickerManager();
-    if (typeof loadKaomojiConfig === 'function') void loadKaomojiConfig();
-  }
-  if (currentPersonaTab === 'pet') {
-    void loadDesktopPetConsolePanel();
-  }
-  const seg = document.getElementById('personaMainTabs')?.__lgSeg;
-  if (seg && typeof seg.sync === 'function') {
-    requestAnimationFrame(() => seg.sync());
+  const targetTabNow = currentPersonaTab;
+  const runPanelHydration = () => {
+    __personaLazyTimer = 0;
+    if (currentPersonaTab !== targetTabNow) return;
+    const nowTs = Date.now();
+    if (currentPersonaTab === 'studio' && typeof loadRefImages === 'function') {
+      if (nowTs - (__personaTabFetchAt.studio || 0) > 45000) {
+        __personaTabFetchAt.studio = nowTs;
+        void loadRefImages();
+      }
+    } else if (targetTabNow === 'mood' && typeof loadAgySchedule === 'function') {
+      if (nowTs - (__personaTabFetchAt.mood || 0) > 45000) {
+        __personaTabFetchAt.mood = nowTs;
+        void loadAgySchedule();
+      }
+    } else if (targetTabNow === 'stickers') {
+      if (!stickerMgrLastData || nowTs - (__personaTabFetchAt.stickers || 0) > 45000) {
+        __personaTabFetchAt.stickers = nowTs;
+        if (typeof loadStickerManager === 'function') void loadStickerManager();
+        if (typeof loadKaomojiConfig === 'function') void loadKaomojiConfig();
+      }
+    } else if (targetTabNow === 'pet' && typeof loadDesktopPetConsolePanel === 'function') {
+      void loadDesktopPetConsolePanel();
+    }
+  };
+  if (animate && onPersonaPage && motion.changed) {
+    __personaLazyTimer = setTimeout(runPanelHydration, 190);
+  } else {
+    runPanelHydration();
   }
 }
 
@@ -1725,6 +2077,10 @@ function setPersonaMainTab(tab) {
     });
     if (seg) requestAnimationFrame(() => seg.sync({ immediate: true }));
   }
-  setPersonaMainTab(currentPersonaTab);
+  setPersonaMainTab(currentPersonaTab, { animate: false });
+})();
+
+(function initPetOverlayCompositorGuard() {
+  syncPetOverlayCompositorGuard();
 })();
 

@@ -11,3 +11,10 @@
 *.js text eol=lf
 *.mjs text eol=lf
 *.sh text eol=lf
+
+# 商店包按源文件字节计算摘要，避免 Windows 检出时改变已有版本。
+market-catalog/src/**/LICENSE text eol=lf
+market-catalog/src/**/*.md text eol=lf
+market-catalog/src/**/*.json text eol=lf
+market-catalog/src/**/*.py text eol=lf
+market-catalog/src/**/*.toml text eol=lf

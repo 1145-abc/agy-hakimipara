@@ -1,3 +1,4 @@
+import { getSoftErrorSnapshot } from '../runtime-error-telemetry.js';
 /**
  * 用量分析（Token / Prompt Audit）、环境体检 Doctor 与系统版本热更新 HTTP 路由模块 (src/routes/usage-and-system.js)
  */
@@ -208,6 +209,7 @@ export function createUsageAndSystemRoutes(ctx) {
       }
       if (req.method === 'GET' && url.pathname === '/api/system/runtime-queue') {
         sendJson({
+        softErrors: getSoftErrorSnapshot(),
           ok: true,
           runtimeQueue: runtimeDb?.getQueueStats?.() || null,
           elasticRollover: elasticRollover?.getPoolStats?.() || null,
@@ -223,9 +225,11 @@ export function createUsageAndSystemRoutes(ctx) {
           streamFirstBubble: fp.streamFirstBubble !== false,
           streamSentenceSplit: fp.streamSentenceSplit !== false,
           compactGroupLifePrompt: fp.compactGroupLifePrompt !== false,
+          simpleQuestionCompact: fp.simpleQuestionCompact === true,
           promptDiet: fp.promptDiet !== false,
           debouncePrewarm: fp.debouncePrewarm !== false,
           punctFastDebounce: fp.punctFastDebounce !== false,
+          directAtTurbo: fp.directAtTurbo === true,
           adaptiveQuestions: fp.adaptiveQuestions !== false,
           adaptiveMerge: fp.adaptiveMerge !== false,
           streamClosedShort: fp.streamClosedShort !== false,
@@ -418,6 +422,7 @@ export function createUsageAndSystemRoutes(ctx) {
           return true;
         }
         globalThis.__qqCatUpdateBusy = true;
+        let handoffToBackground = false;
         const setProgress = (patch) => {
           const prev = globalThis.__qqCatUpdateProgress || {};
           globalThis.__qqCatUpdateProgress = {
@@ -436,18 +441,6 @@ export function createUsageAndSystemRoutes(ctx) {
             updatedAt: Date.now(),
           };
         };
-        setProgress({
-          running: true,
-          stage: 'prepare',
-          percent: 5,
-          detail: '准备开始在线更新…',
-          speedBps: 0,
-          downloadedBytes: 0,
-          totalBytes: 0,
-          lastDataAt: 0,
-          ok: null,
-          error: '',
-        });
         try {
           const body = (await readBody()) || {};
           const reqCh = typeof body?.betaEnabled === 'boolean'
@@ -462,6 +455,18 @@ export function createUsageAndSystemRoutes(ctx) {
             sendJson({ ok: false, error: `非法的分支名称：${reqBr}` }, 400, { safeError: true });
             return true;
           }
+          setProgress({
+            running: true,
+            stage: 'prepare',
+            percent: 5,
+            detail: '准备开始在线更新…',
+            speedBps: 0,
+            downloadedBytes: 0,
+            totalBytes: 0,
+            lastDataAt: 0,
+            ok: null,
+            error: '',
+          });
           const updCfg = normalizeUpdaterConfig(cfg?.updater);
           const target = resolveUpdaterTarget(updCfg, {
             channel: reqCh,
@@ -484,41 +489,153 @@ export function createUsageAndSystemRoutes(ctx) {
             } catch {}
           }
           const targetPluginDir = getInstalledPluginDir();
-          log(`[updater] 管理员触发在线更新（通道: ${target.channel} · 分支: ${target.branch}）...`);
-          backupUserDataBeforeUpdate(ROOT, log);
-          const res = await performOnlineUpdate({
-            codeRoot: CODE_ROOT,
-            targetPluginDir,
-            repo: target.repo,
-            branch: target.branch,
-            channel: target.channel,
-            betaBranch: updCfg.betaBranch,
-            onProgress: (ev) => {
-              if (!ev) return;
-              const stage = String(ev.stage || 'sync');
-              const isNetStage = stage === 'remote' || stage === 'download';
-              setProgress({
-                running: true,
-                stage,
-                percent: Math.min(99, Math.max(0, Math.round(Number(ev.percent) || 0))),
-                detail: String(ev.detail || ''),
-                speedBps: isNetStage ? Math.max(0, Number(ev.speedBps) || 0) : 0,
-                ...(ev.downloadedBytes !== undefined ? { downloadedBytes: Math.max(0, Number(ev.downloadedBytes) || 0) } : {}),
-                ...(ev.totalBytes !== undefined ? { totalBytes: Math.max(0, Number(ev.totalBytes) || 0) } : {}),
-                ...(ev.lastDataAt !== undefined ? { lastDataAt: Number(ev.lastDataAt) || 0 } : {}),
-              });
-            },
-          });
-
-          appendActivity(`插件已在线更新至 v${res.current.version} (${res.current.shortSha})`);
           const shouldRecycle = body?.restart !== false;
-          setProgress({
-            running: shouldRecycle,
-            stage: shouldRecycle ? 'restart' : 'done',
-            percent: shouldRecycle ? 97 : 100,
-            detail: shouldRecycle ? '桥接正在平滑热重启…' : '更新完成（重开控制台标签页即自动加载新版界面）',
-            ok: shouldRecycle ? null : true,
-          });
+          const runAsyncMode = body?.async === true;
+          log(`[updater] 管理员触发在线更新（通道: ${target.channel} · 分支: ${target.branch}${runAsyncMode ? ' · 异步受理' : ''}）...`);
+
+          const schedulePostApply = () => {
+            const postApplyTimer = setTimeout(() => {
+              void (async () => {
+                if (fs.existsSync(ROOT)) {
+                  try { ensureRuntimeInitialized(ROOT); } catch {}
+                }
+                const refreshMcp = async () => {
+                  try {
+                    const ep = await discoverClientLanguageServer({ force: true });
+                    if (!ep) return;
+                    // 仅刷新后台业务 MCP；严禁对 agy-hakimipara_console 调用 RefreshMcpServers，
+                    // 否则宿主 mcpc 会杀掉正在承载当前内嵌面板的 stdio 进程导致 mcpc 断连报错并打断 __catMcpReloadInPlace 原地自动重开！
+                    await Promise.allSettled([
+                      'agy-hakimipara_onebot',
+                      'agy-hakimipara_onebot-host',
+                      'agy-hakimipara_web-search-safe',
+                    ].map((sName) => callClientLsRpc(
+                      ep,
+                      'exa.language_server_pb.LanguageServerService/RefreshMcpServers',
+                      { serverName: sName },
+                      3500,
+                    )));
+                  } catch {}
+                };
+                let raceTimer = null;
+                try {
+                  await Promise.race([
+                    refreshMcp(),
+                    new Promise((resolve) => {
+                      raceTimer = setTimeout(resolve, 4500);
+                      raceTimer.unref?.();
+                    }),
+                  ]);
+                } finally {
+                  if (raceTimer) clearTimeout(raceTimer);
+                }
+
+                if (shouldRecycle) {
+                  log('[updater] 在线更新完成，正在平滑退出子进程以便守护器加载新版代码…');
+                  try { saveState(); } catch {}
+                  try { saveSocialV2State(); } catch {}
+                  releaseLock();
+                  if (!process.env.QQ_CAT_SIDECAR_MODE && !process.env.ANTIGRAVITY_SIDECAR_WEB_PORT) {
+                    try {
+                      const nextBridge = path.join(fs.existsSync(targetPluginDir) ? targetPluginDir : CODE_ROOT, 'src', 'bridge.js');
+                      const bootExpr = `setTimeout(() => { import(${JSON.stringify(pathToFileURL(nextBridge).href)}).catch(() => {}); }, 450);`;
+                      const nodeRuntime = resolveNodeRuntimeExecutable();
+                      spawnDetached(nodeRuntime.command, ['-e', bootExpr], {
+                        cwd: ROOT,
+                        env: { ...process.env, ...nodeRuntime.env, QQ_CAT_DATA_DIR: ROOT },
+                        detached: true,
+                        stdio: 'ignore',
+                        windowsHide: true,
+                      }).unref();
+                    } catch {}
+                  }
+                  process.exit(0);
+                }
+              })();
+            }, 250);
+            if (!shouldRecycle) postApplyTimer.unref?.();
+          };
+
+          const executeUpdatePipeline = async () => {
+            backupUserDataBeforeUpdate(ROOT, log);
+            const res = await performOnlineUpdate({
+              codeRoot: CODE_ROOT,
+              targetPluginDir,
+              repo: target.repo,
+              branch: target.branch,
+              channel: target.channel,
+              betaBranch: updCfg.betaBranch,
+              onProgress: (ev) => {
+                if (!ev) return;
+                const stage = String(ev.stage || 'sync');
+                const isNetStage = stage === 'remote' || stage === 'download';
+                setProgress({
+                  running: true,
+                  stage,
+                  percent: Math.min(99, Math.max(0, Math.round(Number(ev.percent) || 0))),
+                  detail: String(ev.detail || ''),
+                  speedBps: isNetStage ? Math.max(0, Number(ev.speedBps) || 0) : 0,
+                  ...(ev.downloadedBytes !== undefined ? { downloadedBytes: Math.max(0, Number(ev.downloadedBytes) || 0) } : {}),
+                  ...(ev.totalBytes !== undefined ? { totalBytes: Math.max(0, Number(ev.totalBytes) || 0) } : {}),
+                  ...(ev.lastDataAt !== undefined ? { lastDataAt: Number(ev.lastDataAt) || 0 } : {}),
+                });
+              },
+            });
+
+            appendActivity(`插件已在线更新至 v${res.current.version} (${res.current.shortSha})`);
+            setProgress({
+              running: shouldRecycle,
+              stage: shouldRecycle ? 'restart' : 'done',
+              percent: shouldRecycle ? 97 : 100,
+              detail: shouldRecycle ? '桥接正在平滑热重启…' : '更新完成（重开控制台标签页即自动加载新版界面）',
+              ok: true,
+              error: '',
+              result: {
+                current: res.current,
+                previousBootId: PROCESS_BOOT_ID,
+                restarting: shouldRecycle,
+              },
+            });
+            return res;
+          };
+
+          if (runAsyncMode) {
+            // 异步受理：立刻回包避免撞上 Antigravity MCP SDK 60 秒单次工具调用超时，前端通过 /api/system/update-progress 持续轮询
+            sendJson({
+              ok: true,
+              accepted: true,
+              running: true,
+              previousBootId: PROCESS_BOOT_ID,
+              restarting: shouldRecycle,
+              channel: target.channel,
+              branch: target.branch,
+            });
+            handoffToBackground = true;
+            void executeUpdatePipeline()
+              .then(() => {
+                if (!shouldRecycle) {
+                  globalThis.__qqCatUpdateBusy = false;
+                }
+                schedulePostApply();
+              })
+              .catch((err) => {
+                log('[updater] 在线更新失败:', err?.message ?? err);
+                setProgress({
+                  running: false,
+                  stage: 'error',
+                  detail: '更新失败',
+                  ok: false,
+                  error: err?.message ?? String(err),
+                });
+                globalThis.__qqCatUpdateBusy = false;
+              });
+            return true;
+          }
+
+          const res = await executeUpdatePipeline();
+          if (shouldRecycle) {
+            handoffToBackground = true;
+          }
           // 先回包彻底结束当前控制台 MCP 代理请求；切勿同步强杀 agy-hakimipara_console 自身导致客户端 MCP error 无法重开
           sendJson({
             ...res,
@@ -528,66 +645,7 @@ export function createUsageAndSystemRoutes(ctx) {
               ? `已成功更新至 v${res.current.version} (${res.current.shortSha})，桥接正在热重启并自动刷新界面…`
               : `已成功更新至 v${res.current.version} (${res.current.shortSha})`,
           });
-
-          const postApplyTimer = setTimeout(() => {
-            void (async () => {
-              if (fs.existsSync(ROOT)) {
-                try { ensureRuntimeInitialized(ROOT); } catch {}
-              }
-              const refreshMcp = async () => {
-                try {
-                  const ep = await discoverClientLanguageServer({ force: true });
-                  if (!ep) return;
-                  // 仅刷新后台业务 MCP；控制台本身每次读取资源都会按磁盘重新构建，无需自杀重连
-                  await Promise.allSettled([
-                    'agy-hakimipara_onebot',
-                    'agy-hakimipara_onebot-host',
-                    'agy-hakimipara_web-search-safe',
-                  ].map((sName) => callClientLsRpc(
-                    ep,
-                    'exa.language_server_pb.LanguageServerService/RefreshMcpServers',
-                    { serverName: sName },
-                    3500,
-                  )));
-                } catch {}
-              };
-              let raceTimer = null;
-              try {
-                await Promise.race([
-                  refreshMcp(),
-                  new Promise((resolve) => {
-                    raceTimer = setTimeout(resolve, 4500);
-                    raceTimer.unref?.();
-                  }),
-                ]);
-              } finally {
-                if (raceTimer) clearTimeout(raceTimer);
-              }
-
-              if (shouldRecycle) {
-                log('[updater] 在线更新完成，正在平滑退出子进程以便守护器加载新版代码…');
-                try { saveState(); } catch {}
-                try { saveSocialV2State(); } catch {}
-                releaseLock();
-                if (!process.env.QQ_CAT_SIDECAR_MODE) {
-                  try {
-                    const nextBridge = path.join(fs.existsSync(targetPluginDir) ? targetPluginDir : CODE_ROOT, 'src', 'bridge.js');
-                    const bootExpr = `setTimeout(() => { import(${JSON.stringify(pathToFileURL(nextBridge).href)}).catch(() => {}); }, 450);`;
-                    const nodeRuntime = resolveNodeRuntimeExecutable();
-                    spawnDetached(nodeRuntime.command, ['-e', bootExpr], {
-                      cwd: ROOT,
-                      env: { ...process.env, ...nodeRuntime.env, QQ_CAT_DATA_DIR: ROOT },
-                      detached: true,
-                      stdio: 'ignore',
-                      windowsHide: true,
-                    }).unref();
-                  } catch {}
-                }
-                process.exit(0);
-              }
-            })();
-          }, 250);
-          if (!shouldRecycle) postApplyTimer.unref?.();
+          schedulePostApply();
         } catch (err) {
           log('[updater] 在线更新失败:', err?.message ?? err);
           setProgress({
@@ -598,8 +656,11 @@ export function createUsageAndSystemRoutes(ctx) {
             error: err?.message ?? String(err),
           });
           sendJson({ ok: false, error: err?.message ?? String(err) }, 500, { safeError: true });
+          handoffToBackground = false;
         } finally {
-          globalThis.__qqCatUpdateBusy = false;
+          if (!handoffToBackground) {
+            globalThis.__qqCatUpdateBusy = false;
+          }
         }
         return true;
       }

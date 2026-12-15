@@ -1,3 +1,7 @@
+import { fileURLToPath as __shimFileUrl } from 'node:url';
+import { dirname as __shimDir, resolve as __shimResolve } from 'node:path';
+import { installSplitSourceTestShim as __installSplitShim } from './helpers/split-source-test-shim.mjs';
+__installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
 /**
  * Bilibili 扫码连接、WBI 签名、看片互动、游标防重放与安全守卫离线单元测试
  */

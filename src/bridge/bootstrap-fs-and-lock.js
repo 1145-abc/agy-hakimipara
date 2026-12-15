@@ -12,7 +12,7 @@ import {
   resolveAgyBinary,
   validateSafeAgyBinaryPath,
 } from '../agy-client.js';
-import { hardenDir, manualDirCommand } from '../state-acl.mjs';
+import { hardenDir, isHardened, manualDirCommand } from '../state-acl.mjs';
 import { parseQqJsonCard, parseQqMusicSegment, parseQqXmlCard } from '../qq-card-parser.js';
 import { forwardIdFromData } from '../forward.js';
 import { truncateText } from '../md-to-plain.js';
@@ -574,6 +574,10 @@ export function createBootstrapFsAndLockManager({
   }
 
   function hardenStateDirAcl() {
+    if (process.platform === 'win32' && isHardened(STATE_DIR)) {
+      setStateDirHardened(true);
+      return;
+    }
     const result = hardenDir(STATE_DIR);
     if (result.ok) {
       setStateDirHardened(true);
@@ -617,7 +621,8 @@ export function createBootstrapFsAndLockManager({
     if (roleStateCache && roleStateCacheSig === sig) {
       return { ...roleStateCache, overrides: { ...roleStateCache.overrides } };
     }
-    const raw = readJsonSafe(ROLE_STATE_FILE, { role: null, mode: 'active', overrides: {} });
+    const fallbackRole = fs.existsSync(path.join(getRolesDir(), '双子星猫.md')) ? '双子星猫' : null;
+    const raw = readJsonSafe(ROLE_STATE_FILE, { role: fallbackRole, mode: 'active', overrides: {} });
     const overrides = {};
     if (raw?.overrides && typeof raw.overrides === 'object' && !Array.isArray(raw.overrides)) {
       for (const [k, v] of Object.entries(raw.overrides)) {
@@ -740,7 +745,7 @@ export function createBootstrapFsAndLockManager({
       const cfg = readJsonSafe(path.join(ROOT, 'config.json'), {});
       const port = Number(cfg?.consolePort) || 3120;
       if (process.platform === 'win32') {
-        const out = execFileSync('netstat', ['-ano', '-p', 'TCP'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+        const out = execFileSync('netstat', ['-ano', '-p', 'TCP'], { encoding: 'utf8', timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
         return new RegExp(`[:.]${port}\\s+\\S+\\s+LISTENING`, 'i').test(out);
       }
       const out = execFileSync('sh', ['-c', 'ss -ltn 2>/dev/null || netstat -ltn 2>/dev/null || true'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -774,7 +779,12 @@ export function createBootstrapFsAndLockManager({
         } else {
           try {
             process.kill(pid, 0);
-            if (!consolePortInUse()) stale = true;
+            let lockFresh = false;
+            try {
+              const st = fs.statSync(LOCK_FILE);
+              lockFresh = (Date.now() - Number(st.mtimeMs || 0)) < 10_000;
+            } catch {}
+            if (!lockFresh && !consolePortInUse()) stale = true;
           } catch (error) {
             if (error.code === 'ESRCH') {
               stale = true;

@@ -34,10 +34,14 @@ import {
 import { pickBackfillableImages } from '../async-vision-backfill.js';
 import { looksLikeUnfinished } from '../v2-wait.js';
 import {
+  DEFAULT_MESSAGE_MERGE_WAIT_MS,
+  DEFAULT_MESSAGE_MERGE_MAX_WAIT_MS,
   DEFAULT_PUNCT_FAST_WAIT_MS,
   DIRECT_CALLOUT_WAKE_REASON_RE,
+  hasTerminalSentencePunctuation,
   canShortenQuestionWindow,
   computeMessageMergeDelay,
+  createUserCadenceLearner,
   normalizeMessageMergeConfig,
   resolveExistingWakeUpdate,
   resolvePrivateFastMergeWaitMs,
@@ -56,10 +60,13 @@ import {
   buildKaomojiPromptLine,
 } from '../kaomoji-lib.js';
 import { buildRefImagePromptHint } from '../ref-image-lib.js';
+import { createLorebookManager } from '../lorebook.js';
+import { buildTailPersonaAnchor, evaluateTurnMicroTactic } from '../turn-micro-tactics.js';
 import { boundedTimerDelay, convKey, sanitizeMediaSummary } from './bootstrap-fs-and-lock.js';
 
 export function createWakePromptAndScheduler(deps) {
   const {
+    STATE_DIR = '',
     TURN_BUSY_LEASE_MS,
     MAX_SEEN_MESSAGE_IDS,
     cfg,
@@ -139,13 +146,17 @@ export function createWakePromptAndScheduler(deps) {
     deliverPrompt,
     ensureWakeableV2,
     resolveSelfAvatarPath = null,
+    isIdleAgyGroup = null,
     prewarmSessionForWake = null,
     prewarmWakeInputs = null,
     scheduleOwnerProactiveV2,
     clearOwnerAlarmTimers,
+    observeIncomingSlangReactionV2 = null,
+    lorebookManager: providedLorebookManager = null,
     log,
   } = deps;
 
+  const lorebookManager = providedLorebookManager || (STATE_DIR ? createLorebookManager({ stateDir: STATE_DIR }) : null);
   const checkOwnerChat = typeof isOwnerChatSessionKey === 'function'
     ? isOwnerChatSessionKey
     : isOwnerQqSessionKey;
@@ -213,6 +224,11 @@ export function createWakePromptAndScheduler(deps) {
     st.lastIncomingAt = Date.now();
     if (checkOwnerChat(key)) {
       onOwnerPrivateIncomingV2(key, st, plainContent || textContent);
+    } else {
+      try { companionState?.recordChatInteraction?.({ scope: key, userText: plainContent || textContent, nowMs: msg.time }); } catch {}
+    }
+    if (typeof observeIncomingSlangReactionV2 === 'function') {
+      try { observeIncomingSlangReactionV2(key, st, plainContent || textContent); } catch {}
     }
     if (typeof onOwnerCrossChannelBubble === 'function') {
       try { onOwnerCrossChannelBubble(key, 'in', plainContent || textContent); } catch {}
@@ -274,6 +290,7 @@ export function createWakePromptAndScheduler(deps) {
         ts: msg.time,
       });
     }
+    return msg;
   }
 
   function appendSocialV2Poke(key, opts) {
@@ -457,6 +474,7 @@ export function createWakePromptAndScheduler(deps) {
     auditSections = null,
     precomputedFacts = null,
     dietActive = false,
+    compactHistory = false,
     dietCursor = null,
     dietMeta = null,
     maxPromptChars = Infinity,
@@ -467,8 +485,10 @@ export function createWakePromptAndScheduler(deps) {
     const activeRole = resolveSessionRole(key);
     const isFreshRotation = Boolean(rotatedReason);
     const useDiet = Boolean(dietActive && !isFreshRotation && reason !== 'bootstrap');
+    const st = getSocialV2State(key);
     if (isFreshRotation || reason === 'bootstrap') {
       selfRefShownSessions.delete(key);
+      if (st && st.loreStickyState) st.loreStickyState = {};
     }
     const rolePick = roleForWake(key, { forceFull: isFreshRotation });
     if (activeRole) {
@@ -480,20 +500,26 @@ export function createWakePromptAndScheduler(deps) {
         : `${rolePick.text}\n\n`)
       : '';
     const identityLine = selfIdentityTextV2();
-    const st = getSocialV2State(key);
     const tokenLine = isCliProcessIdentityBound()
       ? `【目标会话】${key}（会话身份令牌已由 CLI 进程环境变量安全绑定；调用二代工具时参数 key 请填 "${key}"）\n\n`
       : `【目标会话】${key}\n【会话令牌】${st.agentToken}（调用二代状态/发送工具时请在参数中带上 key="${key}" 与此令牌）\n\n`;
     const contextQuery = extractContextQueryV2(st);
-    const memoryText = formatMemoryV2(st, contextQuery);
+    // 只为可省略的旧条目准备短版，原文仍用于既有指纹去重，完整快照不参与此预算。
+    const shortHistory = compactHistory && useDiet && directSeq > 0 ? {} : null;
+    const memoryText = formatMemoryV2(st, contextQuery, shortHistory);
     // Only ordinary, complete text wakes can reuse the previous topic block.
     // Include the rendered timestamps, pending questions and member traits.
     const legacySig = memoryText && dietMeta
       ? createHash('sha256').update(memoryText).digest('hex') : '';
+    // 短版指纹不能充当全文已送达。已发过全文时沿用原去重，连续短问仍按原周期刷新。
+    const shownMemory = shortHistory?.text ?? memoryText;
+    const shownSig = shortHistory?.text != null
+      ? 'short:' + createHash('sha256').update(shownMemory).digest('hex') : legacySig;
     const legacySkipped = Boolean(useDiet && Number.isSafeInteger(directSeq) && directSeq > 0
-      && legacySig && legacySig === dietCursor?.lastLegacySig && (dietCursor.legacySkips || 0) < 3);
-    if (dietMeta) Object.assign(dietMeta, { legacySig, legacySkipped });
-    const memoryLine = memoryText && !legacySkipped ? `${memoryText}\n\n` : '';
+      && legacySig && (legacySig === dietCursor?.lastLegacySig || shownSig === dietCursor?.lastLegacySig)
+      && (dietCursor.legacySkips || 0) < 3);
+    if (dietMeta) Object.assign(dietMeta, { legacySig: legacySkipped ? dietCursor.lastLegacySig : shownSig, legacySkipped });
+    const memoryLine = shownMemory && !legacySkipped ? `${shownMemory}\n\n` : '';
     const ctxCfg = cfg.socialV2?.context ?? {};
     const isOwnerMemorySession = typeof isOwnerPrivateSessionKey === 'function'
       ? Boolean(isOwnerPrivateSessionKey(key))
@@ -531,6 +557,7 @@ export function createWakePromptAndScheduler(deps) {
         allowCrossPlatformForOwner: Boolean(activeOwnerInterop),
         contextQuery,
         sanitize: sanitizeUntrustedText,
+        firstBlockOnly: !!shortHistory,
         maxGroups: Number(ctxCfg.privateReadGroupMaxGroups) || 3,
         maxMessages: Number(ctxCfg.privateReadGroupMaxMessages) || 4,
         maxChars: Number(ctxCfg.privateReadGroupMaxChars) || 900,
@@ -582,17 +609,35 @@ export function createWakePromptAndScheduler(deps) {
       isGroupSession: isGroupSessionKey(key),
       contextQuery,
     });
+    if (isFreshRotation || reason === 'bootstrap') {
+      sqliteMemory.clearRecentInjections?.(key);
+    }
     const lastIncomingMsg = [...(Array.isArray(st.recentMessages) ? st.recentMessages : [])].reverse().find((m) => m && !m.isSelf);
+    const recentHumanLines = (Array.isArray(st.recentMessages) ? st.recentMessages : [])
+      .filter((m) => m && !m.isSelf)
+      .slice(-4)
+      .map((m) => String(m.plain || m.text || ''));
+    const specBundle = (!isFreshRotation && reason !== 'bootstrap' && !precomputedFacts)
+      ? consumeSpeculativeWakeBundleV2(key, st, contextQuery, activeRole, Boolean(useDiet))
+      : null;
+    if (specBundle && dietMeta && typeof dietMeta === 'object') {
+      dietMeta.speculativePrebuildHit = true;
+    }
     const sqliteMemText = (cfg.socialV2?.memoryV2?.enabled !== false)
-      ? sqliteMemory.buildPromptInjection({
-        scope: key,
-        query: contextQuery,
-        speakerId: lastIncomingMsg ? String(lastIncomingMsg.userId ?? lastIncomingMsg.senderId ?? '') : '',
-        ownerInterop: activeOwnerInterop,
-        maxChars: Number(cfg.socialV2?.memoryV2?.injectMaxChars) || 420,
-        recordTrace: true,
-        precomputedFacts,
-      })
+      ? (specBundle && typeof specBundle.sqliteMemText === 'string'
+        ? specBundle.sqliteMemText
+        : sqliteMemory.buildPromptInjection({
+          scope: key,
+          query: contextQuery,
+          speakerId: lastIncomingMsg ? String(lastIncomingMsg.userId ?? lastIncomingMsg.senderId ?? '') : '',
+          ownerInterop: activeOwnerInterop,
+          maxChars: Number(cfg.socialV2?.memoryV2?.injectMaxChars) || 420,
+          recordTrace: true,
+          precomputedFacts,
+          delivery: dietMeta,
+          recentContext: recentHumanLines,
+          suppressRecentRepeats: Boolean(useDiet && cfg.socialV2?.memoryV2?.suppressRecentRepeats !== false),
+        }))
       : '';
     const sqliteMemLine = sqliteMemText ? `${sqliteMemText}\n\n` : '';
     const sqliteMemSig = hashDietTextSig(sqliteMemLine);
@@ -619,6 +664,20 @@ export function createWakePromptAndScheduler(deps) {
     }
     const effSqliteMemLine = sqliteSkipped ? '' : sqliteMemLine;
     const effSharedMemLine = sharedSkipped ? '' : sharedMemLine;
+    const loreText = lorebookManager
+      ? (specBundle && typeof specBundle.loreText === 'string'
+        ? specBundle.loreText
+        : lorebookManager.buildPromptInjection({
+            roleName: activeRole,
+            sessionState: st,
+            query: contextQuery,
+            recentTexts: recentHumanLines,
+            charName: activeRole || '我',
+            userLabel: checkOwnerChat(key) ? '主人' : (lastIncomingMsg?.sender || '对方'),
+            maxChars: 460,
+          }))
+      : '';
+    const rawLoreLine = loreText ? `${loreText}\n\n` : '';
     const affectionGuideLine = (
       cfg.socialV2?.memoryV2?.enabled !== false
       && cfg.socialV2?.affection?.enabled !== false
@@ -646,7 +705,9 @@ export function createWakePromptAndScheduler(deps) {
           : `【表情包频控】本轮已按控制台表情包概率设置（${Math.round(stickerGate.probability * 100)}%）设为纯文字回合，请勿调用 qq_send_sticker 或在 qq_send_message 中传 stickerId。\n\n`)
         : (stickerCfg.includeInPrompt !== false
           ? (() => {
-              const ctxText = buildStickerContext(getVisibleStickerEntries(liveStickers, key), stickerCfg.promptMaxStickers ?? 8, key, { contextQuery, includeBuiltin: stickerCfg.includeBuiltinStickers !== false, disabledPacks: stickerCfg.disabledPacks ?? [] });
+              const ctxText = (specBundle && typeof specBundle.stickerCtxText === 'string')
+                ? specBundle.stickerCtxText
+                : buildStickerContext(getVisibleStickerEntries(liveStickers, key), stickerCfg.promptMaxStickers ?? 8, key, { contextQuery, includeBuiltin: stickerCfg.includeBuiltinStickers !== false, disabledPacks: stickerCfg.disabledPacks ?? [] });
               if (useDiet) return ctxText ? `${ctxText}\n\n` : '';
               return `${buildStickerStrategyHint(stickerGate.probability)}\n${ctxText}\n\n`;
             })()
@@ -891,9 +952,39 @@ export function createWakePromptAndScheduler(deps) {
     const effReplyLine = !directText && (!useDiet || (replyTiming.remainingQuietMs > 2000 && (preSleepEnabled || lastMsgUnfinished))) ? replyLine : '';
     const effWakeLine = useDiet ? '' : wakeLine;
     const effAffectionGuideLine = useDiet ? '' : effectiveAffectionGuideLine;
+    const deltaSnapshotActive = Boolean(useDiet && cfg.socialV2?.fastPath?.deltaSnapshot !== false && dietCursor);
+    const ambientContextBlock = companionLine + scheduleLine + groupStyleLine;
+    const ambientContextSig = hashDietTextSig(ambientContextBlock);
+    const crossGroupSig = hashDietTextSig(crossGroupLine);
+    const loreSig = hashDietTextSig(rawLoreLine);
+    const ambientSkipped = Boolean(
+      deltaSnapshotActive && ambientContextSig && dietCursor.lastAmbientContextSig === ambientContextSig
+      && (Number(dietCursor.ambientSkipStreak) || 0) < 3,
+    );
+    const crossGroupSkipped = Boolean(
+      deltaSnapshotActive && crossGroupSig && dietCursor.lastCrossGroupSig === crossGroupSig
+      && (Number(dietCursor.crossGroupSkipStreak) || 0) < 3,
+    );
+    const loreSkipped = Boolean(
+      deltaSnapshotActive && loreSig && dietCursor.lastLoreSig === loreSig
+      && (Number(dietCursor.loreSkipStreak) || 0) < 3,
+    );
+    if (dietMeta && typeof dietMeta === 'object') {
+      dietMeta.ambientContextSig = ambientContextSig;
+      dietMeta.crossGroupSig = crossGroupSig;
+      dietMeta.loreSig = loreSig;
+      dietMeta.ambientSkipped = ambientSkipped;
+      dietMeta.crossGroupSkipped = crossGroupSkipped;
+      dietMeta.loreSkipped = loreSkipped;
+    }
+    const effCompanionLine = ambientSkipped ? '' : companionLine;
+    const effScheduleLine = ambientSkipped ? '' : scheduleLine;
+    const effGroupStyleLine = ambientSkipped ? '' : groupStyleLine;
+    const effCrossGroupLine = crossGroupSkipped ? '' : crossGroupLine;
+    const loreLine = loreSkipped ? '' : rawLoreLine;
     // 将固定不变的静态角色设定与行为契约严格置顶、易变秒级时间与未读状态后置，最大化免 CLI 云端 Prefix Cache 命中率
     const staticPrefixBlock = roleLine + identityLine + initialPromptLine + antiAiLine + chineseThinkingLine + proactiveLine + preSleepLine;
-    const dynamicTurnBlock = effectiveTokenLine + stickerLine + collectStickerHintLine + kaomojiLine + imageGenLine + refImageLine + ttsLine + reminderLine + musicLine + biliLine + effLazyToolHintLine + effReplyLine + companionLine + scheduleLine + groupStyleLine + statusLine + effWakeLine + effSharedMemLine + effSqliteMemLine + episodeLine + effAffectionGuideLine + memoryLine + crossGroupLine + carryoverLine + participationLine + ownerProactiveGuideLine + timeSenseLine;
+    const dynamicTurnBlock = effectiveTokenLine + stickerLine + collectStickerHintLine + kaomojiLine + imageGenLine + refImageLine + ttsLine + reminderLine + musicLine + biliLine + effLazyToolHintLine + effReplyLine + effCompanionLine + effScheduleLine + effGroupStyleLine + statusLine + effWakeLine + effSharedMemLine + effSqliteMemLine + loreLine + episodeLine + effAffectionGuideLine + memoryLine + effCrossGroupLine + carryoverLine + participationLine + ownerProactiveGuideLine + timeSenseLine;
     const base = staticPrefixBlock + dynamicTurnBlock;
     const effBase = useDiet ? (roleLine + initialPromptLine + effPreSleepLine + dynamicTurnBlock) : base;
     const triggeredSeq = wakeReasonSeq(reason);
@@ -950,6 +1041,18 @@ export function createWakePromptAndScheduler(deps) {
           .replace(/^-\s*(?:\[私聊\]\s*)?(?:\[[^\]]+\]\s*)?/, '')
           .replace(/<lookup\b[^>]*\/?>/gi, '')
           .trim();
+        const duePromises = typeof sqliteMemory?.listDuePromises === 'function'
+          ? sqliteMemory.listDuePromises({ scope: key, nowMs: nowTs, limit: 3 })
+          : [];
+        const upcomingSpecialDays = typeof sqliteMemory?.listUpcomingSpecialDays === 'function'
+          ? sqliteMemory.listUpcomingSpecialDays({ scope: key, withinDays: 0, nowMs: nowTs })
+          : [];
+        const dormantFact = (!memoryHint && typeof sqliteMemory?.pickDormantFact === 'function')
+          ? sqliteMemory.pickDormantFact({ scope: key, minIdleDays: 7, includeDm: true, nowMs: nowTs })
+          : null;
+        const claimedThought = op.activeOutboxId
+          ? (Array.isArray(op.thoughtOutbox) ? op.thoughtOutbox.find((x) => x && x.id === op.activeOutboxId) : null)
+          : null;
         const proactiveEvent = classifyOwnerProactiveEvent({
           nowTs,
           schedule: sched,
@@ -960,9 +1063,16 @@ export function createWakePromptAndScheduler(deps) {
           companionSnapshot: companionSnap,
           dailyScheduleSlot: dailySlot,
           memoryHint,
+          duePromises,
+          upcomingSpecialDays,
+          claimedThought,
+          dormantFact,
+          transientUserState: op.transientUserState,
         });
         op.pendingProactiveCategory = proactiveEvent.category;
         op.pendingProactiveEventLabel = proactiveEvent.label;
+        if (proactiveEvent.promiseId > 0) op.pendingPromiseId = proactiveEvent.promiseId;
+        if (proactiveEvent.specialDayGreetTag) op.pendingSpecialDayGreetTag = proactiveEvent.specialDayGreetTag;
         const ownerDirective = buildOwnerProactivePrompt({
           sessionKey: key,
           nowTs,
@@ -976,6 +1086,9 @@ export function createWakePromptAndScheduler(deps) {
           proactiveEvent,
           schedule: sched,
           op,
+          duePromises,
+          dormantFact,
+          transientUserState: op.transientUserState,
         });
         resultPrompt = `${effBase}${ownerDirective}`;
       } else if (isPrivateSessionKey(key)) {
@@ -1057,6 +1170,48 @@ export function createWakePromptAndScheduler(deps) {
           : '发言请优先用 qq_send_message 带上 throughSeq 一步完成收尾；不发言直接调 qq_mark_read(throughSeq) 结束回合，结束后请仅输出单个句号「。」结束本轮（不要输出任何总结文字）。');
       resultPrompt = `${effBase}【唤醒】${key}\n原因：${reason}${triggeredLine}\n【行动前】先看下方【本次消息快照】：有没有人直接找你？你有没有真正想说的？\n【引用：只在必要时用】只有指向非最新消息时才传 replyToMessageId，其他情况不要引用。\n${finishGuide}`;
     }
+    const isOrdinaryChatWake = !isTimerWakeReason(reason)
+      && reason !== 'poke'
+      && reason !== 'group_increase'
+      && reason !== 'fact_check'
+      && reason !== 'fact_check_auto';
+    if (isOrdinaryChatWake) {
+      let speakerAffection = 20;
+      if (lastIncomingMsg && cfg.socialV2?.memoryV2?.enabled !== false && typeof sqliteMemory?.getMemberAffinity === 'function') {
+        try {
+          const parsedAffKey = parsePlatformKey(key);
+          const gid = parsedAffKey?.kind === 'group' ? parsedAffKey.id : 'private';
+          const uid = parsedAffKey?.kind === 'private' ? parsedAffKey.id : String(lastIncomingMsg.userId || '');
+          if (uid) speakerAffection = sqliteMemory.getMemberAffinity(key.startsWith('wechat:') ? 'wechat:'+gid : gid, uid);
+        } catch {}
+      }
+      const microTactic = evaluateTurnMicroTactic({
+        latestText: lastIncomingMsg ? String(lastIncomingMsg.plain || lastIncomingMsg.text || '') : '',
+        recentHumanTexts: recentHumanLines,
+        isGroup: isGroupSessionKey(key),
+        affectionScore: speakerAffection,
+      });
+      if (microTactic.line) {
+        resultPrompt += `\n${microTactic.line}`;
+      }
+      const recentSelfReplies = (Array.isArray(st.recentMessages) ? st.recentMessages : [])
+        .filter((m) => m && m.isSelf)
+        .slice(-5)
+        .map((m) => String(m.plain || m.text || ''));
+      const fullRoleForAnchor = rolePick.full
+        ? rolePick.text
+        : (typeof roleForWake === 'function' ? (roleForWake(key, { forceFull: true })?.text || '') : '');
+      const tailAnchor = buildTailPersonaAnchor({
+        roleName: activeRole,
+        roleText: fullRoleForAnchor,
+        latestQuery: contextQuery,
+        recentSelfReplies,
+        turnCount: Number(st.wakeConfig?.wakeCount) || 0,
+      });
+      if (tailAnchor) {
+        resultPrompt += tailAnchor;
+      }
+    }
     if (resultPrompt.length > maxPromptChars) {
       const sliceSurrogateSafe = (str, limit) => {
         const s = String(str ?? '');
@@ -1107,7 +1262,7 @@ export function createWakePromptAndScheduler(deps) {
       }
       remaining -= role.length;
       let optional = studio + reservedEpisode;
-      for (const section of [ttsLine, reminderLine, musicLine, biliLine, initialPromptLine, effReplyLine, carryoverLine, effSqliteMemLine, effSharedMemLine, timeSenseLine]) {
+      for (const section of [ttsLine, reminderLine, musicLine, biliLine, initialPromptLine, effReplyLine, carryoverLine, loreLine, effSqliteMemLine, effSharedMemLine, timeSenseLine]) {
         if (section && section.length <= remaining) {
           optional += section;
           remaining -= section.length;
@@ -1445,6 +1600,115 @@ export function createWakePromptAndScheduler(deps) {
     return TIMER_WAKE_REASONS.has(String(reason ?? '').split(':')[0]);
   }
 
+  const SPECULATIVE_PREBUILD_TTL_MS = 1500;
+  const speculativePromptBundles = new Map();
+  let speculativePrebuildHits = 0;
+  let speculativePrebuildBuilds = 0;
+
+  function prebuildWakePromptBundleV2(key, reason, stInput = null) {
+    if (cfg.socialV2?.fastPath?.enabled === false || cfg.socialV2?.fastPath?.speculativePromptPrebuild === false) {
+      return null;
+    }
+    const st = stInput || getSocialV2State(key);
+    if (!st || !Array.isArray(st.unread) || st.unread.length === 0) return null;
+    const activeRole = resolveSessionRole(key);
+    const contextQuery = extractContextQueryV2(st);
+    const isOwnerMemorySession = typeof isOwnerPrivateSessionKey === 'function'
+      ? Boolean(isOwnerPrivateSessionKey(key))
+      : Boolean(isOwnerQqSessionKey(key));
+    const rawOwnerInterop = (isOwnerMemorySession && typeof getOwnerInteropContext === 'function')
+      ? getOwnerInteropContext()
+      : null;
+    const activeOwnerInterop = (rawOwnerInterop && rawOwnerInterop.syncEnabled !== false) ? rawOwnerInterop : null;
+    const lastIncomingMsg = [...(Array.isArray(st.recentMessages) ? st.recentMessages : [])].reverse().find((m) => m && !m.isSelf);
+    const recentHumanLines = (Array.isArray(st.recentMessages) ? st.recentMessages : [])
+      .filter((m) => m && !m.isSelf)
+      .slice(-4)
+      .map((m) => String(m.plain || m.text || ''));
+    const useDietGuess = Boolean(
+      cfg.socialV2?.fastPath?.promptDiet !== false
+      && st._promptDietCursor
+      && st._promptDietCursor.convId
+      && (Number(st._promptDietCursor.turnsSinceFull) || 0) < 8,
+    );
+    const wantAsyncEmbed = Boolean(
+      cfg.semanticAux?.enabled && cfg.semanticAux?.embeddingEnabled
+      && cfg.socialV2?.memoryV2?.enabled !== false && typeof sqliteMemory?.recallAsync === 'function',
+    );
+    const sqliteMemText = (!wantAsyncEmbed && cfg.socialV2?.memoryV2?.enabled !== false && typeof sqliteMemory?.buildPromptInjection === 'function')
+      ? sqliteMemory.buildPromptInjection({
+          scope: key,
+          query: contextQuery,
+          speakerId: lastIncomingMsg ? String(lastIncomingMsg.userId ?? lastIncomingMsg.senderId ?? '') : '',
+          ownerInterop: activeOwnerInterop,
+          maxChars: Number(cfg.socialV2?.memoryV2?.injectMaxChars) || 420,
+          recordTrace: false,
+          recentContext: recentHumanLines,
+          suppressRecentRepeats: Boolean(useDietGuess && cfg.socialV2?.memoryV2?.suppressRecentRepeats !== false),
+        })
+      : null;
+    const stickerCfg = cfg.socialV2?.sticker ?? {};
+    const liveStickers = typeof getStickerEntries === 'function' ? getStickerEntries() : [];
+    const stickerCtxText = (stickerCfg.enabled !== false && stickerCfg.includeInPrompt !== false)
+      ? buildStickerContext(
+          getVisibleStickerEntries(liveStickers, key),
+          stickerCfg.promptMaxStickers ?? 8,
+          key,
+          { contextQuery, includeBuiltin: stickerCfg.includeBuiltinStickers !== false, disabledPacks: stickerCfg.disabledPacks ?? [] },
+        )
+      : '';
+    const loreText = lorebookManager
+      ? lorebookManager.buildPromptInjection({
+          roleName: activeRole,
+          sessionState: st,
+          query: contextQuery,
+          recentTexts: recentHumanLines,
+          charName: activeRole || '我',
+          userLabel: checkOwnerChat(key) ? '主人' : (lastIncomingMsg?.sender || '对方'),
+          maxChars: 460,
+        })
+      : '';
+    const bundle = {
+      seq: st.lastUnreadSeq,
+      unreadLen: st.unread.length,
+      query: contextQuery,
+      roleName: activeRole,
+      useDietGuess,
+      computedAt: Date.now(),
+      sqliteMemText,
+      stickerCtxText,
+      loreText,
+    };
+    if (speculativePromptBundles.size >= 128) {
+      const oldestKey = speculativePromptBundles.keys().next().value;
+      if (oldestKey !== undefined) speculativePromptBundles.delete(oldestKey);
+    }
+    speculativePromptBundles.set(key, bundle);
+    speculativePrebuildBuilds += 1;
+    return bundle;
+  }
+
+  function consumeSpeculativeWakeBundleV2(key, st, contextQuery, activeRole, useDiet) {
+    const bundle = speculativePromptBundles.get(key);
+    if (!bundle) return null;
+    speculativePromptBundles.delete(key);
+    if ((Date.now() - bundle.computedAt) > SPECULATIVE_PREBUILD_TTL_MS) return null;
+    if (bundle.seq !== st?.lastUnreadSeq || bundle.unreadLen !== (st?.unread?.length || 0)) return null;
+    if (bundle.query !== contextQuery || bundle.roleName !== activeRole) return null;
+    if (bundle.useDietGuess !== Boolean(useDiet)) return null;
+    speculativePrebuildHits += 1;
+    return bundle;
+  }
+
+  function getSpeculativePrebuildStats() {
+    return {
+      builds: speculativePrebuildBuilds,
+      hits: speculativePrebuildHits,
+      cachedKeys: speculativePromptBundles.size,
+      ttlMs: SPECULATIVE_PREBUILD_TTL_MS,
+    };
+  }
+
   async function prepareDuringMerge(key, st, reason, timer, ticket) {
     // 扩展有权跳过唤醒，此时等正式钩子放行后再检索。未知扩展实现也保守处理。
     if (extensionManager && (!extensionManager.hasHook || await extensionManager.hasHook('onBeforeWake'))) return;
@@ -1454,10 +1718,47 @@ export function createWakePromptAndScheduler(deps) {
       || !st.unread?.length || wakeRateLimitV2(key, reason, st, Date.now()).waitMs) return;
     const last = latestIncomingV2(st);
     if (!last || looksLikeUnfinished(last.tail || last.plain || last.text)) return;
-    prewarmWakeInputs(key, reason, st, ticket);
+    if (typeof prewarmWakeInputs === 'function') prewarmWakeInputs(key, reason, st, ticket);
+    try { prebuildWakePromptBundleV2(key, reason, st); } catch {}
+    if (cfg.socialV2?.send?.typingStatus !== false && /^qq:private:\d+$/.test(key)) {
+      const nowMs = Date.now();
+      if (!st._lastTypingStatusAt || (nowMs - st._lastTypingStatusAt) >= 4000) {
+        st._lastTypingStatusAt = nowMs;
+        const privUid = key.slice('qq:private:'.length);
+        try {
+          const targetBot = typeof getBotForKey === 'function' ? getBotForKey(key) : null;
+          if (targetBot && typeof targetBot.setInputStatus === 'function') {
+            void Promise.resolve(targetBot.setInputStatus(privUid, 1)).catch(() => {});
+          }
+        } catch {}
+      }
+    }
   }
 
-  function armPendingWakeTimerV2(key, st, delayMs, fallbackReason) {
+  function canShortenDirectAtV2(key, st, direct) {
+    const fp = cfg.socialV2?.fastPath;
+    const wake = cfg.socialV2?.wake ?? {};
+    if (fp?.directAtTurbo !== true || fp.enabled === false || fp.punctFastDebounce === false
+      || wake.preSleepWaitEnabled === true || wake.messageMergeEnabled === false
+      || wake.punctFastWaitMs !== undefined || Number(wake.directBatchWindowMs ?? 500) !== 500
+      || Number(st.wakeConfig?.directBatchWindowMs ?? 500) !== 500
+      || Number(wake.messageMergeWaitMs ?? DEFAULT_MESSAGE_MERGE_WAIT_MS) !== DEFAULT_MESSAGE_MERGE_WAIT_MS
+      || Number(wake.messageMergeMaxWaitMs ?? DEFAULT_MESSAGE_MERGE_MAX_WAIT_MS) !== DEFAULT_MESSAGE_MERGE_MAX_WAIT_MS) return false;
+    const { msg, text } = direct;
+    if (!/^qq:group:\d+$/.test(key) || !msg || !msg.messageId || msg.isSelf || msg.recalled || msg.quoteTargetIsSelf
+      || msg.hasMedia || msg.hasForward || msg.media?.length || msg.forwardIds?.length
+      || st.unread?.length !== 1 || st.unread[0] !== msg || st.recentMessages?.at(-1) !== msg || st.lastUnreadSeq !== msg.seq
+      || !(msg.receivedAt > 0 && msg.receivedAt <= Date.now()) || text.length > 120 || /[\r\n@]|^[/.。]/u.test(text)
+      || !hasTerminalSentencePunctuation(text) || st.pendingWakeReason !== 'atMention'
+      || st.pendingWakeReasons?.length || st.rateLimitRetryTimer) return false;
+    const previous = st.recentMessages.at(-2);
+    if (previous && !(msg.receivedAt - Number(previous.receivedAt || previous.time) >= 2500)) return false;
+    return isIdleAgyGroup?.(key) === true && getCurrentMode() === 'reserved2'
+      && !isConversationBusyV2(key, st, true) && !isGroupMutedNow(key)
+      && !wakeRateLimitV2(key, 'atMention', st, Date.now()).waitMs;
+  }
+
+  function armPendingWakeTimerV2(key, st, delayMs, fallbackReason, direct = null) {
     if (st.pendingWakeTimer) {
       clearTimeout(st.pendingWakeTimer);
       st.pendingWakeTimer = null;
@@ -1466,7 +1767,7 @@ export function createWakePromptAndScheduler(deps) {
     const scheduledAt = Date.now();
     st.pendingWakeDeadlineAt = scheduledAt + cleanDelay;
     const prepTicket = {};
-    st.pendingWakeTimer = setTimeout(() => {
+    const fire = () => {
       st.pendingWakeTimer = null;
       st.pendingWakeFirstAt = 0;
       st.pendingWakeDeadlineAt = 0;
@@ -1475,16 +1776,39 @@ export function createWakePromptAndScheduler(deps) {
       st.pendingWakeReason = null;
       st.pendingDirectSender = '';
       void sendWakePromptV2(key, finalReason, scheduledAt, null, prepTicket).catch((error) => log(`[reserved2] 计划唤醒异常 ${key}:`, error?.message ?? error));
-    }, cleanDelay);
+    };
+    // 仅提前一次本地检查。正常合并截止时间不变，续发、钩子和模式变化均可撤销加速。
+    const earlyMs = direct ? Math.max(0, direct.msg.receivedAt + 120 - scheduledAt) : cleanDelay;
+    if (earlyMs < cleanDelay && canShortenDirectAtV2(key, st, direct)) {
+      let hooksClear = !extensionManager;
+      if (extensionManager) {
+        // 不等待扩展重载，也不替代 sendWakePromptV2 的正式钩子。
+        void Promise.resolve().then(() => extensionManager.hasHook?.('onBeforeWake'))
+          .then(active => { hooksClear = active === false; }).catch(() => {});
+      }
+      st.pendingWakeTimer = setTimeout(() => {
+        const remaining = Math.max(0, scheduledAt + cleanDelay - Date.now());
+        if (remaining && !(hooksClear && direct.intakeClear() && st === getSocialV2State(key)
+          && canShortenDirectAtV2(key, st, direct))) {
+          st.pendingWakeTimer = setTimeout(fire, remaining);
+          st.pendingWakeTimer.unref?.();
+          return;
+        }
+        fire();
+      }, earlyMs);
+    } else {
+      st.pendingWakeTimer = setTimeout(fire, cleanDelay);
+    }
     st.pendingWakeTimer.unref?.();
     if (typeof prewarmWakeInputs === 'function' && cfg.socialV2?.fastPath?.enabled !== false
       && cfg.socialV2?.fastPath?.debouncePrewarm !== false
-      && cleanDelay >= 100 && /^(?:private|atMention|nameMention|direct)(?:[:@]|$)/.test(fallbackReason)) {
+      && cleanDelay >= 45 && /^(?:private|atMention|nameMention|direct)(?:[:@]|$)/.test(fallbackReason)) {
       const timer = st.pendingWakeTimer;
-      // 给连发消息留一个短暂的取消窗口。被替换的计时器不能启动旧查询。
+      // 完句/短防抖(<=620ms)在收包 15ms 后即刻抢跑预热；未完结长合并窗口(>620ms)维持尾段启动。
+      const prewarmLeadDelay = cleanDelay <= 620 ? 15 : Math.max(45, cleanDelay - 500);
       setTimeout(() => {
         if (timer === st.pendingWakeTimer) void prepareDuringMerge(key, st, fallbackReason, timer, prepTicket).catch(() => {});
-      }, Math.max(45, cleanDelay - 500)).unref?.();
+      }, prewarmLeadDelay).unref?.();
     }
   }
 
@@ -1515,21 +1839,35 @@ export function createWakePromptAndScheduler(deps) {
     } catch {}
   }
 
+  const userCadenceLearner = typeof createUserCadenceLearner === 'function' ? createUserCadenceLearner({ maxUsers: 512 }) : { observe: () => {}, getHint: () => ({ style: 'unknown' }) };
+
   function resolveEffectiveMergeWaitMsV2(key, mergeCfg, { reason = '', lastMessageText = '', directBatchMs = 500, cadence = null } = {}) {
     const isPriv = typeof isPrivateSessionKey === 'function'
       ? isPrivateSessionKey(key)
       : /^(?:(?:qq|wechat):)?private:/i.test(String(key ?? ''));
     const punctFastEnabled = cfg.socialV2?.fastPath?.punctFastDebounce !== false;
     const adaptiveQuestions = cfg.socialV2?.fastPath?.enabled !== false && cfg.socialV2?.fastPath?.adaptiveQuestions !== false;
+    const smartMergeEnabled = punctFastEnabled
+      && cfg.socialV2?.fastPath?.enabled !== false
+      && cfg.socialV2?.fastPath?.smartMergeCadence === true;
+    const latestMsg = cadence ? latestIncomingV2(cadence) : null;
+    if (smartMergeEnabled && latestMsg?.userId && !latestMsg.isSelf && latestMsg.receivedAt > 0) {
+      userCadenceLearner.observe(latestMsg.userId, latestMsg.receivedAt);
+    }
+    const cadenceStyle = (smartMergeEnabled && latestMsg?.userId)
+      ? userCadenceLearner.getHint(latestMsg.userId).style
+      : 'unknown';
+    const hasMedia = Boolean(latestMsg?.hasMedia || latestMsg?.media?.length);
+    const isBurstContinuation = Boolean((cadence?.unread?.length || 0) >= 2);
     const rawPunctFast = Number(cfg.socialV2?.wake?.punctFastWaitMs);
     const defaultPunctMs = typeof DEFAULT_PUNCT_FAST_WAIT_MS === 'number' ? DEFAULT_PUNCT_FAST_WAIT_MS : 220;
     let punctFastMs = punctFastEnabled
-      ? Math.min(2000, Math.max(150, Math.round(Number.isFinite(rawPunctFast) && rawPunctFast > 0 ? rawPunctFast : defaultPunctMs)))
+      ? Math.min(2000, Math.max(50, Math.round(Number.isFinite(rawPunctFast) && rawPunctFast > 0 ? rawPunctFast : defaultPunctMs)))
       : 0;
     if (cadence && !Number.isFinite(rawPunctFast) && punctFastMs > 150 && adaptiveQuestions
       && cfg.socialV2?.fastPath?.adaptiveMerge !== false
       && (isPriv ? reason === 'private' : isCalloutV2(reason))
-      && canShortenQuestionWindow(cadence.recentMessages, latestIncomingV2(cadence))) {
+      && canShortenQuestionWindow(cadence.recentMessages, latestMsg)) {
       punctFastMs = 150;
     }
     if (!isPriv) {
@@ -1542,6 +1880,10 @@ export function createWakePromptAndScheduler(deps) {
           directBatchMs,
           punctFastMs,
           adaptiveQuestions,
+          smartMerge: smartMergeEnabled,
+          hasMedia,
+          isBurstContinuation,
+          cadenceStyle,
         });
       }
       const isDirectFinished = /^(?:atMention|nameMention|poke|direct)\b/i.test(String(reason || '').trim())
@@ -1557,11 +1899,24 @@ export function createWakePromptAndScheduler(deps) {
         privateWaitMs: privNum,
         adaptiveQuestions,
         punctFastMs,
+        smartMerge: smartMergeEnabled,
+        hasMedia,
+        isBurstContinuation,
+        cadenceStyle,
       });
     }
     if (!Number.isFinite(privNum) || privNum <= 0) return mergeCfg.waitMs;
     const clampedPriv = Math.min(30000, Math.max(200, Math.round(privNum)));
     return Math.min(mergeCfg.waitMs, clampedPriv);
+  }
+
+  function mergeTextV2(key, msg) {
+    // text 是带引用的展示前缀，可能被旧消息占满。实时 QQ 纯文本按本次正文尾部断句，
+    // 与静默时间抵扣使用同一段文字；快照、旧记录与非文字消息的处理不变。
+    if (msg?.receivedAt > 0 && typeof msg.tail === 'string' && !msg.recalled && !msg.hasMedia && !msg.hasForward
+      && cfg.socialV2?.fastPath?.enabled !== false && cfg.socialV2?.fastPath?.punctFastDebounce !== false
+      && parsePlatformKey(key)?.platform === 'qq') return msg.mergeBody ?? msg.tail;
+    return String(msg?.text ?? msg?.plain ?? '');
   }
 
   // 只抵扣本机收信后经过的时间。半句话仍从解析结束算起，给同一人留出续发窗口。
@@ -1588,7 +1943,7 @@ export function createWakePromptAndScheduler(deps) {
     if (unrelatedGroupReply(st, latest)) return false;
     const effectiveWaitMs = resolveEffectiveMergeWaitMsV2(key, mergeCfg, {
       reason: st.pendingWakeReason || '',
-      lastMessageText: String(latest?.text ?? latest?.plain ?? ''),
+      lastMessageText: mergeTextV2(key, latest),
       directBatchMs,
     });
     const { delayMs, reset } = computeMessageMergeDelay({
@@ -1625,7 +1980,7 @@ export function createWakePromptAndScheduler(deps) {
     log(`[reserved2] 会话繁忙，暂存唤醒原因 ${key}（${reason}@seq${seq}，原因=${busyReasonV2(key, st)}）`);
   }
 
-  function scheduleWakeV2(key, reason, replay = null) {
+  function scheduleWakeV2(key, reason, replay = null, direct = null) {
     if (cfg.socialV2?.enabled === false) {
       rollbackFactCheckAutoCooldown(key, reason);
       return;
@@ -1660,7 +2015,7 @@ export function createWakePromptAndScheduler(deps) {
     const mergeMessage = replay && directSender
       ? st.unread.findLast(m => m && !m.isSelf && String(m.userId) === directSender) ?? latest
       : latest;
-    const latestIncomingText = String(mergeMessage?.text ?? mergeMessage?.plain ?? '');
+    const latestIncomingText = mergeTextV2(key, mergeMessage);
     const isGroupDirectFinished = groupCallout
       && !(typeof looksLikeUnfinished === 'function' && looksLikeUnfinished(latestIncomingText));
     const mergeCfg = normalizeMessageMergeConfig(cfg.socialV2?.wake);
@@ -1754,7 +2109,8 @@ export function createWakePromptAndScheduler(deps) {
     st.pendingWakeReason = reason;
     st.pendingDirectSender = directSender;
     st.pendingWakeFirstAt = useMerge ? firstAt : 0;
-    armPendingWakeTimerV2(key, st, targetBatchMs, reason);
+    armPendingWakeTimerV2(key, st, targetBatchMs, reason,
+      useMerge && !replay && reason === 'atMention' && direct?.msg === latest ? direct : null);
     st.pendingWakeImmediateDeadlineAt = useMerge ? 0 : st.pendingWakeDeadlineAt;
     triggerDebouncePrewarmV2(key);
     log(`[reserved2] 计划唤醒 ${key}（${reason}${useMerge ? '，对话合并中' : ''}），${Math.round(targetBatchMs / 100) / 10}s 后发送`);
@@ -1987,6 +2343,8 @@ export function createWakePromptAndScheduler(deps) {
     compressPrivateSessionSummaryV2,
     buildCarryoverDigestV2,
     buildWakePromptV2,
+    prebuildWakePromptBundleV2,
+    getSpeculativePrebuildStats,
     buildWakeReminderPromptV2,
     sendWakePromptV2,
     cancelReplyCheckV2,

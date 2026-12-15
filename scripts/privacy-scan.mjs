@@ -45,6 +45,7 @@ const DEFAULT_RULES = {
     { path: 'src/bridge.js', rules: ['疑似凭据赋值（有实际值）'] },
     { path: 'src/onebot-client.js', rules: ['疑似凭据赋值（有实际值）'] },
     { path: 'src/agy-client.js', rules: ['疑似凭据赋值（有实际值）'] },
+    { path: 'src/external-chat-backend.js', rules: ['疑似凭据赋值（有实际值）'] },
     { path: 'src/web-search.js', rules: ['疑似凭据赋值（有实际值）'] },
     { path: 'src/bili-client.js', rules: ['疑似凭据赋值（有实际值）'] },
     { path: 'src/ncm-together.js', rules: ['疑似令牌/密钥（高熵串）'] },
@@ -52,9 +53,11 @@ const DEFAULT_RULES = {
     { path: 'public/views/onboarding.js', rules: ['疑似凭据赋值（有实际值）'] },
     { path: 'scripts/test-onebot-client.mjs', rules: ['疑似凭据赋值（有实际值）'] },
     { path: 'scripts/test-agy-client.mjs', rules: ['疑似凭据赋值（有实际值）'] },
+    { path: 'scripts/test-issue-30-openai-gemini-backend.mjs', rules: ['疑似凭据赋值（有实际值）'] },
     { path: 'scripts/test-qq-model-view.mjs', rules: ['疑似凭据赋值（有实际值）'] },
     { path: 'scripts/test-bili-client.mjs', rules: ['疑似凭据赋值（有实际值）'] },
     { path: 'scripts/test-shared-memory.mjs', rules: ['疑似凭据赋值（有实际值）'] },
+    { path: 'market-catalog/src/fluidsynth-composer/index.mjs', rules: ['疑似凭据赋值（有实际值）'] },
   ],
 };
 
@@ -213,10 +216,13 @@ function isRuleAllowedForFile(normalizedPath, ruleName) {
 
 const ALLOWED_BUILTIN_ROLES = new Set([
   'roles/README.md',
+  'roles/AI娘篝火双子.md',
   'roles/傲娇助手.md',
+  'roles/双子星猫.md',
   'roles/宝宝.md',
   'roles/小猫.md',
   'roles/星空猫娘.md',
+  'roles/极其星芒猫.md',
   'roles/正常群友.md',
   'roles/贴吧老哥.md',
 ]);

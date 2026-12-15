@@ -1589,7 +1589,7 @@ export function createNcmTogetherManager({
         '}',
         '@{ running=$running; title=$title; artist=$artist; playing=$playing } | ConvertTo-Json -Compress',
       ].join(' ');
-      const proc = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', ps], { windowsHide: true });
+      const proc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
       let out = '';
       const timer = setTimeout(() => { try { proc.kill(); } catch {}; resolve({ running: state.clientRunning, track: state.localTrack }); }, 4000);
       proc.stdout.on('data', (d) => { out += d.toString('utf8'); });
@@ -1659,7 +1659,7 @@ export function createNcmTogetherManager({
         }
       }).catch(() => {});
 
-      wmiWatcherProc = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psScript], { windowsHide: true });
+      wmiWatcherProc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
       wmiWatcherProc.stdout.on('data', async (chunk) => {
         const txt = chunk.toString('utf8');
         if (!txt.includes('NCM_STARTED')) return;

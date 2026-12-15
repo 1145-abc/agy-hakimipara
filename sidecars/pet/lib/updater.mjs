@@ -1,14 +1,16 @@
-// Upstream release checker connected directly to KCFindstr/hagemi-pet-agy (the original Hagemi
-// floating desktop pet repository). Because AGY Hakimipara deeply integrates three-way Cat Memory
-// sync (desktop:pet <-> Owner QQ <-> Owner WeChat) and custom role-card persona hooks inside
-// sidecars/pet/, direct Git fast-forward overwrite onto the host plugin checkout is intentionally
-// disabled (`canInstall: false, reason: 'integrated_interop'`) while live upstream release checks
-// and 1-click navigation to KCFindstr/hagemi-pet-agy & its Releases page work out of the box.
+// Smart 3-way Upstream Updater connected to KCFindstr/hagemi-pet-agy.
+// Pulls newer upstream Hagemi releases (e.g. v0.2.6+), weaves in AGY Hakimipara's three-way
+// Cat Memory sync (desktop:pet <-> Owner QQ <-> Owner WeChat), master switch dormancy, Liquid
+// Glass adaptive theme, and single-canvas CPU-Skia compositing anti-artifact patch in an
+// isolated temporary sandbox, verifies full ESM linkage + renderer bundle compilation, backs up
+// previous files, and atomically commits + hot-restarts the pet sidecar.
 import { execFile } from 'node:child_process';
-import { realpathSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { PROTECTED_LOCAL_FILES, verifySandboxIntegrity, weaveHakimiInterop } from './interop-weaver.mjs';
 
 const exec = promisify(execFile);
 export const UPSTREAM_REPO_SLUG = 'KCFindstr/hagemi-pet-agy';
@@ -18,6 +20,7 @@ export const UPDATE_REPO = `${UPSTREAM_REPO_URL}.git`;
 export const HAGEMI_BASELINE_VERSION = '0.2.5';
 
 const API = `https://api.github.com/repos/${UPSTREAM_REPO_SLUG}`;
+const RAW_BASE = `https://raw.githubusercontent.com/${UPSTREAM_REPO_SLUG}`;
 const SHA = /^[a-f0-9]{40}$/;
 const TAG = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
 export const UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -55,11 +58,29 @@ export async function runGit(root, args) {
   return stdout.trim();
 }
 
+export function readInstalledUpstreamBaseline({ root = '', dataDir = '', fallback = HAGEMI_BASELINE_VERSION } = {}) {
+  const candidates = [
+    dataDir ? join(resolve(dataDir), 'upstream-baseline.json') : '',
+    root ? join(resolve(root), 'sidecars', 'pet', '.upstream-version.json') : '',
+  ].filter(Boolean);
+  let best = normalizeVersionTag(fallback) || HAGEMI_BASELINE_VERSION;
+  for (const file of candidates) {
+    try {
+      if (!existsSync(file)) continue;
+      const parsed = JSON.parse(readFileSync(file, 'utf8'));
+      const ver = normalizeVersionTag(parsed?.version || '');
+      if (ver && compareHagemiSemver(ver, best) > 0) best = ver;
+    } catch {}
+  }
+  return best;
+}
+
 export class Updater {
   constructor({
     root,
     installedRoot = '',
-    baselineVersion = HAGEMI_BASELINE_VERSION,
+    dataDir = '',
+    baselineVersion = '',
     git = runGit,
     fetchFn = fetch,
     autoInstall = () => false,
@@ -69,15 +90,20 @@ export class Updater {
     platform = process.platform,
   } = {}) {
     this.root = root ? resolve(root) : process.cwd();
+    this.dataDir = dataDir ? resolve(dataDir) : '';
     this.platform = platform;
-    this.baselineVersion = normalizeVersionTag(baselineVersion) || HAGEMI_BASELINE_VERSION;
-    this.isInstalled = installedRoot ? samePath(this.root, installedRoot, platform) : false;
+    const resolvedBase = baselineVersion
+      ? normalizeVersionTag(baselineVersion)
+      : readInstalledUpstreamBaseline({ root: this.root, dataDir: this.dataDir, fallback: HAGEMI_BASELINE_VERSION });
+    this.baselineVersion = resolvedBase || HAGEMI_BASELINE_VERSION;
+    this.isInstalled = installedRoot ? samePath(this.root, installedRoot, platform) : true;
     this.git = args => git(this.root, args);
     this.fetch = fetchFn;
     this.onChange = onChange;
     this.onInstalled = onInstalled;
     this.autoInstall = autoInstall;
     this.log = log;
+    this.canSmartMerge = existsSync(join(this.root, 'sidecars', 'pet', 'main.mjs'));
     this.state = {
       phase: 'idle',
       repoSlug: UPSTREAM_REPO_SLUG,
@@ -87,12 +113,14 @@ export class Updater {
       hostVersion: '',
       currentSha: '',
       latestSha: '',
+      latestTagName: '',
       latestVersion: '',
       publishedAt: '',
-      canInstall: false,
-      reason: 'integrated_interop',
+      canInstall: this.canSmartMerge,
+      reason: 'smart_merge',
     };
     this.pending = null;
+    this.installing = null;
     this.checkedAt = 0;
   }
 
@@ -107,15 +135,22 @@ export class Updater {
     try {
       hostVersion = JSON.parse(await readFile(resolve(this.root, 'plugin.json'), 'utf8')).version || '';
     } catch {}
+    const currentVersion = readInstalledUpstreamBaseline({
+      root: this.root,
+      dataDir: this.dataDir,
+      fallback: this.baselineVersion,
+    });
+    this.baselineVersion = currentVersion;
+    this.canSmartMerge = existsSync(join(this.root, 'sidecars', 'pet', 'main.mjs'));
     return {
       repoSlug: UPSTREAM_REPO_SLUG,
       repoUrl: UPSTREAM_REPO_URL,
       releaseUrl: this.state.releaseUrl || UPSTREAM_RELEASES_URL,
-      currentVersion: this.baselineVersion,
+      currentVersion,
       hostVersion,
-      currentSha: '',
-      canInstall: false,
-      reason: 'integrated_interop',
+      currentSha: this.state.currentSha || '',
+      canInstall: this.canSmartMerge,
+      reason: 'smart_merge',
     };
   }
 
@@ -134,6 +169,17 @@ export class Updater {
       );
     }
     return response.json();
+  }
+
+  async text(url) {
+    const response = await this.fetch(url, {
+      headers: { 'User-Agent': 'Hagemi-Pet-Updater' },
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!response.ok) {
+      throw new Error(response.status === 403 || response.status === 429 ? 'rate_limited' : 'network');
+    }
+    return response.text();
   }
 
   // Checks KCFindstr/hagemi-pet-agy's latest published GitHub Release, falling back to latest tag if no formal Release exists.
@@ -184,13 +230,21 @@ export class Updater {
 
   check({ auto = false } = {}) {
     let run;
+    if (this.installing) return this.installing;
     if (this.pending) run = this.pending;
     else if (['current', 'available'].includes(this.state.phase) && this.checkedAt && Date.now() - this.checkedAt < 60000) {
       run = Promise.resolve(this.state);
     } else {
       run = this.pending = this.checkNow().finally(() => { this.pending = null; });
     }
-    void auto;
+    if (auto) {
+      return run.then(state => {
+        if (state.phase === 'available' && state.canInstall && this.autoInstall()) {
+          return this.install();
+        }
+        return state;
+      });
+    }
     return run;
   }
 
@@ -205,7 +259,8 @@ export class Updater {
           ...local,
           phase: 'current',
           latestSha: '',
-          latestVersion: this.baselineVersion,
+          latestTagName: '',
+          latestVersion: local.currentVersion,
           releaseUrl: UPSTREAM_REPO_URL,
           publishedAt: '',
         });
@@ -217,6 +272,7 @@ export class Updater {
         ...local,
         phase: isNewer ? 'available' : 'current',
         latestSha: latest.sha,
+        latestTagName: latest.tagName,
         latestVersion: latest.version || latest.tagName,
         releaseUrl: latest.releaseUrl || UPSTREAM_RELEASES_URL,
         publishedAt: latest.publishedAt || '',
@@ -229,13 +285,157 @@ export class Updater {
         repoUrl: UPSTREAM_REPO_URL,
         releaseUrl: UPSTREAM_RELEASES_URL,
         reason: error.message === 'rate_limited' ? 'rate_limited' : 'network',
-        canInstall: false,
+        canInstall: this.canSmartMerge,
       });
     }
   }
 
-  // Protected no-op: never overwrites AGY Hakimipara's three-way Cat Memory interop files.
+  // One-click smart 3-way merge installer: pulls upstream source files for sidecars/pet & desktop
+  // (excluding bundled .webp binaries), weaves Hakimi three-way Cat Memory interop & Liquid Glass
+  // anti-artifact patches in a temporary sandbox, validates syntax + ESM exports + renderer bundle,
+  // backs up previous files, and atomically commits + triggers sidecar hot-restart.
   install() {
-    return Promise.resolve(this.state);
+    if (this.installing) return this.installing;
+    this.installing = this.installNow().finally(() => { this.installing = null; });
+    return this.installing;
+  }
+
+  async installNow() {
+    if (!['available'].includes(this.state.phase) || !this.state.latestVersion) {
+      await this.checkNow();
+    }
+    if (this.state.phase !== 'available') return this.state;
+    if (!existsSync(join(this.root, 'sidecars', 'pet', 'main.mjs'))) {
+      return this.publish({ canInstall: false, reason: 'checkout' });
+    }
+
+    const targetTag = this.state.latestTagName || `v${normalizeVersionTag(this.state.latestVersion)}`;
+    const targetVersion = normalizeVersionTag(this.state.latestVersion) || normalizeVersionTag(targetTag);
+    if (!TAG.test(targetTag)) {
+      return this.publish({ phase: 'error', reason: 'install_failed' });
+    }
+
+    this.publish({ phase: 'installing', reason: 'smart_merge' });
+    const sandbox = mkdtempSync(join(tmpdir(), 'hagemi-smart-update-'));
+    try {
+      // 1) Fetch upstream file tree for the target tag
+      const treeData = await this.json(`${API}/git/trees/${encodeURIComponent(targetTag)}?recursive=1`);
+      const treeList = Array.isArray(treeData?.tree) ? treeData.tree : [];
+      const syncItems = treeList.filter(item => {
+        if (!item || item.type !== 'blob' || typeof item.path !== 'string') return false;
+        const p = item.path;
+        if (p.includes('..') || p.startsWith('/')) return false;
+        if (!p.startsWith('sidecars/pet/') && !p.startsWith('desktop/')) return false;
+        if (p.endsWith('.webp')) return false; // Keep main plugin package 0-art slim
+        if (!/\.(?:mjs|js|cjs|json)$/i.test(p)) return false;
+        if (PROTECTED_LOCAL_FILES.has(p)) return false;
+        return true;
+      });
+      if (!syncItems.length) throw new Error('empty_upstream_tree');
+
+      // 2) Download upstream source blobs concurrently (small text files, ~100KB total)
+      const rawFiles = new Map();
+      const CONCURRENCY = 6;
+      for (let i = 0; i < syncItems.length; i += CONCURRENCY) {
+        const batch = syncItems.slice(i, i + CONCURRENCY);
+        await Promise.all(batch.map(async item => {
+          const encodedPath = item.path.split('/').map(encodeURIComponent).join('/');
+          const content = await this.text(`${RAW_BASE}/${encodeURIComponent(targetTag)}/${encodedPath}`);
+          rawFiles.set(item.path, content);
+        }));
+      }
+
+      // 3) Stage into isolated temporary sandbox & weave Hakimi interop + Liquid Glass patches
+      cpSync(join(this.root, 'sidecars', 'pet'), join(sandbox, 'sidecars', 'pet'), { recursive: true });
+      if (existsSync(join(this.root, 'desktop'))) {
+        cpSync(join(this.root, 'desktop'), join(sandbox, 'desktop'), { recursive: true });
+      }
+      const localStylesPath = join(this.root, 'sidecars', 'pet', 'renderer', 'styles.js');
+      const localStylesSrc = existsSync(localStylesPath) ? readFileSync(localStylesPath, 'utf8') : '';
+      const wovenFiles = weaveHakimiInterop(rawFiles, { localStylesSrc });
+
+      for (const [relPath, content] of wovenFiles.entries()) {
+        const sandboxFile = join(sandbox, ...relPath.split('/'));
+        mkdirSync(dirname(sandboxFile), { recursive: true });
+        writeFileSync(sandboxFile, content, 'utf8');
+      }
+
+      // 4) Run strict sandbox syntax, ESM linkage, interop contract & renderer bundle verification
+      await verifySandboxIntegrity(sandbox);
+
+      // 5) Back up overwritten files into <dataDir>/upstream-backups/ before atomic write
+      const backupBase = this.dataDir
+        ? join(this.dataDir, 'upstream-backups', `v${this.baselineVersion}-to-v${targetVersion}-${Date.now()}`)
+        : '';
+      if (backupBase) {
+        try {
+          for (const relPath of wovenFiles.keys()) {
+            const orig = join(this.root, ...relPath.split('/'));
+            if (!existsSync(orig)) continue;
+            const bDst = join(backupBase, ...relPath.split('/'));
+            mkdirSync(dirname(bDst), { recursive: true });
+            cpSync(orig, bDst);
+          }
+        } catch (backupErr) {
+          this.log(`backup warning: ${backupErr.message}`);
+        }
+      }
+
+      // 6) Atomically write verified merged files into live plugin directory
+      for (const [relPath, content] of wovenFiles.entries()) {
+        const dst = join(this.root, ...relPath.split('/'));
+        mkdirSync(dirname(dst), { recursive: true });
+        const tmpFile = `${dst}.${process.pid}.tmp`;
+        writeFileSync(tmpFile, content, 'utf8');
+        renameSync(tmpFile, dst);
+      }
+
+      // 7) Persist updated upstream baseline version
+      const stamp = JSON.stringify({
+        version: targetVersion,
+        tagName: targetTag,
+        sha: this.state.latestSha || '',
+        repoSlug: UPSTREAM_REPO_SLUG,
+        updatedAt: Date.now(),
+      }, null, 2);
+      const stampTargets = [
+        join(this.root, 'sidecars', 'pet', '.upstream-version.json'),
+        this.dataDir ? join(this.dataDir, 'upstream-baseline.json') : '',
+      ].filter(Boolean);
+      for (const stampFile of stampTargets) {
+        try {
+          mkdirSync(dirname(stampFile), { recursive: true });
+          writeFileSync(stampFile, stamp, 'utf8');
+        } catch {}
+      }
+
+      this.baselineVersion = targetVersion;
+      const done = this.publish({
+        phase: 'installed',
+        currentVersion: targetVersion,
+        currentSha: this.state.latestSha || this.state.currentSha || '',
+        reason: 'smart_merge',
+        canInstall: true,
+      });
+      this.onInstalled(done);
+      return done;
+    } catch (error) {
+      const code = String(error?.message || '');
+      this.log(`upstream smart update failed: ${code}`);
+      const reason = code === 'rate_limited'
+        ? 'rate_limited'
+        : code === 'network'
+          ? 'network'
+          : /missing|SyntaxError|ERR_MODULE|import|bundle/i.test(code)
+            ? 'merge_conflict'
+            : 'install_failed';
+      return this.publish({
+        phase: reason === 'merge_conflict' ? 'available' : 'error',
+        reason,
+        canInstall: reason !== 'merge_conflict',
+      });
+    } finally {
+      try { rmSync(sandbox, { recursive: true, force: true }); } catch {}
+    }
   }
 }

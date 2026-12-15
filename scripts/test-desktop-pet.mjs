@@ -1,3 +1,7 @@
+import { fileURLToPath as __shimFileUrl } from 'node:url';
+import { dirname as __shimDir, resolve as __shimResolve } from 'node:path';
+import { installSplitSourceTestShim as __installSplitShim } from './helpers/split-source-test-shim.mjs';
+__installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -999,33 +1003,70 @@ test('desktop-pet master switch & KCFindstr/hagemi-pet-agy upstream checker: 彻
   };
 
   try {
-    // 1) 原作者仓库版本检查：对齐 v0.2.5 时为 current，发布 v0.3.2 时为 available 且禁止直接覆盖 (integrated_interop)
+    // 1) 原作者仓库版本检查与智能一键更新：对齐基线时为 current，发布新版时为 available (canInstall: true, reason: 'smart_merge')
     const upCurrent = await callRoute('GET', '/api/pet/upstream-check');
     assert.equal(upCurrent.code, 200);
     assert.equal(upCurrent.payload.ok, true);
     assert.equal(upCurrent.payload.repoSlug, 'KCFindstr/hagemi-pet-agy');
     assert.equal(upCurrent.payload.phase, 'current');
-    assert.equal(upCurrent.payload.canInstall, false);
-    assert.equal(upCurrent.payload.reason, 'integrated_interop');
+    assert.equal(upCurrent.payload.canInstall, true);
+    assert.equal(upCurrent.payload.reason, 'smart_merge');
 
     upstreamTag = 'v0.3.2';
     const upAvail = await callRoute('GET', '/api/pet/upstream-check');
     assert.equal(upAvail.code, 200);
     assert.equal(upAvail.payload.phase, 'available');
     assert.equal(upAvail.payload.latestVersion, '0.3.2');
-    assert.equal(upAvail.payload.canInstall, false);
+    assert.equal(upAvail.payload.canInstall, true);
     assert.ok(upAvail.payload.releaseUrl.endsWith('/releases/tag/v0.3.2'));
 
-    // 无 GitHub Release 仅打 Tag 时自动回退 /tags 接口，且 install() 永远是受保护空操作
+    // 无 GitHub Release 仅打 Tag 时自动回退 /tags 接口，且在沙盒副本中完整执行智能一键合并更新与备份持久化
     releaseNotFound = true;
     upstreamTag = 'v0.4.0';
-    const directUpdater = new Updater({ root: process.cwd(), fetchFn: mockUpstreamFetch });
+    const petSandbox = path.join(root, 'plugin-copy');
+    const petSandboxData = path.join(root, 'pet-data');
+    fs.cpSync(path.join(process.cwd(), 'sidecars', 'pet'), path.join(petSandbox, 'sidecars', 'pet'), { recursive: true });
+    fs.cpSync(path.join(process.cwd(), 'desktop'), path.join(petSandbox, 'desktop'), { recursive: true });
+    let installedCallbackState = null;
+    const mockSmartInstallFetch = async (url) => {
+      const u = String(url);
+      if (u.includes('/git/trees/')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            tree: [
+              { type: 'blob', path: 'sidecars/pet/lib/director.mjs' },
+              { type: 'blob', path: 'sidecars/pet/art/idle.webp' },
+              { type: 'blob', path: 'sidecars/pet/lib/bridge-interop.mjs' },
+            ],
+          }),
+        };
+      }
+      if (u.startsWith('https://raw.githubusercontent.com/')) {
+        const directorSrc = fs.readFileSync(path.join(process.cwd(), 'sidecars', 'pet', 'lib', 'director.mjs'), 'utf8');
+        return { ok: true, status: 200, text: async () => `${directorSrc}\n// synced v0.4.0\n` };
+      }
+      return mockUpstreamFetch(url);
+    };
+    const directUpdater = new Updater({
+      root: petSandbox,
+      dataDir: petSandboxData,
+      baselineVersion: '0.2.5',
+      fetchFn: mockSmartInstallFetch,
+      onInstalled: st => { installedCallbackState = st; },
+    });
     const tagFallback = await directUpdater.checkNow();
     assert.equal(tagFallback.phase, 'available');
     assert.equal(tagFallback.latestVersion, '0.4.0');
-    const afterNoopInstall = await directUpdater.install();
-    assert.equal(afterNoopInstall.phase, 'available');
-    assert.equal(afterNoopInstall.canInstall, false);
+    assert.equal(tagFallback.canInstall, true);
+    const afterSmartInstall = await directUpdater.install();
+    assert.equal(afterSmartInstall.phase, 'installed');
+    assert.equal(afterSmartInstall.currentVersion, '0.4.0');
+    assert.ok(installedCallbackState && installedCallbackState.currentVersion === '0.4.0');
+    assert.equal(fs.existsSync(path.join(petSandbox, 'sidecars', 'pet', 'art', 'idle.webp')), false, '一键更新严禁写入 .webp 二进制立绘到主包');
+    assert.match(fs.readFileSync(path.join(petSandbox, 'sidecars', 'pet', 'lib', 'director.mjs'), 'utf8'), /synced v0\.4\.0/);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(petSandboxData, 'upstream-baseline.json'), 'utf8')).version, '0.4.0');
 
     // 2) 桌宠总开关关闭 -> 彻底休眠：拦截悬浮窗/小窗/对话、停止跨端气泡镜像、同步 pet-host.json 与 Sidecar masterEnabled
     const offRes = await callRoute('POST', '/api/pet/toggle', { enabled: false });

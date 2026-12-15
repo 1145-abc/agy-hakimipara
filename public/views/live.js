@@ -339,7 +339,9 @@ function shouldHideLiveNode(el) {
   return false;
 }
 
-function updateLiveOutcomeCounts() {
+var __liveOutcomeCountsRaf = 0;
+function flushLiveOutcomeCounts() {
+  __liveOutcomeCountsRaf = 0;
   const statsEl = document.getElementById('liveOutcomeStats');
   const box = document.getElementById('liveTimeline');
   if (!box) return;
@@ -360,6 +362,15 @@ function updateLiveOutcomeCounts() {
   }
 }
 
+function updateLiveOutcomeCounts() {
+  if (typeof requestAnimationFrame !== 'function') {
+    flushLiveOutcomeCounts();
+    return;
+  }
+  if (__liveOutcomeCountsRaf) return;
+  __liveOutcomeCountsRaf = requestAnimationFrame(flushLiveOutcomeCounts);
+}
+
 function updateLiveToolsSummary(view) {
   const el = view?.toolsSummaryEl;
   if (!el) return;
@@ -373,7 +384,8 @@ function updateLiveToolsSummary(view) {
   const labels = [...new Set(list.map((t) => String(t.label || '').replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+/, '').trim()).filter(Boolean))];
   const preview = labels.slice(0, 4).join(' · ') + (labels.length > 4 ? ' …' : '');
   const failCount = list.filter((t) => t.isError).length;
-  el.textContent = `🔧 内部动作 ${list.length} 步（${preview || '工具调用'}）${failCount ? ` · 失败 ${failCount}` : ''} · ${expanded ? '点击收起' : '点击展开详情'}`;
+  const sfWrench = '<svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/></svg>';
+  el.innerHTML = `${sfWrench}<span>内部动作 ${list.length} 步（${esc(preview || '工具调用')}）${failCount ? ` · 失败 ${failCount}` : ''} · ${expanded ? '点击收起' : '点击展开详情'}</span>`;
 }
 
 function extractLiveSpokenEntries(toolName, rawArgs) {
@@ -560,6 +572,7 @@ function stopLiveActivityTickerIfIdle() {
 function ensureLiveActivityTicker() {
   if (liveActivityTicker) return;
   liveActivityTicker = setInterval(() => {
+    if (document.hidden) return;
     let anyRunning = false;
     const now = Date.now();
     for (const view of liveTurnViews.values()) {
@@ -769,7 +782,7 @@ function syncLiveSessionSelects() {
       injectSel.replaceChildren();
       const ph = document.createElement('option');
       ph.value = '';
-      ph.textContent = '选择已有或白名单会话…';
+      ph.textContent = '选择目标会话…';
       injectSel.appendChild(ph);
       for (const key of combined) {
         const opt = document.createElement('option');
@@ -779,11 +792,22 @@ function syncLiveSessionSelects() {
         opt.textContent = active ? `${label}（活跃）` : label;
         injectSel.appendChild(opt);
       }
-      if (prev && combined.includes(prev) && document.activeElement !== injectSel) injectSel.value = prev;
+      const customOpt = document.createElement('option');
+      customOpt.value = '__custom__';
+      customOpt.textContent = '手动输入会话 key…';
+      injectSel.appendChild(customOpt);
+      if (prev === '__custom__' || (prev && combined.includes(prev))) {
+        if (document.activeElement !== injectSel) injectSel.value = prev;
+      } else if (!prev && combined.length && document.activeElement !== injectSel) {
+        injectSel.value = liveFilterKey && combined.includes(liveFilterKey) ? liveFilterKey : combined[0];
+      }
     }
     const keyInput = document.getElementById('liveInjectKey');
-    if (keyInput && !keyInput.value.trim() && document.activeElement !== keyInput && combined.length) {
-      keyInput.value = liveFilterKey || combined[0];
+    if (keyInput) {
+      if (!keyInput.value.trim() && document.activeElement !== keyInput && combined.length) {
+        keyInput.value = liveFilterKey || combined[0];
+      }
+      keyInput.hidden = Boolean(injectSel && injectSel.value !== '__custom__' && combined.length > 0);
     }
   }
 }
@@ -1515,12 +1539,22 @@ async function connectLiveStream() {
     setLiveConnState('online', window.__CAT_MCP_APP__ ? '已连接 · MCP 实时流' : '已连接 · 内嵌实时流');
     await refreshLiveStatus();
     if (!mcpLivePollTimer) {
-      mcpLivePollTimer = setInterval(() => {
-        if (document.hidden) return;
-        if (currentConsolePage === 'live' || currentActiveTurns > 0) {
-          void refreshLiveStatus();
-        }
-      }, 1500);
+      let __catMcpLivePollBusy = false;
+      mcpLivePollTimer = window.HakimiPollScheduler
+        ? window.HakimiPollScheduler.register('mcp-live-status', () => refreshLiveStatus(), {
+            intervalMs: 1500,
+            pages: ['live'],
+            activePredicate: () => currentActiveTurns > 0,
+          })
+        : setInterval(() => {
+            if (document.hidden || __catMcpLivePollBusy) return;
+            if (currentConsolePage === 'live' || currentActiveTurns > 0) {
+              __catMcpLivePollBusy = true;
+              Promise.resolve(refreshLiveStatus()).catch(() => {}).finally(() => {
+                __catMcpLivePollBusy = false;
+              });
+            }
+          }, 1500);
     }
     return;
   }
@@ -1707,7 +1741,15 @@ document.getElementById('liveAbortBtn').addEventListener('click', async function
 
 document.getElementById('liveInjectSelect').addEventListener('change', (ev) => {
   const key = ev.target.value;
-  if (key) document.getElementById('liveInjectKey').value = key;
+  const keyInput = document.getElementById('liveInjectKey');
+  if (!keyInput) return;
+  if (key === '__custom__') {
+    keyInput.hidden = false;
+    keyInput.focus?.();
+  } else {
+    keyInput.hidden = true;
+    if (key) keyInput.value = key;
+  }
 });
 
 async function sendLiveInject() {
@@ -1757,13 +1799,29 @@ document.getElementById('liveInjectText').addEventListener('keydown', (ev) => {
   }
 });
 
-function setLiveViewMode(mode) {
+function setLiveViewMode(mode, { animate = true } = {}) {
+  const prevMode = liveViewMode === 'debug' ? 'debug' : 'simple';
   liveViewMode = mode === 'debug' ? 'debug' : 'simple';
   try {
     if (typeof safeStorageSet === 'function') safeStorageSet(LIVE_VIEW_MODE_STORAGE_KEY, liveViewMode);
   } catch {}
   const tl = document.getElementById('liveTimeline');
-  if (tl) tl.dataset.viewMode = liveViewMode;
+  if (tl) {
+    tl.dataset.viewMode = liveViewMode;
+    if (animate && prevMode !== liveViewMode && typeof currentConsolePage === 'string' && currentConsolePage === 'live') {
+      const dir = liveViewMode === 'debug' ? 1 : -1;
+      tl.classList.remove('is-lg-tab-enter');
+      void tl.offsetWidth;
+      tl.style.setProperty('--lg-tab-shift', `${dir * 13}px`);
+      tl.style.setProperty('--lg-tab-dir', String(dir));
+      tl.classList.add('is-lg-tab-enter');
+      tl.addEventListener('animationend', () => {
+        tl.classList.remove('is-lg-tab-enter');
+        tl.style.removeProperty('--lg-tab-shift');
+        tl.style.removeProperty('--lg-tab-dir');
+      }, { once: true });
+    }
+  }
   document.querySelectorAll('#liveViewModeGroup [data-live-mode]').forEach((btn) => {
     const active = btn.dataset.liveMode === liveViewMode;
     btn.classList.toggle('is-active', active);
@@ -1774,6 +1832,7 @@ function setLiveViewMode(mode) {
     requestAnimationFrame(() => seg.sync());
   }
 }
+window.setLiveViewMode = setLiveViewMode;
 
 (() => {
   const modeGroup = document.getElementById('liveViewModeGroup');
@@ -1782,7 +1841,7 @@ function setLiveViewMode(mode) {
       const saved = typeof safeStorageGet === 'function' ? safeStorageGet(LIVE_VIEW_MODE_STORAGE_KEY) : '';
       if (saved === 'debug' || saved === 'simple') liveViewMode = saved;
     } catch {}
-    setLiveViewMode(liveViewMode);
+    setLiveViewMode(liveViewMode, { animate: false });
     modeGroup.addEventListener('click', (ev) => {
       const btn = ev.target?.closest?.('[data-live-mode]');
       if (btn) setLiveViewMode(btn.dataset.liveMode);

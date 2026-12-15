@@ -1,3 +1,8 @@
+import { fileURLToPath as __shimFileUrl } from 'node:url';
+import { dirname as __shimDir, resolve as __shimResolve } from 'node:path';
+import { installSplitSourceTestShim as __installSplitShim } from './helpers/split-source-test-shim.mjs';
+__installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
+import { assembleConsoleTemplate } from '../src/console-template-assembler.js';
 // 抖音专用浏览器控制、限时自主观看、安全防绕过、日报生成与 MCP 接线离线单测。
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -445,7 +450,7 @@ test('bridge & mcp-onebot-safe Douyin wiring completeness', () => {
     assert.ok(mcpSrc.includes(`'${toolName}'`), `mcp-onebot-safe.js missing ${toolName}`);
   }
   const cdpSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'douyin-cdp.js'), 'utf8');
-  const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+  const htmlSrc = assembleConsoleTemplate(path.join(process.cwd(), 'public', 'console.html'));
   const viewSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'douyin.js'), 'utf8');
   assert.match(cdpSrc, /PICK_ACTIVE_VIDEO_JS/);
   assert.match(cdpSrc, /readUnreadDirectMessages/);
@@ -659,7 +664,7 @@ test('douyin live-room: 只读看直播 URL 校验、路由接线、护栏拦截
   }
 
   const mcpSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-onebot-safe.js'), 'utf8');
-  const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+  const htmlSrc = assembleConsoleTemplate(path.join(process.cwd(), 'public', 'console.html'));
   const viewSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'douyin.js'), 'utf8');
   assert.match(mcpSrc, /'douyin_open_live'/);
   assert.match(htmlSrc, /id="dyLiveUrlInput"/);

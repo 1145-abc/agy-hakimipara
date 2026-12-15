@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { mock } from 'node:test';
 import { createSharedMemoryStore, normalizeSharedMemoryConfig } from '../src/shared-memory.js';
 import { decide } from '../cat-workspace/.agents/plugins/qq-cat-runtime/guard-hook.mjs';
 import { evaluateClientHook } from '../hooks/client-guard.mjs';
@@ -308,6 +309,44 @@ try {
   assert.equal(ownerFullStore.removeById(ownerIds[1], { canWriteOwner: true }).ok, true);
   assert.equal(ownerFullStore.upsert({ content: '群777001第1条成功', visibility: 'public', source: 'group:777001', canWriteOwner: false }).ok, true);
   assert.equal(ownerFullStore.upsert({ content: '群777001第2条成功', visibility: 'public', source: 'group:777001', canWriteOwner: false }).ok, true);
+
+  // 15. 只复用未改动条目的分词，查询、权限和最终提示词仍逐次计算。
+  const recall = createSharedMemoryStore({ filePath: path.join(tmpDir, 'recall.json') });
+  const writer = { canWriteOwner: true };
+  recall.upsert({ ...writer, content: '山顶观星 orion', visibility: 'owner' });
+  const shared = recall.upsert({ ...writer, content: '公园夜游 orion', visibility: 'public' }).entry;
+  const inject = (contextQuery, owner = false) => recall.buildPromptInjection({
+    contextQuery, isOwnerSession: owner, isGroupSession: !owner,
+  });
+  // 用英文查询，让中文分词调用仅来自文档。计数不依赖机器速度，兼容无 ICU 的运行时。
+  const segment = typeof globalThis.Intl?.Segmenter === 'function' ? mock.method(Intl.Segmenter.prototype, 'segment') : null;
+  try {
+    const publicPrompt = inject('orion');
+    assert.match(publicPrompt, /公园夜游/);
+    assert.doesNotMatch(publicPrompt, /山顶观星|主人专属/);
+    if (segment) assert.equal(segment.mock.callCount(), 1, '群聊应在分词前排除主人条目');
+    const privatePrompt = inject('orion', true);
+    assert.match(privatePrompt, /山顶观星/);
+    assert.match(privatePrompt, /公园夜游/);
+    assert.equal(inject('orion'), publicPrompt);
+    assert.equal(inject('orion', true), privatePrompt);
+    assert.equal(inject('cedar', true), '');
+    if (segment) assert.equal(segment.mock.callCount(), 2, '重复或更换查询不应重新分词未变的文档');
+
+    recall.updateById(shared.id, { content: '森林徒步 cedar' }, writer);
+    assert.equal(inject('orion'), '');
+    assert.match(inject('cedar', true), /森林徒步/);
+    assert.match(inject('cedar'), /森林徒步/);
+    if (segment) assert.equal(segment.mock.callCount(), 3, '编辑后只重分词修改的文档');
+    recall.updateById(shared.id, { visibility: 'owner' }, writer);
+    assert.equal(inject('cedar'), '', '转私密后群聊不能使用旧结果');
+    assert.match(inject('cedar', true), /主人专属.*森林徒步/);
+    assert.equal(recall.removeById(shared.id, writer).ok, true);
+    assert.equal(inject('cedar', true), '', '删除后不得召回');
+    assert.match(inject('orion', true), /山顶观星/);
+  } finally {
+    segment?.mock.restore();
+  }
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }

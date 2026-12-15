@@ -1,3 +1,4 @@
+import { computeAdaptiveCursorPollIntervalMs } from '../src/desktop-cursor-backoff.js';
 // Hagemi's floating desktop window. One frameless, transparent, always-on-top window covers the
 // work area of one display, and her usual renderer runs inside it, loaded from the sidecar's own
 // loopback server with its token, exactly like the side pane. Everything but her and her open
@@ -33,6 +34,14 @@ if (process.platform === 'win32') app.setAppUserModelId('Hagemi.Pet');
 // She animates while other windows have focus, so Chromium must not throttle her.
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
+// Prevent transparent swapchain partial dirty-rect presentation and GPU SharedImage / MPO colour-space shifts from tinting the pet's stage bounding box over underlying glass UI.
+app.commandLine.appendSwitch('force-color-profile', 'srgb');
+app.commandLine.appendSwitch('disable-accelerated-2d-canvas');
+app.commandLine.appendSwitch('ui-disable-partial-swap');
+if (process.platform === 'win32') {
+  app.commandLine.appendSwitch('disable-direct-composition-video-overlays');
+  app.commandLine.appendSwitch('disable-features', 'DirectCompositionOverlays,DirectCompositionSoftwareOverlays,CanvasOopRasterization');
+}
 
 let win = null, tray = null, interactive = false, focused = false, shown = true;
 // Her own "Hide for 1 hour" hides her inside a window that is still shown.
@@ -114,14 +123,35 @@ function create() {
 
 // The cursor, wherever it is: she follows it with her eyes, and her page answers whether it is
 // over her or one of her panels, which decides whether this window catches the mouse.
-let lastPoint = { x: NaN, y: NaN }, lastSentAt = 0;
+let lastPoint = { x: NaN, y: NaN }, lastSentAt = 0, lastMovedAt = 0;
+let cachedIdleSec = 0, cachedIdleReadAt = 0;
+export { computeAdaptiveCursorPollIntervalMs };
 function pollCursor() {
-  if (!alive() || !shown) return;
+  if (!alive() || !shown) return 250;
   const point = screen.getCursorScreenPoint(), bounds = win.getBounds(), now = Date.now();
-  if (point.x === lastPoint.x && point.y === lastPoint.y && now - lastSentAt < 1000) return;
+  const moved = point.x !== lastPoint.x || point.y !== lastPoint.y;
+  if (moved) lastMovedAt = now;
+  if (now - cachedIdleReadAt >= 1000) {
+    cachedIdleSec = powerMonitor.getSystemIdleTime();
+    cachedIdleReadAt = now;
+  }
+  const margin = 140;
+  const nearWindow = point.x >= bounds.x - margin && point.x <= bounds.x + bounds.width + margin
+    && point.y >= bounds.y - margin && point.y <= bounds.y + bounds.height + margin;
+  const nextInterval = computeAdaptiveCursorPollIntervalMs({
+    shown,
+    petHidden,
+    interactive,
+    focused,
+    nearWindow,
+    stationaryMs: lastMovedAt > 0 ? (now - lastMovedAt) : 0,
+    idleSec: cachedIdleSec,
+  });
+  if (!moved && now - lastSentAt < 1000) return nextInterval;
   lastPoint = point;
   lastSentAt = now;
-  win.webContents.send('hagemi:cursor', { x: point.x - bounds.x, y: point.y - bounds.y, idleMs: powerMonitor.getSystemIdleTime() * 1000 });
+  win.webContents.send('hagemi:cursor', { x: point.x - bounds.x, y: point.y - bounds.y, idleMs: cachedIdleSec * 1000 });
+  return nextInterval;
 }
 
 ipcMain.on('hagemi:interactive', (event, value) => {
@@ -240,7 +270,11 @@ app.whenReady().then(() => {
   // All taken: the tray still works.
   buildTray();
   for (const change of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(change, () => { fit(); buildTray(); });
-  setInterval(pollCursor, 16);
+  const scheduleCursorTick = () => {
+    const waitMs = pollCursor() || 64;
+    setTimeout(scheduleCursorTick, waitMs);
+  };
+  scheduleCursorTick();
   watchHost();
 });
 

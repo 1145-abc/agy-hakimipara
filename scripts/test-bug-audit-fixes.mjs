@@ -1,3 +1,8 @@
+import { fileURLToPath as __shimFileUrl } from 'node:url';
+import { dirname as __shimDir, resolve as __shimResolve } from 'node:path';
+import { installSplitSourceTestShim as __installSplitShim } from './helpers/split-source-test-shim.mjs';
+__installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
+import { assembleConsoleTemplate } from '../src/console-template-assembler.js';
 /**
  * 全仓深度审计修复回归单测 (scripts/test-bug-audit-fixes.mjs)
  *
@@ -411,7 +416,7 @@ try {
   assert.equal(autoVoiceDefault.convert, false);
   assert.equal(autoVoiceDefault.reason, 'zero_probability');
 
-  const consoleHtmlSrc = fs.readFileSync(new URL('../public/console.html', import.meta.url), 'utf8');
+  const consoleHtmlSrc = assembleConsoleTemplate(new URL('../public/console.html', import.meta.url));
   assert.match(consoleHtmlSrc, /id="v2ScPrivVoiceProbVal"[^>]*>0%</);
   assert.match(consoleHtmlSrc, /id="v2ScPrivVoiceProb"[^>]*value="0"/);
   assert.match(consoleHtmlSrc, /id="v2ScGroupVoiceProbVal"[^>]*>0%</);
@@ -493,7 +498,26 @@ try {
   assert.equal(allowedGroupSpeak.status, 200, '权限矩阵开启 sendVoice 后群聊 qq_speak 应正常放行');
   assert.equal(speakCalled, 1);
 
-  console.log('✅ test-bug-audit-fixes: 7 项深度审计与语音默认归零回归断言全部通过');
+  // ── 8–12. PR #58 / Issue #57 核心回归断言 ──
+  const gDarkCss = fs.readFileSync(path.join(process.cwd(), 'public', 'styles', 'google-dark.css'), 'utf8');
+  assert.ok(gDarkCss.includes('button.v2-speed-pill.is-active'), 'Bug #8: google-dark.css 需补齐回复速度胶囊 .is-active');
+  assert.ok(gDarkCss.includes('button.mem-filter-pill.is-active'), 'Bug #8: google-dark.css 需补齐记忆筛选胶囊 .is-active');
+  assert.ok(gDarkCss.includes('button.live-outcome-chip.is-active'), 'Bug #8: google-dark.css 需补齐实时围观胶囊 .is-active');
+  assert.ok(gDarkCss.includes('button.wp-kind-tab.is-active'), 'Bug #8: google-dark.css 需补齐壁纸分类胶囊 .is-active');
+
+  const routerJs = (fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'router.js'), 'utf8') + '\n' + fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'overview-dashboard.js'), 'utf8'));
+  assert.ok(routerJs.includes("if (c.activePreset === '')") && routerJs.includes("return '手动微调'"), 'Bug #9: 总览页需识别 activePreset === "" 手动微调');
+
+  const lockJs = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge', 'bootstrap-fs-and-lock.js'), 'utf8');
+  assert.ok(lockJs.includes("execFileSync('netstat'") && lockJs.includes('windowsHide: true'), 'Bug #10: netstat 需携带 windowsHide: true');
+
+  const memRouteJs = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'memory-v2.js'), 'utf8');
+  assert.ok(memRouteJs.includes("summary: body?.summary !== undefined ? String(body.summary || '').trim() : undefined"), 'Bug #11: /api/memory-v2/profile 局部更新不得清空摘要');
+
+  const memViewJs = (fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'memory.js'), 'utf8') + '\n' + fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'memory-starmap.js'), 'utf8'));
+  assert.ok(memViewJs.includes('const prevScrollTop = profList.scrollTop;') && memViewJs.includes('profList.scrollTop = prevScrollTop;'), 'Bug #12: 成员列表刷新需保留 scrollTop');
+
+  console.log('✅ test-bug-audit-fixes: 12 项深度审计、语音默认归零与 PR #58 回归断言全部通过');
 } finally {
   try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch {}
 }

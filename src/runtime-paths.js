@@ -252,12 +252,14 @@ export function ensureRuntimeInitialized(dataDir = resolveDataDir(), runtimeOpts
     }
   }
 
-  // 首次初始化时若未选择角色，默认启用「星空猫娘」人格卡（回退「小猫」）；默认运行模式设为 reserved2（二代仿真）
+  // 首次初始化时若未选择角色，默认启用「双子星猫」人格卡（依次回退「星空猫娘」/「小猫」）；默认运行模式设为 reserved2（二代仿真）
   const roleStatePath = path.join(dataDir, 'state', 'current-role.json');
   if (!fs.existsSync(roleStatePath)) {
-    const defaultRole = fs.existsSync(path.join(dstRolesDir, '星空猫娘.md'))
-      ? '星空猫娘'
-      : (fs.existsSync(path.join(dstRolesDir, '小猫.md')) ? '小猫' : '');
+    const defaultRole = fs.existsSync(path.join(dstRolesDir, '双子星猫.md'))
+      ? '双子星猫'
+      : (fs.existsSync(path.join(dstRolesDir, '星空猫娘.md'))
+        ? '星空猫娘'
+        : (fs.existsSync(path.join(dstRolesDir, '小猫.md')) ? '小猫' : ''));
     if (defaultRole) {
       fs.writeFileSync(roleStatePath, `${JSON.stringify({ role: defaultRole, mode: 'active' }, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
     }

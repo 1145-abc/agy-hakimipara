@@ -200,8 +200,10 @@ export function createSidecarRequestHandler({
       return;
     }
 
-    if (req.method === 'GET' && (pathname === '/author-avatar.jpg' || pathname === '/feedback-qq-qr.jpg')) {
-      const names = pathname === '/feedback-qq-qr.jpg' ? ['feedback-qq-group-qr.jpg', 'feedback-qq-qr.jpg'] : ['author-avatar.jpg'];
+    if (req.method === 'GET' && (pathname === '/author-avatar.jpg' || pathname === '/feedback-qq-qr.jpg' || pathname === '/feedback-qq-qr-light.jpg')) {
+      const names = pathname === '/feedback-qq-qr-light.jpg'
+        ? ['feedback-qq-group-qr-light.jpg', 'feedback-qq-qr-light.jpg']
+        : (pathname === '/feedback-qq-qr.jpg' ? ['feedback-qq-group-qr.jpg', 'feedback-qq-qr.jpg'] : ['author-avatar.jpg']);
       const candidates = names.flatMap((n) => [path.join(codeRoot, 'assets', n), path.join(codeRoot, 'public', n)]);
       const hitPath = candidates.find((p) => fs.existsSync(p));
       if (!hitPath) {

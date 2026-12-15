@@ -35,6 +35,7 @@ export function createSnapshotAndNoticesRuntime({
   onOwnerPrivateIncomingV2,
   onOwnerPrivateSentV2,
   onOwnerCrossChannelBubble = null,
+  recordSlangUsedOnSendV2 = null,
   recordSmartChimeReply,
   redactKnownTokensOnly,
   resolveSessionRole,
@@ -203,6 +204,9 @@ export function createSnapshotAndNoticesRuntime({
     }
     if ((typeof isOwnerChatSessionKey === 'function' ? isOwnerChatSessionKey : isOwnerQqSessionKey)(key) && list.length > 0) {
       onOwnerPrivateSentV2(key, st, list);
+    }
+    if (list.length > 0 && typeof recordSlangUsedOnSendV2 === 'function') {
+      try { recordSlangUsedOnSendV2(key, st, list); } catch {}
     }
     const joinedSent = list.map((x) => String(x ?? '')).join('\n');
     if (list.length > 0 && typeof onOwnerCrossChannelBubble === 'function') {
@@ -600,12 +604,36 @@ export function createSnapshotAndNoticesRuntime({
     return entry;
   }
 
+  function warmIncomingMediaForWake(key, messageRef, mediaList, { maxImages = 2 } = {}) {
+    if (typeof fetchMediaData !== 'function' || !key || messageRef == null || messageRef === '') return null;
+    const list = Array.isArray(mediaList) ? mediaList : [];
+    const items = list
+      .filter((it) => it && !['video', 'record', 'audio'].includes(it.kind))
+      .slice(0, Math.max(1, Number(maxImages) || 2));
+    if (!items.length) return null;
+    return loadSnapshotImages(key, messageRef, items);
+  }
+
   async function preCacheWakeSnapshotImages(key, wakeSnapshot, { maxImages = 2, timeoutMs = 2200, timing = null } = {}) {
     if (typeof findMessageMedia !== 'function' || typeof fetchMediaData !== 'function') return [];
     const msgs = wakeSnapshot?.messages || [];
+    const pendingFc = pendingFactCheckByKey?.get?.(key);
+    const fcLockedRefs = (
+      pendingFc
+      && (Date.now() - Number(pendingFc.at || 0)) < 10 * 60_000
+      && Array.isArray(pendingFc.targetMessageRefs)
+      && pendingFc.targetMessageRefs.length > 0
+    )
+      ? new Set(pendingFc.targetMessageRefs.map((r) => String(r)))
+      : null;
     const jobs = [];
     let remaining = maxImages;
     for (let i = msgs.length - 1; i >= 0 && remaining > 0; i--) {
+      if (fcLockedRefs) {
+        const msgIdStr = msgs[i]?.messageId != null ? String(msgs[i].messageId) : '';
+        const seqStr = msgs[i]?.seq != null ? String(msgs[i].seq) : '';
+        if (!fcLockedRefs.has(msgIdStr) && !fcLockedRefs.has(seqStr)) continue;
+      }
       const ref = msgs[i]?.messageId ?? msgs[i]?.seq;
       if (ref == null || ref === '') continue;
       const media = findMessageMedia(key, String(ref));
@@ -682,10 +710,19 @@ export function createSnapshotAndNoticesRuntime({
     }
     if (v2ToolEnabled('getRecent') && maxRecent > 0) {
       const unread = new Set(st.unread.map((m) => m.seq));
-      const recent = st.recentMessages
+      let recentCandidates = st.recentMessages
         .filter((m) => (!Number.isSafeInteger(m.seq) || !unread.has(m.seq))
-          && (!minRecentAfterSeq || (Number.isSafeInteger(m.seq) && m.seq > minRecentAfterSeq)))
-        .slice(-maxRecent);
+          && (!minRecentAfterSeq || (Number.isSafeInteger(m.seq) && m.seq > minRecentAfterSeq)));
+      const deltaSeen = (!minRecentAfterSeq && opts?.deltaSeenSeqs instanceof Set && opts.deltaSeenSeqs.size > 0)
+        ? opts.deltaSeenSeqs
+        : null;
+      if (deltaSeen) {
+        const anchorKeep = Math.max(0, Math.min(maxRecent, Number(opts?.deltaAnchorRecent ?? 2) || 0));
+        const seenAnchors = recentCandidates.filter((m) => Number.isSafeInteger(m?.seq) && deltaSeen.has(m.seq)).slice(-anchorKeep);
+        const anchorSet = new Set(seenAnchors);
+        recentCandidates = recentCandidates.filter((m) => !Number.isSafeInteger(m?.seq) || !deltaSeen.has(m.seq) || anchorSet.has(m));
+      }
+      const recent = recentCandidates.slice(-maxRecent);
       for (const msg of recent.reverse()) if (!tryAdd('recent', msg)) break;
       packet.recent.reverse();
     }
@@ -733,6 +770,7 @@ export function createSnapshotAndNoticesRuntime({
     wakeReasonSeq,
     findV2MessageBySeq,
     buildTimeSenseLine,
+    warmIncomingMediaForWake,
     preCacheWakeSnapshotImages,
     buildWakeSnapshotV2,
     replyTimingV2,

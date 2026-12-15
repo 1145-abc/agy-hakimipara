@@ -405,6 +405,8 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
       queryText: cleanQuery,
       limit: cfg.promptInjectMax,
       getText: (it) => it.content,
+      // 未改动的条目保持对象身份，仅复用 BM25 分词统计，不缓存权限或召回结果。
+      getDocumentKey: (it) => it,
       isPinned: (it) => Boolean(it.pinned),
       getTime: (it) => Number(it.updatedAt) || 0,
       ...(cleanQuery ? {

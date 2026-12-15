@@ -10,6 +10,12 @@
  */
 
 import { resolveCircadianPhase } from './companion-state.js';
+import {
+  getActiveTransientUserState,
+  normalizeReceptivityHistory,
+  normalizeThoughtOutbox,
+} from './autonomy-v20.js';
+import { getUpcomingMajorFestival, toBeijingYmd } from './lunar-days.js';
 
 export const VALID_OWNER_PROACTIVE_TIERS = ['sleep', 'low', 'mid', 'high'];
 export const VALID_ALARM_TIERS = ['low', 'mid', 'high'];
@@ -17,6 +23,8 @@ export const VALID_OWNER_PROACTIVE_PLATFORMS = ['last_active', 'qq', 'wechat'];
 
 export const OWNER_PROACTIVE_EVENT_CATEGORIES = Object.freeze({
   busy_guard: { key: 'busy_guard', label: '忙碌免打扰护栏' },
+  due_promise: { key: 'due_promise', label: '到期约定与承诺兑现' },
+  special_day: { key: 'special_day', label: '生日纪念日与节令祝福' },
   follow_up: { key: 'follow_up', label: '未完话头与状态回访' },
   circadian_care: { key: 'circadian_care', label: '作息节律与三餐关怀' },
   life_share: { key: 'life_share', label: '猫猫日常与冲浪分享' },
@@ -351,6 +359,8 @@ export function normalizeOwnerProactiveState(raw = {}) {
   const rawEvents = Array.isArray(src.recentProactiveEvents) ? src.recentProactiveEvents : [];
   return {
     lastChatTime: Number(src.lastChatTime) || 0,
+    lastOwnerIncomingAt: Number(src.lastOwnerIncomingAt) || 0,
+    lastFarewellAt: Number(src.lastFarewellAt) || 0,
     unansweredProactiveCount: Math.max(0, Math.round(Number(src.unansweredProactiveCount) || 0)),
     consecutiveSilentCount: Math.max(0, Math.round(Number(src.consecutiveSilentCount) || 0)),
     isSleeping: src.isSleeping === true,
@@ -361,6 +371,8 @@ export function normalizeOwnerProactiveState(raw = {}) {
     tempActiveUntil: Number(src.tempActiveUntil) || 0,
     proactiveNextAt: Number(src.proactiveNextAt) || 0,
     ownerGoodnightAt: Number(src.ownerGoodnightAt) || 0,
+    lastSpecialDayGreetTag: String(src.lastSpecialDayGreetTag || '').slice(0, 48),
+    pendingSpecialDayGreetTag: '',
     lastProactiveCategory: String(src.lastProactiveCategory || '').slice(0, 32),
     recentProactiveEvents: rawEvents
       .filter((e) => e && typeof e === 'object' && e.category)
@@ -371,6 +383,11 @@ export function normalizeOwnerProactiveState(raw = {}) {
         summary: String(e.summary || '').slice(0, 100),
         ts: Number(e.ts) || 0,
       })),
+    receptivityHistory: normalizeReceptivityHistory(src.receptivityHistory),
+    thoughtOutbox: normalizeThoughtOutbox(src.thoughtOutbox),
+    activeOutboxId: '',
+    pendingPromiseId: 0,
+    transientUserState: getActiveTransientUserState(src.transientUserState) || null,
     pendingProactiveTurn: false,
     pendingProactiveTierLabel: '',
     pendingProactiveCategory: '',
@@ -482,6 +499,12 @@ export function classifyOwnerProactiveEvent({
   companionSnapshot = null,
   dailyScheduleSlot = null,
   memoryHint = '',
+  duePromises = [],
+  upcomingSpecialDays = [],
+  todayFestival = undefined,
+  claimedThought = null,
+  dormantFact = null,
+  transientUserState = null,
 } = {}) {
   const bjNow = getBeijingTimeParts(nowTs);
   const effLastChat = Math.max(Number(lastChatTime) || 0, Number(lastOwnerAt) || 0);
@@ -502,6 +525,24 @@ export function classifyOwnerProactiveEvent({
     isSleeping: Boolean(op?.isSleeping),
     lastWokeUpAt: Number(op?.lastWokeUpAt) || 0,
   });
+
+  const topPromise = Array.isArray(duePromises) && duePromises.length > 0 ? duePromises[0] : null;
+  // 0) 最高优先级硬锚点：未了约定账本已到期的承诺（允许穿透忙碌静默护栏准时提醒）
+  if (topPromise && topPromise.content) {
+    const actorDesc = topPromise.actor === 'bot' ? '你之前答应过主人' : '主人之前立下约定';
+    return {
+      category: 'due_promise',
+      label: OWNER_PROACTIVE_EVENT_CATEGORIES.due_promise.label,
+      score: 98,
+      promiseId: Number(topPromise.id) || 0,
+      summary: `${actorDesc}：「${topPromise.content}」，现在已经到约定的时间点啦`,
+      recommendSilence: false,
+      silenceReason: '',
+      angleGuide: `围绕到期的约定「${topPromise.content}」自然开口提醒或兑现承诺，像真把他的话放在心上的身边人，简短温暖不机械。`,
+      secondaryGuide: '顺口问一句进展或要不要帮忙，不施压。',
+      circadian: circ,
+    };
+  }
 
   const recentCats = Array.isArray(op?.recentProactiveEvents)
     ? op.recentProactiveEvents.map((e) => e?.category).filter(Boolean)
@@ -541,6 +582,52 @@ export function classifyOwnerProactiveEvent({
   }
 
   const candidates = [];
+  const ymdNow = toBeijingYmd(nowTs);
+  const todaySpecial = (Array.isArray(upcomingSpecialDays) ? upcomingSpecialDays : [])
+    .find((d) => d && d.daysUntil === 0 && d.title);
+  const effFestival = todayFestival !== undefined ? todayFestival : getUpcomingMajorFestival(nowTs, 0);
+  const festToday = (effFestival && effFestival.daysUntil === 0 && Array.isArray(effFestival.festivals) && effFestival.festivals.length > 0)
+    ? effFestival
+    : null;
+  if (todaySpecial || festToday) {
+    const tagLabel = todaySpecial ? todaySpecial.title : festToday.festivals[0];
+    const greetTag = `${ymdNow.year}-${ymdNow.month}-${ymdNow.day}:${tagLabel}`;
+    if (op?.lastSpecialDayGreetTag !== greetTag) {
+      const isPersonalDay = Boolean(todaySpecial);
+      candidates.push({
+        category: 'special_day',
+        label: OWNER_PROACTIVE_EVENT_CATEGORIES.special_day.label,
+        score: isPersonalDay ? 96 : 89,
+        specialDayGreetTag: greetTag,
+        summary: isPersonalDay
+          ? (todaySpecial.countdownText || `今天是${todaySpecial.title}`)
+          : `${festToday.label}，适合送上今日专属节令问候`,
+        recommendSilence: false,
+        silenceReason: '',
+        angleGuide: isPersonalDay
+          ? `今天是「${todaySpecial.title}」，真诚自然地送上你的专属祝福与偏爱（1~2 句话，像真把日子记在心上的身边人）。`
+          : `${festToday.label}，结合节日氛围随口问候主人怎么过或吃点什么好（轻快温暖，别背群发祝福语）。`,
+        secondaryGuide: '保持专属亲昵感，一句点到即止，今天只祝贺这一次。',
+        circadian: circ,
+      });
+    }
+  }
+  if (claimedThought && claimedThought.title) {
+    const thCat = OWNER_PROACTIVE_EVENT_CATEGORIES[claimedThought.category] ? claimedThought.category : 'life_share';
+    candidates.push({
+      category: thCat,
+      label: OWNER_PROACTIVE_EVENT_CATEGORIES[thCat].label,
+      score: Math.max(89, Number(claimedThought.priority) || 91),
+      outboxId: claimedThought.id,
+      promiseId: Number(claimedThought.promiseId) || 0,
+      summary: `待发思绪信箱：「${claimedThought.title}」`,
+      recommendSilence: false,
+      silenceReason: '',
+      angleGuide: claimedThought.angle || `围绕你刚攒下的这条小思绪「${claimedThought.title}」自然跟主人聊一句。`,
+      secondaryGuide: '像随手发消息一样轻快自然，不用逼问回复。',
+      circadian: circ,
+    });
+  }
   const pushCandidate = (catKey, baseScore, summary, angleGuide, secondaryGuide) => {
     let score = baseScore;
     if (catKey === lastCat) score -= 20;
@@ -656,15 +743,28 @@ export function classifyOwnerProactiveEvent({
     );
   }
 
-  // 5) 记忆回响与旧事惦记 (memory_echo)
-  const cleanMem = String(memoryHint || '').replace(/\s+/g, ' ').trim().slice(0, 110);
+  // 5) 记忆回响与沉睡记忆拾起 (memory_echo)
+  const dormantContent = dormantFact?.content ? String(dormantFact.content).trim() : '';
+  const cleanMem = String(memoryHint || dormantContent || '').replace(/\s+/g, ' ').trim().slice(0, 110);
   if (cleanMem && elapsedMin >= 110) {
+    const isDormant = !memoryHint && Boolean(dormantContent);
     pushCandidate(
       'memory_echo',
-      77,
-      `结合记忆线索「${cleanMem}」触发自然惦记`,
-      `突然想起和主人有关的这件小事/喜好（参考：${cleanMem}），顺嘴提一句或问个后续，像平时脑子里装着他的事一样自然。`,
+      isDormant ? 80 : 77,
+      `结合${isDormant ? '沉睡记忆拾起' : '记忆线索'}「${cleanMem}」触发自然惦记`,
+      `突然想起和主人有关的这件旧事/喜好（参考：${cleanMem}），顺嘴提一句或问个近况，像平时脑子里装着他的事一样自然。`,
       '只挑其中一个小切口随口一提，不要把整条记忆背诵出来。',
+    );
+  }
+
+  const activeTransient = getActiveTransientUserState(transientUserState || op?.transientUserState, nowTs);
+  if (activeTransient && elapsedMin >= 35 && !candidates.some((c) => c.category === 'follow_up')) {
+    pushCandidate(
+      'follow_up',
+      83,
+      `近 2 小时主人瞬时状态镜像为【${activeTransient.tag}】（「${activeTransient.snippet}」）`,
+      `结合主人刚才【${activeTransient.tag}】的状态自然轻声问候半句（1句话即可，零压力）。`,
+      '保持松弛体贴，不查户口。',
     );
   }
 
@@ -710,6 +810,9 @@ export function buildOwnerProactivePrompt({
   companionSnapshot = null,
   dailyScheduleSlot = null,
   memoryHint = '',
+  duePromises = [],
+  dormantFact = null,
+  transientUserState = null,
 } = {}) {
   const cleanKey = String(sessionKey || '').trim();
   const keyHeaderLine = cleanKey ? `目标会话 key：${cleanKey}\n` : '';
@@ -718,6 +821,7 @@ export function buildOwnerProactivePrompt({
     : `${slotName || '当前时段'} · ${tierLabel || '中档'}`;
   const timeBlock = buildOwnerTimeSummaryBlock({ nowTs, lastChatTime, lastOwnerAt, lastAiAt, periodDesc });
   const historyBlock = formatRecentHistoryForOwnerProactive(recentMessages, 18);
+  const activeTransient = getActiveTransientUserState(transientUserState || op?.transientUserState, nowTs);
   const ev = proactiveEvent || classifyOwnerProactiveEvent({
     nowTs,
     schedule,
@@ -728,10 +832,16 @@ export function buildOwnerProactivePrompt({
     companionSnapshot,
     dailyScheduleSlot,
     memoryHint,
+    duePromises,
+    dormantFact,
+    transientUserState: activeTransient,
   });
   const circ = ev.circadian;
   const circLine = circ && circ.phase !== 'awake'
     ? `\n当前生理作息过渡态：【${circ.label}】（${circ.phase === 'waking' ? `清醒进度 ${Math.round(circ.wakeProgress * 100)}%` : `困意 ${Math.round(circ.drowsiness * 100)}%`}）—— ${circ.promptHint}`
+    : '';
+  const transientLine = activeTransient
+    ? `\n主人近 2 小时瞬时状态镜像：【${activeTransient.tag}】（原话线索：「${activeTransient.snippet}」）`
     : '';
   const recentCats = Array.isArray(op?.recentProactiveEvents)
     ? op.recentProactiveEvents.slice(-3).map((e) => e.label || e.category).filter(Boolean)
@@ -744,7 +854,7 @@ export function buildOwnerProactivePrompt({
     : '';
 
   return `[系统指令 - 主动消息触发]
-${keyHeaderLine}${timeBlock}${circLine}
+${keyHeaderLine}${timeBlock}${circLine}${transientLine}
 
 【最近聊天记录（带北京时间）】
 ${historyBlock}
@@ -763,6 +873,7 @@ ${silenceLead}   - 如果主人最后一句说去洗澡、开会、上课、开�
 
 3. 严禁事项：
    - 绝对不要机械复读你上一条主动消息的原话或句式。
+   - 严禁出现任何道德绑架或索取式幽怨话术（如“你是不是烦我了/怎么一直不理我/我一直在等你回消息”），保持独立轻盈的陪伴感。
    - 控制在 1~2 句话以内，像随手发${cleanKey.startsWith('wechat:') ? '微信' : ' QQ '}一样自然亲近，严禁长篇大论。
    - 决定发言则用 qq_send_message${cleanKey ? `(key="${cleanKey}", ...)` : ''} 发送（可附 throughSeq 一步收尾）；决定不打扰则仅调用 qq_mark_read${cleanKey ? `(key="${cleanKey}")` : ''} 结束回合。`;
 }

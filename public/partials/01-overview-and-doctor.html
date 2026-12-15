@@ -1,0 +1,249 @@
+<section id="section-observability" data-page="overview" class="card span-all">
+          <div class="wake-monitor-head u-mb-8">
+            <div class="ov-head-left">
+              <div class="u-flex-row">
+                <h2 style="margin:0">实时监控预览</h2>
+                <span class="pill" id="ovLiveBadge">待命中</span>
+              </div>
+              <div id="ovActivityInline" class="ov-stat-bar">
+                <span class="ov-stat-chip" title="桥接运行时长"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 1.8"/></svg>运行 <strong id="obsUptimeText">—</strong></span>
+                <span class="ov-stat-chip" title="进程常驻内存 (RSS)"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></svg>内存 <strong id="ovStatMem">—</strong></span>
+                <span class="ov-stat-chip" title="发言 / 潜水回合数"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 14.5a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>发言/潜水 <strong id="ovStatTurns">0 / 0</strong></span>
+                <span class="ov-stat-chip" title="回复率"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>回复率 <strong id="ovStatRate">—</strong></span>
+                <span class="ov-stat-chip" title="平均响应耗时"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/></svg>平均响应 <strong id="ovStatLat">—</strong></span>
+                <span class="ov-stat-chip" id="ovStatFfmpegChip" title="FFmpeg 动图抽帧与音频转码依赖状态"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9h18M3 15h18M8 4v16M16 4v16"/></svg>动图 <strong id="ovStatFfmpeg">检测中</strong></span>
+              </div>
+            </div>
+            <button type="button" class="small" data-view="live">进入实时围观 →</button>
+          </div>
+          <div id="ovFfmpegNotice" class="meta lg-inset-box u-mb-8" style="padding:8px 12px" hidden></div>
+          <div class="ov-live-list">
+            <div id="overviewLivePreviewList" class="ov-tile-slot">
+              <button type="button" class="ov-live-item is-idle" data-live-open="1" title="点击进入实时围观">
+                <div class="ov-tile-kicker">
+                  <span><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 14.5a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>最新动态</span>
+                  <span class="ov-tile-kicker-right"><span class="ov-tile-time">—</span><span class="ov-tile-arrow" aria-hidden="true">↗</span></span>
+                </div>
+                <div class="ov-tile-main"><i class="ov-dot is-idle"></i><span class="ov-tile-val">安静待命中</span></div>
+                <div class="ov-tile-sub"><span class="ov-tile-ellipsis">收到消息后在此实时预览最新动态</span></div>
+              </button>
+            </div>
+            <button type="button" id="ovPresetTile" class="ov-live-item" data-view="social-v2" title="点击配置发言模式与功能开关">
+              <div class="ov-tile-kicker">
+                <span><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="10" cy="18" r="2"/></svg>发言档位</span>
+                <span class="ov-tile-kicker-right"><span class="ov-tile-time" id="ovPresetMeta">—</span><span class="ov-tile-arrow" aria-hidden="true">↗</span></span>
+              </div>
+              <div class="ov-tile-main"><i class="ov-dot is-idle" id="ovPresetDot"></i><span class="ov-tile-val" id="ovPresetName">—</span><span class="ov-tile-state" id="ovPresetTools">工具 —</span></div>
+              <div class="ov-tile-sub">
+                <div class="ov-flag-row" id="ovPresetSub">
+                  <span class="ov-flag" id="ovFlagSticker">表情包</span>
+                  <span class="ov-flag" id="ovFlagKaomoji">颜文字</span>
+                  <span class="ov-flag" id="ovFlagTts">语音</span>
+                  <span class="ov-flag" id="ovFlagProactive">冒泡</span>
+                  <span class="ov-flag" id="ovFlagSlang">黑话</span>
+                  <span class="ov-flag" id="ovFlagWait">蹲守</span>
+                </div>
+                <div class="ov-quota-row">
+                  <span class="ov-quota-text" id="ovPresetQuotaText">本小时唤醒 —</span>
+                  <span class="ov-quota-bar"><i class="ov-quota-fill" id="ovPresetQuotaFill" style="width:0%"></i></span>
+                </div>
+              </div>
+            </button>
+            <button type="button" id="ovMemoryTile" class="ov-live-item" data-view="memory" title="点击进入长期记忆与喵星图谱">
+              <div class="ov-tile-kicker">
+                <span><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2.2"/><circle cx="5.5" cy="17.5" r="2.2"/><circle cx="18.5" cy="17.5" r="2.2"/><path d="M10.7 6.8 6.8 15.6M13.3 6.8l3.9 8.8M7.7 17.5h8.6"/></svg>长期记忆</span>
+                <span class="ov-tile-kicker-right"><span class="ov-tile-time" id="ovMemoryMeta">—</span><span class="ov-tile-arrow" aria-hidden="true">↗</span></span>
+              </div>
+              <div class="ov-tile-main"><i class="ov-dot is-ok" id="ovMemoryDot"></i><span class="ov-tile-val" id="ovMemoryMain">读取中…</span><span class="ov-tile-state" id="ovMemoryState">星图</span></div>
+              <div class="ov-tile-sub">
+                <div class="ov-flag-row" id="ovMemorySub">
+                  <span class="ov-flag is-on" id="ovMemFlagFacts">事实 —</span>
+                  <span class="ov-flag" id="ovMemFlagWiki">Wiki —</span>
+                  <span class="ov-flag" id="ovMemFlagEvents">事件 —</span>
+                </div>
+              </div>
+            </button>
+            <div id="ovChannelsTile" class="ov-live-item ov-channels-tile">
+              <div class="ov-tile-kicker">
+                <span><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2"/><path d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7M5.5 5.5a9 9 0 0 0 0 13M18.5 5.5a9 9 0 0 1 0 13"/></svg>扩展频道</span>
+                <span class="ov-tile-kicker-right"><span class="ov-tile-time" id="ovChannelsSummary">—</span><span class="ov-tile-arrow" aria-hidden="true">↗</span></span>
+              </div>
+              <div class="ov-ch-list">
+                <button type="button" class="ov-ch-row" id="ovChBiliChip" data-view="bilibili" title="点击配置 B站 接入">
+                  <span class="ov-ch-lead"><i class="ov-dot is-idle" id="ovChBiliDot"></i><span>B站</span></span>
+                  <span class="ov-ch-detail" id="ovChBiliDetail">—</span>
+                </button>
+                <button type="button" class="ov-ch-row" id="ovChDouyinChip" data-view="douyin" title="点击配置刷抖音">
+                  <span class="ov-ch-lead"><i class="ov-dot is-idle" id="ovChDouyinDot"></i><span>抖音</span></span>
+                  <span class="ov-ch-detail" id="ovChDouyinDetail">—</span>
+                </button>
+                <button type="button" class="ov-ch-row" id="ovChWechatChip" data-view="onboarding" data-target="section-onboarding-wechat-dual" title="点击前往微信并发通道接入">
+                  <span class="ov-ch-lead"><i class="ov-dot is-idle" id="ovChWechatDot"></i><span>微信</span></span>
+                  <span class="ov-ch-detail" id="ovChWechatDetail">—</span>
+                </button>
+                <button type="button" class="ov-ch-row" id="ovChNcmChip" data-view="ncm" title="点击配置网易云一起听">
+                  <span class="ov-ch-lead"><i class="ov-dot is-idle" id="ovChNcmDot"></i><span>网易云</span></span>
+                  <span class="ov-ch-detail" id="ovChNcmDetail">—</span>
+                </button>
+              </div>
+            </div>
+          </div>
+          <details id="ovClientLsSpeedupDrawer" class="lg-inset-box u-mt-8">
+            <summary style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600;font-size:12px;user-select:none">
+              <span style="display:inline-flex;align-items:center"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="margin-right:5px;width:13px;height:13px"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/></svg>极速链路监控与测速</span>
+              <span class="pill" id="ovClsBadge" style="font-weight:500;font-size:11px;padding:1px 8px">待采样</span>
+            </summary>
+            <div style="margin-top:10px;display:flex;flex-direction:column;gap:10px">
+              <div class="ov-stat-bar" style="margin:0;flex-wrap:wrap;gap:6px">
+                <span class="ov-stat-chip" title="SendUserCascadeMessage RPC 投递中位耗时">RPC 投递 <strong id="ovClsRpcMs">—</strong></span>
+                <span class="ov-stat-chip" title="Client-LS 首次观察到思考、工具调用或正文的中位耗时">首次输出 <strong id="ovClsFirstDeltaMs">—</strong></span>
+                <span class="ov-stat-chip" title="最近免 CLI 回合首段文字来自本机日志还是轨迹 RPC；监听报错轮和文字来源可重叠。无落盘的客户端版本也会正常走 RPC。">免 CLI 文字来源 <strong id="ovClsTranscriptSource">—</strong></span>
+                <span class="ov-stat-chip" title="Client-LS 从开始执行到首次观察到非空模型文本，含协议标签，不含思考与纯工具调用">首段文本 P50 / P95 <strong id="ovClsFirstText">—</strong></span>
+                <span class="ov-stat-chip" title="最近有工具统计的回合。一次模型输出可以同时请求多个工具">无工具回合 / 总回合 · 工具轮次 / 调用次数 <strong id="ovClsToolUsage">—</strong></span>
+                <span class="ov-stat-chip" title="从本轮入站消息到首条文字确认，含工具发送、流式回复与整轮直出">收信到首泡 P50 / P95 <strong id="ovDeliveryTotal">—</strong></span>
+                <span class="ov-stat-chip" title="按场景展示收信至首条文字确认的 P50 / P95 和样本数。会话类型和消息类型分别统计。">分场景耗时 <strong id="ovDeliveryBreakdown">—</strong></span>
+                <span class="ov-stat-chip" title="只统计最终收到首条文字回执的重试回合，列出限频重试总次数和额外等待 P50 / P95">限频重试 <strong id="ovDeliveryRetry">—</strong></span>
+                <span class="ov-stat-chip" title="首泡发送前各阶段中位耗时，单位毫秒，不含限频重试等待">接收 / 合并 / 准备 / 排队 <strong id="ovDeliveryParts">—</strong></span>
+                <span class="ov-stat-chip" title="回合开始至提交发送（含模型与工具） / 发送队列等待 / 调用平台至确认，分别为 P50 和 P95">提交前 / 发送排队 / 平台确认 <strong id="ovDeliveryOutbound">—</strong></span>
+                <span class="ov-stat-chip" title="从回合开始到首条文字确认，不含纯动作或静默回合">首泡 P50 / P95 <strong id="ovClsFirstBubbleMs">—</strong></span>
+                <span class="ov-stat-chip" title="整轮 Cascade 完成中位总耗时">整轮完成 <strong id="ovClsTotalMs">—</strong></span>
+                <span class="ov-stat-chip" title="流式抢发相比整轮结束提前送达的中位时间">抢发省时 <strong id="ovClsSavedMs">—</strong></span>
+                <span class="ov-stat-chip" title="流式首泡命中率与单句标点切分次数">流式命中 <strong id="ovClsStreamRate">—</strong></span>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px">
+                <div class="apple-check-chip-grid">
+                  <label class="apple-check-chip" title="免 CLI 下自动剥离高开销 MCP 工具与长描述，减少约 66.8% Schema 体积">
+                    <input type="checkbox" data-cls-fp="clientLsSlimMcp" checked />
+                    <span>极速精简 MCP (-66.8%)</span>
+                  </label>
+                  <label class="apple-check-chip" title="开启后可在回合结束前发出完整的第一条气泡，也是短句和长句提前发送的总开关">
+                    <input type="checkbox" data-cls-fp="streamFirstBubble" checked />
+                    <span>流式首泡抢发</span>
+                  </label>
+                  <label class="apple-check-chip" title="无 || 的长单句在句末标点（。！？～）处安全提前流式抢发">
+                    <input type="checkbox" data-cls-fp="streamSentenceSplit" checked />
+                    <span>长单句标点抢发</span>
+                  </label>
+                  <label class="apple-check-chip" title="普通群聊折叠冗长日程与陪伴流水账，缩短约 74% 生活块字符">
+                    <input type="checkbox" data-cls-fp="compactGroupLifePrompt" checked />
+                    <span>群聊日程折叠 (-74%)</span>
+                  </label>
+                  <label class="apple-check-chip" title="同一客户端会话续聊（第2~19轮）自动剥离已发送过的重复上下文消息、不变记忆指纹与静态长教学块">
+                    <input type="checkbox" data-cls-fp="promptDiet" checked />
+                    <span>同会话增量瘦身 (-62%)</span>
+                  </label>
+                  <label class="apple-check-chip" title="需开启同会话增量瘦身。只减少本轮附带的背景，不删除聊天记录或记忆。">
+                    <input type="checkbox" data-cls-fp="simpleQuestionCompact" checked aria-describedby="ovClsCompactHelp" />
+                    <span>QQ 简单问句精简上下文</span>
+                  </label>
+                  <label class="apple-check-chip" title="私聊和被点名时，完整句末有标点的消息使用短合并窗口，默认 220 毫秒">
+                    <input type="checkbox" data-cls-fp="punctFastDebounce" checked />
+                    <span>完句极速防抖 (220ms)</span>
+                  </label>
+                  <label class="apple-check-chip" title="需开启流式首泡抢发。仅限序号匹配、无需引用或附加动作的完整短句">
+                    <input type="checkbox" data-cls-fp="streamClosedShort" checked />
+                    <span>完整短句即时发</span>
+                  </label>
+                  <label class="apple-check-chip" title="仅固定免 CLI 或 AGY CLI 模式，不含自动选择。空闲 QQ 群里单独 @ 机器人并以标点结句时，合并等待缩至 120 毫秒。需开启完句极速防抖，自定义等待优先。连续发言可能分成两轮。">
+                    <input type="checkbox" data-cls-fp="directAtTurbo" checked />
+                    <span>群聊直接 @ 加速（免 CLI / AGY CLI · 120 毫秒）</span>
+                  </label>
+                  <label class="apple-check-chip" title="需开启完句极速防抖。私聊和点名时，像「晚饭吃什么」这样省略问号的完整问句也用短窗口">
+                    <input type="checkbox" data-cls-fp="adaptiveQuestions" checked />
+                    <span>识别无标点问句</span>
+                  </label>
+                  <label class="apple-check-chip" title="需开启完句极速防抖和无标点问句识别。近期同一人发言间隔稳定时，私聊或直接点名的完整问句可缩短到 150 毫秒。自定义窗口优先。">
+                    <input type="checkbox" data-cls-fp="adaptiveMerge" checked />
+                    <span>自适应缩短问句等待</span>
+                  </label>
+                  <label class="apple-check-chip" title="合并消息时预建会话。符合条件的私聊和点名消息同时准备记忆与图片">
+                    <input type="checkbox" data-cls-fp="debouncePrewarm" checked />
+                    <span>合并期间预热</span>
+                  </label>
+                  <label class="apple-check-chip" title="同会话文字排队且 QQ 原生语音转写超过 300 毫秒时，提前查询一次 get_record。优先使用先返回的有效文本。">
+                    <input type="checkbox" data-cls-fp="voiceQueueOverlap" checked />
+                    <span>排队加速语音转写</span>
+                  </label>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px">
+                  <button type="button" class="small" id="btnOvClsPing"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/></svg>测速 LS RPC</button>
+                  <button type="button" class="small" id="btnOvClsRefreshMcp"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>热刷极速 MCP</button>
+                </div>
+              </div>
+              <p class="meta" id="ovClsCompactHelp"><span id="ovClsCompactStatus"></span>QQ 续聊时，只为不依赖上文的简单问句精简旧话题、其他群聊等背景。保留本轮消息、发言人、未读和已选的近期消息及规则。涉及记忆、工具、引用或附件时按原方式处理。</p>
+              <div id="ovClsBenchResult" class="meta lg-inset-box" style="padding:8px 12px;font-size:12px" hidden></div>
+              <details id="ovConcurrency" class="lg-inset-box">
+                <summary id="ovLoadTitle" style="cursor:pointer;font-weight:600;font-size:12.5px">多群并发 · 等待采样</summary>
+                <div id="ovLoadCards" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin:12px 0"></div>
+                <p class="meta" id="ovLoadInfo"></p>
+                <div class="tool-log-table" style="overflow:auto">
+                  <table style="width:100%;text-align:right;font-variant-numeric:tabular-nums">
+                    <thead><tr><th style="text-align:left">阶段</th><th>P50</th><th>P95</th><th>样本</th></tr></thead>
+                    <tbody id="ovLoadStages"></tbody>
+                  </table>
+                  <h4 style="margin:10px 0 6px;font-size:12.5px">首条确认最慢的会话 · 按 P95 排序</h4>
+                  <table style="width:100%;text-align:right;font-variant-numeric:tabular-nums">
+                    <thead><tr><th style="text-align:left">会话</th><th>等槽位</th><th>等首段</th><th>收信至确认</th><th>样本</th></tr></thead>
+                    <tbody id="ovLoadGroups"></tbody>
+                  </table>
+                </div>
+                <p class="meta">会话编号重启后变化。下表各耗时均为 P95（毫秒），仅计有文字回执的回合。上表按各阶段独立采样，不能相加。小样本仅供排查。</p>
+              </details>
+              <details>
+                <summary id="ovChainSummary" style="cursor:pointer">全链路耗时 · 待采样</summary>
+                <p class="meta" id="ovChainCounts"></p>
+                <details>
+                  <summary style="cursor:pointer">续聊缓存与首条回复耗时</summary>
+                  <p class="meta">按上轮结束至本轮执行的间隔、首步缓存读取量分组。仅统计有完整确认的普通续聊，单位为毫秒。样本少时不宜比较 P95。</p>
+                  <table style="width:100%;text-align:right;font-variant-numeric:tabular-nums">
+                    <thead><tr><th style="text-align:left">间隔与缓存</th><th>请求至首段 P50 / P95</th><th>收到至确认 P50 / P95</th><th>样本</th></tr></thead>
+                    <tbody id="ovCacheLatency"></tbody>
+                  </table>
+                </details>
+                <details>
+                  <summary style="cursor:pointer">QQ 首条文字回复 · CLI / 免 CLI</summary>
+                  <p class="meta">P50 / P95（毫秒），按实际后端和新会话／续聊分开。新会话不等于冷进程。只统计有对应 OneBot 发送确认的触发消息；不含重试、代查续答和工具代发。首段指后端首次读到的非空文本，不是模型服务端首 token；确认不等于 QQ 客户端实收。各阶段按有效样本统计，分位数不能直接相加。</p>
+                  <div id="ovQqFirstReply"></div>
+                </details>
+                <p class="meta" id="ovSlowSummary"></p>
+                <ol id="ovSlowRanking" class="meta"></ol>
+                <p class="meta">从收到触发消息到首条文字发送确认。预热、图片和记忆可并行，阶段耗时不能相加。缺失的时间点不计入该阶段。</p>
+                <table style="width:100%;text-align:right;font-variant-numeric:tabular-nums">
+                  <thead><tr><th style="text-align:left">阶段</th><th>P50 (ms)</th><th>P95 (ms)</th><th>样本</th></tr></thead>
+                  <tbody id="ovChainRows"></tbody>
+                </table>
+              </details>
+            </div>
+          </details>
+        </section>
+        <div class="page-jump-nav v2-main-tabs span-all" id="opsJumpNav" data-page="operations" role="tablist" aria-label="调试与运维快速定位">
+          <button type="button" class="v2-main-tab is-active" data-jump-target="section-doctor" role="tab" aria-selected="true"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-6 5 12 2.5-6H21"/></svg>环境体检</button>
+          <button type="button" class="v2-main-tab" data-jump-target="section-test-send" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>测试发送</button>
+          <button type="button" class="v2-main-tab" data-jump-target="section-maintenance" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>桥接控制</button>
+          <button type="button" class="v2-main-tab" data-jump-target="section-extensions" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><path d="M17 14v6M14 17h6"/></svg>扩展插件</button>
+        </div>
+        <section id="section-doctor" data-page="operations" class="card span-all">
+          <div class="wake-monitor-head u-mb-6">
+            <div>
+              <h2 style="margin:0 0 2px">环境与架构深度体检</h2>
+              <span class="meta">一键诊断运行环境、网关连通、推理引擎与安全沙箱状态 <span class="apple-help-tip" tabindex="0" role="note" aria-label="查看体检覆盖项" data-tip="涵盖 10 项全链路检测：Node/SQLite WAL、端口冲突、OneBot 连通、白名单、Antigravity 引擎与 MCP、FFmpeg、防 SSRF / 22 项权限 / 扩展沙箱、死信队列与弹性会话轮转。">?</span></span>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span class="meta" id="doctorCheckedAt"></span>
+              <button type="button" class="small" id="doctorCopyReportBtn" title="复制已脱敏的 Markdown 体检报告">复制报告</button>
+              <button type="button" class="small" id="doctorAutoHealBtn" title="自动刷新客户端 MCP、重放待处理记忆死信并恢复滞留慢任务">一键自愈</button>
+              <button type="button" class="small primary" id="runDoctorBtn">立即全面体检</button>
+            </div>
+          </div>
+          <div id="doctorScoreBanner" class="wake-monitor-item" style="margin-bottom:10px" hidden></div>
+          <div id="doctorReportBox" class="wake-monitor-list">
+            <div class="meta">点击「立即全面体检」执行 10 项深度诊断（终端等价：<code>npm run doctor</code>）。</div>
+          </div>
+        </section>
+        <div class="page-jump-nav v2-main-tabs span-all" id="obJumpNav" data-page="onboarding" role="tablist" aria-label="机器人接入快速定位">
+          <button type="button" class="v2-main-tab is-active" data-jump-target="section-onboarding-status" role="tab" aria-selected="true"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/></svg>接入状态</button>
+          <button type="button" class="v2-main-tab" data-jump-target="section-onboarding-step2" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v5M15 3v5"/><path d="M6 8h12v3.5a6 6 0 0 1-12 0Z"/><path d="M12 17.5V21"/></svg>连接 QQ</button>
+          <button type="button" class="v2-main-tab" data-jump-target="section-onboarding-launcher" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="m8 10 3 2.5L8 15M13 15h3"/></svg>后台拉起</button>
+          <button type="button" class="v2-main-tab" data-jump-target="section-onboarding-wechat-dual" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 14.5a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>微信通道</button>
+          <button type="button" class="v2-main-tab" data-jump-target="section-onboarding-checklist" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.3 2.4 2.4 4.8-5"/></svg>检查清单</button>
+        </div>

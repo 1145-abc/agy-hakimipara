@@ -132,6 +132,7 @@ function normalizeTagInput(tags) {
 export function createExtensionsAndStickersRoutes(ctx) {
   const {
     extensionManager,
+    extensionMarket,
     getStickerEntries,
     setStickerEntries,
     commitStickerEntries,
@@ -290,6 +291,16 @@ export function createExtensionsAndStickersRoutes(ctx) {
         sendJson({ ...res, extensions: extensionManager.list(), stats: extensionManager.getStats() }, res.ok ? 200 : (res.status || 400));
         return true;
       }
+      if (req.method === 'GET' && url.pathname === '/api/extensions/setup-guide') {
+        const id = String(url.searchParams.get('id') || '').trim();
+        if (!id) {
+          sendJson({ ok: false, error: '扩展 id 不能为空' }, 400);
+          return true;
+        }
+        const res = await extensionManager.getSetupGuide(id);
+        sendJson(res, res.ok ? 200 : (res.status || 400));
+        return true;
+      }
       if (req.method === 'POST' && url.pathname === '/api/extensions/test-command') {
         const body = await readBody();
         const id = String(body?.id ?? '').trim();
@@ -305,6 +316,218 @@ export function createExtensionsAndStickersRoutes(ctx) {
         });
         sendJson({ ...res, extensions: extensionManager.list(), stats: extensionManager.getStats() }, res.ok ? 200 : (res.status || 400));
         return true;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/extensions/scaffold') {
+        const body = await readBody();
+        if (typeof extensionManager.createScaffold !== 'function') {
+          sendJson({ ok: false, error: '当前加载器不支持脚手架创建' }, 501);
+          return true;
+        }
+        const res = await extensionManager.createScaffold({
+          id: body?.id,
+          name: body?.name,
+          description: body?.description,
+          module: body?.module,
+          author: body?.author,
+        });
+        if (res.ok) {
+          log(`控制台：已新建扩展模板 ${res.id}（所属模块：${res.moduleLabel}）`);
+        }
+        sendJson(res, res.ok ? 200 : (res.status || 400));
+        return true;
+      }
+      if (url.pathname.startsWith('/api/extensions/market/')) {
+        if (!extensionMarket) {
+          sendJson({ ok: false, error: '插件市场未启用' }, 503);
+          return true;
+        }
+        if (req.method === 'GET' && url.pathname === '/api/extensions/market/list') {
+          try {
+            const force = url.searchParams.get('force') === '1';
+            const moduleParam = String(url.searchParams.get('module') || '').trim();
+            const data = await extensionMarket.list({ force, module: moduleParam });
+            sendJson({
+              ok: true,
+              ...data,
+              extensions: extensionManager.list(),
+              stats: extensionManager.getStats(),
+            });
+          } catch (err) {
+            sendJson({ ok: false, error: err?.message ?? String(err) }, 502);
+          }
+          return true;
+        }
+        if (req.method === 'GET' && url.pathname === '/api/extensions/market/progress') {
+          sendJson({ ok: true, progress: extensionMarket.getProgress() });
+          return true;
+        }
+        if (req.method === 'GET' && url.pathname === '/api/extensions/market/config') {
+          sendJson({ ok: true, config: extensionMarket.getMarketConfig() });
+          return true;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/extensions/market/config') {
+          const body = await readBody();
+          const res = extensionMarket.updateMarketConfig({
+            sourceMode: body?.sourceMode,
+            registryUrl: body?.registryUrl,
+          });
+          sendJson(res, res.ok ? 200 : (res.status || 400));
+          return true;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/extensions/market/install') {
+          const body = await readBody();
+          const id = String(body?.id ?? '').trim();
+          const confirmCapabilities = body?.confirmCapabilities === true;
+          const res = await extensionMarket.install(id, { confirmCapabilities, approvalId: body?.approvalId });
+          sendJson(
+            { ...res, extensions: extensionManager.list(), stats: extensionManager.getStats() },
+            res.ok || res.needConfirm ? 200 : (res.status || 400),
+          );
+          return true;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/extensions/market/update-all') {
+          const res = await extensionMarket.updateAll();
+          sendJson(
+            { ...res, extensions: extensionManager.list(), stats: extensionManager.getStats() },
+            res.ok ? 200 : (res.status || 500),
+          );
+          return true;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/extensions/market/remove') {
+          const body = await readBody();
+          const id = String(body?.id ?? '').trim();
+          const purge = body?.purge === true;
+          const allowLocal = body?.allowLocal === true;
+          const res = await extensionMarket.remove(id, { purge, allowLocal });
+          sendJson(
+            { ...res, extensions: extensionManager.list(), stats: extensionManager.getStats() },
+            res.ok ? 200 : (res.status || 400),
+          );
+          return true;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/extensions/market/install-local') {
+          try {
+            const body = typeof req?.on === 'function'
+              ? await readJsonBodyWithLimit(req, 30 * 1024 * 1024, 45_000)
+              : await readBody();
+            const res = await extensionMarket.installLocal(
+              {
+                zipBase64: body?.zipBase64,
+                fileName: body?.fileName,
+                files: body?.files,
+                localPath: body?.localPath,
+                overrideId: body?.overrideId,
+                overrideName: body?.overrideName,
+                overrideModule: body?.overrideModule,
+                author: body?.author,
+              },
+              {
+                confirmCapabilities: body?.confirmCapabilities === true,
+                approvalId: String(body?.approvalId || '').trim(),
+                overwrite: body?.overwrite === true,
+              },
+            );
+            sendJson(
+              { ...res, extensions: extensionManager.list(), stats: extensionManager.getStats() },
+              res.ok || res.needConfirm || res.needOverwrite ? 200 : (res.status || 400),
+            );
+          } catch (err) {
+            sendJson({ ok: false, error: err?.message ?? String(err) }, 400);
+          }
+          return true;
+        }
+        if (req.method === 'GET' && url.pathname === '/api/extensions/market/publish-config') {
+          sendJson(extensionMarket.getPublishConfig());
+          return true;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/extensions/market/publish-config') {
+          const body = await readBody();
+          const res = extensionMarket.updatePublishConfig({
+            repo: body?.repo,
+            branch: body?.branch,
+            githubToken: body?.githubToken,
+            clearToken: body?.clearToken === true,
+          });
+          sendJson(res, res.ok ? 200 : (res.status || 400));
+          return true;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/extensions/market/publish-verify') {
+          const body = await readBody();
+          const res = await extensionMarket.verifyGithubAuth({
+            githubToken: body?.githubToken,
+            repo: body?.repo,
+          });
+          sendJson(res, res.ok ? 200 : (res.status || 400));
+          return true;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/extensions/market/publish-inspect') {
+          try {
+            const body = await readBody();
+            const id = String(body?.id || '').trim();
+            const res = await extensionMarket.inspectForPublish(id, {
+              patch: body?.patch || null,
+              autoFix: body?.autoFix === true,
+              persistChanges: body?.persistChanges === true,
+            });
+            sendJson({
+              ok: true,
+              id: res.id,
+              diskChanged: res.diskChanged,
+              wasSingleFile: res.wasSingleFile,
+              fileList: res.fileList,
+              zipFileName: res.zipFileName,
+              sha256: res.sha256,
+              sizeBytes: res.sizeBytes,
+              registryEntry: res.registryEntry,
+              audit: res.audit,
+              reviewMarkdown: res.reviewMarkdown,
+              issueFallbackUrl: res.issueFallbackUrl,
+              publishConfig: res.publishConfig,
+              ...(res.diskChanged ? { extensions: extensionManager.list(), stats: extensionManager.getStats() } : {}),
+            });
+          } catch (err) {
+            sendJson({ ok: false, error: err?.message ?? String(err) }, 400);
+          }
+          return true;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/extensions/market/export') {
+          try {
+            const body = await readBody();
+            const id = String(body?.id || '').trim();
+            const res = await extensionMarket.exportZipPackage(id, {
+              patch: body?.patch || null,
+              autoFix: body?.autoFix !== false,
+              persistChanges: body?.persistChanges === true,
+            });
+            sendJson(res);
+          } catch (err) {
+            sendJson({ ok: false, error: err?.message ?? String(err) }, 400);
+          }
+          return true;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/extensions/market/publish-github') {
+          try {
+            const body = await readBody();
+            const id = String(body?.id || '').trim();
+            const res = await extensionMarket.publishToGithub(id, {
+              mode: body?.mode === 'direct' ? 'direct' : 'pr',
+              patch: body?.patch || null,
+              autoFix: body?.autoFix !== false,
+              githubToken: body?.githubToken || '',
+              rememberToken: body?.rememberToken === true,
+              repo: body?.repo || '',
+              branch: body?.branch || '',
+              allowSameVersionOverwrite: body?.allowSameVersionOverwrite === true,
+            });
+            sendJson(
+              { ...res, extensions: extensionManager.list(), stats: extensionManager.getStats() },
+              res.ok ? 200 : (res.status || 400),
+            );
+          } catch (err) {
+            sendJson({ ok: false, error: err?.message ?? String(err) }, err?.status || 500);
+          }
+          return true;
+        }
       }
       sendJson({ ok: false, error: 'not found' }, 404);
       return true;
@@ -1175,7 +1398,7 @@ export function createExtensionsAndStickersRoutes(ctx) {
             }
             const stripped = rawB64.replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '');
             const decoded = Buffer.from(stripped, 'base64');
-            if (!Buffer.isBuffer(decoded) || decoded.length === 0 || !detectRefImageMime(decoded)) {
+            if (!Buffer.isBuffer(decoded) || decoded.length === 0) {
               throw new Error('仅支持有效的 PNG / JPG / WEBP 图片');
             }
             if (decoded.length > 10 * 1024 * 1024) {
@@ -1183,6 +1406,11 @@ export function createExtensionsAndStickersRoutes(ctx) {
             }
             sourceBuf = decoded;
           }
+          const mimeType = detectRefImageMime(sourceBuf);
+          if (!mimeType) {
+            throw new Error('仅支持有效的 PNG / JPG / WEBP 图片');
+          }
+          const referenceImages = [{ buffer: sourceBuf, mimeType }];
 
           const style = String(body?.style || 'flatlay').trim() || 'flatlay';
           const includeAccessories = body?.includeAccessories !== false;
@@ -1202,7 +1430,7 @@ export function createExtensionsAndStickersRoutes(ctx) {
             engineLabel = 'Custom';
             genRes = await extractImageImpl({
               prompt: promptUsed,
-              referenceImages: [sourceBuf],
+              referenceImages,
               outputDir: outDir,
               shape: '3:4 portrait',
               style,
@@ -1219,7 +1447,7 @@ export function createExtensionsAndStickersRoutes(ctx) {
               cfg: studioCfg.comfyuiCfg,
               workflowJson: studioCfg.comfyuiWorkflowJson || '',
               prompt: promptUsed,
-              referenceImages: [sourceBuf],
+              referenceImages,
               shape: '3:4 portrait',
               outputDir: outDir,
               timeoutMs: 180_000,
@@ -1231,7 +1459,7 @@ export function createExtensionsAndStickersRoutes(ctx) {
               authToken: studioCfg.apiKey,
               model: studioCfg.model || 'gpt-image-1',
               prompt: promptUsed,
-              referenceImages: [sourceBuf],
+              referenceImages,
               shape: '3:4 portrait',
               outputDir: outDir,
               timeoutMs: 90_000,
@@ -1240,7 +1468,7 @@ export function createExtensionsAndStickersRoutes(ctx) {
             try {
               genRes = await generateImageWithCodex({
                 prompt: promptUsed,
-                referenceImages: [sourceBuf],
+                referenceImages,
                 shape: '3:4 portrait',
                 outputDir: outDir,
                 timeoutMs: 135_000,

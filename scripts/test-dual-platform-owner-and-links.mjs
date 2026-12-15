@@ -1,3 +1,7 @@
+import { fileURLToPath as __shimFileUrl } from 'node:url';
+import { dirname as __shimDir, resolve as __shimResolve } from 'node:path';
+import { installSplitSourceTestShim as __installSplitShim } from './helpers/split-source-test-shim.mjs';
+__installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
 /**
  * QQ + 微信双平台主人身份收敛、跨平台同人记忆/好感/图谱互通与主动关怀首选平台回归测试
  */

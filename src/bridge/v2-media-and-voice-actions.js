@@ -1,3 +1,4 @@
+import { pathToFileURL } from 'node:url';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -92,6 +93,7 @@ export function createMediaAndVoiceActions(deps) {
     randInt,
     appendActivity,
     log,
+    sessionRegistry = null,
   } = deps;
 
   let state = {};
@@ -104,6 +106,7 @@ export function createMediaAndVoiceActions(deps) {
   function recordVoiceSentV2(key, sent, label) {
     const st = getSocialV2State(key);
     const display = label || `[语音 ${sent.detail}]`;
+    const nowVoice = Date.now();
     const entry = {
       messageId: sent.messageId ? String(sent.messageId) : null,
       sender: '我',
@@ -113,7 +116,8 @@ export function createMediaAndVoiceActions(deps) {
       isOwner: false,
       ownerLabel: '',
       isSelf: true,
-      at: Date.now(),
+      time: nowVoice,
+      at: nowVoice,
     };
     st.recentMessages.push(entry);
     if (st.recentMessages.length > 200) st.recentMessages = st.recentMessages.slice(-200);
@@ -126,7 +130,7 @@ export function createMediaAndVoiceActions(deps) {
     if ((typeof isOwnerChatSessionKey === 'function' ? isOwnerChatSessionKey : isOwnerQqSessionKey)(key)) {
       onOwnerPrivateSentV2(key, st, [display]);
     }
-    saveSocialV2State();
+    saveSocialV2State({ key });
     if (cfg.socialV2?.memoryV2?.enabled !== false) {
       sqliteMemory.recordEvent({
         scope: key,
@@ -250,7 +254,7 @@ export function createMediaAndVoiceActions(deps) {
         const canAutoFinish = !(isSleepingConfigV2(st.wakeConfig) && preSleepWaitBlockedV2(st, key));
         const markedCount = acknowledgeMessagesV2(st, seqNum);
         if (!canAutoFinish) {
-          saveSocialV2State();
+          saveSocialV2State({ key });
           return { markedRead: false, markedCount };
         }
         if (!st.wakeConfig.infinite && !st.wakeConfig.sleepUntil) st.wakeConfig.infinite = true;
@@ -259,7 +263,7 @@ export function createMediaAndVoiceActions(deps) {
         st.wakeConfig.confirmedBy = 'speak_through_seq';
         cancelReplyCheckV2(key);
         markReadCalledKeys.add(key);
-        saveSocialV2State();
+        saveSocialV2State({ key });
         return { markedRead: true, markedCount };
       } catch {
         return { markedRead: false, markedCount: 0 };
@@ -357,6 +361,56 @@ export function createMediaAndVoiceActions(deps) {
     return Array.isArray(list) && list.includes(idStr);
   }
 
+  const stickerBase64Lru = new Map();
+  const localFileUriRejectedPeers = new Set();
+
+  function detectExplicitLoopbackBotPeer(targetBot) {
+    if (!targetBot || typeof targetBot !== 'object') return '';
+    if (targetBot.isLoopbackPeer === true) return String(targetBot.peerId || 'loopback:explicit');
+    const addrCandidates = [
+      targetBot.httpUrl,
+      targetBot.wsUrl,
+      targetBot.remoteAddress,
+      targetBot._activePeerAddress,
+    ].filter((x) => typeof x === 'string' && x.trim());
+    for (const raw of addrCandidates) {
+      const s = raw.trim();
+      if (/^(?:127\.0\.0\.1|::1|::ffff:127\.0\.0\.1|localhost)$/i.test(s)) return s.toLowerCase();
+      try {
+        const u = new URL(s);
+        const h = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+        if (h === '127.0.0.1' || h === 'localhost' || h === '::1') return `${u.protocol}//${u.host}`;
+      } catch {}
+    }
+    return '';
+  }
+
+  function resolveLocalStickerFileUri(targetBot, entry, options = {}) {
+    if (cfg?.socialV2?.fastPath?.localMediaFileUri === false) return null;
+    if (options?.preferLocalFileUri === false) return null;
+    const localPath = typeof entry?.localPath === 'string' ? entry.localPath.trim() : '';
+    if (!localPath || !path.isAbsolute(localPath)) return null;
+    const peerKey = detectExplicitLoopbackBotPeer(targetBot);
+    if (!peerKey || localFileUriRejectedPeers.has(peerKey)) return null;
+    try {
+      const st = fs.statSync(localPath);
+      if (!st.isFile() || st.size <= 0) return null;
+      return { fileUri: pathToFileURL(localPath).href, peerKey };
+    } catch {
+      return null;
+    }
+  }
+  const MAX_STICKER_B64_CACHE = 48;
+  let stickerSaveDebounceTimer = null;
+  function scheduleSaveStickerStoreDeferred() {
+    if (stickerSaveDebounceTimer) return;
+    stickerSaveDebounceTimer = setTimeout(() => {
+      stickerSaveDebounceTimer = null;
+      try { saveStickerStoreSafe(); } catch {}
+    }, 350);
+    stickerSaveDebounceTimer.unref?.();
+  }
+
   async function sendStickerV2(key, stickerRef, options = {}) {
     const assertSendAllowed = captureSendGuard(key, { ai: true, explicitAllow: true });
     const entry = await getStickerImageData(stickerRef, key);
@@ -382,23 +436,56 @@ export function createMediaAndVoiceActions(deps) {
       if (!/^\d+$/.test(at)) throw new Error('atUserId 必须是正整数 QQ 号，且不能为 all');
       segments.push({ type: 'at', data: { qq: at } });
     }
-    let image;
-    try {
-      image = await readStickerImageBuffer(entry);
-    } catch (error) {
-      throw new Error(`表情 ${entry.id} 的图片读取失败：${error?.message ?? error}`);
-    }
-    segments.push({
-      type: 'image',
-      data: {
-        file: 'base64://' + image.buffer.toString('base64'),
-        sub_type: 1,
-        subType: 1,
-        summary: '[动画表情]',
-      },
-    });
+    const targetBotForSticker = getBotForKey(key);
+    const cacheKey = `${entry.id || ''}::${entry.url || ''}::${entry.localPath || ''}`;
+    const ensureBase64EncodedSticker = async () => {
+      let b64 = stickerBase64Lru.get(cacheKey) || '';
+      if (b64) {
+        stickerBase64Lru.delete(cacheKey);
+        stickerBase64Lru.set(cacheKey, b64);
+        return b64;
+      }
+      let image;
+      try {
+        image = await readStickerImageBuffer(entry);
+      } catch (error) {
+        throw new Error(`表情 ${entry.id} 的图片读取失败：${error?.message ?? error}`);
+      }
+      b64 = 'base64://' + image.buffer.toString('base64');
+      if (b64.length <= 2_800_000) {
+        stickerBase64Lru.set(cacheKey, b64);
+        while (stickerBase64Lru.size > MAX_STICKER_B64_CACHE) {
+          const oldest = stickerBase64Lru.keys().next().value;
+          if (oldest === undefined) break;
+          stickerBase64Lru.delete(oldest);
+        }
+      }
+      return b64;
+    };
+
+    const localFastUri = resolveLocalStickerFileUri(targetBotForSticker, entry, options);
+    let encodedFile = localFastUri ? localFastUri.fileUri : await ensureBase64EncodedSticker();
+    const imageSegData = {
+      file: encodedFile,
+      sub_type: 1,
+      subType: 1,
+      summary: '[动画表情]',
+    };
+    segments.push({ type: 'image', data: imageSegData });
     const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
-    const params = kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments };
+    const buildParams = () => (kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments });
+    const callBotWithLocalUriFallback = async () => {
+      const botInst = getBotForKey(key);
+      try {
+        return await botInst.call(action, buildParams(), { timeoutMs: 20000 });
+      } catch (err) {
+        if (!localFastUri) throw err;
+        localFileUriRejectedPeers.add(localFastUri.peerKey);
+        imageSegData.file = await ensureBase64EncodedSticker();
+        return await botInst.call(action, buildParams(), { timeoutMs: 20000 });
+      }
+    };
+
     const isInlineChain = options?.inlineOnCurrentChain === true
       || activeSendChainStore.getStore() === sendChainKey(key);
     const delayBeforeSendMs = Number.isFinite(Number(options?.customDelayMs))
@@ -408,7 +495,7 @@ export function createMediaAndVoiceActions(deps) {
     if (isInlineChain) {
       if (delayBeforeSendMs > 0) await sleep(delayBeforeSendMs);
       assertSendAllowed();
-      data = await getBotForKey(key).call(action, params, { timeoutMs: 20000 });
+      data = await callBotWithLocalUriFallback();
     } else {
       let sendResolve;
       let sendReject;
@@ -420,7 +507,7 @@ export function createMediaAndVoiceActions(deps) {
         try {
           if (delayBeforeSendMs > 0) await sleep(delayBeforeSendMs);
           assertSendAllowed();
-          const resp = await getBotForKey(key).call(action, params, { timeoutMs: 20000 });
+          const resp = await callBotWithLocalUriFallback();
           sendResolve(resp);
         } catch (error) {
           sendReject(error);
@@ -433,7 +520,7 @@ export function createMediaAndVoiceActions(deps) {
     const updated = markStickerUsed(curEntries, entry.id, 'sticker');
     if (typeof setStickerEntries === 'function') setStickerEntries(updated.entries);
     else stickerEntries = updated.entries;
-    saveStickerStoreSafe();
+    scheduleSaveStickerStoreDeferred();
     rememberSelfSentMessageId(key, data?.message_id);
     return { entry: stickerForScope(updated.entry, key), messageId: data?.message_id ?? null };
   }
@@ -509,6 +596,21 @@ export function createMediaAndVoiceActions(deps) {
   }
 
   const genImageSendTimes = new Map();
+  sessionRegistry?.registerCleanupHooks?.({
+    onCleanupKey: (cleanKey) => {
+      let cleaned = 0;
+      if (selfSentMessageIds.delete(cleanKey)) cleaned += 1;
+      if (selfRefShownSessions.delete(cleanKey)) cleaned += 1;
+      if (genImageSendTimes.delete(cleanKey)) cleaned += 1;
+      for (const dk of [...recentSpeakDedup.keys()]) {
+        if (dk === cleanKey || dk.startsWith(`${cleanKey}::`) || dk.startsWith(`${cleanKey}|`)) {
+          recentSpeakDedup.delete(dk);
+          cleaned += 1;
+        }
+      }
+      return cleaned;
+    },
+  });
 
   async function sendGeneratedImageV2(key, imagePath, options = {}) {
     const assertSendAllowed = captureSendGuard(key, { ai: true, explicitAllow: true });
@@ -927,7 +1029,7 @@ export function createMediaAndVoiceActions(deps) {
       });
       const recentLimit = Number(cfg.socialV2?.context?.recentLimit) || 100;
       if (st.recentMessages.length > recentLimit) st.recentMessages.splice(0, st.recentMessages.length - recentLimit);
-      saveSocialV2State();
+      saveSocialV2State({ key });
       log(`[reserved2] ⚡ 极速标签拍一拍 ${key}${kind === 'group' ? ' -> ' + targetLabel : ''} (${pokeRes.actionUsed})`);
       appendActivity(`${key} [reserved2] 极速拍一拍${kind === 'group' ? ' -> ' + targetLabel : ''}`);
       return { ok: true, targetUserId: resolvedUid, actionUsed: pokeRes.actionUsed };

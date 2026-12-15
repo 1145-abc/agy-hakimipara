@@ -175,31 +175,84 @@ function syncSlangTabIndicator() {
   bar.style.setProperty('--slang-x', `${activeBtn.offsetLeft}px`);
   bar.style.setProperty('--slang-w', `${activeBtn.offsetWidth}px`);
 }
-function setSlangTab(tab) {
+var __slangTabDeferTimer = 0;
+function setSlangTab(tab, { animate = true } = {}) {
+  const prevTab = slangActiveTab || 'candidate';
   slangActiveTab = tab;
+  if (__slangTabDeferTimer) {
+    clearTimeout(__slangTabDeferTimer);
+    __slangTabDeferTimer = 0;
+  }
+  const motion = typeof window.resolveTabDirection === 'function'
+    ? window.resolveTabDirection(['candidate', 'confirmed', 'rejected'], prevTab, tab)
+    : { dir: 1, span: 1, changed: prevTab !== tab };
   document.querySelectorAll('.slang-tab').forEach((btn) => {
     const on = btn.dataset.slangTab === tab;
     btn.classList.toggle('active', on);
     btn.classList.toggle('is-active', on);
     btn.setAttribute('aria-selected', String(on));
   });
-  document.querySelectorAll('.slang-panel').forEach((panel) => panel.classList.toggle('active', panel.id === 'slangPanel' + tab[0].toUpperCase() + tab.slice(1)));
+  // Read-Before-Write：先在面板切换前读取标签布局启动滑块
   syncSlangTabIndicator();
-  renderSlangPanel();
-  const activePanel = document.querySelector('.slang-panel.active');
-  if (activePanel && typeof window.staggerRevealCards === 'function') {
-    window.staggerRevealCards(activePanel.querySelectorAll(':scope > .row, :scope > .slang-scroll'), { baseDelay: 0, stepMs: 42, sortVisual: false });
+  const allPanels = Array.from(document.querySelectorAll('.slang-panel'));
+  const prevPanels = allPanels.filter((p) => p.classList.contains('active'));
+  let activePanel = null;
+  const onSlangPage = typeof currentConsolePage === 'string' && currentConsolePage === 'slang';
+  const shouldAnim = Boolean(animate && onSlangPage && motion.changed && typeof window.transitionSubTabPanels === 'function');
+  const applyDom = () => {
+    const activeId = 'slangPanel' + tab[0].toUpperCase() + tab.slice(1);
+    allPanels.forEach((panel) => {
+      const on = panel.id === activeId;
+      panel.classList.toggle('active', on);
+      if (on) activePanel = panel;
+    });
+    const q = getSlangSearch();
+    const limit = getSlangLimit();
+    const sig = `${__slangCacheEpoch}|${tab}|${q}|${limit}|${slangEntriesCache.length}`;
+    if (shouldAnim && __slangRenderedSig[tab] !== sig && slangEntriesCache.length > 24) {
+      __slangTabDeferTimer = setTimeout(() => {
+        __slangTabDeferTimer = 0;
+        if (slangActiveTab === tab) renderSlangPanel();
+      }, 165);
+    } else {
+      renderSlangPanel();
+    }
+  };
+  if (shouldAnim) {
+    window.transitionSubTabPanels({
+      prevEls: prevPanels,
+      nextEls: () => [activePanel].filter(Boolean),
+      dir: motion.dir,
+      span: motion.span,
+      hostCard: null,
+      animate: true,
+      applyVisibility: applyDom,
+    });
+  } else {
+    applyDom();
   }
 }
+function syncSlangBatchBar(status) {
+  const barId = status === 'candidate' ? 'slangCandBatchBar' : status === 'confirmed' ? 'slangConfirmedBatchBar' : 'slangRejectedBatchBar';
+  const countId = status === 'candidate' ? 'slangCandSelCount' : status === 'confirmed' ? 'slangConfirmedSelCount' : 'slangRejectedSelCount';
+  const bar = document.getElementById(barId);
+  const cntEl = document.getElementById(countId);
+  const selCount = selectedIdsForStatus(status).length;
+  if (cntEl) cntEl.textContent = `已选 ${selCount} 项`;
+  if (bar) bar.hidden = selCount === 0;
+}
+
 function updateSlangSelectAll(status) {
   const id = status === 'candidate' ? 'slangCandidateSelectAll' : status === 'confirmed' ? 'slangConfirmedSelectAll' : 'slangRejectedSelectAll';
   const el = document.getElementById(id);
-  if (!el) return;
   const list = slangEntriesCache.filter((e) => e.status === status);
   const q = getSlangSearch();
   const filtered = q ? list.filter((e) => slangSearchFields(e).includes(q)) : list;
-  el.checked = filtered.length > 0 && filtered.every((e) => slangSelected.has(e.id));
-  el.indeterminate = filtered.some((e) => slangSelected.has(e.id)) && !el.checked;
+  if (el) {
+    el.checked = filtered.length > 0 && filtered.every((e) => slangSelected.has(e.id));
+    el.indeterminate = filtered.some((e) => slangSelected.has(e.id)) && !el.checked;
+  }
+  syncSlangBatchBar(status);
 }
 
 function ensureSlangListDelegation(box) {
@@ -257,31 +310,59 @@ function ensureSlangListDelegation(box) {
   });
 }
 
-function renderSlangPanel() {
+var __slangCacheEpoch = 1;
+var __slangRenderedSig = { candidate: '', confirmed: '', rejected: '' };
+var __slangSearchTimer = 0;
+
+function syncSlangRenderedCheckboxes(box) {
+  if (!box || typeof box.querySelectorAll !== 'function') return;
+  box.querySelectorAll('input[data-slang-select]').forEach((cb) => {
+    cb.checked = slangSelected.has(cb.dataset.slangSelect);
+  });
+}
+
+function renderSlangPanel(opts) {
+  const force = Boolean(opts && typeof opts === 'object' && !('target' in opts) && opts.force);
   const status = slangActiveTab;
   const containerId = status === 'candidate' ? 'slangCandidateList' : status === 'confirmed' ? 'slangConfirmedList' : 'slangRejectedList';
+  const countMetaId = status === 'candidate' ? 'slangCandCountMeta' : status === 'confirmed' ? 'slangConfirmedCountMeta' : 'slangRejectedCountMeta';
+  const countMetaEl = document.getElementById(countMetaId);
   const box = document.getElementById(containerId);
   if (!box) return;
   box.dataset.slangStatus = status;
   ensureSlangListDelegation(box);
-  const list = slangEntriesCache.filter((e) => e.status === status);
   const q = getSlangSearch();
+  const limit = getSlangLimit();
+  const sig = `${__slangCacheEpoch}|${status}|${q}|${limit}|${slangEntriesCache.length}`;
+  // 切换标签或点击全选时若该分栏词条表格未发生任何增删改或搜索变化，仅原地同步勾选态，跳过数千节点 innerHTML 重建（<0.05ms 零掉帧）
+  if (!force && __slangRenderedSig[status] === sig && box.querySelector?.('.slang-table, .empty-state')) {
+    syncSlangRenderedCheckboxes(box);
+    updateSlangSelectAll(status);
+    return;
+  }
+  __slangRenderedSig[status] = sig;
+  const list = slangEntriesCache.filter((e) => e.status === status);
   const filtered = q ? list.filter((e) => slangSearchFields(e).includes(q)) : list;
   if (!filtered.length) {
+    if (countMetaEl) countMetaEl.textContent = '共 0 条';
     const emptyTitle = list.length
       ? '没有符合条件的词条'
       : (status === 'candidate' ? '暂无候选黑话' : (status === 'confirmed' ? '暂无已确认黑话' : '暂无已拒绝词条'));
     const emptyDesc = list.length
       ? '试试清空搜索关键词或切换到其他状态页签。'
       : (status === 'candidate' ? '等待自动提取、AI 提交，或在下方手动添加黑话词条。' : '当前分类还没有记录。');
-    box.innerHTML = `<div class="empty-state is-compact"><div class="empty-state-icon">📖</div><strong>${esc(emptyTitle)}</strong><div class="empty-state-desc">${esc(emptyDesc)}</div></div>`;
+    const sfBook = '<svg class="lg-sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/></svg>';
+    box.innerHTML = `<div class="empty-state is-compact"><div class="empty-state-icon">${sfBook}</div><strong>${esc(emptyTitle)}</strong><div class="empty-state-desc">${esc(emptyDesc)}</div></div>`;
     updateSlangSelectAll(status);
     return;
   }
-  const limit = getSlangLimit();
   const shown = filtered.slice(0, limit);
-  let html = `<div class="meta" style="padding:6px 8px">共 ${filtered.length} 条，显示 ${shown.length} 条（可滚动查找）</div>`;
-  html += '<table class="slang-table"><thead><tr>'
+  if (countMetaEl) {
+    countMetaEl.textContent = filtered.length > shown.length
+      ? `显示 ${shown.length} / ${filtered.length} 条`
+      : `共 ${filtered.length} 条`;
+  }
+  let html = '<table class="slang-table"><thead><tr>'
     + '<th class="slang-col-sel">选择</th>'
     + '<th class="slang-col-term">词条</th>'
     + '<th class="slang-col-count">次数</th>'
@@ -296,7 +377,7 @@ function renderSlangPanel() {
     const srcHtml = slangSourcesHtml(e);
     const actions = [];
     if (status === 'candidate') {
-      actions.push(`<button type="button" class="small" data-slang-confirm="${esc(e.id)}">确认</button>`);
+      actions.push(`<button type="button" class="small slang-confirm-pill" data-slang-confirm="${esc(e.id)}">确认</button>`);
       actions.push(`<button type="button" class="small" data-slang-edit="${esc(e.id)}">编辑</button>`);
       actions.push(`<button type="button" class="small" data-slang-reject="${esc(e.id)}">拒绝</button>`);
     } else if (status === 'confirmed') {
@@ -304,10 +385,16 @@ function renderSlangPanel() {
     } else {
       actions.push(`<button type="button" class="small" data-slang-restore="${esc(e.id)}">恢复候选</button>`);
     }
-    actions.push(`<button type="button" class="small danger" data-slang-del="${esc(e.id)}">删</button>`);
+    actions.push(`<button type="button" class="small is-subtle-danger" data-slang-del="${esc(e.id)}">删</button>`);
+    const goodCnt = Number(e.goodCount) || 0;
+    const coldCnt = Number(e.coldCount) || 0;
+    const isColdDemoted = (goodCnt + coldCnt) >= 2 && coldCnt >= goodCnt * 1.5 + 1.5;
+    const reactionHtml = (goodCnt + coldCnt) > 0
+      ? `<br><span class="meta">接梗 +${goodCnt} / 冷场 ${coldCnt}</span>${isColdDemoted ? ' <span class="pill y" title="连续冷场后日常自动隐藏不硬刷，仅对方主动提起时带出释义">冷场降权</span>' : ''}`
+      : '';
     html += `<tr>
       <td class="slang-col-sel"><input type="checkbox" data-slang-select="${esc(e.id)}"${checked}></td>
-      <td class="slang-col-term"><b>${esc(e.content)}</b><br><span class="${slangStatusClass(status)}">${slangStatusLabel(status)}</span></td>
+      <td class="slang-col-term"><b>${esc(e.content)}</b><br><span class="${slangStatusClass(status)}">${slangStatusLabel(status)}</span>${reactionHtml}</td>
       <td class="slang-col-count">${esc(e.count)}</td>
       <td class="slang-col-source">${esc(slangSourceLabel(e))}</td>
       <td class="slang-col-meaning">${meaning}${e.usage ? '<br><span class="meta">用法：' + esc(e.usage) + '</span>' : ''}${e.example ? '<br><span class="meta">例：' + esc(e.example) + '</span>' : ''}${e.risk ? '<br><span class="meta">风险：' + esc(e.risk) + '</span>' : ''}${srcHtml ? '<br>' + srcHtml : ''}</td>
@@ -323,7 +410,9 @@ async function refreshSlang() {
   try {
     const r = await api('/api/slang');
     slangEntriesCache = r.entries || [];
-    renderSlangPanel();
+    __slangCacheEpoch += 1;
+    __slangRenderedSig = { candidate: '', confirmed: '', rejected: '' };
+    renderSlangPanel({ force: true });
   } catch (e) {
     const box = document.getElementById('slangCandidateList');
     if (box) box.innerHTML = '<span class="meta">加载失败</span>';
@@ -363,9 +452,16 @@ function readSlangModalPayload() {
 }
 
 document.querySelectorAll('.slang-tab').forEach((btn) => btn.addEventListener('click', () => setSlangTab(btn.dataset.slangTab)));
-document.getElementById('slangSearchCand').addEventListener('input', renderSlangPanel);
-document.getElementById('slangSearchConfirmed').addEventListener('input', renderSlangPanel);
-document.getElementById('slangSearchRejected').addEventListener('input', renderSlangPanel);
+function scheduleDebouncedSlangSearch() {
+  if (__slangSearchTimer) clearTimeout(__slangSearchTimer);
+  __slangSearchTimer = setTimeout(() => {
+    __slangSearchTimer = 0;
+    renderSlangPanel();
+  }, 110);
+}
+document.getElementById('slangSearchCand').addEventListener('input', scheduleDebouncedSlangSearch);
+document.getElementById('slangSearchConfirmed').addEventListener('input', scheduleDebouncedSlangSearch);
+document.getElementById('slangSearchRejected').addEventListener('input', scheduleDebouncedSlangSearch);
 document.getElementById('slangLimitCand').addEventListener('change', renderSlangPanel);
 document.getElementById('slangLimitConfirmed').addEventListener('change', renderSlangPanel);
 document.getElementById('slangLimitRejected').addEventListener('change', renderSlangPanel);
@@ -511,9 +607,12 @@ function loadSlangConfig() {
     document.getElementById('slangAutoResearch').checked = c.autoResearch === true;
     const autoConfirmEl = document.getElementById('slangAutoConfirm');
     if (autoConfirmEl) autoConfirmEl.checked = c.autoConfirm === true;
-    if (typeof v2HubSlangCfg !== 'undefined') v2HubSlangCfg = c;
-    if (typeof renderV2FeatureHub === 'function') renderV2FeatureHub();
-    else if (typeof renderSlangQuickSwitches === 'function') renderSlangQuickSwitches();
+    if (typeof window.syncV2HubSlangCfg === 'function') window.syncV2HubSlangCfg(c);
+    else if (typeof v2HubSlangCfg !== 'undefined') {
+      v2HubSlangCfg = c;
+      if (typeof renderV2FeatureHub === 'function') renderV2FeatureHub();
+      else if (typeof renderSlangQuickSwitches === 'function') renderSlangQuickSwitches();
+    }
   }).catch(() => {});
 }
 document.getElementById('slangConfigSave').addEventListener('click', async () => {
@@ -646,16 +745,20 @@ function renderRemoteTaskStatus(cfg, st) {
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
   const rowsHtml = tasks.slice(0, 8).map((t) => {
     const taintHtml = t.tainted
-      ? `<span style="color:var(--warn,#d08700);font-weight:600" title="${esc((t.taintReasons || []).join(', '))}">⚠️ 污染保护 (${esc((t.taintReasons || []).slice(0, 2).join(','))})</span>`
-      : '<span style="opacity:.8">纯净私聊</span>';
-    const stText = t.status === 'running'
-      ? '⚡ 执行中'
-      : (t.status === 'completed' ? '✅ 已完成' : (t.status === 'cancelled' ? '🛑 已中止' : `❌ 失败`));
+      ? `<span class="pill y" style="font-size:11px;padding:1px 6px" title="${esc((t.taintReasons || []).join(', '))}">污染保护 (${esc((t.taintReasons || []).slice(0, 2).join(','))})</span>`
+      : '<span class="meta">纯净私聊</span>';
+    const stPill = t.status === 'running'
+      ? '<span class="pill b" style="font-size:11px;padding:1px 6px">执行中</span>'
+      : (t.status === 'completed'
+        ? '<span class="pill g" style="font-size:11px;padding:1px 6px">已完成</span>'
+        : (t.status === 'cancelled'
+          ? '<span class="pill" style="font-size:11px;padding:1px 6px">已中止</span>'
+          : '<span class="pill r" style="font-size:11px;padding:1px 6px">失败</span>'));
     const stopBtn = t.status === 'running'
-      ? ` <button type="button" class="small danger" data-rt-cancel="${esc(t.taskId)}" style="padding:1px 7px;font-size:11.5px">中止</button>`
+      ? ` <button type="button" class="small is-subtle-danger" data-rt-cancel="${esc(t.taskId)}" style="padding:1px 7px;font-size:11.5px">中止</button>`
       : '';
-    return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;border-bottom:1px solid rgba(127,127,127,.12);flex-wrap:wrap">`
-      + `<span><b>${esc(t.taskId)}</b> [${esc(t.model)}] · <code>${esc(t.originKey)}</code> · ${stText} · ${taintHtml}</span>`
+    return `<div class="rt-task-row">`
+      + `<span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap"><b>${esc(t.taskId)}</b> <span class="meta">[${esc(t.model)}]</span> <code>${esc(t.originKey)}</code> ${stPill} ${taintHtml}</span>`
       + `<span>预热:${esc(t.standbySource || '—')}${stopBtn}</span>`
       + `</div>`;
   }).join('');
@@ -669,7 +772,7 @@ function renderRemoteTaskStatus(cfg, st) {
       const r = await api('/api/remote-task/cancel', 'POST', { taskId: tid });
       const msg = document.getElementById('rtSaveMsg');
       if (msg) {
-        msg.textContent = r.ok ? `🛑 已中止 ${tid}` : ('❌ ' + (r.error || '中止失败'));
+        msg.textContent = r.ok ? `已中止 ${tid}` : (r.error || '中止失败');
         msg.className = r.ok ? 'meta ok' : 'meta err';
       }
       void loadRemoteTaskPanel({ fillForm: false });
@@ -813,12 +916,12 @@ function renderJoinRequestsTable(items = [], enabled = false) {
     friend_add: ['好友', 'pill g'],
   };
   const statusMap = {
-    pending: ['⏳ 待审批', 'pill b'],
-    processing: ['⚡ 处理中', 'pill'],
-    approved: ['✅ 已同意', 'pill g'],
-    rejected: ['❌ 已拒绝', 'pill r'],
-    failed: ['⚠️ 失败可重试', 'pill r'],
-    expired: ['⌛ 已失效', 'pill'],
+    pending: ['待审批', 'pill b'],
+    processing: ['处理中', 'pill'],
+    approved: ['已同意', 'pill g'],
+    rejected: ['已拒绝', 'pill r'],
+    failed: ['失败可重试', 'pill r'],
+    expired: ['已失效', 'pill'],
   };
   const srcLabel = {
     auto_rule: '规则自动',
@@ -845,7 +948,7 @@ function renderJoinRequestsTable(items = [], enabled = false) {
     const actBtns = (it.status === 'pending' || it.status === 'failed')
       ? `<div class="row" style="gap:5px;flex-wrap:nowrap">`
         + `<button type="button" class="small primary" data-jr-approve="${Number(it.id)}" ${enabled ? '' : 'disabled'}>同意</button>`
-        + `<button type="button" class="small danger" data-jr-reject="${Number(it.id)}" ${enabled ? '' : 'disabled'}>拒绝</button>`
+        + `<button type="button" class="small is-subtle-danger" data-jr-reject="${Number(it.id)}" ${enabled ? '' : 'disabled'}>拒绝</button>`
         + `</div>`
       : '<span class="meta">—</span>';
     return `<tr>`
@@ -1056,5 +1159,6 @@ const consolePages = {
   usage: ['令牌与花费', '每一次思考，都算得清楚。', '按会话与单轮统计 Token 消耗及估算花费。'],
   access: ['访问与安全', '明确边界，安心连接。', '管理允许对话范围、管理员 QQ 与访问令牌。'],
   operations: ['调试与运维', '让桥接，始终井然有序。', '发送测试消息、管理扩展插件与桥接维护。'],
+  market: ['插件商店', '按需扩展，即装即用。', '浏览并一键安装热插拔扩展插件，管理插件胶囊与索引源。'],
   reference: ['工具参考', '每一种能力，都清晰可见。', '查看提供给猫猫的全部内置工具与用途说明。']
 };

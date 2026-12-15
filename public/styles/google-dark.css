@@ -86,6 +86,9 @@
     --shadow-log: 0 4px 16px rgba(0, 0, 0, 0.38);
     --lg-spot: transparent;
     --lg-capsule-filter: none;
+    --lg-pill-filter: none;
+    --lg-bar-filter: none;
+    --lg-card-filter: none;
     --radius: 16px;
     --log-bg: #131314;
     --log-fg: #d2d6dc;
@@ -214,6 +217,9 @@
     --shadow-log: 0 2px 10px rgba(15, 23, 42, 0.06);
     --lg-spot: transparent;
     --lg-capsule-filter: none;
+    --lg-pill-filter: none;
+    --lg-bar-filter: none;
+    --lg-card-filter: none;
     --radius: 16px;
     --log-bg: #f4f6fa;
     --log-fg: #1f1f1f;
@@ -271,9 +277,10 @@
   html[data-theme][data-theme-variant^="google-"] body {
     background: var(--bg);
     color: var(--text);
-    font-family: "Google Sans", "Noto Sans SC", "PingFang SC", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    font-family: "Google Sans", "Noto Sans SC", "PingFang SC", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
     letter-spacing: 0;
-    -webkit-font-smoothing: antialiased;
+    -webkit-font-smoothing: auto;
+    -moz-osx-font-smoothing: auto;
   }
   html[data-theme][data-theme-variant="google-dark"] *,
   html[data-theme][data-theme-variant="google-light"] * {
@@ -283,33 +290,36 @@
 
   /* 2. Google Developer Program 风格切页动效（M3 Emphasized Decelerate，纯合成层）+ 禁止按钮跟随鼠标偏移 + 65ms 状态层悬停反馈 */
   @keyframes gdTitleIn {
-    from { opacity: 0; transform: translate3d(0, 6px, 0); }
+    from { opacity: 0; transform: translate3d(0, var(--lg-page-shift-y, 12px), 0); }
     to { opacity: 1; transform: translate3d(0, 0, 0); }
   }
   @keyframes gdCardIn {
-    from { opacity: 0; transform: translate3d(0, 10px, 0); }
-    to { opacity: 1; transform: translate3d(0, 0, 0); }
+    from { opacity: 0; transform: translate3d(0, var(--lg-page-shift-y, 16px), 0) scale(0.982); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
   }
   @keyframes gdPanelIn {
-    from { opacity: 0; transform: translate3d(0, 8px, 0); }
-    to { opacity: 1; transform: translate3d(0, 0, 0); }
+    from { opacity: 0; transform: translate3d(0, 12px, 0) scale(0.986); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
   }
   @keyframes gdMenuIn {
-    from { opacity: 0; transform: translate3d(0, -4px, 0); }
-    to { opacity: 1; transform: translate3d(0, 0, 0); }
+    from { opacity: 0; transform: translate3d(0, -6px, 0) scale(0.95); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
   }
   html[data-theme][data-theme-variant^="google-"] [data-page]:not([hidden]),
   html[data-theme][data-theme-variant^="google-"] .overview-summary {
     animation: none !important;
   }
   html[data-theme][data-theme-variant^="google-"] .page-heading {
-    animation: gdTitleIn 220ms cubic-bezier(0.05, 0.7, 0.1, 1) both;
+    animation: gdTitleIn 280ms cubic-bezier(0.16, 0.88, 0.28, 1) both;
   }
   html[data-theme][data-theme-variant^="google-"]:not(.spring-reduced-motion) .is-stagger-pop {
-    animation: gdCardIn 260ms cubic-bezier(0.05, 0.7, 0.1, 1) var(--stagger-delay, 0ms) both !important;
+    animation: gdCardIn 300ms cubic-bezier(0.22, 1, 0.36, 1) var(--stagger-delay, 0ms) both !important;
+  }
+  html[data-theme][data-theme-variant^="google-"]:not(.spring-reduced-motion) section.card.is-stagger-pop {
+    transform-origin: 50% 88px;
   }
   html[data-theme][data-theme-variant^="google-"]:not(.spring-reduced-motion) .is-subpanel-pop {
-    animation: gdPanelIn 200ms cubic-bezier(0.05, 0.7, 0.1, 1) both !important;
+    animation: gdPanelIn 280ms cubic-bezier(0.22, 1, 0.36, 1) both !important;
   }
   html[data-theme][data-theme-variant^="google-"] .aq-select-menu:not([hidden]),
   html[data-theme][data-theme-variant^="google-"] .search-results:not([hidden]) {
@@ -333,13 +343,13 @@
       animation: none !important;
     }
   }
-  html[data-theme][data-theme-variant^="google-"] button,
+  html[data-theme][data-theme-variant^="google-"] button:not(.is-dragging):not(.is-drag-settling):not(.is-drag-shifting),
   html[data-theme][data-theme-variant^="google-"] .metric-link,
   html[data-theme][data-theme-variant^="google-"] .persona-item,
   html[data-theme][data-theme-variant^="google-"] .update-pill-btn,
   html[data-theme][data-theme-variant^="google-"] .icon-button,
-  html[data-theme][data-theme-variant^="google-"] .nav-item,
-  html[data-theme][data-theme-variant^="google-"] .sidebar .nav-item:not(.active),
+  html[data-theme][data-theme-variant^="google-"] .nav-item:not(.is-dragging):not(.is-drag-settling):not(.is-drag-shifting),
+  html[data-theme][data-theme-variant^="google-"] .sidebar .nav-item:not(.active):not(.is-dragging):not(.is-drag-settling):not(.is-drag-shifting),
   html[data-theme][data-theme-variant^="google-"] .tag,
   html[data-theme][data-theme-variant^="google-"] .overview-summary .metric,
   html[data-theme][data-theme-variant^="google-"] .card,
@@ -351,13 +361,13 @@
     transform: none !important;
     transition: background-color 65ms cubic-bezier(0.2, 0, 0, 1), border-color 65ms cubic-bezier(0.2, 0, 0, 1), color 65ms cubic-bezier(0.2, 0, 0, 1), opacity 65ms linear !important;
   }
-  html[data-theme][data-theme-variant^="google-"] button:not(:disabled):active,
+  html[data-theme][data-theme-variant^="google-"] button:not(:disabled):not(.is-dragging):not(.is-drag-settling):not(.is-drag-shifting):active,
   html[data-theme][data-theme-variant^="google-"] .update-pill-btn:not(:disabled):active,
   html[data-theme][data-theme-variant^="google-"] .icon-button:not(:disabled):active {
     transform: scale(0.985) !important;
     transition-duration: 50ms !important;
   }
-  html[data-theme][data-theme-variant^="google-"] .sidebar .nav-item:active,
+  html[data-theme][data-theme-variant^="google-"] .sidebar .nav-item:not(.is-dragging):not(.is-drag-settling):not(.is-drag-shifting):active,
   html[data-theme][data-theme-variant^="google-"] .metric-link:active,
   html[data-theme][data-theme-variant^="google-"] .aq-select-option:active,
   html[data-theme][data-theme-variant^="google-"] .v2-main-tabs .v2-main-tab:active {
@@ -623,9 +633,44 @@
     background: var(--m3-tonal-bg) !important;
     border: 1px solid var(--m3-tonal-border) !important;
     box-shadow: none !important;
+    filter: none !important;
     transition: transform 110ms cubic-bezier(0.2, 0, 0, 1), width 110ms cubic-bezier(0.2, 0, 0, 1) !important;
   }
+  html[data-theme][data-theme-variant^="google-"] .ms-lg-thumb::before,
   html[data-theme][data-theme-variant^="google-"] .ms-lg-thumb::after {
+    display: none !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .has-lg-thumb .lg-seg-thumb {
+    filter: none !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .lg-lens-track {
+    background: var(--surface-sunken) !important;
+    border: 1px solid var(--border) !important;
+    box-shadow: none !important;
+    transform: none !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .lg-lens-fill {
+    background: var(--accent) !important;
+    box-shadow: none !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .lg-lens-thumb {
+    width: 18px !important;
+    height: 18px !important;
+    margin-left: 0 !important;
+    margin-top: -9px !important;
+    left: calc(var(--pct-ratio, 0) * (100% - 18px)) !important;
+    background: var(--surface) !important;
+    border: 1.5px solid var(--accent) !important;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    filter: none !important;
+    transform: none !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .lg-lens-thumb::before,
+  html[data-theme][data-theme-variant^="google-"] .lg-lens-thumb::after,
+  html[data-theme][data-theme-variant^="google-"] .lg-lens-mirror,
+  html[data-theme][data-theme-variant^="google-"] .lg-lens-refract {
     display: none !important;
   }
   /* 分段标签统一同心圆角（20px 轨道 - 6px 内边距 = 14px），消除激活按钮与滑块边框重叠 */
@@ -823,6 +868,62 @@
     left: 3px;
     width: 14px;
   }
+  /* 紧凑型芯片内嵌开关在 Material / 磨砂主题下的同心对齐 */
+  html[data-theme][data-theme-variant^="google-"] .apple-check-chip > input[type="checkbox"] {
+    width: 30px !important;
+    min-width: 30px !important;
+    height: 18px !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .apple-check-chip > input[type="checkbox"]::after {
+    top: 1px !important;
+    left: 1px !important;
+    width: 12px !important;
+    height: 12px !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .apple-check-chip > input[type="checkbox"]:active::after {
+    width: 12px !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .apple-check-chip > input[type="checkbox"]:checked::after {
+    left: 1px !important;
+    transform: translateX(12px) !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .apple-check-chip > input[type="checkbox"]:checked:active::after {
+    left: 1px !important;
+    width: 12px !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .v2-switch span {
+    background: var(--m3-switch-track) !important;
+    border: 2px solid var(--m3-switch-outline) !important;
+    box-shadow: none !important;
+    transition: background-color 110ms cubic-bezier(0.2, 0, 0, 1), border-color 110ms cubic-bezier(0.2, 0, 0, 1) !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .v2-switch span::after {
+    top: 2.5px;
+    left: 2.5px;
+    width: 12px;
+    height: 12px;
+    background: var(--m3-switch-outline) !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    transition: transform 110ms cubic-bezier(0.2, 0, 0, 1), background-color 110ms ease !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .v2-switch input:checked + span {
+    background: var(--accent) !important;
+    border-color: var(--accent) !important;
+    box-shadow: none !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .v2-switch input:checked + span::after {
+    transform: translateX(15px) !important;
+    background: var(--m3-on-primary) !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] [data-spring-pressed="1"],
+  html[data-theme][data-theme-variant^="google-"] [data-card-pressed="1"] {
+    background-image: none !important;
+    box-shadow: none !important;
+    filter: none !important;
+  }
   html[data-theme][data-theme-variant^="google-"] input[type="checkbox"].sticker-select-check:checked {
     background: var(--accent) !important;
     border-color: var(--accent) !important;
@@ -990,6 +1091,16 @@
     color: var(--text-strong) !important;
     box-shadow: none !important;
   }
+  html[data-theme][data-theme-variant^="google-"] button.v2-speed-pill.is-active,
+  html[data-theme][data-theme-variant^="google-"] button.mem-filter-pill.is-active,
+  html[data-theme][data-theme-variant^="google-"] button.live-outcome-chip.is-active,
+  html[data-theme][data-theme-variant^="google-"] .wp-kind-tabs:not(.has-lg-thumb) button.wp-kind-tab.is-active {
+    background: var(--m3-tonal-bg) !important;
+    border-color: var(--accent) !important;
+    color: var(--m3-tonal-fg) !important;
+    font-weight: 600;
+    box-shadow: inset 0 0 0 1px var(--accent) !important;
+  }
   html[data-theme][data-theme-variant^="google-"] .pill {
     background: var(--surface-chip);
     color: var(--m3-pill-fg);
@@ -1069,7 +1180,8 @@
     border-radius: 12px;
     background: var(--m3-surface-nested);
     border-color: var(--card-border);
-    padding: 12px 14px;
+    padding: 9px 12px;
+    min-height: 0;
   }
   html[data-theme][data-theme-variant^="google-"] button.ov-live-item:hover:not(:disabled) {
     background: var(--m3-surface-hover-alt);
@@ -1094,9 +1206,9 @@
   }
   html[data-theme][data-theme-variant^="google-"] button.ov-ch-row {
     background: transparent;
-    border-radius: 7px;
+    border-radius: 6px;
     box-shadow: none;
-    padding: 4px 6px;
+    padding: 2.5px 6px;
   }
   html[data-theme][data-theme-variant^="google-"] button.ov-ch-row:hover:not(:disabled) {
     background: var(--m3-state-hover-subtle);
@@ -1223,6 +1335,9 @@
     --shadow-log: 0 2px 10px rgba(15, 23, 42, 0.06);
     --lg-spot: transparent;
     --lg-capsule-filter: none;
+    --lg-pill-filter: none;
+    --lg-bar-filter: none;
+    --lg-card-filter: none;
     --radius: 16px;
     --log-bg: rgba(244, 247, 252, 0.72);
     --log-fg: #18202c;
@@ -1351,6 +1466,9 @@
     --shadow-log: 0 4px 16px rgba(0, 0, 0, 0.38);
     --lg-spot: transparent;
     --lg-capsule-filter: none;
+    --lg-pill-filter: none;
+    --lg-bar-filter: none;
+    --lg-card-filter: none;
     --radius: 16px;
     --log-bg: rgba(15, 18, 26, 0.68);
     --log-fg: #d6dce6;
@@ -1459,20 +1577,223 @@
     box-shadow: none;
   }
 
-  /* 上传自定义背景图片后增强主标题与副标题在复杂壁纸上的可读性 */
+  /* 上传自定义背景图片后保持主标题与副标题零文字阴影重影 */
   html[data-has-custom-bg="1"] .page-heading h1 {
-    text-shadow: 0 1px 10px rgba(0, 0, 0, 0.42);
+    text-shadow: none;
   }
   html[data-has-custom-bg="1"] .page-heading p {
     color: var(--text-secondary);
-    text-shadow: 0 1px 8px rgba(0, 0, 0, 0.48);
+    text-shadow: none;
   }
   html[data-has-custom-bg="1"][data-theme="light"] .page-heading h1 {
-    text-shadow: 0 1px 10px rgba(255, 255, 255, 0.85);
+    text-shadow: none;
   }
   html[data-has-custom-bg="1"][data-theme="light"] .page-heading p {
     color: var(--text-secondary);
-    text-shadow: 0 1px 8px rgba(255, 255, 255, 0.90);
+    text-shadow: none;
+  }
+
+  /* 简洁/清透磨砂主题屏蔽液态玻璃曲边折射色散前景层与拨杆折射镜 */
+  html[data-theme][data-theme-variant^="google-"] .lg-droplet-lens,
+  html[data-theme][data-theme-variant^="google-"] .lg-toggle-lens {
+    display: none !important;
+  }
+  html[data-theme][data-theme-variant="google-dark"] .lg-scroll-edge-top,
+  html[data-theme][data-theme-variant="google-light"] .lg-scroll-edge-top {
+    display: none !important;
+  }
+
+  /* v3.5.0-beta.26: M3 / 清透磨砂顶栏胶囊分组对齐（切主题零位移）+ 清透磨砂卡片内禁嵌套双层 backdrop-filter */
+  html[data-theme][data-theme-variant^="google-"] .topbar-actions > .status-badge {
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
+  }
+  html[data-theme][data-theme-variant^="google-"] .lg-capsule-group {
+    background: var(--m3-surface-control);
+    border: 1px solid var(--border);
+    box-shadow: none;
+  }
+  html[data-theme][data-theme-variant^="google-"] .lg-capsule-group > .icon-button,
+  html[data-theme][data-theme-variant^="google-"] .lg-capsule-group > .update-pill-btn {
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .lg-capsule-group > .icon-button:hover:not(:disabled),
+  html[data-theme][data-theme-variant^="google-"] .lg-capsule-group > .update-pill-btn:hover:not(:disabled) {
+    background: var(--m3-state-hover);
+    border-color: transparent;
+    box-shadow: none !important;
+    color: var(--text-strong);
+  }
+  html[data-theme][data-theme-variant^="google-"] .lg-capsule-group > .icon-button.simple-mode-btn.is-active {
+    background: var(--m3-simple-btn-bg);
+    border-color: var(--m3-simple-btn-border);
+    color: var(--accent);
+  }
+  html[data-theme][data-theme-variant^="google-"] .lg-capsule-group > .update-pill-btn.has-update {
+    background: var(--accent-soft-bg);
+    border-color: var(--accent-border-soft);
+    color: var(--accent);
+  }
+  html[data-theme][data-theme-variant^="google-frosted-"] :is(.card, section.card, .modal) :is(.v2-main-tabs, .overview-summary .metric) {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+
+  /* v3.5.0-beta.27: 简洁与清透磨砂模式下胶囊 Toast 圆角对齐与组内流体光标旁路 */
+  html[data-theme][data-theme-variant^="google-"] .lg-capsule-hover,
+  html[data-theme][data-theme-variant^="google-"] .search-results > .lg-search-hl {
+    display: none !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .toast {
+    border-radius: 999px;
+    padding: 10px 20px;
+  }
+  html[data-theme][data-theme-variant^="google-"] .search-results > button:hover:not(:disabled),
+  html[data-theme][data-theme-variant^="google-"] .search-results > button:focus-visible,
+  html[data-theme][data-theme-variant^="google-"] .search-results > button.is-search-active {
+    background: var(--m3-state-hover);
+    outline: none;
+  }
+
+  /* v3.5.0-beta.28 (P3): Google M3 简洁与磨砂模式下触点余晖旁路及黑话多选框 M3 规格对齐 */
+  html[data-theme][data-theme-variant^="google-"] .is-press-afterglow,
+  html[data-theme][data-theme-variant^="google-"] .lg-capsule-group.is-capsule-pressing,
+  html[data-theme][data-theme-variant^="google-"] .lg-capsule-group.is-capsule-afterglow {
+    background-image: none !important;
+    animation: none !important;
+    filter: none !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] input[type="checkbox"]:is([data-slang-select], #slangCandidateSelectAll, #slangConfirmedSelectAll, #slangRejectedSelectAll) {
+    border-radius: 4px !important;
+    border: 1.5px solid var(--border-input);
+    background: transparent;
+    box-shadow: none !important;
+    transform: none !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] input[type="checkbox"]:is([data-slang-select], #slangCandidateSelectAll, #slangConfirmedSelectAll, #slangRejectedSelectAll):is(:checked, :indeterminate) {
+    background: var(--accent) !important;
+    border-color: var(--accent) !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] input[type="checkbox"]:is([data-slang-select], #slangCandidateSelectAll, #slangConfirmedSelectAll, #slangRejectedSelectAll):checked:not(:indeterminate)::after {
+    border-color: var(--m3-on-primary);
+  }
+  html[data-theme][data-theme-variant^="google-"] input[type="checkbox"]:is([data-slang-select], #slangCandidateSelectAll, #slangConfirmedSelectAll, #slangRejectedSelectAll):indeterminate::after {
+    background: var(--m3-on-primary);
+  }
+
+  /* v3.5.0-beta.29 (P4): Google M3 简洁与磨砂模式下勾选行扁平底衬对齐 */
+  html[data-theme][data-theme-variant^="google-"] tr.sess-row.is-active,
+  html[data-theme][data-theme-variant^="google-"] tr:has(input[data-slang-select]:checked) {
+    background: var(--accent-soft-bg);
+  }
+  html[data-theme][data-theme-variant^="google-"] tr.sess-row.is-active > td:first-child,
+  html[data-theme][data-theme-variant^="google-"] tr:has(input[data-slang-select]:checked) > td:first-child {
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+
+  /* v3.5.0-beta.30 (P5): Google M3 模式下拖拽上传区扁平高亮对齐 */
+  html[data-theme][data-theme-variant^="google-"] .bg-dropzone.is-dragover {
+    border-style: solid;
+    border-color: var(--accent);
+    background: var(--accent-soft-bg);
+    box-shadow: none;
+    transform: none;
+  }
+
+  /* v3.5.0-beta.31: Google M3 模式下同步对齐 48×26 胶囊开关轨迹位移 */
+  html[data-theme][data-theme-variant^="google-"] label.v2-switch {
+    width: 44px;
+    height: 24px;
+  }
+  html[data-theme][data-theme-variant^="google-"] label.v2-switch > span::after {
+    top: 4px;
+    left: 4px;
+    width: 12px;
+    height: 12px;
+  }
+  html[data-theme][data-theme-variant^="google-"] label.v2-switch > input:checked + span::after {
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    transform: translateX(20px) !important;
+  }
+
+  /* v3.5.0-beta.80: 简洁与清透磨砂模式下插件商店、胶囊详情页、抽屉模块栏与弹簧拖拽适配 */
+  html[data-theme][data-theme-variant^="google-"] .market-card,
+  html[data-theme][data-theme-variant^="google-"] .market-dev-card,
+  html[data-theme][data-theme-variant^="google-"] .ext-subpanel,
+  html[data-theme][data-theme-variant^="google-"] .ext-guide-card {
+    background: var(--m3-surface-nested);
+    border: 1px solid var(--card-border);
+    box-shadow: none;
+  }
+  html[data-theme][data-theme-variant^="google-"] .ext-guide-card {
+    border-color: var(--m3-tonal-border);
+  }
+  html[data-theme][data-theme-variant^="google-"] .market-card:hover {
+    background: var(--m3-surface-hover-alt);
+    border-color: var(--border-input);
+  }
+  html[data-theme][data-theme-variant^="google-"] .market-card.is-highlighted {
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+  html[data-theme][data-theme-variant^="google-"] .ext-field-list > .ext-field-row + .ext-field-row,
+  html[data-theme][data-theme-variant^="google-"] .ext-guide-checks > .ext-guide-check + .ext-guide-check,
+  html[data-theme][data-theme-variant^="google-"] .ext-guide-steps > .ext-guide-step + .ext-guide-step {
+    border-top: 1px solid var(--m3-divider);
+  }
+  html[data-theme][data-theme-variant^="google-"] .sidebar-drawer-bar {
+    background: var(--surface-sunken);
+    border-color: var(--border);
+    box-shadow: none;
+  }
+  html[data-theme][data-theme-variant^="google-"] button.sidebar-drawer-tab {
+    background: transparent;
+    border-color: transparent;
+    color: var(--muted);
+  }
+  html[data-theme][data-theme-variant^="google-"] button.sidebar-drawer-tab:hover:not(.is-active):not(:disabled) {
+    background: var(--m3-state-hover);
+    color: var(--text-strong);
+  }
+  html[data-theme][data-theme-variant^="google-"] button.sidebar-drawer-tab.is-active {
+    background: var(--m3-tonal-bg);
+    color: var(--m3-tonal-fg);
+    box-shadow: none !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] button.nav-module-expand-btn,
+  html[data-theme][data-theme-variant^="google-"] button.nav-hidden-toggle {
+    background: transparent !important;
+    border-color: transparent !important;
+    color: var(--muted);
+  }
+  html[data-theme][data-theme-variant^="google-"] button.nav-module-expand-btn:hover:not(:disabled),
+  html[data-theme][data-theme-variant^="google-"] button.nav-hidden-toggle:hover:not(:disabled) {
+    background: var(--m3-state-hover) !important;
+    color: var(--text-strong);
+  }
+  html[data-theme][data-theme-variant^="google-"] .sidebar .nav-item.is-dragging {
+    background: var(--m3-surface-elevated) !important;
+    border: 1px solid var(--accent) !important;
+    color: var(--text-strong) !important;
+    box-shadow: var(--m3-shadow-pop) !important;
+    will-change: transform !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .nav-drag-placeholder {
+    background: var(--accent-soft-bg);
+    border: 1px solid var(--m3-tonal-border);
+  }
+  html[data-theme][data-theme-variant^="google-frosted-"] :is(.card, section.card) :is(.market-card, .market-dev-card, .ext-subpanel, .ext-guide-card, .ext-field-row, .ext-guide-check, .ext-guide-step, .ref-img-card) {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .sidebar-drawer-bar > :is(.lg-seg-thumb, .lg-droplet-lens) {
+    display: none !important;
   }
 
   /* 主题整页幕布切换中点：一次性冻结全站所有子模块独立过渡，保证原子帧切换零闪烁 */
@@ -1488,4 +1809,3 @@
   html:root.theme-switching[data-theme] input[type="checkbox"]:not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll)::after {
     transition: none !important;
   }
-

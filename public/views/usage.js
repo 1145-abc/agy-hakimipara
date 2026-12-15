@@ -1,10 +1,13 @@
-// ── 消耗走势图（手写 SVG） ───────────────────────────────────────────────
+// ── 消耗走势图（Apple 电池用量风格手写 SVG + 1:1 滑动检视） ───────────────────
 // 为什么不用图表库：控制台 CSP 是 default-src 'self'，不能引外部脚本；
 // 而 SVG 用 document.createElementNS 生成既没有 innerHTML 转义风险，
 // 也能直接用 CSS 变量跟随深浅主题。
 let usageChartHours = 24;
 let usageChartMetric = 'cost';
 let usageChartData = null;
+let usageScrubHoverTs = null;
+let usageScrubPinnedTs = null;
+let usageChartRuntime = null;
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 function svgEl(name, attrs = {}) {
@@ -16,7 +19,7 @@ function usageBucketValue(b, metric) {
   return metric === 'tokens' ? (Number(b.tokens) || 0) : (Number(b.cost) || 0);
 }
 function usageMetricLabel(metric) {
-  return metric === 'tokens' ? 'token' : '花费';
+  return metric === 'tokens' ? 'Token' : '花费';
 }
 function usageAxisValue(v, metric, sym) {
   if (metric === 'tokens') return usageNum(v);
@@ -26,97 +29,445 @@ function usageAxisValue(v, metric, sym) {
 function usageBucketClock(ms, bucketMs) {
   const d = new Date(ms);
   const p = (n) => String(n).padStart(2, '0');
-  // 桶宽 ≥ 1 天时只显示日期，否则显示「日 时:分」，跨天也能分辨。
   if (bucketMs >= 24 * 3600 * 1000) return `${d.getMonth() + 1}/${d.getDate()}`;
   return `${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function usageSlotTickLabel(ms, bucketMs, prevMs) {
+  const d = new Date(ms);
+  const p = (n) => String(n).padStart(2, '0');
+  if (bucketMs >= 24 * 3600 * 1000) return `${d.getMonth() + 1}/${d.getDate()}`;
+  const prevD = prevMs != null ? new Date(prevMs) : null;
+  const crossedDay = !prevD || prevD.getDate() !== d.getDate() || prevD.getMonth() !== d.getMonth();
+  if (usageChartHours <= 24) {
+    return crossedDay ? `${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}` : `${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+  return crossedDay ? `${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}时` : `${p(d.getHours())}:00`;
+}
+function usageBucketRangeText(ms, bucketMs) {
+  const d0 = new Date(ms);
+  const d1 = new Date(ms + (Number(bucketMs) || 1800000));
+  const p = (n) => String(n).padStart(2, '0');
+  if (bucketMs >= 24 * 3600 * 1000) {
+    return `${d0.getMonth() + 1}月${d0.getDate()}日`;
+  }
+  const sameDay = d0.getDate() === d1.getDate() && d0.getMonth() === d1.getMonth();
+  const endStr = sameDay ? `${p(d1.getHours())}:${p(d1.getMinutes())}` : `${d1.getMonth() + 1}/${d1.getDate()} ${p(d1.getHours())}:${p(d1.getMinutes())}`;
+  return `${d0.getMonth() + 1}/${d0.getDate()} ${p(d0.getHours())}:${p(d0.getMinutes())} – ${endStr}`;
+}
+function usageWindowTitle(hours) {
+  const h = Number(hours) || 24;
+  if (h <= 24) return '过去 24 小时合计';
+  if (h <= 72) return '过去 3 天合计';
+  if (h <= 168) return '过去 7 天合计';
+  return `过去 ${Math.round(h / 24)} 天合计`;
+}
+function usageBucketActiveShare(b, metric) {
+  const out = Math.max(0, Number(b.output) || 0);
+  const miss = Math.max(0, (Number(b.cacheMiss) || 0) + (Number(b.cacheWrite) || 0));
+  const hit = Math.max(0, Number(b.cacheHit) || 0);
+  const totTok = out + miss + hit;
+  if (totTok <= 0) return 1;
+  if (metric === 'tokens') {
+    return Math.max(0, Math.min(1, (out + miss) / totTok));
+  }
+  // 花费视角按典型推理输出与未命中输入相对缓存读取（~0.1x）的成本权重拆分视觉层次
+  const wActive = out * 5 + miss * 1;
+  const wCache = hit * 0.1;
+  const wSum = wActive + wCache;
+  return wSum > 0 ? Math.max(0.08, Math.min(1, wActive / wSum)) : 1;
+}
+function syncUsageLegendDom() {
+  const legend = document.getElementById('usageLegend');
+  if (!legend) return;
+  legend.innerHTML = usageIsFlatPricing
+    ? '<span><i class="off"></i>主动生成与新输入</span><span><i class="cache"></i>上下文缓存复用</span><span><i class="avg"></i>窗口均值线</span>'
+    : '<span><i class="off"></i>空闲时段</span><span><i class="peak"></i>高峰时段（单价 ×2）</span><span><i class="mixed"></i>跨时段</span><span><i class="avg"></i>窗口均值线</span>';
+}
+
+function applyUsageScrubState() {
+  if (!usageChartRuntime) return;
+  const {
+    series, buckets, values, sym, metric, windowTotal, avgPerBucket,
+    barGroups, scrubGroup, scrubLine, scrubDot, W, padL, step, barW, padT, plotH, scaleMax,
+  } = usageChartRuntime;
+  const eyebrowEl = document.getElementById('usageChartEyebrow');
+  const totalEl = document.getElementById('usageChartTotal');
+  const hintEl = document.getElementById('usageChartHint');
+  const resetBtn = document.getElementById('usageScrubReset');
+  const calloutEl = document.getElementById('usageScrubCallout');
+  const svg = usageChartRuntime.svg;
+
+  const targetTs = usageScrubPinnedTs != null ? usageScrubPinnedTs : usageScrubHoverTs;
+  let activeIdx = -1;
+  if (targetTs != null) {
+    activeIdx = buckets.findIndex((b) => b.t === targetTs);
+  }
+  if (activeIdx < 0 && usageScrubPinnedTs != null) {
+    usageScrubPinnedTs = null;
+  }
+  if (resetBtn) resetBtn.hidden = usageScrubPinnedTs == null;
+
+  if (activeIdx < 0) {
+    svg.classList.remove('is-scrubbing');
+    barGroups.forEach((g) => g.classList.remove('is-focus'));
+    scrubGroup.setAttribute('opacity', '0');
+    if (calloutEl) calloutEl.hidden = true;
+    if (eyebrowEl) eyebrowEl.textContent = usageWindowTitle(series.hours || usageChartHours);
+    if (totalEl) {
+      totalEl.textContent = metric === 'tokens' ? `${usageNum(windowTotal)} Token` : usageMoney(windowTotal, sym);
+    }
+    if (hintEl) {
+      const bucketLabel = series.bucketMs >= 3600000
+        ? (series.bucketMs >= 86400000 ? `${Math.round(series.bucketMs / 86400000)} 天` : `${Math.round(series.bucketMs / 3600000)} 小时`)
+        : `${Math.round(series.bucketMs / 60000)} 分钟`;
+      const busiest = series.busiest;
+      const peakPart = busiest && (metric === 'cost' ? busiest.cost > 0 : busiest.tokens > 0)
+        ? ` · 峰值 ${usageBucketClock(busiest.t, series.bucketMs)}（${metric === 'tokens' ? usageNum(busiest.tokens) : usageMoney(busiest.cost, sym)}）`
+        : '';
+      const avgPart = windowTotal > 0
+        ? ` · 格均 ${metric === 'tokens' ? usageNum(avgPerBucket) : usageMoney(avgPerBucket, sym)}`
+        : '';
+      hintEl.textContent = `每格 ${bucketLabel}${avgPart}${peakPart}${series.estimated ? ' · 含兜底估算模型' : ''}`;
+    }
+    return;
+  }
+
+  const b = buckets[activeIdx];
+  const v = values[activeIdx];
+  svg.classList.add('is-scrubbing');
+  barGroups.forEach((g, idx) => g.classList.toggle('is-focus', idx === activeIdx));
+
+  const cx = padL + activeIdx * step + step / 2;
+  const h = v > 0 ? Math.max(3.5, (v / scaleMax) * plotH) : 0;
+  const topY = v > 0 ? (padT + plotH - h) : (padT + plotH - 2);
+  scrubLine.setAttribute('x1', String(cx));
+  scrubLine.setAttribute('x2', String(cx));
+  scrubDot.setAttribute('cx', String(cx));
+  scrubDot.setAttribute('cy', String(Math.max(padT + 3, topY)));
+  scrubGroup.setAttribute('opacity', '1');
+
+  const rangeStr = usageBucketRangeText(b.t, series.bucketMs);
+  const turnsStr = b.turns > 0 ? `${usageNum(b.turns)} 轮 (${usageNum(b.steps)} 步)` : '无调用';
+  if (eyebrowEl) {
+    eyebrowEl.textContent = `${rangeStr} · ${turnsStr}${usageScrubPinnedTs != null ? ' · 已锁定' : ''}`;
+  }
+  if (totalEl) {
+    totalEl.textContent = metric === 'tokens' ? `${usageNum(v)} Token` : usageMoney(v, sym);
+  }
+  const newIn = (Number(b.cacheMiss) || 0) + (Number(b.cacheWrite) || 0);
+  const hitIn = Number(b.cacheHit) || 0;
+  const outTok = Number(b.output) || 0;
+  const sessionNames = Array.isArray(b.keys) && b.keys.length
+    ? b.keys.slice(0, 3).map((k) => usageSessionLabel(k)).join('、') + (b.keys.length > 3 ? ` 等${b.keys.length}个` : '')
+    : '';
+  if (hintEl) {
+    hintEl.textContent = v > 0
+      ? `输出 ${usageNum(outTok)} · 新输入 ${usageNum(newIn)} · 缓存复用 ${usageNum(hitIn)}${sessionNames ? ' · ' + sessionNames : ''}`
+      : (!usageIsFlatPricing ? `该时段无调用（${b.tier === 'peak' ? '高峰时段' : '空闲时段'}）` : '该时段无调用记录');
+  }
+
+  if (calloutEl) {
+    const valStr = metric === 'tokens' ? `${usageNum(v)} Token` : usageMoney(v, sym);
+    const subStr = v > 0
+      ? (metric === 'tokens' ? `折算 ${usageMoney(b.cost, sym)} · ${turnsStr}` : `共 ${usageNum(b.tokens)} Token · ${turnsStr}`)
+      : '0 消耗';
+    calloutEl.innerHTML = `<div class="usc-time">${esc(rangeStr)}</div><div class="usc-val">${esc(valStr)}</div><div class="usc-sub">${esc(subStr)}</div>`;
+    calloutEl.hidden = false;
+    const pctX = Math.max(10, Math.min(90, (cx / W) * 100));
+    calloutEl.style.left = `${pctX.toFixed(2)}%`;
+  }
 }
 
 function renderUsageChart(series) {
   const box = document.getElementById('usageChart');
+  const eyebrowEl = document.getElementById('usageChartEyebrow');
   const totalEl = document.getElementById('usageChartTotal');
   const hintEl = document.getElementById('usageChartHint');
   const noteEl = document.getElementById('usageChartNote');
+  const kpisEl = document.getElementById('usageChartKpis');
+  const calloutEl = document.getElementById('usageScrubCallout');
   usageChartData = series;
+  syncUsageLegendDom();
   const sym = series?.symbol || '¥';
   const buckets = Array.isArray(series?.buckets) ? series.buckets : [];
   if (!buckets.length) {
+    usageChartRuntime = null;
     box.innerHTML = '';
     box.textContent = '暂无数据';
+    if (eyebrowEl) eyebrowEl.textContent = usageWindowTitle(usageChartHours);
     totalEl.textContent = '—';
     hintEl.textContent = '还没有用量记录';
     noteEl.textContent = '';
+    if (kpisEl) kpisEl.innerHTML = '';
+    if (calloutEl) calloutEl.hidden = true;
     return;
   }
   const metric = usageChartMetric;
   const values = buckets.map((b) => usageBucketValue(b, metric));
   const max = Math.max(...values, 0);
-  // 全零时给一个假上限，避免除零；同时让空图看起来是"平"的而不是报错。
   const scaleMax = max > 0 ? max : 1;
+  const windowTotal = values.reduce((sum, v) => sum + v, 0);
+  const activeBucketCount = values.filter((v) => v > 0).length;
+  const avgPerBucket = buckets.length > 0 ? windowTotal / buckets.length : 0;
 
+  // 右侧电池健康式双色构成条（主动输出+新输入 vs 缓存复用）
+  if (kpisEl) {
+    let sumOutMiss = 0;
+    let sumCacheHit = 0;
+    let sumTurns = 0;
+    for (const b of buckets) {
+      sumOutMiss += (Number(b.output) || 0) + (Number(b.cacheMiss) || 0) + (Number(b.cacheWrite) || 0);
+      sumCacheHit += Number(b.cacheHit) || 0;
+      sumTurns += Number(b.turns) || 0;
+    }
+    const sumAllTok = sumOutMiss + sumCacheHit;
+    const cacheSharePct = sumAllTok > 0 ? Math.round((sumCacheHit / sumAllTok) * 100) : 0;
+    const genSharePct = sumAllTok > 0 ? Math.max(0, 100 - cacheSharePct) : 0;
+    const dispTurns = Number(series?.totals?.turns) || sumTurns;
+    kpisEl.innerHTML =
+      `<div class="ub-kpi-item">`
+      + `<span class="ub-kpi-label">活跃度</span>`
+      + `<strong class="ub-kpi-val">${activeBucketCount}<small>/${buckets.length} 格</small> · ${usageNum(dispTurns)} 轮</strong>`
+      + `</div>`
+      + `<div class="ub-kpi-item ub-kpi-split">`
+      + `<div class="ub-kpi-split-head"><span>生成/新输入 <b>${genSharePct}%</b></span><span>缓存复用 <b>${cacheSharePct}%</b></span></div>`
+      + `<div class="ub-battery-meter"><i class="ub-meter-gen" style="width:${genSharePct}%"></i><i class="ub-meter-cache" style="width:${cacheSharePct}%"></i></div>`
+      + `</div>`;
+  }
+
+  // Apple Battery 坐标系：左侧与上方大数字严格左对齐，右侧放置纵轴刻度
   const W = 960;
-  const H = 240;
-  const padL = 62;
-  const padR = 12;
-  const padT = 12;
-  const padB = 34;
+  const H = 224;
+  const padL = 6;
+  const padR = 66;
+  const padT = 14;
+  const padB = 30;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
   const step = plotW / buckets.length;
-  const barW = Math.max(2, step * 0.72);
+  const barW = Math.min(20, Math.max(3.5, step * 0.62));
+  const barRx = Math.min(5, Math.max(1.8, barW * 0.42));
 
   const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `${usageMetricLabel(metric)}随时间的走势图` });
+  const defs = svgEl('defs');
+  const makeGrad = (id, topColor, botColor) => {
+    const g = svgEl('linearGradient', { id, x1: '0', y1: '0', x2: '0', y2: '1' });
+    g.appendChild(svgEl('stop', { offset: '0%', 'stop-color': topColor }));
+    g.appendChild(svgEl('stop', { offset: '100%', 'stop-color': botColor }));
+    return g;
+  };
+  defs.appendChild(makeGrad('ubGradBlue', '#1A8CFF', '#0066EB'));
+  defs.appendChild(makeGrad('ubGradCyan', '#70D7FF', '#38BDF8'));
+  defs.appendChild(makeGrad('ubGradPeak', '#FFAA1D', '#F57C00'));
+  defs.appendChild(makeGrad('ubGradMixed', '#7C7AFF', '#5856D6'));
+  svg.appendChild(defs);
 
-  // 横向网格 + 纵轴刻度（3 条线即可：0 / 一半 / 最大）
-  // 窗口内完全没有用量时（max === 0）三条刻度都写 0：不能编出一个 ¥1 的假量程，
-  // 那会让人以为"有量但很小"。
+  // 1) 水平参考线 + 右侧纵轴刻度（0 / 50% / 100%）
   for (let i = 0; i <= 2; i += 1) {
     const y = padT + plotH - (plotH * i) / 2;
-    svg.appendChild(svgEl('line', { class: 'usage-grid', x1: padL, y1: y, x2: W - padR, y2: y }));
-    const label = svgEl('text', { class: 'usage-axis', x: padL - 8, y: y + 3, 'text-anchor': 'end' });
+    svg.appendChild(svgEl('line', {
+      class: i === 0 ? 'usage-grid is-baseline' : 'usage-grid is-subgrid',
+      x1: padL,
+      y1: y,
+      x2: W - padR,
+      y2: y,
+    }));
+    const label = svgEl('text', {
+      class: 'usage-axis is-y',
+      x: W - padR + 10,
+      y: y + 3.5,
+      'text-anchor': 'start',
+    });
     label.textContent = usageAxisValue(max > 0 ? (scaleMax * i) / 2 : 0, metric, sym);
     svg.appendChild(label);
   }
 
-  // 柱：颜色 = 该桶的峰谷档位，所以"什么时候贵"是一眼可见的
+  // 2) Apple 垂直时段区间分割虚线 + 左对齐区间时刻标签
+  const targetSlots = buckets.length >= 36 ? 6 : Math.min(6, Math.max(3, buckets.length));
+  const tickEvery = Math.max(1, Math.round(buckets.length / targetSlots));
+  let prevTickTs = null;
+  for (let i = 0; i < buckets.length; i += tickEvery) {
+    const vx = padL + i * step;
+    svg.appendChild(svgEl('line', {
+      class: 'usage-vgrid',
+      x1: vx,
+      y1: padT,
+      x2: vx,
+      y2: padT + plotH + 14,
+    }));
+    if (W - padR - vx >= 44) {
+      const label = svgEl('text', {
+        class: 'usage-axis is-x',
+        x: vx + 5,
+        y: padT + plotH + 16,
+        'text-anchor': 'start',
+      });
+      label.textContent = usageSlotTickLabel(buckets[i].t, series.bucketMs, prevTickTs);
+      prevTickTs = buckets[i].t;
+      svg.appendChild(label);
+    }
+  }
+  // 右端闭合时段边界细线
+  svg.appendChild(svgEl('line', {
+    class: 'usage-vgrid',
+    x1: W - padR,
+    y1: padT,
+    x2: W - padR,
+    y2: padT + plotH + 14,
+  }));
+
+  // 3) 窗口均值水平虚线（Apple Screen Time / Battery Average Line）
+  if (max > 0 && avgPerBucket > 0) {
+    const yAvg = padT + plotH - Math.min(plotH, (avgPerBucket / scaleMax) * plotH);
+    svg.appendChild(svgEl('line', {
+      class: 'usage-avg-line',
+      x1: padL,
+      y1: yAvg,
+      x2: W - padR,
+      y2: yAvg,
+    }));
+    // 若与 0 / 50% / 100% 三条刻度距离 ≥ 13px，则在右侧标出「均」字微签
+    const distToTicks = [0, 0.5, 1].map((r) => Math.abs(yAvg - (padT + plotH - plotH * r)));
+    if (Math.min(...distToTicks) >= 13) {
+      const avgTag = svgEl('text', {
+        class: 'usage-axis is-avg-tag',
+        x: W - padR + 10,
+        y: yAvg + 3.5,
+        'text-anchor': 'start',
+      });
+      avgTag.textContent = '均值';
+      svg.appendChild(avgTag);
+    }
+  }
+
+  // 4) 双层堆叠圆顶胶囊柱 + 空桶微底座
+  const barsLayer = svgEl('g', { class: 'usage-bars-layer' });
+  const barGroups = [];
   for (let i = 0; i < buckets.length; i += 1) {
     const b = buckets[i];
     const v = values[i];
     const x = padL + i * step + (step - barW) / 2;
-    const h = v > 0 ? Math.max(1.5, (v / scaleMax) * plotH) : 0;
-    const tooltip = svgEl('title');
-    tooltip.textContent = `${usageBucketClock(b.t, series.bucketMs)}\n${usageMetricLabel(metric)}：${usageAxisValue(v, metric, sym)}`
-      + `\n未命中输入：${usageNum(b.cacheMiss)} ｜ 命中输入：${usageNum(b.cacheHit)} ｜ 输出：${usageNum(b.output)}`
-      + `\n步数：${usageNum(b.steps)} ｜ 轮次：${usageNum(b.turns)}`
-      + (usageIsFlatPricing ? '\n计价档位：统一价' : `\n时段：${b.tier === 'peak' ? '高峰（单价 ×2）' : (b.tier === 'mixed' ? '跨时段' : '空闲')}`)
-      + (b.keys?.length ? `\n会话：${b.keys.join('、')}` : '');
-    if (h > 0) {
-      const rect = svgEl('rect', { x, y: padT + plotH - h, width: barW, height: h, rx: 2, class: `usage-bar-${b.tier === 'peak' ? 'peak' : (b.tier === 'mixed' ? 'mixed' : 'off')}` });
-      rect.appendChild(tooltip);
-      svg.appendChild(rect);
-    }
-    // 透明命中区：0 值的桶也能 hover（鼠标移到空白处也要能看出那一刻是空闲还是高峰）
-    const hit = svgEl('rect', { x: padL + i * step, y: padT, width: step, height: plotH, class: 'usage-hit' });
-    hit.appendChild(tooltip.cloneNode(true));
-    svg.appendChild(hit);
-  }
+    const g = svgEl('g', { class: 'usage-bar-group', 'data-idx': i });
 
-  // 横轴：最多 6 个刻度，避免挤在一起
-  const tickEvery = Math.max(1, Math.ceil(buckets.length / 6));
-  for (let i = 0; i < buckets.length; i += tickEvery) {
-    const label = svgEl('text', { class: 'usage-axis', x: padL + i * step + step / 2, y: H - padB + 16, 'text-anchor': 'middle' });
-    label.textContent = usageBucketClock(buckets[i].t, series.bucketMs);
-    svg.appendChild(label);
+    if (v <= 0) {
+      g.appendChild(svgEl('rect', {
+        x,
+        y: padT + plotH - 2,
+        width: barW,
+        height: 2,
+        rx: 1,
+        class: 'usage-bar-stub',
+      }));
+    } else {
+      const h = Math.max(3.5, (v / scaleMax) * plotH);
+      const yTop = padT + plotH - h;
+      const clipId = `ubBarClip_${i}`;
+      const cp = svgEl('clipPath', { id: clipId });
+      // 上端完整胶囊圆角、下端平齐贴合 0 基线（通过高度多延 3px 再被基线截齐实现上圆下平）
+      const clipRect = svgEl('rect', {
+        x,
+        y: yTop,
+        width: barW,
+        height: h + barRx,
+        rx: barRx,
+        ry: barRx,
+      });
+      cp.appendChild(clipRect);
+      defs.appendChild(cp);
+
+      const inner = svgEl('g', { 'clip-path': `url(#${clipId})` });
+      if (usageIsFlatPricing) {
+        const activeRatio = usageBucketActiveShare(b, metric);
+        const activeH = Math.max(h > 4 ? 2 : h, h * activeRatio);
+        const cacheH = Math.max(0, h - activeH);
+        if (cacheH > 0.4) {
+          inner.appendChild(svgEl('rect', {
+            x,
+            y: yTop,
+            width: barW,
+            height: cacheH + 0.6,
+            class: 'usage-bar-cache',
+            fill: 'url(#ubGradCyan)',
+          }));
+        }
+        inner.appendChild(svgEl('rect', {
+          x,
+          y: yTop + cacheH,
+          width: barW,
+          height: activeH,
+          class: 'usage-bar-off',
+          fill: 'url(#ubGradBlue)',
+        }));
+      } else {
+        const tierKey = b.tier === 'peak' ? 'peak' : (b.tier === 'mixed' ? 'mixed' : 'off');
+        const fillUrl = tierKey === 'peak' ? 'url(#ubGradPeak)' : (tierKey === 'mixed' ? 'url(#ubGradMixed)' : 'url(#ubGradBlue)');
+        inner.appendChild(svgEl('rect', {
+          x,
+          y: yTop,
+          width: barW,
+          height: h,
+          class: `usage-bar-${tierKey}`,
+          fill: fillUrl,
+        }));
+      }
+      g.appendChild(inner);
+    }
+    barGroups.push(g);
+    barsLayer.appendChild(g);
   }
+  svg.appendChild(barsLayer);
+
+  // 5) Apple Scrubber 垂直细指示针 + 柱顶圆点
+  const scrubGroup = svgEl('g', { class: 'usage-scrubber', opacity: '0', 'pointer-events': 'none' });
+  const scrubLine = svgEl('line', { class: 'usage-scrub-line', x1: padL, y1: padT - 4, x2: padL, y2: padT + plotH });
+  const scrubDot = svgEl('circle', { class: 'usage-scrub-dot', cx: padL, cy: padT + plotH, r: '3.4' });
+  scrubGroup.append(scrubLine, scrubDot);
+  svg.appendChild(scrubGroup);
+
+  // 6) 1:1 Pointer 滑动检视与点击锁定
+  const resolveBucketIdxFromEvent = (ev) => {
+    const rect = svg.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return -1;
+    const svgX = ((ev.clientX - rect.left) / rect.width) * W;
+    if (svgX < padL - 6 || svgX > W - padR + 6) return -1;
+    return Math.max(0, Math.min(buckets.length - 1, Math.floor((svgX - padL) / step)));
+  };
+  svg.addEventListener('pointermove', (ev) => {
+    if (usageScrubPinnedTs != null && ev.buttons === 0) return;
+    const idx = resolveBucketIdxFromEvent(ev);
+    if (idx < 0) return;
+    const ts = buckets[idx].t;
+    if (ev.buttons === 1 && usageScrubPinnedTs != null) {
+      usageScrubPinnedTs = ts;
+    }
+    if (usageScrubHoverTs !== ts) {
+      usageScrubHoverTs = ts;
+      applyUsageScrubState();
+    }
+  });
+  svg.addEventListener('pointerleave', () => {
+    if (usageScrubHoverTs != null) {
+      usageScrubHoverTs = null;
+      applyUsageScrubState();
+    }
+  });
+  svg.addEventListener('click', (ev) => {
+    const idx = resolveBucketIdxFromEvent(ev);
+    if (idx < 0) return;
+    const ts = buckets[idx].t;
+    usageScrubPinnedTs = usageScrubPinnedTs === ts ? null : ts;
+    usageScrubHoverTs = ts;
+    applyUsageScrubState();
+  });
 
   box.innerHTML = '';
   box.appendChild(svg);
 
-  const windowTotal = buckets.reduce((sum, b) => sum + usageBucketValue(b, metric), 0);
-  totalEl.textContent = metric === 'tokens' ? `${usageNum(windowTotal)} token` : usageMoney(windowTotal, sym);
-  const busiest = series.busiest;
-  hintEl.textContent = `窗口内合计 ｜ 每格 ${Math.round(series.bucketMs / 60000)} 分钟`
-    + (busiest && metric === 'cost' ? ` ｜ 最贵一格：${usageBucketClock(busiest.t, series.bucketMs)} ${usageMoney(busiest.cost, sym)}` : '')
-    + (series.estimated ? ' ｜ ⚠️ 含按兜底价估算的模型' : '');
+  usageChartRuntime = {
+    svg, series, buckets, values, sym, metric, windowTotal, avgPerBucket,
+    barGroups, scrubGroup, scrubLine, scrubDot, W, padL, step, barW, padT, plotH, scaleMax,
+  };
+  applyUsageScrubState();
 
   // 图上一定要能看出"还有多少没画进来"：投影基线覆盖的更早历史没有逐时明细。
   const notes = [];
@@ -128,6 +479,12 @@ function renderUsageChart(series) {
   }
   noteEl.textContent = notes.join(' ');
 }
+
+document.getElementById('usageScrubReset')?.addEventListener('click', () => {
+  usageScrubPinnedTs = null;
+  usageScrubHoverTs = null;
+  applyUsageScrubState();
+});
 
 let usageChartReqSeq = 0;
 let usageTurnsReqSeq = 0;
@@ -150,7 +507,10 @@ document.getElementById('usageChartControls').addEventListener('click', async (e
   const metricBtn = ev.target.closest('[data-usage-metric]');
   if (hoursBtn) {
     usageChartHours = Number(hoursBtn.dataset.usageHours) || 24;
+    usageScrubPinnedTs = null;
+    usageScrubHoverTs = null;
     document.querySelectorAll('#usageChartControls [data-usage-hours]').forEach((b) => b.classList.toggle('active', b === hoursBtn));
+    hoursBtn.closest('.lg-tag-seg')?.__lgSeg?.sync?.();
     await refreshUsageChart();
     if (typeof window.animateSubPanel === 'function') {
       window.animateSubPanel(document.getElementById('usageChart'));
@@ -158,6 +518,7 @@ document.getElementById('usageChartControls').addEventListener('click', async (e
   } else if (metricBtn) {
     usageChartMetric = metricBtn.dataset.usageMetric === 'tokens' ? 'tokens' : 'cost';
     document.querySelectorAll('#usageChartControls [data-usage-metric]').forEach((b) => b.classList.toggle('active', b === metricBtn));
+    metricBtn.closest('.lg-tag-seg')?.__lgSeg?.sync?.();
     // 只换纵轴：不重新请求，直接重画现有数据。
     if (usageChartData) renderUsageChart(usageChartData);
     if (typeof window.animateSubPanel === 'function') {
@@ -253,7 +614,7 @@ function renderUsageConversations(r) {
   const sym = r.symbol || '¥';
   usageConversationsCache = list;
   if (!list.length) {
-    box.innerHTML = '<div class="empty-state"><strong>还没有用量记录</strong><p>QQ 会话产生一次 LLM 调用后，这里会按群 / 好友列出 token 与花费。新账本从桥接重启后开始记账。</p></div>';
+    patchHtmlIfChanged(box, '<div class="empty-state"><strong>还没有用量记录</strong><p>QQ 会话产生一次 LLM 调用后，这里会按群 / 好友列出 token 与花费。新账本从桥接重启后开始记账。</p></div>');
     return;
   }
   const maxCost = Math.max(...list.map(x => Number(x.cost) || 0), 0);
@@ -289,14 +650,15 @@ function renderUsageConversations(r) {
     const fallback = r.priceTable?.fallbackModel || '兜底模型';
     html += `<div class="meta" style="padding:8px 10px">⚠️ 有模型未登记在价目表里，这部分按 <code>${esc(fallback)}</code> 兜底价估算，可在 <code>config.json</code> 的 <code>pricing.models</code> 补充。</div>`;
   }
-  box.innerHTML = html;
-  box.querySelectorAll('[data-usage-key]').forEach(btn => btn.addEventListener('click', () => {
-    usageSelectedKey = btn.dataset.usageKey;
-    box.querySelectorAll('[data-usage-key]').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.usageKey === usageSelectedKey)));
-    const sel = document.getElementById('usageKeySelect');
-    if (sel) sel.value = usageSelectedKey;
-    refreshUsageTurns({ animate: true });
-  }));
+  if (patchHtmlIfChanged(box, html)) {
+    box.querySelectorAll('[data-usage-key]').forEach(btn => btn.addEventListener('click', () => {
+      usageSelectedKey = btn.dataset.usageKey;
+      box.querySelectorAll('[data-usage-key]').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.usageKey === usageSelectedKey)));
+      const sel = document.getElementById('usageKeySelect');
+      if (sel) sel.value = usageSelectedKey;
+      refreshUsageTurns({ animate: true });
+    }));
+  }
 }
 
 function rerenderUsageSessionNames() {
@@ -315,7 +677,7 @@ function renderUsageTurns(r, { animate = false } = {}) {
       + (Number(r.unattributedCost) > 0 ? ` ｜ 未逐轮归属 ${usageMoney(r.unattributedCost, sym)}` : '');
   }
   if (!rows.length) {
-    box.innerHTML = '<div class="meta" style="padding:12px 14px">该会话还没有可追溯的逐轮记录（只有累计值）。</div>';
+    patchHtmlIfChanged(box, renderAppleEmptyState({ icon: 'clock', title: '该会话尚无逐轮明细', hint: '仅保留历史累计值，新唤醒后自动记录逐轮消耗' }));
   } else {
     let html = '<table><tr><th class="num">轮次</th><th>结束时间</th><th class="num">步数</th><th class="num">未命中输入</th><th class="num">命中输入</th><th class="num">命中率</th><th class="num">输出</th><th class="num">花费</th><th>时段</th></tr>';
     for (const t of rows) {
@@ -332,7 +694,7 @@ function renderUsageTurns(r, { animate = false } = {}) {
         + `<td>${usageTierTag(t.tier)}</td>`
         + '</tr>';
     }
-    box.innerHTML = html + '</table>';
+    patchHtmlIfChanged(box, html + '</table>');
   }
   if (animate) {
     if (typeof window.staggerRevealCards === 'function') {
@@ -352,7 +714,7 @@ function renderUsageRecent(r) {
   const box = document.getElementById('usageRecent');
   const list = r.entries || [];
   const sym = r.symbol || '¥';
-  if (!list.length) { box.innerHTML = '<span class="meta">（空）</span>'; return; }
+  if (!list.length) { patchHtmlIfChanged(box, renderAppleEmptyState({ icon: 'clock', title: '暂无最近调用流水' })); return; }
   let html = '<table><tr><th>时间</th><th>会话</th><th class="num">轮</th><th class="num">步</th><th class="num">未命中</th><th class="num">命中</th><th class="num">输出</th><th class="num">花费</th><th>时段</th></tr>';
   for (const e of list) {
     html += '<tr>'
@@ -367,7 +729,7 @@ function renderUsageRecent(r) {
       + `<td>${usageTierTag(e.tier)}</td>`
       + '</tr>';
   }
-  box.innerHTML = html + '</table>';
+  patchHtmlIfChanged(box, html + '</table>');
 }
 
 function renderUsagePrices(pt) {
@@ -398,7 +760,7 @@ function renderUsagePrices(pt) {
   html += isFlat
     ? `<div class="meta" style="padding:8px 10px">上表为<b>官方统一单价</b>（${esc(unitLabel)}）。当前时刻属于 <b>${tier ? esc(tier.tierLabel) : '统一价'}</b>${tier?.estimated ? '，且价目表里没有 <code>' + esc(tier.model) + '</code>，按兜底价估算' : ''}。</div>`
     : `<div class="meta" style="padding:8px 10px">上表为<b>空闲时段</b>单价（${esc(unitLabel)}）。当前时刻属于 <b>${tier ? esc(tier.tierLabel) : '—'}</b>${tier?.estimated ? '，且价目表里没有 <code>' + esc(tier.model) + '</code>，按兜底价估算' : ''}。</div>`;
-  box.innerHTML = html;
+  patchHtmlIfChanged(box, html);
 }
 
 async function refreshUsage() {
@@ -409,6 +771,7 @@ async function refreshUsage() {
     const b = t.buckets || {};
     const sym = r.symbol || '¥';
     const pt = r.priceTable || {};
+    const prevFlat = usageIsFlatPricing;
     usageIsFlatPricing = Number(pt.peakMultiplier) === 1 || !(pt.peakWindows && pt.peakWindows.length);
     const desc = document.getElementById('usagePricingDesc');
     if (desc) {
@@ -416,11 +779,9 @@ async function refreshUsage() {
         ? '数据来源是会话事件里的 provider usage。金额按 <b>官方最新 USD 价目表</b>（24 小时统一单价、同模型不区分思考程度）折算；输出单价含思考（thinking/reasoning）token。'
         : `数据来源是会话事件里的实时 Token 用量统计，包含累计总量、各群/私聊分项归属与逐轮调用明细（时段倍乘系数 ${esc(pt.peakMultiplier || 1)}x）。`;
     }
-    const legend = document.getElementById('usageLegend');
-    if (legend) {
-      legend.innerHTML = usageIsFlatPricing
-        ? '<span><i class="off"></i>全天统一单价（无峰谷倍乘）</span>'
-        : '<span><i class="off"></i>空闲时段</span><span><i class="peak"></i>高峰时段（单价 ×2）</span><span><i class="mixed"></i>跨时段</span>';
+    syncUsageLegendDom();
+    if (prevFlat !== usageIsFlatPricing && usageChartData) {
+      renderUsageChart(usageChartData);
     }
     document.getElementById('metricUsageCost').textContent = usageMoney(t.cost, sym);
     document.getElementById('metricUsageCostHint').textContent = usageIsFlatPricing
@@ -488,7 +849,7 @@ function renderPromptAudit(data) {
   const avg = Array.isArray(data?.averageBreakdown) ? data.averageBreakdown : [];
   const latest = data?.latest || null;
   if (!count || !latest) {
-    box.innerHTML = '<span class="meta">尚无已采集的唤醒 Prompt 记录（下次群聊/私聊唤醒后自动展示各模块 Token 占比）</span>';
+    patchHtmlIfChanged(box, renderAppleEmptyState({ icon: 'chart', title: '尚无唤醒 Prompt 采样', hint: '下次群聊或私聊唤醒后自动拆解各模块 Token 占比' }));
     return;
   }
   const latestById = new Map((latest.breakdown || []).map((b) => [b.id, b]));
@@ -507,7 +868,7 @@ function renderPromptAudit(data) {
       + `<td class="num"><div class="usage-bar-wrap"><span class="usage-bar-track"><span class="usage-bar-fill" style="width:${pct}%"></span></span><span>${esc(pct)}%</span></div></td>`
       + '</tr>';
   }
-  box.innerHTML = html + '</table>';
+  patchHtmlIfChanged(box, html + '</table>');
 }
 
 function renderSavingsEstimate(est) {
@@ -515,7 +876,7 @@ function renderSavingsEstimate(est) {
   if (!box) return;
   const items = Array.isArray(est?.items) ? est.items : [];
   if (!items.length) {
-    box.innerHTML = '<span class="meta">暂无省流预估数据</span>';
+    patchHtmlIfChanged(box, renderAppleEmptyState({ icon: 'sparkle', title: '暂无省流预估数据' }));
     return;
   }
   const sym = est.currencySymbol || '¥';
@@ -540,7 +901,7 @@ function renderSavingsEstimate(est) {
       + `<td class="meta">${esc(it.recommendation || '')}</td>`
       + '</tr>';
   }
-  box.innerHTML = summaryLine + html + '</table>';
+  patchHtmlIfChanged(box, summaryLine + html + '</table>');
 }
 
 async function refreshSavingsEstimate() {
@@ -587,7 +948,7 @@ function renderUsageDailyBill(data) {
       : '尚无按日聚合账单';
   }
   if (!days.length) {
-    box.innerHTML = '<div class="meta" style="padding:10px 12px">runtime.db 尚无所选时间窗内的按日 Token 账单记录（对话产生回复后自动按日、按群实时写入 SQLite WAL）。</div>';
+    patchHtmlIfChanged(box, renderAppleEmptyState({ icon: 'chart', title: '所选时间窗内尚无按日账单', hint: '产生对话回复后自动按日与会话写入本地账本' }));
     return;
   }
   let html = '<table><tr><th>日期 (北京时间)</th><th class="num">对话轮数</th><th class="num">未命中输入</th><th class="num">缓存命中</th><th class="num">缓存命中率</th><th class="num">输出</th><th class="num">思考 Token</th><th class="num">当日预估花费</th></tr>';
@@ -617,7 +978,7 @@ function renderUsageDailyBill(data) {
     }).join('');
     html += `<div class="meta" style="padding:8px 10px">窗口内活跃会话消耗 Top：${topChips}</div>`;
   }
-  box.innerHTML = html;
+  patchHtmlIfChanged(box, html);
 }
 
 async function refreshUsageDailyBill() {

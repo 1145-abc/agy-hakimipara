@@ -320,6 +320,7 @@ test('Batch2-3: executeClientLsTurn 在免思考/低思考模式下从内存 Get
     });
 
     assert.equal(res.response, '<cat-reply seq="202">先抢发头一个气泡||再慢悠悠写完第二个长气泡</cat-reply>');
+    assert.equal(res.timings.firstTextSource, 'trajectory');
     assert.ok(deltas.length >= 2, `期望至少收到 2 段增量流，实测 ${deltas.length}`);
     assert.equal(deltas[0].delta, '<cat-reply seq="202">先抢发头一个气泡||');
     assert.ok(deltas[0].relMs < 460, `首段流式前缀应在模型结束(520ms)前提前到达，实测 ${deltas[0].relMs}ms`);

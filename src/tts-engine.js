@@ -1,3 +1,9 @@
+import {
+  buildShortPhraseTtsCacheKey,
+  isEligibleShortPhraseForTtsCache,
+  lookupShortPhraseTtsCache,
+  storeShortPhraseTtsCache,
+} from './tts-short-phrase-cache.js';
 /**
  * 纯 Node 零依赖语音合成 (TTS) 引擎 (src/tts-engine.js)
  *
@@ -1503,23 +1509,59 @@ export async function synthesizeGptSovitsTts(text, cfg, fetchImpl = proxyAwareFe
   return { buffer, mimeType: detected.mimeType || (isMp3 ? 'audio/mpeg' : 'audio/wav'), ext: detected.ext || (isMp3 ? '.mp3' : '.wav') };
 }
 
-function pruneVoiceCache(cacheDir, maxAgeMs = 86_400_000, maxFiles = 60) {
+const VOICE_CACHE_PRUNE_INTERVAL_MS = 60_000;
+const voiceCacheLastPruneAt = new Map();
+const voiceCachePruneInFlight = new Set();
+
+export async function pruneVoiceCacheAsync(cacheDir, maxAgeMs = 86_400_000, maxFiles = 60) {
+  if (!cacheDir || voiceCachePruneInFlight.has(cacheDir)) return 0;
+  voiceCachePruneInFlight.add(cacheDir);
+  let removed = 0;
   try {
     const now = Date.now();
-    const list = fs.readdirSync(cacheDir)
-      .filter((n) => /^tts_[0-9a-z_-]+\.(?:mp3|wav|m4a)$/i.test(n))
-      .map((n) => {
+    const names = await fs.promises.readdir(cacheDir);
+    const matched = names.filter((n) => /^tts_[0-9a-z_-]+\.(?:mp3|wav|m4a)$/i.test(n));
+    const stats = await Promise.all(
+      matched.map(async (n) => {
         const full = path.join(cacheDir, n);
-        const st = fs.statSync(full);
-        return { full, mtimeMs: st.mtimeMs || 0 };
-      })
-      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+        try {
+          const st = await fs.promises.stat(full);
+          return { full, mtimeMs: st.mtimeMs || 0 };
+        } catch {
+          return null;
+        }
+      }),
+    );
+    const list = stats.filter(Boolean).sort((a, b) => b.mtimeMs - a.mtimeMs);
     for (let i = 0; i < list.length; i += 1) {
       if (i >= maxFiles || (now - list[i].mtimeMs) > maxAgeMs) {
-        try { fs.unlinkSync(list[i].full); } catch {}
+        try {
+          await fs.promises.unlink(list[i].full);
+          removed += 1;
+        } catch {}
       }
     }
-  } catch {}
+  } catch {} finally {
+    voiceCachePruneInFlight.delete(cacheDir);
+  }
+  return removed;
+}
+
+function schedulePruneVoiceCacheAsync(cacheDir, maxAgeMs = 86_400_000, maxFiles = 60) {
+  if (!cacheDir) return false;
+  const now = Date.now();
+  const lastAt = voiceCacheLastPruneAt.get(cacheDir) || 0;
+  if (now - lastAt < VOICE_CACHE_PRUNE_INTERVAL_MS) return false;
+  voiceCacheLastPruneAt.set(cacheDir, now);
+  if (voiceCacheLastPruneAt.size > 32) {
+    const oldest = voiceCacheLastPruneAt.keys().next().value;
+    if (oldest !== undefined) voiceCacheLastPruneAt.delete(oldest);
+  }
+  const handle = setImmediate(() => {
+    void pruneVoiceCacheAsync(cacheDir, maxAgeMs, maxFiles);
+  });
+  handle.unref?.();
+  return true;
 }
 
 /**
@@ -1548,8 +1590,43 @@ export async function synthesizeSpeech({
     throw new Error('语音文本清洗后为空，请传入有效的中文或口语短句');
   }
   const displayText = isFish ? (stripTtsPerformanceMarkup(cleanText) || cleanText) : cleanText;
-  fs.mkdirSync(cacheDir, { recursive: true });
-  pruneVoiceCache(cacheDir);
+
+  const shortCacheEnabled = config?.shortPhraseCache !== false && isEligibleShortPhraseForTtsCache(cleanText);
+  const shortCacheKey = shortCacheEnabled
+    ? buildShortPhraseTtsCacheKey({
+        engine: cfg.engine,
+        voice: cfg.voice || cfg.doubaoVoiceType || cfg.openaiVoice || cfg.fishReferenceId || cfg.googlecloudVoiceName || cfg.breezeVoice || '',
+        rate: cfg.rate,
+        pitch: cfg.pitch,
+        roleName: resolvedRole.roleName || '',
+        instructions: cleanInst,
+        model: cfg.geminiModel || cfg.openaiModel || '',
+        refAudio: cfg.gptsovitsRefAudio || '',
+        cleanText,
+      })
+    : '';
+  if (shortCacheKey) {
+    const cachedHit = lookupShortPhraseTtsCache(shortCacheKey, { cacheDir });
+    if (cachedHit) {
+      return {
+        ok: true,
+        filePath: cachedHit.filePath,
+        fileName: cachedHit.fileName,
+        mimeType: cachedHit.mimeType,
+        bytes: cachedHit.bytes,
+        engineUsed: cachedHit.engineUsed || cfg.engine,
+        roleName: resolvedRole.roleName || '',
+        hasRoleBinding: Boolean(resolvedRole.hasRoleBinding),
+        strictRoleVoice: Boolean(resolvedRole.strictRoleVoice),
+        cleanText,
+        displayText,
+        cached: true,
+      };
+    }
+  }
+
+  await fs.promises.mkdir(cacheDir, { recursive: true });
+  schedulePruneVoiceCacheAsync(cacheDir);
 
   let result = null;
   let engineUsed = cfg.engine;
@@ -1582,9 +1659,17 @@ export async function synthesizeSpeech({
     throw new Error(`不支持的 TTS 引擎: ${cfg.engine}`);
   }
 
+  if (shortCacheKey && result?.buffer) {
+    storeShortPhraseTtsCache(shortCacheKey, {
+      buffer: result.buffer,
+      ext: result.ext || '.mp3',
+      mimeType: result.mimeType,
+      engineUsed,
+    });
+  }
   const fileName = `tts_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}${result.ext || '.mp3'}`;
   const filePath = path.join(cacheDir, fileName);
-  fs.writeFileSync(filePath, result.buffer);
+  await fs.promises.writeFile(filePath, result.buffer);
   return {
     ok: true,
     filePath,

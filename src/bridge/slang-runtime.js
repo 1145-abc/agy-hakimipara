@@ -5,6 +5,7 @@ import { truncateText } from '../md-to-plain.js';
 import {
   saveSlang,
   upsertSlangEntry,
+  applySlangReactionFeedback,
   buildSlangContext,
   selectConfirmedSlangForPrompt,
   buildExtractionPrompt,
@@ -14,6 +15,7 @@ import {
   SLANG_STATUS,
   SLANG_MAX_ENTRIES,
 } from '../slang-learner.js';
+import { evaluateSlangReaction } from '../turn-micro-tactics.js';
 
 export function createSlangRuntime({
   STATE_DIR,
@@ -300,8 +302,46 @@ export function createSlangRuntime({
       status: e?.status ?? SLANG_STATUS.CANDIDATE,
       source: e?.source ?? 'ai',
       count: Number(e?.count) || 0,
+      goodCount: Number(e?.goodCount) || 0,
+      coldCount: Number(e?.coldCount) || 0,
       updatedAt: e?.updatedAt ?? '',
     };
+  }
+
+  function recordSlangUsedOnSendV2(key, st, sentList) {
+    const cfg = getCfg();
+    if (cfg.slang?.enabled === false || !st || !Array.isArray(sentList) || !sentList.length) return 0;
+    const joined = sentList.map((x) => String(x ?? '')).join('\n').toLowerCase();
+    if (!joined.trim()) return 0;
+    const matchedIds = [];
+    for (const e of getSlangEntries() || []) {
+      if (!e || e.status !== SLANG_STATUS.CONFIRMED) continue;
+      const term = String(e.content ?? '').trim().toLowerCase();
+      if (term.length < 2 || !slangScopeVisible(e.scope, key)) continue;
+      if (joined.includes(term)) {
+        matchedIds.push(e.id || e.content);
+        if (matchedIds.length >= 6) break;
+      }
+    }
+    if (matchedIds.length > 0) {
+      st.lastUsedSlang = { ids: matchedIds, at: Date.now() };
+    }
+    return matchedIds.length;
+  }
+
+  function observeIncomingSlangReactionV2(key, st, incomingText) {
+    const cfg = getCfg();
+    if (cfg.slang?.enabled === false || !st?.lastUsedSlang) return '';
+    const prev = st.lastUsedSlang;
+    st.lastUsedSlang = null;
+    if (!Array.isArray(prev.ids) || !prev.ids.length) return '';
+    if (Date.now() - (Number(prev.at) || 0) > 10 * 60_000) return '';
+    const reaction = evaluateSlangReaction(incomingText);
+    if ((reaction === 'good' || reaction === 'cold') && applySlangReactionFeedback(getSlangEntries(), prev.ids, reaction) > 0) {
+      saveSlangStore();
+      log(`[slang-feedback] ${key} 黑话接梗反馈=${reaction} (ids=${prev.ids.join(',')})`);
+    }
+    return reaction;
   }
 
   function scoreSlangQueryMatch(entry, q) {
@@ -379,5 +419,7 @@ export function createSlangRuntime({
     publicSlangEntry,
     confirmedSlangListV2,
     withSlangContext,
+    recordSlangUsedOnSendV2,
+    observeIncomingSlangReactionV2,
   };
 }

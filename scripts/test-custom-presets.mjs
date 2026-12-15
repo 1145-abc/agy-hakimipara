@@ -1,3 +1,8 @@
+import { fileURLToPath as __shimFileUrl } from 'node:url';
+import { dirname as __shimDir, resolve as __shimResolve } from 'node:path';
+import { installSplitSourceTestShim as __installSplitShim } from './helpers/split-source-test-shim.mjs';
+__installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
+import { assembleConsoleTemplate } from '../src/console-template-assembler.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -265,7 +270,7 @@ test('前端防静默覆盖源码门禁：social-v2.js 与 updater-shared.js 不
   const socialV2View = fs.readFileSync(path.join(root, 'public', 'views', 'social-v2.js'), 'utf8');
   const updaterSharedView = fs.readFileSync(path.join(root, 'public', 'views', 'updater-shared.js'), 'utf8');
   const onboardingView = fs.readFileSync(path.join(root, 'public', 'views', 'onboarding.js'), 'utf8');
-  const consoleHtml = fs.readFileSync(path.join(root, 'public', 'console.html'), 'utf8');
+  const consoleHtml = assembleConsoleTemplate(path.join(root, 'public', 'console.html'));
 
   assert.equal(
     socialV2View.includes('/api/socialV2/custom-preset'),

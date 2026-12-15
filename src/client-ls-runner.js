@@ -1,6 +1,7 @@
 import { loadMonitor } from './load-monitor.js';
 import { archiveWriter, observePendingSubmit } from './client-ls-maintenance.js';
 import { performanceOptions } from './turn-performance.js';
+import { extractSafeSentencePrefix } from './v2-hybrid-speedup.js';
 /**
  * Antigravity 客户端内置 Language Server 原生会话驱动 (src/client-ls-runner.js)
  *
@@ -25,58 +26,38 @@ import { SANDBOX_PROMPT_MARKER } from '../hooks/client-guard.mjs';
 import { toWellFormedString } from './md-to-plain.js';
 
 const execFileAsync = promisify(execFile);
-const DAEMON_PRODUCT_DIRS = ['antigravity', 'antigravity-ide'];
-
-/**
- * 解析多账号/多 Profile 环境下的全部候选 `.gemini` 根目录（按优先级去重）。
- * 兼顾插件在 `~/.gemini/users/<profile>` 子账号 HOME 下向上回溯共享守护目录，
- * 以及在外层真实 HOME 下向下扫描子账号插件配置与日志目录；单测临时目录绝不越界。
- */
-export function resolveGeminiRootDirs(homeDir = os.homedir(), opts = {}) {
-  const roots = [];
-  const seen = new Set();
-  const dotGemini = ['.', 'ge', 'mini'].join('');
-  const pushRoot = (dir) => {
-    if (!dir || typeof dir !== 'string') return;
-    const abs = path.resolve(dir);
-    if (!seen.has(abs)) {
-      seen.add(abs);
-      roots.push(abs);
-    }
-  };
-
-  const defaultHome = os.homedir();
-  const absHome = homeDir && typeof homeDir === 'string' ? path.resolve(homeDir) : '';
-  const includeEnv = opts.includeEnv !== undefined
-    ? Boolean(opts.includeEnv)
-    : Boolean(absHome && defaultHome && absHome === path.resolve(defaultHome));
-
-  if (includeEnv && process.env.ANTIGRAVITY_GEMINI_DIR) {
-    pushRoot(process.env.ANTIGRAVITY_GEMINI_DIR);
-  }
-  if (absHome) {
-    const primary = path.join(absHome, dotGemini);
-    pushRoot(primary);
-
-    const parent1 = path.dirname(absHome);
-    const parent2 = path.dirname(parent1);
-    if (path.basename(parent1) === 'users' && path.basename(parent2) === dotGemini) {
-      pushRoot(parent2);
-    }
-
-    const usersDir = path.join(primary, 'users');
-    try {
-      if (fs.existsSync(usersDir)) {
-        for (const ent of fs.readdirSync(usersDir, { withFileTypes: true })) {
-          if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
-          pushRoot(path.join(usersDir, ent.name, dotGemini));
-        }
-      }
-    } catch {}
-  }
-  return roots;
-}
-
+import {
+  DAEMON_PRODUCT_DIRS,
+  resolveGeminiRootDirs,
+  UNSUPPORTED_CONV_SERVICE_ADDRS,
+  TRAJECTORY_BASELINE_CACHE,
+  TRAJECTORY_BASELINE_TTL_MS,
+  rememberTrajectoryBaseline,
+  forgetTrajectoryBaseline,
+  isUnsupportedConvServiceError,
+  resolveTranscriptFile,
+  readTranscriptState,
+  readTranscriptEntries,
+  createTranscriptFileWatcher,
+  convertTrajectoryStepsToEntries,
+  createTrajectoryReader,
+  formatCascadeErrorMessage,
+  mapCascadeRunStatus,
+  detectCascadeWaitingApproval,
+} from './client-ls/transcript-and-trajectory.js';
+import {
+  probeTranscriptLastPromptTokens,
+  shouldRefreshMcpOnToolError,
+  createClientConversationArchiver,
+} from './client-ls/conversation-archiver.js';
+export {
+  resolveGeminiRootDirs,
+  createTranscriptFileWatcher,
+  convertTrajectoryStepsToEntries,
+  createTrajectoryReader,
+  formatCascadeErrorMessage,
+  detectCascadeWaitingApproval,
+};
 // Separate injected clients and homes. A late probe cannot publish over a forced refresh.
 const discoveryByClient = new WeakMap();
 const ENDPOINT_TTL_MS = 15_000;
@@ -969,440 +950,9 @@ export function unregisterCatClientConversation(stateDir, conversationId) {
   return writeClientLsRegistryAtomically(absDir, regFile, filtered);
 }
 
-const RESOLVED_TRANSCRIPT_PATHS = new Map(); // `${homeDir}::${conversationId}` -> absFullFilePath
-const UNSUPPORTED_CONV_SERVICE_ADDRS = new Set(); // endpoint.address without ConversationService
-const TRAJECTORY_BASELINE_CACHE = new Map(); // `${endpoint.address}::${convId}` -> { rawLen, updatedAt }
-const TRAJECTORY_BASELINE_TTL_MS = 30 * 60_000;
-
-function rememberTrajectoryBaseline(address, convId, rawLen) {
-  if (!address || !convId || !(rawLen > 0)) return;
-  const key = `${address}::${convId}`;
-  TRAJECTORY_BASELINE_CACHE.delete(key);
-  TRAJECTORY_BASELINE_CACHE.set(key, {
-    rawLen,
-    updatedAt: Date.now(),
-  });
-  while (TRAJECTORY_BASELINE_CACHE.size > 96) {
-    const oldestKey = TRAJECTORY_BASELINE_CACHE.keys().next().value;
-    if (!oldestKey) break;
-    TRAJECTORY_BASELINE_CACHE.delete(oldestKey);
-  }
-}
-
-function forgetTrajectoryBaseline(address, convId) {
-  if (!address || !convId) return;
-  TRAJECTORY_BASELINE_CACHE.delete(`${address}::${convId}`);
-}
-
-function isUnsupportedConvServiceError(err) {
-  const code = Number(err?.status) || 0;
-  const msg = String(err?.message || '');
-  return code === 501 || /unimplemented|unknown service|unknown method/i.test(msg);
-}
-
-function resolveTranscriptFile(conversationId, homeDir = os.homedir()) {
-  const cacheKey = `${homeDir}::${conversationId}`;
-  const cachedFull = RESOLVED_TRANSCRIPT_PATHS.get(cacheKey);
-  if (cachedFull) return cachedFull;
-  for (const geminiRoot of resolveGeminiRootDirs(homeDir)) {
-    for (const prod of DAEMON_PRODUCT_DIRS) {
-      const full = path.join(geminiRoot, prod, 'brain', conversationId, '.system_generated', 'logs', 'transcript_full.jsonl');
-      if (fs.existsSync(full)) {
-        RESOLVED_TRANSCRIPT_PATHS.set(cacheKey, full);
-        if (RESOLVED_TRANSCRIPT_PATHS.size > 96) {
-          const oldest = RESOLVED_TRANSCRIPT_PATHS.keys().next().value;
-          if (oldest) RESOLVED_TRANSCRIPT_PATHS.delete(oldest);
-        }
-        return full;
-      }
-      const compact = path.join(geminiRoot, prod, 'brain', conversationId, '.system_generated', 'logs', 'transcript.jsonl');
-      if (fs.existsSync(compact)) return compact;
-    }
-  }
-  return '';
-}
-
-const TRANSCRIPT_TAIL_CACHE = new Map(); // filePath -> { mtimeMs, byteOffset, partialLine, entries }
-
-function readTranscriptEntries(conversationId, homeDir = os.homedir()) {
-  const file = resolveTranscriptFile(conversationId, homeDir);
-  // 无磁盘客户端每拍都会探测一次，缺文件是正常结果，无需创建异常栈。
-  if (!file) return [];
-  let stat;
-  try { stat = fs.statSync(file, { throwIfNoEntry: false }); } catch {}
-  if (!stat) {
-    TRANSCRIPT_TAIL_CACHE.delete(file);
-    RESOLVED_TRANSCRIPT_PATHS.delete(`${homeDir}::${conversationId}`);
-    return [];
-  }
-  const size = Number(stat.size) || 0;
-  const mtimeMs = Number(stat.mtimeMs) || 0;
-  let state = TRANSCRIPT_TAIL_CACHE.get(file);
-
-  if (state && state.byteOffset === size && state.mtimeMs === mtimeMs) {
-    return state.entries;
-  }
-
-  // 若文件被截断或同长度被覆写，清空并全量重读；否则仅增量读取新增字节
-  if (!state || size < state.byteOffset || (size === state.byteOffset && mtimeMs !== state.mtimeMs)) {
-    state = { mtimeMs, byteOffset: 0, decoder: new StringDecoder('utf8'), partialLine: '', entries: [] };
-  }
-
-  const delta = size - state.byteOffset;
-  if (delta > 0) {
-    let chunkStr = '';
-    let fd = -1;
-    try {
-      fd = fs.openSync(file, 'r');
-      const buf = Buffer.allocUnsafe(delta);
-      let readTotal = 0;
-      while (readTotal < delta) {
-        const n = fs.readSync(fd, buf, readTotal, delta - readTotal, state.byteOffset + readTotal);
-        if (n <= 0) break;
-        readTotal += n;
-      }
-      // A filesystem notification can arrive halfway through a Chinese character.
-      chunkStr = state.decoder.write(buf.subarray(0, readTotal));
-      state.byteOffset += readTotal;
-    } catch {
-      return state.entries;
-    } finally {
-      if (fd >= 0) {
-        try { fs.closeSync(fd); } catch {}
-      }
-    }
-
-    const combined = state.partialLine + chunkStr;
-    const lines = combined.split('\n');
-    const tail = lines.pop() ?? '';
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      try {
-        state.entries.push(JSON.parse(trimmed));
-      } catch {}
-    }
-    const trimmedTail = tail.trim();
-    if (!trimmedTail) {
-      state.partialLine = '';
-    } else {
-      try {
-        state.entries.push(JSON.parse(trimmedTail));
-        state.partialLine = '';
-      } catch {
-        state.partialLine = tail;
-      }
-    }
-  }
-  state.mtimeMs = mtimeMs;
-  TRANSCRIPT_TAIL_CACHE.set(file, state);
-  if (TRANSCRIPT_TAIL_CACHE.size > 48) {
-    const oldest = TRANSCRIPT_TAIL_CACHE.keys().next().value;
-    if (oldest) TRANSCRIPT_TAIL_CACHE.delete(oldest);
-  }
-  return state.entries;
-}
-
-/**
- * 为免 CLI 模式会话挂载基于 fs.watch 的日志落盘事件驱动唤醒器，
- * 将磁盘 transcript_full.jsonl 的增量捕获延迟从固定 130ms 轮询压至 5ms 以内。
- */
-export function createTranscriptFileWatcher(conversationId, homeDir = os.homedir()) {
-  const cid = String(conversationId || '').trim();
-  const watchers = [];
-  const watchedPaths = new Set();
-  let closed = false;
-  let dirty = false;
-  let wakeResolver = null;
-
-  const notifyChange = () => {
-    if (closed) return;
-    if (wakeResolver) {
-      const fn = wakeResolver;
-      wakeResolver = null;
-      fn('fs_event');
-    } else {
-      dirty = true;
-    }
-  };
-
-  const watchSingleTarget = (targetPath, isDir = false) => {
-    if (closed || watchedPaths.has(targetPath)) return;
-    try {
-      if (!fs.existsSync(targetPath)) return;
-      const w = fs.watch(targetPath, { persistent: false }, (eventType, filename) => {
-        if (isDir) {
-          if (!filename || String(filename).startsWith('transcript')) {
-            tryAttachWatchers();
-            notifyChange();
-          }
-        } else {
-          if (eventType === 'rename') {
-            watchedPaths.delete(targetPath);
-            try { w.close(); } catch {}
-            tryAttachWatchers();
-          }
-          notifyChange();
-        }
-      });
-      w.on?.('error', () => {});
-      w.unref?.();
-      watchers.push(w);
-      watchedPaths.add(targetPath);
-    } catch {}
-  };
-
-  const logDirs = resolveGeminiRootDirs(homeDir).flatMap((geminiRoot) =>
-    DAEMON_PRODUCT_DIRS.map((prod) => path.join(geminiRoot, prod, 'brain', cid, '.system_generated', 'logs')));
-  let nextAttachAt = 0;
-  const tryAttachWatchers = (fromTimer = false) => {
-    if (closed || !cid || (fromTimer && Date.now() < nextAttachAt)) return;
-    // 文件事件立即重挂；仅限制缺失目录的重复探测，实际日志读取仍逐拍进行。
-    nextAttachAt = Date.now() + 500;
-    for (const dir of logDirs) {
-      watchSingleTarget(dir, true);
-      if (!watchedPaths.has(dir) && !fs.existsSync(dir)) continue;
-      watchSingleTarget(path.join(dir, 'transcript_full.jsonl'), false);
-      watchSingleTarget(path.join(dir, 'transcript.jsonl'), false);
-    }
-  };
-
-  tryAttachWatchers();
-
-  return {
-    // RPC 完成时仅打断当前等待，不污染下一拍文件变更标记。
-    wakeForRpc() { wakeResolver?.('rpc'); },
-    wait(timeoutMs = 55) {
-      const ms = Math.max(5, Number(timeoutMs) || 55);
-      if (closed) return Promise.resolve('closed');
-      tryAttachWatchers(true);
-      if (dirty) {
-        dirty = false;
-        return Promise.resolve('fs_event');
-      }
-      return new Promise((resolve) => {
-        let timer = null;
-        const done = (reason) => {
-          if (timer) {
-            clearTimeout(timer);
-            timer = null;
-          }
-          if (wakeResolver === onFsWake) wakeResolver = null;
-          resolve(reason);
-        };
-        const onFsWake = (reason) => done(reason || 'fs_event');
-        wakeResolver = onFsWake;
-        timer = setTimeout(() => done('timeout'), ms);
-      });
-    },
-    close() {
-      if (closed) return;
-      closed = true;
-      if (wakeResolver) {
-        const fn = wakeResolver;
-        wakeResolver = null;
-        fn('closed');
-      }
-      while (watchers.length > 0) {
-        const w = watchers.pop();
-        try { w.close(); } catch {}
-      }
-      watchedPaths.clear();
-    },
-  };
-}
-
-/**
- * 将 GetCascadeTrajectory 内存步骤转换为与 transcript_full.jsonl 一致的统一条目结构，
- * 供未生成磁盘 transcript 日志的客户端版本（如 StartCascade 模式或经典版 IDE）无缝解析。
- */
-export function convertTrajectoryStepsToEntries(steps) {
-  if (!Array.isArray(steps)) return [];
-  const entries = [];
-  for (const [idx, step] of steps.entries()) {
-    if (!step || (step.type === 'CORTEX_STEP_TYPE_PLANNER_RESPONSE' && /RUNNING|GENERATING/i.test(step.status || ''))) continue;
-    const entry = trajectoryEntry(step, idx);
-    if (entry) entries.push(entry);
-  }
-  return entries;
-}
-
-export function createTrajectoryReader(baseline = 0) {
-  // 原始 steps 含用户输入、内部步骤和未完成的响应，不能用已转换的条目数作为偏移。
-  let next = baseline;
-  let progressed = false;
-  let scanned = 0;
-  const pendingTools = [];
-  const unfinished = step => /RUNNING|GENERATING|WAITING|PENDING|REQUIRES_APPROVAL/i.test(step.status || '');
-  function read(steps) {
-    const entries = [];
-    if (!Array.isArray(steps)) return entries;
-    // 工具回执按调用顺序配对。等待前一项时，后续已完成的模型回复仍可独立送达。
-    while (pendingTools.length) {
-      const idx = pendingTools[0];
-      const step = steps[idx];
-      if (!step) break;
-      scanned += 1;
-      if (unfinished(step)) break;
-      pendingTools.shift();
-      if (TOOL_STEP_TYPES.has(step.type)) entries.push(trajectoryEntry(step, idx));
-    }
-    for (; next < steps.length; next += 1) {
-      const step = steps[next];
-      if (!step || typeof step !== 'object') continue;
-      scanned += 1;
-      const type = step.type;
-      if (type === 'CORTEX_STEP_TYPE_USER_INPUT') continue;
-      if (TOOL_STEP_TYPES.has(type) && (pendingTools.length || unfinished(step))) {
-        pendingTools.push(next);
-        continue;
-      }
-      // 生成中的回答会在原索引更新；若已有下一条模型回复或错误，跳过被取代的草稿。
-      if (type === 'CORTEX_STEP_TYPE_PLANNER_RESPONSE' && unfinished(step)) {
-        let superseded = false;
-        for (let i = next + 1; i < steps.length; i += 1) {
-          const later = steps[i]?.type;
-          if (later === 'CORTEX_STEP_TYPE_PLANNER_RESPONSE' || later === 'CORTEX_STEP_TYPE_ERROR_MESSAGE') {
-            superseded = true;
-            break;
-          }
-        }
-        if (!superseded) break;
-        continue;
-      }
-      const entry = trajectoryEntry(step, next);
-      if (entry) entries.push(entry);
-    }
-    if (entries.length) progressed = true;
-    return entries;
-  }
-  return {
-    read,
-    get next() { return next; },
-    get progressed() { return progressed; },
-    get scanned() { return scanned; },
-  };
-}
-
-const TOOL_STEP_TYPES = new Set([
-  'CORTEX_STEP_TYPE_MCP_TOOL', 'CORTEX_STEP_TYPE_GENERIC', 'CORTEX_STEP_TYPE_RUN_COMMAND',
-  'CORTEX_STEP_TYPE_VIEW_FILE', 'CORTEX_STEP_TYPE_CODE_ACTION',
-]);
-
-function trajectoryEntry(step, idx) {
-  const rawType = step.type;
-  if (rawType === 'CORTEX_STEP_TYPE_PLANNER_RESPONSE') {
-    const pr = step.plannerResponse || {};
-    const meta = step.metadata || {};
-    const mu = meta.modelUsage || {};
-    const rawCalls = Array.isArray(pr.toolCalls) ? pr.toolCalls : [];
-    const toolCalls = rawCalls.map((tc) => {
-      let parsedArgs = {};
-      if (tc?.argumentsJson && typeof tc.argumentsJson === 'string') {
-        try { parsedArgs = JSON.parse(tc.argumentsJson); } catch {}
-      } else if (tc?.args && typeof tc.args === 'object') {
-        parsedArgs = tc.args;
-      }
-      return {
-        id: String(tc?.id || ''),
-        name: String(tc?.name || tc?.toolName || ''),
-        args: parsedArgs,
-      };
-    });
-    return {
-      type: 'PLANNER_RESPONSE',
-      step_index: idx,
-      model: String(meta.generatorModel || mu.model || ''),
-      thinking: typeof pr.thinking === 'string' ? pr.thinking : '',
-      content: typeof pr.modifiedResponse === 'string' && pr.modifiedResponse
-        ? pr.modifiedResponse
-        : (typeof pr.response === 'string' ? pr.response : ''),
-      tool_calls: toolCalls,
-      input_tokens: Number(mu.inputTokens || mu.promptTokens || 0) || 0,
-      cache_read_tokens: Number(mu.cacheReadInputTokens || mu.cachedTokens || 0) || 0,
-      cacheKnown: (mu.cacheReadInputTokens ?? mu.cachedTokens) != null,
-      output_tokens: Number(mu.outputTokens || mu.completionTokens || 0) || 0,
-    };
-  } else if (rawType === 'CORTEX_STEP_TYPE_ERROR_MESSAGE') {
-    const errObj = step.errorMessage?.error || step.errorMessage || step.error || {};
-    const msg = formatCascadeErrorMessage(errObj);
-    return {
-      type: 'ERROR_MESSAGE',
-      step_index: idx,
-      error: msg,
-    };
-  } else if (TOOL_STEP_TYPES.has(rawType)) {
-    const isErr = String(step.status || '').includes('ERROR') || String(step.status || '').includes('FAILED');
-    return {
-      type: 'GENERIC',
-      step_index: idx,
-      status: isErr ? 'ERROR' : 'DONE',
-      content: isErr ? 'Encountered error in tool execution' : '{"ok":true}',
-    };
-  }
-  return null;
-}
-
-export function formatCascadeErrorMessage(errInput) {
-  if (!errInput) return '';
-  if (typeof errInput === 'string') return errInput.trim();
-  const errObj = errInput?.error && typeof errInput.error === 'object' ? errInput.error : errInput;
-  const userMsg = String(errObj?.userErrorMessage || '').trim();
-  const detailMsg = String(
-    errObj?.shortError
-    || errObj?.modelErrorMessage
-    || errObj?.message
-    || (typeof errObj?.fullError === 'string' ? errObj.fullError.split('\n')[0] : '')
-    || ''
-  ).trim();
-  const codeSuffix = errObj?.errorCode !== undefined && errObj?.errorCode !== null && errObj?.errorCode !== 0
-    ? ` [code=${errObj.errorCode}]`
-    : '';
-  if (detailMsg && userMsg && detailMsg !== userMsg && !userMsg.includes(detailMsg)) {
-    return `${userMsg} (${detailMsg})${codeSuffix}`;
-  }
-  return `${detailMsg || userMsg}${codeSuffix}`.trim();
-}
-
-function mapCascadeRunStatus(cascadeStatus) {
-  const s = String(cascadeStatus || '').toUpperCase();
-  if (!s) return '';
-  if (s.includes('RUNNING') || s.includes('QUEUED') || s.includes('STARTING')) return 'RUN_STATE_RUNNING';
-  if (s.includes('IDLE') || s.includes('DONE') || s.includes('COMPLETED') || s.includes('CANCEL') || s.includes('ERROR')) {
-    return 'RUN_STATE_IDLE';
-  }
-  return '';
-}
-
-/**
- * 判断轨迹当前是否正处于「等待用户在客户端点击权限审批 / 确认」的阻塞态。
- */
-export function detectCascadeWaitingApproval(trajRes) {
-  const topStatus = String(trajRes?.status || trajRes?.trajectory?.status || '').toUpperCase();
-  if (topStatus.includes('WAITING_FOR_USER') || topStatus.includes('WAITING_FOR_APPROVAL')) {
-    return true;
-  }
-  const steps = Array.isArray(trajRes?.trajectory?.steps) ? trajRes.trajectory.steps : [];
-  for (let i = Math.max(0, steps.length - 5); i < steps.length; i += 1) {
-    const step = steps[i];
-    if (!step || step.type === 'CORTEX_STEP_TYPE_USER_INPUT') continue;
-    const st = String(step.status || '').toUpperCase();
-    if (st.includes('WAITING') || st.includes('PENDING_APPROVAL') || st.includes('REQUIRES_APPROVAL')) {
-      return true;
-    }
-  }
-  return false;
-}
-
-let cachedOnebotMcp = {
-  address: '',
-  serverName: 'agy-hakimipara_onebot',
-  ready: false,
-  checkedAt: 0,
-};
-
 const DEFAULT_ONEBOT_SERVER = 'agy-hakimipara_onebot';
 const ONEBOT_MCP_CHECK_TTL_MS = 3 * 60 * 1000;
+let cachedOnebotMcp = { address: '', serverName: DEFAULT_ONEBOT_SERVER, ready: false, checkedAt: 0 };
 
 /**
  * 探测并确保客户端 Language Server 上的 OneBot MCP 服务已就绪。
@@ -2028,6 +1578,27 @@ async function createClientConversationWithFallback({
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// 仅判断是否值得继续只读观察。首泡是否真的可发仍由桥接层按本轮水位、权限和正文校验。
+export function hasPendingGuidedBubble(text) {
+  if (typeof text !== 'string' || text.length > 360) return false;
+  const match = /^\s*<cat-reply\b(?<attrs>[^>]{1,220})>(?<body>[^<>&\x00-\x1f|{}[\]\x60]+)(?<tail>.*)$/u.exec(text);
+  if (!match) return false;
+  const { attrs, body, tail } = match.groups;
+  const seqMatch = /(?:^|\s)seq=(["'])(?<seq>\d+)\1/.exec(attrs);
+  if (!seqMatch) return false;
+  const seqNum = Number(seqMatch.groups.seq);
+  if (!Number.isSafeInteger(seqNum) || seqNum <= 0) return false;
+  const strippedAttrs = attrs
+    .replace(/\s+(?:seq|reply|quote|at)=(["'])-?\d+\1/g, '')
+    .replace(/\s+(?:sticker|kaomoji|affection|poke|voice)=(["'])[^"<>]{0,80}\1/g, '')
+    .trim();
+  if (strippedAttrs.length > 0) return false;
+  if (body.length > 160 || !body.trim()) return false;
+  // 结束标签或双竖线可能恰好跨帧；已完整分段、闭合或已可按句切分时不再延长。
+  if (tail !== '|' && (tail === '</cat-reply>' || !'</cat-reply>'.startsWith(tail))) return false;
+  return !extractSafeSentencePrefix(body + tail);
+}
+
 /**
  * 在客户端内置 Language Server 上执行一轮猫猫对话。
  */
@@ -2046,6 +1617,20 @@ export async function executeClientLsTurn(options = {}) {
     if (archive.background) void archive.background.then(archive.release, archive.release);
     else archive.release();
   }
+}
+
+/**
+ * Antigravity 2.41.0+ 在会话运行中调用 UpdateConversation(archived=true) 会立即以
+ * EXECUTOR_TERMINATION_REASON_USER_CANCELED 中止当前推理回合。
+ * 对 >= 2.41.0 客户端统一将静默归档推迟至回合结束（IDLE）后再执行。
+ */
+export function shouldDeferArchiveUntilIdle(endpoint) {
+  const raw = String(endpoint?.lsVersion || endpoint?.version || endpoint?.ideVersion || '').trim();
+  const m = /^(\d+)\.(\d+)/.exec(raw);
+  if (!m) return false;
+  const major = Number(m[1]);
+  const minor = Number(m[2]);
+  return major > 2 || (major === 2 && minor >= 41);
 }
 
 async function runClientTurn({
@@ -2096,6 +1681,14 @@ async function runClientTurn({
 
   let firstDeltaAt = 0;
   let firstTextAt = 0;
+  let firstTextSource = '';
+  let transcriptWatchErrors = 0;
+  const noteFirstText = (value, source) => {
+    if (!firstTextAt && value.trim()) {
+      firstTextAt = Date.now();
+      firstTextSource = source;
+    }
+  };
   let toolSteps = 0;
   let toolCallsTotal = 0;
   let fsWatchWakes = 0;
@@ -2126,6 +1719,7 @@ async function runClientTurn({
   let wasCreatedFresh = false;
   const shouldRegisterSandbox = registerSandbox !== undefined ? Boolean(registerSandbox) : !rawEnvelope;
   const shouldArchive = archiveConversation !== false;
+  let deferMidTurnArchive = shouldArchive && shouldDeferArchiveUntilIdle(endpoint);
   const effectiveTags = Array.isArray(customTags) && customTags.length > 0
     ? customTags
     : (shouldRegisterSandbox ? ['qq-cat'] : ['im-task']);
@@ -2183,10 +1777,14 @@ async function runClientTurn({
       rawTrajBaselineLen = 0;
       maxDiskStepIdx = -1;
     } else {
-      const preDiskEntries = readTranscriptEntries(convId, homeDir);
-      observationBaseline = preDiskEntries;
-      baselineCount = preDiskEntries.length;
-      maxDiskStepIdx = preDiskEntries.reduce((m, e, i) => (Number.isFinite(Number(e?.step_index)) ? Math.max(m, Number(e.step_index)) : Math.max(m, i)), -1);
+      const read = readTranscriptState(convId, homeDir, () => turnState?.aborted);
+      const disk = read?.then ? await read : read;
+      if (turnState?.aborted) {
+        return { conversationId: convId, model: effectiveModel, aborted: true };
+      }
+      observationBaseline = disk?.entries ?? [];
+      baselineCount = observationBaseline.length;
+      maxDiskStepIdx = disk?.maxStep ?? -1;
       if (baselineCount === 0) {
         const trajCacheKey = `${endpoint.address}::${convId}`;
         const cachedBaseline = TRAJECTORY_BASELINE_CACHE.get(trajCacheKey);
@@ -2270,14 +1868,16 @@ async function runClientTurn({
         await turnState.cancelClientLs?.();
         return { conversationId: convId, model: effectiveModel, aborted: true };
       }
-      // Antigravity 客户端收到 SendUserCascadeMessage 会自动把会话取消归档，
-      // 猫猫聊天压回 archived: true 防通知刷屏；远程任务 (shouldArchive=false) 则显式挂上任务标题与标签。
-      pendingArchivePromise = archive.update(endpoint, convId, shouldArchive, {
-        title: convTitle,
-        tags: effectiveTags,
-        fetchImpl,
-        log,
-      });
+      // Antigravity 客户端收到 SendUserCascadeMessage 会自动把会话取消归档；
+      // < 2.41.0 立即压回 archived: true 防通知刷屏；>= 2.41.0 运行中归档会触发 USER_CANCELED 中止，改至回合结束后归档。
+      if (!deferMidTurnArchive) {
+        pendingArchivePromise = archive.update(endpoint, convId, shouldArchive, {
+          title: convTitle,
+          tags: effectiveTags,
+          fetchImpl,
+          log,
+        });
+      }
     } catch (err) {
       // 如果旧会话已被删除或不存在，自动回退新建会话
       if (err?.status === 404 || /not[_\s-]?found|unknown|does not exist/i.test(String(err?.message || ''))) {
@@ -2332,6 +1932,7 @@ async function runClientTurn({
     rpcDispatchedAt = Date.now();
     convId = bootstrap.convId;
     endpoint = bootstrap.endpoint;
+    deferMidTurnArchive = shouldArchive && shouldDeferArchiveUntilIdle(endpoint);
     effectiveModel = bootstrap.effectiveModel;
 
     if (bootstrap.aborted || turnState?.aborted) {
@@ -2348,13 +1949,15 @@ async function runClientTurn({
       else unregisterCatClientConversation(stateDir, convId);
     }
 
-    // 自动设置标题标签与归档状态（猫猫聊天静默归档；远程派活保持左侧栏可见）
-    pendingArchivePromise = archive.update(endpoint, convId, shouldArchive, {
-      title: freshTitle,
-      tags: effectiveTags,
-      fetchImpl,
-      log,
-    });
+    // 自动设置标题标签与归档状态（>= 2.41.0 推迟至回合结束归档，防止运行中归档触发 USER_CANCELED）
+    if (!deferMidTurnArchive) {
+      pendingArchivePromise = archive.update(endpoint, convId, shouldArchive, {
+        title: freshTitle,
+        tags: effectiveTags,
+        fetchImpl,
+        log,
+      });
+    }
   } else {
     reportConversationIdOnce(convId);
   }
@@ -2377,8 +1980,15 @@ async function runClientTurn({
   const streamedThinkingByStep = new Map();
   const streamedResponseByStep = new Map();
   let totalStreamedRespChars = 0;
+  const watchGuidedBubble = guidedWake === true && !rawEnvelope && /^(?:qq:)?(?:group|private):\d+$/.test(sessionKey);
+  let guidedTailProbes = 0;
   const needsFirstBubble = () => {
-    if (totalStreamedRespChars >= 64) return false;
+    if (totalStreamedRespChars >= 64) {
+      // 64 字包含标签，不等于首段已经生成完毕。沿用原有单飞、时间窗及审批/取消判断。
+      if (!watchGuidedBubble || guidedTailProbes >= 4 || streamedResponseByStep.size !== 1
+        || toolSteps || sawPlannerSuccess || lastSystemError || unarchivedForApproval) return false;
+      return hasPendingGuidedBubble(streamedResponseByStep.values().next().value);
+    }
     for (const text of streamedResponseByStep.values()) {
       if (text.includes('||') || text.includes('</cat-reply>')) return false;
     }
@@ -2467,7 +2077,7 @@ async function runClientTurn({
         : (typeof pr.response === 'string' ? pr.response : '');
       if (liveResponse) {
         noteFirstDelta();
-        if (!firstTextAt && liveResponse.trim()) firstTextAt = Date.now();
+        noteFirstText(liveResponse, 'trajectory');
         const prevResp = streamedResponseByStep.get(idx) || '';
         if (!prevResp) {
           streamedResponseByStep.set(idx, liveResponse);
@@ -2499,7 +2109,7 @@ async function runClientTurn({
     }
   };
 
-  const processEntryList = (entries, startIdx) => {
+  const processEntryList = (entries, startIdx, source) => {
     let idx = startIdx;
     while (idx < entries.length) {
       const entry = entries[idx];
@@ -2564,7 +2174,7 @@ async function runClientTurn({
 
         const textContent = typeof entry.content === 'string' ? entry.content : '';
         if (textContent) {
-          if (!firstTextAt && textContent.trim()) firstTextAt = Date.now();
+          noteFirstText(textContent, source);
           finalResponseText = textContent;
           const prevResp = streamedResponseByStep.get(stepNo) || '';
           if (!prevResp) {
@@ -2625,12 +2235,12 @@ async function runClientTurn({
     const diskEntries = readTranscriptEntries(convId, homeDir);
     if (diskEntries.length > 0 || usingDiskTranscript) {
       usingDiskTranscript = true;
-      processedIdx = processEntryList(diskEntries, processedIdx);
+      processedIdx = processEntryList(diskEntries, processedIdx, 'transcript');
       return sawRunningOrNewStep && processedIdx > baselineCount;
     }
     if (Array.isArray(fallbackTrajSteps) && fallbackTrajSteps.length > 0) {
       const delta = trajectoryReader.read(fallbackTrajSteps);
-      if (delta.length) processEntryList(delta, 0);
+      if (delta.length) processEntryList(delta, 0, 'trajectory');
       inFlightMinStepIdx = Math.max(inFlightMinStepIdx, trajectoryReader.next);
       return trajectoryReader.progressed;
     }
@@ -2668,15 +2278,17 @@ async function runClientTurn({
       const mayBeRunning = awaitingStatus || lastKnownRunState === 'RUN_STATE_RUNNING' || !sawRunningOrNewStep;
       const wantLiveStreamPre = typeof onTextDelta === 'function' && mayBeRunning && pollElapsed < 8000;
       const inFirstBubbleSprint = wantLiveStreamPre && pollElapsed < 2500 && needsFirstBubble();
+      const ultraEarlySprint = inFirstBubbleSprint && pollElapsed < 750;
       const effectivePollMs = (basePollMs >= 100 && pollElapsed < 3500)
-        ? Math.min(basePollMs, inFirstBubbleSprint ? 45 : 55)
+        ? Math.min(basePollMs, ultraEarlySprint ? (pollTicks <= 2 ? 18 : 28) : (inFirstBubbleSprint ? 42 : 55))
         : basePollMs;
       const defaultSprint = inFirstBubbleSprint && configuredProbeMs >= 350;
-      const fastProbeMs = defaultSprint
-        ? 65
+      const resolveFastProbeMs = () => (defaultSprint
+        ? ((pollElapsed < 750 && totalStreamedRespChars < 32) ? 35 : 65)
         : ((((!usingDiskTranscript && pollElapsed < 4000) || wantLiveStreamPre) && configuredProbeMs >= 350)
           ? 180
-          : Math.max(150, configuredProbeMs));
+          : Math.max(150, configuredProbeMs)));
+      const fastProbeMs = resolveFastProbeMs();
       const preTrajInterval = mayBeRunning
         ? Math.min(fastProbeMs, approvalCheckIntervalMs)
         : approvalCheckIntervalMs;
@@ -2717,6 +2329,7 @@ async function runClientTurn({
       };
 
       const probeTrajectory = async () => {
+        if (watchGuidedBubble && totalStreamedRespChars >= 64) guidedTailProbes++;
         lastApprovalProbeAt = Date.now();
         let res;
         try {
@@ -2753,7 +2366,7 @@ async function runClientTurn({
             || (out?.ok && detectCascadeWaitingApproval(out.res)),
           );
           // 慢轨迹跨过下一采样点时，立即唤醒仍在等状态的循环，避免再睡一整拍。
-          const probeDue = defaultSprint && out?.ok && Date.now() >= lastApprovalProbeAt + fastProbeMs;
+          const probeDue = defaultSprint && out?.ok && Date.now() >= lastApprovalProbeAt + resolveFastProbeMs();
           if (statusReady || stopSampling || probeDue || !needsFirstBubble()) transcriptWatcher.wakeForRpc();
           return out;
         };
@@ -2770,7 +2383,8 @@ async function runClientTurn({
           const waitingBubble = Date.now() - pollLoopStartedAt < 8000 && needsFirstBubble();
           if (!sprint && firstTextAt && !waitingBubble) break;
           const memoryOnly = !sprint && waitingBubble && !usingDiskTranscript && lateMemoryProbes < 8;
-          const interval = sprint ? fastProbeMs : Math.max(350, configuredProbeMs);
+          const curFastProbeMs = resolveFastProbeMs();
+          const interval = sprint ? curFastProbeMs : Math.max(350, configuredProbeMs);
           const untilProbe = lastApprovalProbeAt + interval - Date.now();
           const canSample = (sprint || memoryOnly) && !statusReady && trajectoryReady;
           if (canSample && untilProbe <= 0) {
@@ -2782,7 +2396,7 @@ async function runClientTurn({
           }
           const diskWait = Math.min(150, Math.max(55, basePollMs));
           const waitMs = sprint
-            ? Math.min(sprintEnd - Date.now(), untilProbe > 0 ? untilProbe : fastProbeMs)
+            ? Math.min(sprintEnd - Date.now(), untilProbe > 0 ? untilProbe : curFastProbeMs)
             : canSample && untilProbe > 0 ? Math.min(diskWait, untilProbe) : diskWait;
           const kind = await transcriptWatcher.wait(Math.max(5, waitMs));
           if (!turnState?.aborted && kind !== 'rpc') {
@@ -2869,7 +2483,7 @@ async function runClientTurn({
           asyncImageSubagentWoke = true;
           idleDeadline = Math.min(absoluteMaxDeadline, Date.now() + stepIdleTimeoutMs);
         }
-        if (shouldArchive && !waitingApproval && !unarchivedForApproval) {
+        if (shouldArchive && !deferMidTurnArchive && !waitingApproval && !unarchivedForApproval) {
           if (!wasCreatedFresh && !followUpRunningReArchived) {
             followUpRunningReArchived = true;
             pendingArchivePromise = archive.update(endpoint, convId, true, {
@@ -2923,20 +2537,24 @@ async function runClientTurn({
 
       // 默认冲刺节奏下，将 45ms 的独立状态查询合并到下一次 65ms 轨迹读取。
       // 仅在两路都成功且仍运行时对齐。文件事件照常提前唤醒，慢 RPC 已跨过采样点则短等。
+      const postFastProbeMs = resolveFastProbeMs();
       const awaitingBubble = inFirstBubbleSprint && usingDiskTranscript && needsFirstBubble();
       const alignProbes = awaitingBubble && defaultSprint && basePollMs >= 100
         && preTrajInterval === fastProbeMs && convOut?.ok && trajOut?.ok
         && runState === 'RUN_STATE_RUNNING' && !waitingApproval;
-      const nextProbeAt = lastApprovalProbeAt + fastProbeMs;
+      const nextProbeAt = lastApprovalProbeAt + postFastProbeMs;
       const nextProbeMs = nextProbeAt - Date.now();
-      const sleepMs = alignProbes ? Math.max(5, Math.min(fastProbeMs, nextProbeMs))
+      const sleepMs = alignProbes ? Math.max(5, Math.min(postFastProbeMs, nextProbeMs))
         : awaitingBubble && nextProbeMs > 0 ? Math.min(effectivePollMs, nextProbeMs) : effectivePollMs;
       let wakeKind = await transcriptWatcher.wait(sleepMs);
       // 定时器可能略早返回，避免在目标时间前 1ms 多发一次状态 RPC。
       if (alignProbes && wakeKind === 'timeout' && !turnState?.aborted && Date.now() < nextProbeAt) {
         wakeKind = await transcriptWatcher.wait(5);
       }
-      if (wakeKind === 'fs_event') fsWatchWakes += 1;
+      if (wakeKind === 'fs_event') {
+        fsWatchWakes += 1;
+        consumeAvailableSteps();
+      }
     }
 
     // 关键兜底：构造执行器早期失败（如 plan model not specified / unknown model key）只写入内存 Trajectory 而不落盘 transcript_full.jsonl！
@@ -2968,6 +2586,7 @@ async function runClientTurn({
     } finally {
       trajectoryReuseHits += probe.hits;
       probe.close();
+      transcriptWatchErrors += transcriptWatcher.errorCount;
       transcriptWatcher.close();
     }
   };
@@ -3035,12 +2654,14 @@ async function runClientTurn({
         fetchImpl
       );
       confirmed();
-      pendingArchivePromise = archive.update(endpoint, convId, shouldArchive, {
-        title: freshTitle || convTitle,
-        tags: effectiveTags,
-        fetchImpl,
-        log,
-      });
+      if (!deferMidTurnArchive) {
+        pendingArchivePromise = archive.update(endpoint, convId, shouldArchive, {
+          title: freshTitle || convTitle,
+          tags: effectiveTags,
+          fetchImpl,
+          log,
+        });
+      }
       await runPollLoop();
     }
   }
@@ -3064,11 +2685,11 @@ async function runClientTurn({
   }
 
   // Only successful, ordinary follow-ups may release their slot before final confirmation.
-  if (convId && (unarchivedForApproval || pendingArchivePromise)) {
+  if (convId && (deferMidTurnArchive || unarchivedForApproval || pendingArchivePromise)) {
     const settle = async () => {
-      const result = await pendingArchivePromise;
+      const result = pendingArchivePromise ? await pendingArchivePromise : null;
       if (!archive.current() || result?.superseded || (turnState?.aborted && unarchivedForApproval)) return;
-      if (unarchivedForApproval || !result?.ok) {
+      if (deferMidTurnArchive || unarchivedForApproval || !result?.ok) {
         await archive.update(endpoint, convId, shouldArchive, {
           title: freshTitle || convTitle, tags: effectiveTags, fetchImpl, log,
         });
@@ -3109,6 +2730,8 @@ async function runClientTurn({
       toolCallsTotal,
       totalTurnMs: Math.max(0, finishedAt - turnStartedAt),
       fsWatchWakes,
+      firstTextSource,
+      transcriptWatchErrors,
       pollTicks,
       sprintProbes,
       lateMemoryProbes,
@@ -3129,191 +2752,20 @@ async function runClientTurn({
   };
 }
 
-/**
- * 极轻量探测客户端已有会话当前最后一步的真实上下文体积（input_tokens + cache_read_tokens）。
- * 仅读取 transcript.jsonl 尾部最多 24KB，耗时 < 0.5ms，用于启动恢复与控制台实时展示。
- */
-export function probeTranscriptLastPromptTokens(conversationId, homeDir = os.homedir()) {
-  const cid = String(conversationId || '').trim();
-  if (!cid || /[/\\]/.test(cid)) return 0;
-  for (const geminiRoot of resolveGeminiRootDirs(homeDir)) {
-    for (const prod of DAEMON_PRODUCT_DIRS) {
-      const fp = path.join(geminiRoot, prod, 'brain', cid, '.system_generated', 'logs', 'transcript.jsonl');
-    try {
-      if (!fs.existsSync(fp)) continue;
-      const st = fs.statSync(fp);
-      if (!st.isFile() || st.size === 0) continue;
-      const readLen = Math.min(st.size, 24 * 1024);
-      const startPos = Math.max(0, st.size - readLen);
-      const fd = fs.openSync(fp, 'r');
-      let chunk = '';
-      try {
-        const buf = Buffer.alloc(readLen);
-        const bytesRead = fs.readSync(fd, buf, 0, readLen, startPos);
-        chunk = buf.subarray(0, bytesRead).toString('utf8');
-      } finally {
-        fs.closeSync(fd);
-      }
-      const lines = chunk.split(/\r?\n/);
-      for (let i = lines.length - 1; i >= 0; i -= 1) {
-        const line = lines[i].trim();
-        if (!line.startsWith('{') || !line.includes('"PLANNER_RESPONSE"')) continue;
-        try {
-          const obj = JSON.parse(line);
-          if (obj?.type === 'PLANNER_RESPONSE') {
-            const total = (Number(obj.input_tokens) || 0) + (Number(obj.cache_read_tokens) || 0);
-            if (total > 0) return total;
-          }
-        } catch {}
-      }
-      } catch {}
-    }
-  }
-  return 0;
-}
+const {
+  writeConversationAnnotations,
+  setClientConversationArchived,
+  archiveClientConversationOnEndpoint,
+  archiveClientConversationQuietly,
+} = createClientConversationArchiver({
+  callClientLsRpc,
+  discoverClientLanguageServer,
+});
 
-/**
- * 在指定 Language Server 端点上设置客户端会话的归档/取消归档状态（双协议降级）：
- * 1. `product.v1.ConversationService/UpdateConversation`（标准 Hub 会话）；
- * 2. `exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations`（经典 IDE / StartCascade 兜底通道）。
- */
-export async function setClientConversationArchived(endpoint, conversationId, archived = true, options = {}) {
-  const writer = archiveWriter(writeConversationAnnotations);
-  try {
-    if (!endpoint || !conversationId) return { ok: false, method: 'none', error: 'missing endpoint or conversationId' };
-    return await writer.update(endpoint, String(conversationId).trim(), archived, options);
-  } finally {
-    writer.release();
-  }
-}
-
-async function writeConversationAnnotations(
-  endpoint,
-  conversationId,
-  archived = true,
-  { title = '', tags = ['qq-cat'], fetchImpl = fetch, log = () => {} } = {},
-  valid = () => true,
-) {
-  const cid = String(conversationId || '').trim();
-  if (!cid || !endpoint) return { ok: false, method: 'none', error: 'missing endpoint or conversationId' };
-
-  const annotations = {
-    archived: Boolean(archived),
-    ...(title ? { title } : {}),
-    tags: Array.isArray(tags) && tags.length > 0 ? tags : ['qq-cat'],
-  };
-  let lastErr = '';
-
-  if (!UNSUPPORTED_CONV_SERVICE_ADDRS.has(endpoint.address)) {
-    try {
-      const updRes = await callClientLsRpc(
-        endpoint,
-        'product.v1.ConversationService/UpdateConversation',
-        { conversationId: cid, annotations },
-        6000,
-        fetchImpl,
-      );
-      if (updRes && typeof updRes === 'object' && Object.keys(updRes).length > 0) {
-        return { ok: true, method: 'ConversationService/UpdateConversation' };
-      }
-      lastErr = 'UpdateConversation returned empty response';
-    } catch (err) {
-      if (isUnsupportedConvServiceError(err)) {
-        UNSUPPORTED_CONV_SERVICE_ADDRS.add(endpoint.address);
-      }
-      lastErr = String(err?.message || err || '').slice(0, 160);
-    }
-  }
-
-  if (!valid()) return { ok: false, superseded: true };
-  try {
-    await callClientLsRpc(
-      endpoint,
-      'exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations',
-      { cascadeId: cid, annotations, mergeAnnotations: true },
-      6000,
-      fetchImpl,
-    );
-    return { ok: true, method: 'LanguageServerService/UpdateConversationAnnotations' };
-  } catch (err) {
-    lastErr = String(err?.message || err || '').slice(0, 160);
-  }
-
-  log(`[client-ls] 更新会话归档态 (${cid}, archived=${Boolean(archived)}) 失败: ${lastErr || 'unknown error'}`);
-  return { ok: false, method: 'none', error: lastErr || 'unknown error' };
-}
-
-/**
- * 在指定 Language Server 端点上静默归档或清理客户端会话（三级降级）：
- * 1. `product.v1.ConversationService/UpdateConversation`（标准 Hub 会话）；
- * 2. `exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations`（经典 IDE / StartCascade 兜底通道）；
- * 3. `exa.language_server_pb.LanguageServerService/DeleteCascadeTrajectory`（仅 `allowDeleteFallback=true` 时对已退役旧会话兜底删除）。
- */
-export async function archiveClientConversationOnEndpoint(
-  endpoint,
-  conversationId,
-  { title = '', tags = ['qq-cat'], allowDeleteFallback = false, fetchImpl = fetch, log = () => {} } = {},
-) {
-  const cid = String(conversationId || '').trim();
-  if (!cid || !endpoint) return { ok: false, method: 'none', error: 'missing endpoint or conversationId' };
-
-  const first = await setClientConversationArchived(endpoint, cid, true, { title, tags, fetchImpl, log });
-  if (first.superseded) return first;
-  if (first.ok) return first;
-
-  let lastErr = first.error || '';
-  if (allowDeleteFallback) {
-    try {
-      await callClientLsRpc(
-        endpoint,
-        'exa.language_server_pb.LanguageServerService/DeleteCascadeTrajectory',
-        { cascadeId: cid },
-        6000,
-        fetchImpl,
-      );
-      return { ok: true, method: 'LanguageServerService/DeleteCascadeTrajectory' };
-    } catch (err) {
-      lastErr = String(err?.message || err || '').slice(0, 160);
-    }
-  }
-
-  log(`[client-ls] 静默归档会话失败 (${cid}): ${lastErr || 'unknown error'}`);
-  return { ok: false, method: 'none', error: lastErr || 'unknown error' };
-}
-
-/**
- * 异步静默归档已因上下文定量换新而退役的客户端旧会话（支持经典版 StartCascade 通道降级与兜底清理）。
- */
-export async function archiveClientConversationQuietly(
-  conversationId,
-  { fetchImpl = fetch, homeDir = os.homedir(), allowDeleteFallback = true, tags = ['qq-cat', 'rotated'], log = () => {} } = {},
-) {
-  const cid = String(conversationId || '').trim();
-  if (!cid) return false;
-  try {
-    const ep = await discoverClientLanguageServer({ force: false, fetchImpl, homeDir });
-    if (!ep) return false;
-    const res = await archiveClientConversationOnEndpoint(ep, cid, {
-      tags,
-      allowDeleteFallback,
-      fetchImpl,
-      log,
-    });
-    return Boolean(res?.ok);
-  } catch {
-    return false;
-  }
-}
-
-/**
- * 判断一次 call_mcp_tool 的报错是否属于真正的 MCP 服务缺失或连接/传输故障，
- * 避免工具正常的业务规则拒绝（如 qq_mark_read 沉睡前观察窗口拒绝、钩子拦截、未开启工具等）误触发客户端全量刷新 MCP。
- */
-export function shouldRefreshMcpOnToolError(outputText = '') {
-  const txt = String(outputText || '').trim();
-  if (!txt) return false;
-  if (/blocked by hook|permission_denied|标记已读失败|不能通过\s*qq_mark_read|agent token 无效|工具未启用|不在当前模式允许范围|参数错误|不能为空|过于频繁|已达.*上限/i.test(txt)) {
-    return false;
-  }
-  return /(?:mcp\s+)?server\b.*not found|unknown\s+(?:mcp\s+)?server|tool\b.*not found|unknown\s+tool|client\s+closed|connection\s+closed|transport\s+closed|not\s+connected|not\s+initialized|failed\s+to\s+(?:connect|start|initialize)|econnrefused|econnreset|socket\s+hang\s+up|broken\s+pipe|\beof\b|spawn\b.*\benoent\b/i.test(txt);
-}
+export {
+  probeTranscriptLastPromptTokens,
+  setClientConversationArchived,
+  archiveClientConversationOnEndpoint,
+  archiveClientConversationQuietly,
+  shouldRefreshMcpOnToolError,
+};

@@ -357,14 +357,33 @@ HAGEMI.createFx = function createFx(backCanvas, frontCanvas) {
           emit('text', STAGE.cx + 130, 150, { text: 'z', size: rand(26, 40), vy: -34, vx: 22, wobble: 16, ttl: 2.2, color: '#7f70e8' });
         }
       }
-      for (const [ctx, isFront] of [[back, false], [front, true]]) {
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-        ctx.setTransform(k, 0, 0, k, marginPx + pose.shiftX * k, marginPx + (pose.bob * 0.5 + pose.shiftY) * k);
-        drawClones(ctx, dt, t, isFront);
-        drawParticles(ctx, isFront);
-        if (isFront) drawStash(ctx, dt, t);
+      const hasClones = Boolean(cloneImage && clones.length > 0);
+      let hasBackParticles = false, hasFrontParticles = false;
+      for (let i = 0; i < particles.length; i++) {
+        if (particles[i].front) hasFrontParticles = true;
+        else hasBackParticles = true;
       }
+      const hasStash = stash.target > 0 || stash.show >= 0.01;
+      const hasBack = hasClones || hasBackParticles;
+      const hasFront = hasClones || hasFrontParticles || hasStash;
+      if (hasBack) {
+        back.setTransform(1, 0, 0, 1, 0, 0);
+        back.clearRect(0, 0, back.canvas.width, back.canvas.height);
+        back.setTransform(k, 0, 0, k, marginPx + pose.shiftX * k, marginPx + (pose.bob * 0.5 + pose.shiftY) * k);
+        drawClones(back, dt, t, false);
+        drawParticles(back, false);
+      }
+      if (hasFront) {
+        front.setTransform(1, 0, 0, 1, 0, 0);
+        front.clearRect(0, 0, front.canvas.width, front.canvas.height);
+        front.setTransform(k, 0, 0, k, marginPx + pose.shiftX * k, marginPx + (pose.bob * 0.5 + pose.shiftY) * k);
+        drawClones(front, dt, t, true);
+        drawParticles(front, true);
+        drawStash(front, dt, t);
+      } else {
+        stash.show = 0;
+      }
+      return { hasBack, hasFront };
     },
     clear() { particles = []; clones = []; },
   };

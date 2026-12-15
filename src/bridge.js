@@ -16,6 +16,7 @@ import {
   AgyApiClient, DEFAULT_AGY_MODEL, executeAgyCliPrintTurn, inspectBotAgyHomeCredentials,
   normalizeContextGuardConfig, resolveEffectiveContextGuard, resolveAgyBinary, syncBotAgyHomeCredentials,
 } from './agy-client.js';
+import { executeExternalChatTurn, isExternalChatBackendMode } from './external-chat-backend.js';
 import { CODE_ROOT, ensureRuntimeInitialized } from './runtime-paths.js';
 import { BiliAuthError, createBiliClient, normalizeBiliConfig, parseRoamShareTargets } from './bili-client.js';
 import { normalizeCompanionConfig } from './companion-state.js';
@@ -70,6 +71,7 @@ import { createReminderStore } from './reminders.js';
 import { createBridgeRouter } from './routes/index.js';
 import { attachOneBotEventDispatch } from './events/onebot-dispatch.js';
 import { createExtensionManager } from './extensions-loader.js';
+import { createExtensionMarket } from './extension-market.js';
 import { createSemanticAuxClient, maskSemanticAuxConfig, normalizeSemanticAuxConfig } from './semantic-backend.js';
 import {
   DESKTOP_PET_SESSION_KEY,
@@ -126,6 +128,12 @@ import { createAuditAndToolLogManager } from './bridge/audit-and-tool-log.js';
 import { createWakePromptAndScheduler } from './bridge/wake-prompt-and-scheduler.js';
 import { createIncomingCommandAndChatHandler } from './bridge/incoming-command-and-chat-handler.js';
 import { createMuxAndNoticeRuntime } from './bridge/mux-and-notice-runtime.js';
+import { createSessionRegistry } from './bridge/session-registry.js';
+import { syncV1SocialLoopForMode } from './bridge/domain-context-facade.js';
+import {
+  ADMIN_ONLY_V2_PATHS, TOKENLESS_AGENT_ALLOWED_PREFIXES, createBiliRoamCoverRuntime,
+  createConsoleAuthAndTurnGuards, createSemanticAndRolloverRuntime,
+} from './bridge/aux-runtime-wiring.js';
 import { createRemoteTaskRunner } from './remote-task-runner.js';
 import { createJoinRequestManager } from './join-requests.js';
 
@@ -186,7 +194,7 @@ const {
 const {
   ROLES_DIR, PRESET_BACKUP_DIR, roleFilePath, roleWarnings, roleSummaries, validateRoleName,
   validateRoleContent, readRoleContent, writeRoleContent, knownPresetName, catAgentsMdPath,
-  readPresetPromptText, backupPresetFile, listPresetBackups, presetStatus, presetPromptWarnings,
+  readPresetPromptText, backupPresetFile, listPresetBackups, presetStatus, presetPromptWarnings, invalidateRolePresetCache,
 } = createRoleAndPresetFileManager({
   rootDir: ROOT,
   codeRoot: CODE_ROOT,
@@ -436,6 +444,7 @@ async function main() {
     warmIdleTtlMs: cfg.agy.warmIdleTtlMs,
     maxConcurrentTurns: cfg.agy?.maxConcurrentTurns ?? 2,
     contextGuard: cfg.agy.contextGuard,
+    externalApi: cfg.agy?.externalApi,
     log,
     resolveKey: (sid) => reverse.get(sid)
       || (String(sid || '').startsWith('bili-') ? String(sid) : '')
@@ -475,6 +484,28 @@ async function main() {
     try { extensionManager.close?.(); } catch {}
     try { extensionManager.stopWatch(); } catch {}
   };
+
+  const extensionMarket = createExtensionMarket({
+    extensionManager,
+    localCatalogDir: path.join(CODE_ROOT, 'market-catalog'),
+    getConfig: () => cfg,
+    saveMarketConfig: (nextMarketCfg) => {
+      const configFile = path.join(ROOT, 'config.json');
+      const disk = readConfigObject(configFile);
+      const nextDisk = {
+        ...disk,
+        extensions: {
+          ...(disk.extensions && typeof disk.extensions === 'object' ? disk.extensions : {}),
+          market: nextMarketCfg,
+        },
+      };
+      atomicWriteJson(configFile, nextDisk);
+      if (!cfg.extensions || typeof cfg.extensions !== 'object') cfg.extensions = {};
+      cfg.extensions.market = nextMarketCfg;
+    },
+    pluginVersion: getLocalVersionInfo()?.version || '3.5.0',
+    log,
+  });
   void api.refreshClientLsStatus({ force: true }).catch(() => {});
 
   async function fetchModelCatalog() {
@@ -586,6 +617,38 @@ async function main() {
     }
   }
   const botPermissions = createBotPermissionsManager({ stateDir: STATE_DIR, atomicWriteJson });
+  const sessionRegistry = createSessionRegistry({
+    byKeyMaps: [
+      slangWindows, slangExtractionCooldowns, slangSubmitTimes, feedbackTimes, turnNoticeTimes,
+      wakeConfigMissCount, sessionPromises, promptQueues, pendingCarryoverReasons, genericWakeCounter,
+      genericChannelLocks, pendingNcmEventByKey, messageMediaStore, seenForwardIds,
+      activeTurnReadOnlyLeases, forwardMediaRefs,
+      { store: pendingWakeLeaseTimers, isTimerMap: true },
+      { store: activeWaits, isWaitMap: true },
+      { store: sessionTransportMap, isTransport: true },
+      factCheckAutoCooldown, pendingFactCheckPrevCooldown, pendingFactCheckByKey,
+      social.states, social.recentMessages, social.pendingSummaries, social.silentContext,
+    ],
+    byKeySets: [pendingWakeKeys, hostLookupUsedKeys, wakeConfigUpdatedKeys, markReadCalledKeys],
+    bySessionIdMaps: [reverse, collectors, pendingSendToolCalls, v2TurnStartAt, toolCallNames, modelAppliedSessions, social.silentTurns],
+    bySessionIdSets: [sendToolSucceededSessions, turnLeaseNoted, social.exitingSessions],
+    boundedStores: [
+      { name: 'sessionTransportMap', store: sessionTransportMap, maxEntries: 2000 },
+      { name: 'feedbackTimes', store: feedbackTimes, maxEntries: 2000 },
+      { name: 'turnNoticeTimes', store: turnNoticeTimes, maxEntries: 2000 },
+      { name: 'factCheckAutoCooldown', store: factCheckAutoCooldown, maxEntries: 2000 },
+      { name: 'pendingFactCheckPrevCooldown', store: pendingFactCheckPrevCooldown, maxEntries: 1000 },
+      { name: 'pendingFactCheckByKey', store: pendingFactCheckByKey, maxEntries: 1000 },
+      { name: 'slangExtractionCooldowns', store: slangExtractionCooldowns, maxEntries: 2000 },
+      { name: 'slangSubmitTimes', store: slangSubmitTimes, maxEntries: 2000 },
+      { name: 'wakeConfigMissCount', store: wakeConfigMissCount, maxEntries: 2000 },
+      { name: 'modelAppliedSessions', store: modelAppliedSessions, maxEntries: 2000 },
+      { name: 'seenMessageIds', store: seenMessageIds, maxEntries: 8000 },
+      { name: 'activeTurnReadOnlyLeases', store: activeTurnReadOnlyLeases, maxEntries: 2000 },
+      { name: 'forwardMediaRefs', store: forwardMediaRefs, maxEntries: 2000 },
+    ],
+  });
+  setInterval(() => { sessionRegistry.sweepBoundedStores(); }, 300_000).unref?.();
   const silenceJudge = createSilenceJudge(cfg.socialV2?.silenceJudge);
   loadMonitor.enable(cfg.agy?.performance?.metrics !== false);
   const runtimeMetrics = createRuntimeMetrics();
@@ -596,10 +659,11 @@ async function main() {
     getOwnerQq: () => cfg.ownerQQ,
     getOwnerWechatId: () => resolveOwnerWechatUid(),
     getIdentityLinks: () => getResolvedIdentityLinks({ includeUnresolved: false }),
-    getMoodState: () => (typeof companionState !== 'undefined' ? companionState?.getState?.() : null),
+    getMoodState: () => (typeof companionState !== 'undefined' ? companionState?.getState?.() : null), getRoleText: (sc) => roleHintForMode(sc),
     log,
   });
   globalThis.__sqliteMemoryClose = () => sqliteMemory.close();
+  api.setSqliteMemory?.(sqliteMemory);
 
   const runtimeDb = createRuntimeDb({ stateDir: STATE_DIR, log });
   const slowWorkerPool = createSlowWorkerPool({
@@ -607,105 +671,18 @@ async function main() {
     log,
   });
 
-  const SEMANTIC_AUX_WS_DIR = path.join(STATE_DIR, 'semantic-aux-workspace');
-  try { fs.mkdirSync(SEMANTIC_AUX_WS_DIR, { recursive: true }); } catch {}
-  let activeSemanticAuxTurns = 0;
-
-  const semanticAux = createSemanticAuxClient({
-    getConfig: () => cfg.semanticAux,
-    antigravityChatFn: async ({ model, prompt, timeoutMs }) => {
-      activeSemanticAuxTurns += 1;
-      try {
-        const targetModel = model || cfg.agy?.model || DEFAULT_AGY_MODEL;
-        const backendMode = String(cfg.agy?.backendMode || 'auto').toLowerCase();
-        const cliBin = resolveAgyBinary(cfg.agy?.binaryPath || '', { dataDir: ROOT });
-        const runCliFallback = () => executeAgyCliPrintTurn({
-          binaryPath: cliBin,
-          dataDir: ROOT,
-          workspaceDir: SEMANTIC_AUX_WS_DIR,
-          botAgyHome: cfg.agy?.botAgyHome || process.env.BOT_AGY_HOME || '',
-          model: targetModel,
-          effort: cfg.agy?.effort || 'low',
-          promptText: prompt,
-          timeoutMs: timeoutMs || 45_000,
-        });
-        const runClientLs = async () => {
-          let convId = '';
-          try {
-            try { fs.mkdirSync(SEMANTIC_AUX_WS_DIR, { recursive: true }); } catch {}
-            const res = await executeClientLsTurn({
-              workspaceDir: SEMANTIC_AUX_WS_DIR,
-              stateDir: STATE_DIR,
-              sessionKey: 'semantic-aux',
-              model: targetModel,
-              promptText: prompt,
-              timeoutMs: timeoutMs || 45_000,
-              log: () => {},
-              onConversationId: (id) => { convId = id; },
-            });
-            convId = res?.conversationId || convId;
-            return res?.response || '';
-          } finally {
-            if (convId) {
-              void archiveClientConversationQuietly(convId, { tags: ['qq-cat', 'semantic-aux'] }).catch(() => {});
-            }
-          }
-        };
-
-        try { fs.mkdirSync(SEMANTIC_AUX_WS_DIR, { recursive: true }); } catch {}
-        if (backendMode === 'agy-cli') return (await runCliFallback())?.response || '';
-        if (backendMode === 'client-ls') return await runClientLs();
-        try {
-          return await runClientLs();
-        } catch (lsErr) {
-          if (cliBin) {
-            log(`[semantic-aux] 客户端 LS 不可用 (${lsErr?.message ?? lsErr})，自动回退 agy --print 单轮执行`);
-            return (await runCliFallback())?.response || '';
-          }
-          throw lsErr;
-        }
-      } finally {
-        activeSemanticAuxTurns = Math.max(0, activeSemanticAuxTurns - 1);
-      }
-    },
-    log,
+  const {
+    semanticAux, elasticRollover, hasActiveSemanticAuxTurns,
+  } = createSemanticAndRolloverRuntime({
+    ROOT, STATE_DIR,
+    getCfg: () => cfg,
+    getApi: () => api,
+    getState: () => state,
+    getIsAgyBackend: () => isAgyBackend,
+    runtimeDb, slowWorkerPool, proxyAwareFetch,
+    compressPrivateSessionSummaryV2: (...a) => compressPrivateSessionSummaryV2(...a),
+    sanitizeUntrustedText, truncateText, log,
   });
-
-  const elasticRollover = createElasticRolloverManager({
-    defaultPreWashLeadTurns: Number(cfg.agy?.contextGuard?.preWashLeadTurns) || 4,
-    maxActiveGroupPool: Number(cfg.agy?.contextGuard?.maxActiveGroupPool) || 5,
-    summarizeFn: async (targetKey, stObj) => {
-      const guard = resolveEffectiveContextGuard(cfg.agy?.contextGuard, targetKey);
-      if (guard.isPrivateOverride) return compressPrivateSessionSummaryV2(targetKey, stObj, guard);
-      if (!cfg.semanticAux?.enabled || typeof semanticAux?.chatJson !== 'function') return '';
-      const unreadSeqs = new Set((Array.isArray(stObj?.unread) ? stObj.unread : []).map((u) => u?.seq).filter(Boolean));
-      const readHist = (Array.isArray(stObj?.recentMessages) ? stObj.recentMessages : []).filter((m) => m && !unreadSeqs.has(m.seq)).slice(-28);
-      if (readHist.length < 4) return '';
-      const lines = readHist.map((m) => {
-        const who = m.isSelf ? '猫猫' : (m.isOwner ? '管理员' : sanitizeUntrustedText(m.sender || '群友'));
-        const txt = truncateText(sanitizeUntrustedText(String(m.plain || m.text || '')), 140);
-        return txt ? `${who}: ${txt}` : '';
-      }).filter(Boolean);
-      if (lines.length < 4) return '';
-      const res = await semanticAux.chatJson({
-        systemPrompt: '你是群聊/私聊高密度接力摘要助手。请将下方对话浓缩为 220 字以内的中文接力摘要，输出 JSON：{"summary":"重点保留当前未完结话题、活跃发言人、双方约定与猫猫刚才的态度"}。严禁编造事实。',
-        userPrompt: `会话: ${targetKey}\n近期对话:\n${lines.join('\n')}`,
-        timeoutMs: 3500,
-      });
-      return String(res?.summary || '').trim();
-    },
-    onEvictGroup: (evictedKey) => {
-      const sid = state.sessions[evictedKey];
-      if (sid && isAgyBackend) {
-        try { api._closeWarmProcess?.(sid); } catch {}
-      }
-    },
-    log,
-  });
-  globalThis.__runtimeDbClose = () => {
-    try { slowWorkerPool.close(); } catch {}
-    try { runtimeDb.close(); } catch {}
-  };
 
   const {
     genericAdapter, ncmTogether, companionState, agyDailySchedule, groupStyleManager,
@@ -808,7 +785,12 @@ async function main() {
     getDshReady: () => dshReady,
     setDshReady: (v) => { dshReady = v; },
     getCurrentMode: () => currentMode,
-    setCurrentMode: (v) => { currentMode = v; },
+    setCurrentMode: (v) => {
+      currentMode = v;
+      if (typeof startSocialLoop === 'function') {
+        syncV1SocialLoopForMode({ currentMode: v, socialEnabled: cfg.social?.enabled !== false, social, startSocialLoop });
+      }
+    },
     setModeKnown: (v) => { modeKnown = v; },
     getClosedAgentPreset: () => closedAgentPreset,
     setClosedAgentPreset: (v) => { closedAgentPreset = v; },
@@ -844,7 +826,7 @@ async function main() {
   });
 
   const {
-    activeSendChainStore, lastSendFailed, sendChainKey, sendChainFor, rememberSendChain,
+    activeSendChainStore, lastSendFailed, sendChains, sendChainKey, sendChainFor, rememberSendChain,
     resetSendChain, redactKnownTokensOnly, trySendGroupForward, sendToQQ, lastSendSucceeded,
     shouldAuditKey, captureSendGuard, shouldBlockSilentReply, reportTurnFailure,
     resolveSessionPromptHintsV2, formatParticipationV2, suggestQuietMsV2, appendMemoryV2,
@@ -897,56 +879,13 @@ async function main() {
     appendActivity, log,
   });
 
-  function roamCoverKeyVariants(key) {
-    const raw = String(key || '').trim();
-    if (!raw) return [];
-    const out = new Set([raw]);
-    const canon = canonicalV2Key(raw);
-    if (canon) out.add(canon);
-    const parsed = parsePlatformKey(raw);
-    if (parsed && (!parsed.platform || parsed.platform === 'qq')) {
-      out.add(parsed.bareKey);
-      out.add(`qq:${parsed.bareKey}`);
-    }
-    return [...out];
-  }
-
-  function clearPendingRoamCoverByKey(key) {
-    const map = biliRuntime.pendingRoamCovers;
-    if (!(map instanceof Map) || !key) return;
-    for (const k of roamCoverKeyVariants(key)) map.delete(k);
-  }
-
-  function queuePendingRoamCoverIfAny(key) {
-    const map = biliRuntime.pendingRoamCovers;
-    if (!(map instanceof Map) || map.size === 0 || !key) return;
-    const rawKey = String(key).trim();
-    const variants = roamCoverKeyVariants(rawKey);
-    let entry = null;
-    for (const k of variants) {
-      if (map.has(k)) {
-        entry = entry || map.get(k);
-        map.delete(k);
-      }
-    }
-    if (!entry) return;
-    if (entry.expiresAt > 0 && Date.now() > entry.expiresAt) return;
-    if (!entry.imageUrl) return;
-    const coverChain = sendChainFor(rawKey)
-      .then(async () => {
-        await sendWebImageV2(rawKey, {
-          imageUrl: entry.imageUrl,
-          inlineOnCurrentChain: true,
-          customDelayMs: 0,
-          fromPendingRoamCover: true,
-        });
-        log(`[bili-roam-cover] 猫猫开口分享 ${entry.bvid || ''}，已随首条发言先行发出封面图 (${rawKey})`);
-      })
-      .catch((covErr) => {
-        log(`[bili-roam-cover] 向 ${rawKey} 附带 B 站封面图失败（不影响文字分享）：${covErr?.message ?? covErr}`);
-      });
-    rememberSendChain(rawKey, coverChain);
-  }
+  const {
+    clearPendingRoamCoverByKey, queuePendingRoamCoverIfAny,
+  } = createBiliRoamCoverRuntime({
+    biliRuntime, canonicalV2Key, parsePlatformKey, sendChainFor, rememberSendChain,
+    getSendWebImageV2: () => sendWebImageV2,
+    log,
+  });
 
   // ── 分条发送、表情库、语音/TTS/生图动作与黑话运行时 ───────────────────────
   const {
@@ -962,8 +901,8 @@ async function main() {
     lastSendFailed, trySendGroupForward,
     rememberSelfSentMessageId: (k, id) => rememberSelfSentMessageId(k, id),
     cancelProactiveCheckV2: (k) => cancelProactiveCheckV2(k),
-    markGroupMuted: (...a) => markGroupMuted(...a),
-    beforeAiTextSend: (k) => queuePendingRoamCoverIfAny(k),
+    markGroupMuted: (...a) => markGroupMuted(...a), getTypingScale: () => companionState?.getTypingScale?.() ?? 1,
+    beforeAiTextSend: (k) => queuePendingRoamCoverIfAny(k), isProactiveSessionTurn: (k) => Boolean(findSocialV2StateReadOnly(k)?.ownerProactive?.pendingProactiveTurn || findSocialV2StateReadOnly(k)?.lastWakeReason === 'proactiveCheck'),
     sleep, randInt, log,
   });
 
@@ -1090,7 +1029,7 @@ async function main() {
   const {
     saveSlangStore, queueSlangTask, ensureSlangLearnerSession, invalidateSlangLearnerSession,
     waitLearnerTurn, runSlangExtraction, maybeQueueSlangExtraction, feedSlangWindow,
-    allowSlangSubmit, publicSlangEntry, confirmedSlangListV2, withSlangContext,
+    allowSlangSubmit, publicSlangEntry, confirmedSlangListV2, withSlangContext, recordSlangUsedOnSendV2, observeIncomingSlangReactionV2,
   } = createSlangRuntime({
     STATE_DIR, SLANG_FILE, SLANG_SESSION_FILE,
     getCfg: () => cfg,
@@ -1189,7 +1128,7 @@ async function main() {
         st.sleepTimer = null;
       }
       st.wakeConfig = defaultWakeConfigV2(key);
-      if (!opts.skipSave) saveSocialV2State();
+      if (!opts.skipSave) saveSocialV2State(key ? { key } : undefined);
       if (key) setupSleepTimerV2(key);
       log('[reserved2] 唤醒配置无任何触发条件，已重置为默认配置，避免永眠');
     }
@@ -1228,7 +1167,7 @@ async function main() {
     saveSocialV2State: (...a) => saveSocialV2State(...a),
     ensureWakeableV2,
     isConversationBusyV2: (k, st) => isConversationBusyV2(k, st),
-    sendWakePromptV2: (k, r) => sendWakePromptV2(k, r),
+    sendWakePromptV2: (k, r) => sendWakePromptV2(k, r), sqliteMemory, companionState,
     getCompanionSnapshot: (ts, circCtx) => companionState?.getSnapshot?.(ts, circCtx) ?? null,
     getDailyScheduleSlot: (ts) => agyDailySchedule?.getCurrentSlot?.(ts)?.current ?? null,
     isDesktopPetFocusMode: () => Boolean(desktopPetRuntime?.isFocusModeActive?.()),
@@ -1282,9 +1221,7 @@ async function main() {
     flushSummaries,
   } = socialV1Engine;
 
-  if (cfg.social?.enabled !== false) {
-    startSocialLoop();
-  }
+  syncV1SocialLoopForMode({ currentMode, socialEnabled: cfg.social?.enabled !== false, social, startSocialLoop });
 
   const {
     replyInfoCache, assertGroupMember, resolveGroupMemberName, resolveReplyInfo,
@@ -1298,7 +1235,7 @@ async function main() {
     appendSocialV2PokeImpl, recordSentMessagesV2, hasAtAllWithoutExplicitSelf, isGroupMutedNow,
     markGroupMuted, handleGroupBanNotice, handleGroupIncreaseNotice, readThroughSeqV2,
     noteModelMessagesV2, requestedReadThroughSeqV2, acknowledgeMessagesV2, wakeReasonSeq,
-    findV2MessageBySeq, buildTimeSenseLine, preCacheWakeSnapshotImages, buildWakeSnapshotV2,
+    findV2MessageBySeq, buildTimeSenseLine, warmIncomingMediaForWake, preCacheWakeSnapshotImages, buildWakeSnapshotV2,
     replyTimingV2, selfIdentityTextV2,
   } = createSnapshotAndNoticesRuntime({
     STATE_DIR, SEND_TIMEOUT_MS,
@@ -1312,7 +1249,7 @@ async function main() {
     getJoinRequestManager: () => joinRequestManager,
     wechatHealth, sqliteMemory, semanticAux, companionState, extensionManager, factCheckStore,
     pendingFactCheckByKey, groupWelcomeTracker, parsePlatformKey, isGroupSessionKey, convKey,
-    canonicalV2Key, allowed, modeAllowed, shouldBlockSilentReply, getSocialV2State,
+    canonicalV2Key, allowed, modeAllowed, shouldBlockSilentReply, getSocialV2State, recordSlangUsedOnSendV2,
     saveSocialV2State, isOwnerQqSessionKey, isOwnerChatSessionKey, onOwnerPrivateIncomingV2, onOwnerPrivateSentV2,
     onOwnerCrossChannelBubble: (k, dir, txt) => {
       if (isOwnerQqSessionKey(k)) desktopPetRuntime?.notifyCrossChannelOwnerMessage?.({ channel: 'qq', direction: dir, text: txt });
@@ -1354,10 +1291,10 @@ async function main() {
     proactiveTargetEnabled, syncProactiveTimersV2, scheduleProactiveCheckV2,
     clearSocialV2Timers, clearAllSocialV2Timers,
   } = createWakePromptAndScheduler({
-    TURN_BUSY_LEASE_MS, MAX_SEEN_MESSAGE_IDS, cfg, socialV2, sqliteMemory, runtimeDb,
+    STATE_DIR, TURN_BUSY_LEASE_MS, MAX_SEEN_MESSAGE_IDS, cfg, socialV2, sqliteMemory, runtimeDb, observeIncomingSlangReactionV2,
     sharedMemory, refImageStore, companionState, agyDailySchedule, groupStyleManager,
     ncmTogether, semanticAux, extensionManager, ownerProactiveScheduler, seenMessageIds,
-    selfRefShownSessions, activeTurnReadOnlyLeases, hostLookupUsedKeys, pendingFactCheckByKey,
+    selfRefShownSessions, activeTurnReadOnlyLeases, hostLookupUsedKeys, pendingFactCheckByKey, sessionRegistry,
     pendingNcmEventByKey, pendingWakeKeys, wakeConfigUpdatedKeys, markReadCalledKeys,
     wakeConfigMissCount, messageMediaStore, promptQueues, v2TurnStartAt, collectors,
     turnLeaseNoted,
@@ -1383,6 +1320,9 @@ async function main() {
     disarmPendingWakeLease, clearAllPendingWakeLeases, deliverPrompt, ensureWakeableV2,
     resolveSelfAvatarPath,
     scheduleOwnerProactiveV2, clearOwnerAlarmTimers,
+    isIdleAgyGroup: key => isAgyBackend && dshReady && !queued.has(key) && !pending.has(key)
+      && !sendChains.has(sendChainKey(key)) && !pendingSendToolCalls.get(state.sessions[key])?.size
+      && api.isIdleFixedBackendSession(state.sessions[key]),
     prewarmWakeInputs,
     prewarmSessionForWake: (targetKey) => {
       if (!isAgyBackend || !dshReady || cfg.socialV2?.fastPath?.debouncePrewarm === false) return;
@@ -1490,51 +1430,18 @@ async function main() {
     if (!tokenValid && configuredToken) log('控制台 config.consoleToken 长度/字符不合法，已忽略并回退到自动生成令牌');
     if (!configuredToken) log('控制台未配置 consoleToken，已自动生成并保存到 state/console-token');
 
-    const tokenEq = (a, b) => {
-      if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
-      const x = Buffer.from(a, 'utf8');
-      const y = Buffer.from(b, 'utf8');
-      return x.length === y.length && crypto.timingSafeEqual(x, y);
-    };
-    const agentTokenOk = (key, token) => {
-      const st = findSocialV2StateReadOnly(key);
-      return !!st && !!st.agentToken && tokenEq(token, st.agentToken);
-    };
-    const resolveKeyBySessionId = (sid) => {
-      if (!sid) return '';
-      const hit = reverse.get(sid);
-      if (hit) return hit;
-      for (const [k, sVal] of Object.entries(state.sessions || {})) {
-        if (sVal === sid) return k;
-      }
-      return '';
-    };
-    const hasActiveNonOwnerCatTurn = () => {
-      const now = Date.now();
-      if (activeSemanticAuxTurns > 0) return true;
-      for (const sid of v2TurnStartAt.keys()) {
-        const k = resolveKeyBySessionId(sid);
-        if (!k || !isOwnerChatSessionKey(k)) return true;
-      }
-      for (const sid of learnerCollectors.keys()) {
-        if (!isOwnerBiliSessionKey(sid)) return true;
-      }
-      for (const [sid, val] of biliRuntime.activeTurns.entries()) {
-        const count = typeof val === 'object' ? (Number(val?.count) || 0) : (val ? 1 : 0);
-        const ts = typeof val === 'object' ? (Number(val?.updatedAt) || 0) : Number(val);
-        if (count > 0 && ts > 0 && now - ts < 15 * 60_000 && !isOwnerBiliSessionKey(sid)) return true;
-      }
-      return false;
-    };
-
-    function resolveSessionDisplayMeta(key, contacts = memContactsCache, overviewCacheRef = null) {
-      return resolveSessionDisplayMetaImpl(key, contacts, overviewCacheRef);
-    }
-    function buildLiveSessionDisplayPayload(rawStatus, history = [], contacts = memContactsCache) {
-      return buildLiveSessionDisplayPayloadImpl(rawStatus, history, contacts);
-    }
-
-    const adminOnlyV2Paths = ['/api/socialV2/config', '/api/socialV2/session-hints', '/api/socialV2/session-wake', '/api/socialV2/custom-preset', '/api/socialV2/activity', '/api/socialV2/reset', '/api/socialV2/states', '/api/socialV2/wake', '/api/socialV2/wake-quota-reset', '/api/socialV2/initial-prompt', '/api/permissions', '/api/silence-judge'];
+    const {
+      tokenEq, agentTokenOk, hasActiveNonOwnerCatTurn,
+    } = createConsoleAuthAndTurnGuards({
+      findSocialV2StateReadOnly, reverse,
+      getState: () => state,
+      hasActiveSemanticAuxTurns, v2TurnStartAt, learnerCollectors, biliRuntime,
+      isOwnerChatSessionKey, isOwnerBiliSessionKey,
+    });
+    function resolveSessionDisplayMeta(key, contacts = memContactsCache, overviewCacheRef = null) { return resolveSessionDisplayMetaImpl(key, contacts, overviewCacheRef); }
+    function buildLiveSessionDisplayPayload(rawStatus, history = [], contacts = memContactsCache) { return buildLiveSessionDisplayPayloadImpl(rawStatus, history, contacts); }
+    const adminOnlyV2Paths = ADMIN_ONLY_V2_PATHS;
+    const tokenlessAgentAllowedPrefixes = TOKENLESS_AGENT_ALLOWED_PREFIXES;
     const chatWithDesktopPet = createDesktopPetChatRunner({
       stateDir: STATE_DIR,
       getCfg: () => cfg,
@@ -1554,8 +1461,6 @@ async function main() {
       appendActivity, log,
     });
 
-    const tokenlessAgentAllowedPrefixes = ['/api/send/', '/api/images/', '/api/bili/agent/', '/api/douyin/agent/', '/api/qzone/agent/', '/api/ncm/agent/', '/api/music/agent/listen', '/api/music/agent/search', '/api/shared-memory/desktop/', '/api/remote-task/agent/'];
-
     return startConsoleServerRuntime({
       PLUGIN_VERSION, ROOT, CODE_ROOT, STATE_DIR, USER_STICKERS_DIR, BUILTIN_STICKERS_DIR,
       ACTIVE_WAIT_LEASE_MS, ACTIVITY_LOG, CONVERSATION_TOKENS, DSH_CONTROL_TIMEOUT_MS,
@@ -1566,7 +1471,7 @@ async function main() {
       port, tokenEq, agentTokenOk, desktopOwnerToken,
       getConsoleToken: () => consoleToken, setConsoleToken: (v) => { consoleToken = v; },
       hasActiveNonOwnerCatTurn, resolveSessionDisplayMeta, buildLiveSessionDisplayPayload,
-      adminOnlyV2Paths, tokenlessAgentAllowedPrefixes, remoteTaskRunner, joinRequestManager,
+      adminOnlyV2Paths, tokenlessAgentAllowedPrefixes, remoteTaskRunner, joinRequestManager, sessionRegistry,
       desktopPetRuntime, chatWithDesktopPet, resolveSelfAvatarPath,
       isBlockedAvatarUid: (uid) => { if (isVirtualSystemUid(uid)) return true; return false; },
       guardResponseAlive: (res) => { if (res.headersSent || res.writableEnded || res.destroyed) return; return true; },
@@ -1607,7 +1512,7 @@ async function main() {
       botPermissions, silenceJudge, sqliteMemory, semanticAux, sharedMemory, genericAdapter,
       biliClient, BiliAuthError, companionState, agyDailySchedule, groupStyleManager,
       douyinCdp, douyinWatch, qzoneClient, runAutonomousQzonePost, syncQzoneAutoScheduler, tokenLedger, runtimeDb, slowWorkerPool, elasticRollover,
-      promptAudit, runtimeMetrics, onebotLauncher, priceTable, extensionManager, refImageStore,
+      promptAudit, runtimeMetrics, onebotLauncher, priceTable, extensionManager, extensionMarket, refImageStore,
       trpgStore, factCheckStore, reminderStore, musicClient, ncmTogether, autoHealWatchdog,
       drainSlowRuntimeQueue, readConfigObject, atomicWriteJson, atomicWriteText, readJsonSafe,
       normalizeSemanticAuxConfig, maskSemanticAuxConfig, runSleepWithSemantic, embedSingleFactQuietly,
@@ -1617,14 +1522,14 @@ async function main() {
       normalizeBiliConfig, parseRoamShareTargets, normalizeCompanionConfig, normalizeGroupStyleConfig,
       getGroupRecentMessagesForStyle, getBiliShareCandidates, isSessionAllowedInCurrentMode,
       normalizeDouyinConfig, scheduleBiliWatch, triggerBiliRoamShare, resolveBiliStickerFilePath,
-      hasKnownTokenFragment, redactSensitiveText, redactKnownTokensOnly, onebotHealthSnapshot,
+      rememberProtectedCredential, hasKnownTokenFragment, redactSensitiveText, redactKnownTokensOnly, onebotHealthSnapshot,
       wechatHealthSnapshot, isAgyEngineReady, getLocalVersionInfo, getInstalledPluginDir,
       checkPluginUpdate, performOnlineUpdate, discoverClientLanguageServer, callClientLsRpc,
       saveState, saveSocialV2State, syncStickerLibrary, scanLocalStickerEntries, saveStickerStoreSafe,
       readStickerImageBuffer, getSelfAvatarThumbForSession, releaseLock, spawnDetached,
       appendActivity, readActivityTail, log, acknowledgeMessagesV2, agyEffortOptions, allowSlangSubmit,
       allowed, appendFeedbackEntry, appendMemoryV2, applyContactsSnapshot, applyRoleInjectLimit,
-      applyStickerNoteV2, assertGroupMember, backupPresetFile, resolveWechatLauncherConfig,
+      applyStickerNoteV2, assertGroupMember, backupPresetFile, invalidateRolePresetCache, resolveWechatLauncherConfig,
       normalizeWechatConfig, isWechatKey, getBotForKey, resolveSessionPlatform, parsePlatformKey,
       makePlatformKey, contactCompositeKey, isGroupSessionKey, isPrivateSessionKey,
       buildV2TargetTokenHeader, isCliProcessIdentityBound, cancelAllSocialTimers, cancelPendingEntry, cancelProactiveCheckV2,
@@ -1714,6 +1619,7 @@ async function main() {
   const {
     handleIncoming, handlePokeNotice, recallIncoming,
   } = createIncomingCommandAndChatHandler({
+    sessionRegistry,
     ROOT, MAX_MEDIA_COUNT, MAX_MEDIA_STORE_PER_KEY, DSH_CONTROL_TIMEOUT_MS, SILENT_MARKER,
     DIRECTION_HINT, SPACE_SPLIT_HINT,
     getCfg: () => cfg,
@@ -1753,13 +1659,14 @@ async function main() {
     appendSummary, triggerActiveDurationExit, scheduleSocialReply, isDirectAddress, enterActive,
     buildContextBlock, deliverPrompt, sendQueueHintOnce, appendSocialV2Poke, getSocialV2State,
     scheduleWakeV2,
+    warmIncomingMediaForWake,
     isOwnerUser,
     isPokeBlockedByOverride: (a, b) => resolveSessionWakeOverrideV2(b || a)?.preset === 'at_only',
     appendActivity, log,
   });
 
   const {
-    cancelPendingEntry, handlePendingAnswer, handleRecallNotice, pumpMux,
+    cancelPendingEntry, handlePendingAnswer, handleRecallNotice, handleInlineHostLookup, pumpMux,
   } = createMuxAndNoticeRuntime({
     APPROVE_WORDS, REJECT_WORDS, DSH_CONTROL_TIMEOUT_MS, SILENT_TURN_TIMEOUT_MS, SILENT_MARKER,
     getCfg: () => cfg,
@@ -1774,7 +1681,7 @@ async function main() {
     pendingSendToolCalls, toolCallNames, learnerSessions, learnerCollectors, learnerWaiters,
     biliRuntime, replyInfoCache, messageMediaStore, seenForwardIds, markReadCalledKeys,
     wakeConfigUpdatedKeys, wakeConfigMissCount, pendingWakeKeys, activeTurnReadOnlyLeases,
-    hostLookupUsedKeys, activeWaits, sqliteMemory, elasticRollover, botPermissions,
+    hostLookupUsedKeys, activeWaits, sqliteMemory, elasticRollover, botPermissions, sessionRegistry,
     runtimeMetrics, withTimeout, convKey, canonicalV2Key, saveSocialV2State, getSocialV2State,
     sendToQQ, sendBurstToQQ, planSocialTimeline, lastSendSucceeded, markTurnStarted,
     markTurnDelivered, refreshMode, refreshPresetList, reconcileSessionPolicies,
@@ -1799,7 +1706,7 @@ async function main() {
       const guardSt = getSocialV2State(key);
       acknowledgeMessagesV2(guardSt, readThroughSeqV2(guardSt));
       guardSt.wakeConfig = defaultWakeConfigV2(key);
-      saveSocialV2State();
+      saveSocialV2State({ key });
     },
     isInternalSummaryOutput: (cleanedPrivate) => {
       const isPureFinishPunctuation = /^[。\.…·\s]+$/.test(cleanedPrivate);
@@ -1813,6 +1720,7 @@ async function main() {
     },
     sleep, appendActivity, log,
   });
+  api?.setInlineHostLookupHandler?.(handleInlineHostLookup);
 
   onebotLauncher = createOneBotLauncher({
     getConfig: () => cfg.onebotLauncher,

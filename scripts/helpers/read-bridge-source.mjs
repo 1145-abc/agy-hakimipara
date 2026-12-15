@@ -1,6 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+const PRE_ENTRY_BRIDGE_MODULES = [
+  'aux-runtime-wiring.js',
+];
+
 const CANONICAL_BRIDGE_MODULES = [
   'bootstrap-fs-and-lock.js',
   'role-preset-files.js',
@@ -12,6 +16,8 @@ const CANONICAL_BRIDGE_MODULES = [
   'slang-runtime.js',
   'delivery-cursors.js',
   'companion-and-slow-runtime.js',
+  'session-registry.js',
+  'outbound-reply-pipeline.js',
   'bili-poll-runtime.js',
   'bili-and-reminder-scheduler.js',
   'token-and-mode-lifecycle.js',
@@ -22,6 +28,7 @@ const CANONICAL_BRIDGE_MODULES = [
   'media-pipeline.js',
   'social-v1-engine.js',
   'social-v2-wake-and-role-helpers.js',
+  'simple-question-budget.js',
   'owner-proactive-scheduler.js',
   'social-v2-persistence.js',
   'qq-send-chain-and-prompt-queue.js',
@@ -40,7 +47,15 @@ export function readBridgeSourceTree(rootDir = process.cwd()) {
   if (!fs.existsSync(bridgeModDir)) return bridgeEntry;
 
   const seen = new Set();
-  const chunks = [bridgeEntry];
+  const chunks = [];
+  for (const name of PRE_ENTRY_BRIDGE_MODULES) {
+    const full = path.join(bridgeModDir, name);
+    if (fs.existsSync(full)) {
+      seen.add(name);
+      chunks.push(fs.readFileSync(full, 'utf8'));
+    }
+  }
+  chunks.push(bridgeEntry);
   for (const name of CANONICAL_BRIDGE_MODULES) {
     const full = path.join(bridgeModDir, name);
     if (fs.existsSync(full)) {

@@ -1,3 +1,7 @@
+import { fileURLToPath as __shimFileUrl } from 'node:url';
+import { dirname as __shimDir, resolve as __shimResolve } from 'node:path';
+import { installSplitSourceTestShim as __installSplitShim } from './helpers/split-source-test-shim.mjs';
+__installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
 // 动态二维心情状态机与每日 Checkpoint 生活日程引擎单元测试
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

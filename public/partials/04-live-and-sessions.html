@@ -1,0 +1,198 @@
+<section id="section-mode" data-page="overview" class="card span-all" style="display:none">
+      <h2>运行模式</h2>
+      <div class="mode-row" id="modeRow">
+        <button data-mode="chat" aria-pressed="false" style="display:none"><span class="mode-indicator" aria-hidden="true"></span><strong>聊天模式</strong><small>白名单内，随时对话</small></button>
+        <button data-mode="closed-agent" aria-pressed="false" style="display:none"><span class="mode-indicator" aria-hidden="true"></span><strong>封闭 Agent</strong><small>仅管理员，完整工具</small></button>
+        <button data-mode="reserved" aria-pressed="false" style="display:none"><span class="mode-indicator" aria-hidden="true"></span><strong>一代仿真</strong><small>按策略自然参与群聊</small></button>
+        <button data-mode="reserved2" aria-pressed="false"><span class="mode-indicator" aria-hidden="true"></span><strong>发言模式（主力引擎）</strong><small>自主阅读、发言、表情包、跨群记忆与省流潜水</small></button>
+      </div>
+      <div class="row" style="margin-top:12px;display:none">
+        <label style="flex:1;margin:0">封闭 Agent 预设</label>
+        <select id="closedPreset" style="max-width:260px"><option value="">（引擎默认预设）</option></select>
+      </div>
+      <div class="meta">当前统一采用「发言模式」主力引擎（已隐藏旧版历史模式）；详细参数与工具开关可在左侧「发言模式」页调整。</div>
+    </section>
+<section id="section-live" data-page="live" class="card span-all">
+      <h2 data-note="聊天决策流 · 随时插话">实时围观</h2>
+      <div class="live-toolbar">
+        <span id="liveConnBadge" class="live-conn-badge" role="status">未连接</span>
+        <div id="liveViewModeGroup" class="v2-main-tabs live-mode-switch" role="tablist" aria-label="实时围观显示模式">
+          <button type="button" class="v2-main-tab is-active" role="tab" aria-selected="true" data-live-mode="simple"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>简洁围观</button>
+          <button type="button" class="v2-main-tab" role="tab" aria-selected="false" data-live-mode="debug"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.2"/><circle cx="15" cy="17" r="2.2"/></svg>调试详情</button>
+        </div>
+        <select id="liveSessionFilter" style="width:auto;min-width:155px;max-width:240px" aria-label="实时围观会话筛选">
+          <option value="">全部会话</option>
+        </select>
+        <span id="liveCurrentModel" class="live-model-chip" title="当前生效模型与思考强度">模型读取中…</span>
+        <span class="live-toolbar-spacer"></span>
+        <label class="live-autoscroll"><input type="checkbox" id="liveExpandThinking" checked> 展开思考</label>
+<label class="live-autoscroll" title="自动将英文思考过程翻译为中文显示，取消勾选可瞬时切回英文原文"><input type="checkbox" id="liveTranslateThinking" checked> 思考中译</label>
+        <label class="live-autoscroll"><input type="checkbox" id="liveAutoScroll" checked> 锁定底部</label>
+        <button id="liveAbortBtn" type="button" class="small is-subtle-danger is-live-idle">中止</button>
+        <button id="liveClearBtn" type="button" class="small">清屏</button>
+      </div>
+      <div id="liveSessionChips" class="live-sessions-bar" aria-label="活跃 QQ 会话状态">
+        <span class="meta">暂无活跃会话，等待 QQ 消息或下方管理员插话…</span>
+      </div>
+      <div id="liveOutcomeBar" class="live-outcome-bar" role="group" aria-label="按决策结果筛选">
+        <button type="button" class="live-outcome-chip is-active" data-live-outcome="all">全部</button>
+        <button type="button" class="live-outcome-chip" data-live-outcome="spoke"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 14.5a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>只看发言</button>
+        <button type="button" class="live-outcome-chip" data-live-outcome="silent"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12c2.5-2 4.5-2 7 0s4.5 2 7 0 4.5-2 6 0"/><path d="M2 17c2.5-2 4.5-2 7 0s4.5 2 7 0 4.5-2 6 0"/></svg>只看潜水</button>
+        <button type="button" class="live-outcome-chip" data-live-outcome="error"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m10.3 3.9-8.1 14a2 2 0 0 0 1.7 3h16.2a2 2 0 0 0 1.7-3l-8.1-14a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></svg>异常</button>
+        <span id="liveOutcomeStats" class="live-outcome-stats">发言 0 · 潜水 0</span>
+      </div>
+      <div id="liveTimeline" class="live-timeline" data-view-mode="simple" aria-live="polite" aria-label="实时直播时间线">
+        <div id="liveEmptyState" class="empty-state">
+          <div class="empty-state-icon" aria-hidden="true"><svg class="lg-sf-ico" viewBox="0 0 24 24" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2.2"/><path d="M8.2 8.2a5.4 5.4 0 0 0 0 7.6M15.8 8.2a5.4 5.4 0 0 1 0 7.6M4.9 4.9a10 10 0 0 0 0 14.2M19.1 4.9a10 10 0 0 1 0 14.2"/></svg></div>
+          <strong>等待实时事件</strong>
+          <p>简洁围观聚焦触发消息、思考摘要与最终回复；排查底层调用可切至「调试详情」。</p>
+        </div>
+      </div>
+      <div class="live-inject-bar lg-imessage-composer">
+        <div class="live-inject-capsule">
+          <select id="liveInjectSelect" aria-label="选择插话目标会话">
+            <option value="">选择目标会话…</option>
+            <option value="__custom__">手动输入会话 key…</option>
+          </select>
+          <input type="text" id="liveInjectKey" placeholder="目标会话 key（如 qq:group:123456）" aria-label="插话目标会话 key" hidden>
+          <textarea id="liveInjectText" rows="1" placeholder="给这个群或好友发一句管理员插话指令（Enter 发送，Shift+Enter 换行）…" aria-label="管理员插话指令内容"></textarea>
+          <button id="liveInjectSend" type="button" class="small primary">发送插话</button>
+        </div>
+        <span class="meta live-inject-feedback" id="liveInjectMsg" role="status"></span>
+      </div>
+    </section>
+    <div class="page-jump-nav v2-main-tabs span-all" id="sessionsJumpNav" data-page="sessions" role="tablist" aria-label="群聊与白名单功能分组">
+      <button type="button" class="v2-main-tab is-active" data-jump-target="section-sessions" role="tab" aria-selected="true"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.8-3.4 8-8 9-4.6-1-8-4.2-8-9V6z"/><path d="m9 12 2 2 4-4"/></svg>白名单与会话列表</button>
+      <button type="button" class="v2-main-tab" data-jump-target="section-sessions-v2-tools" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/></svg>全站工具流水与维护</button>
+    </div>
+    <section id="section-whitelist-hub" data-page="sessions" class="card span-all">
+      <div class="card-head-unified">
+        <div>
+          <h2>管理员与群聊准入设置</h2>
+          <div class="meta">只有开启白名单的群聊或私聊好友，猫猫才会接收和回复；下方列表可直接逐行开关白名单。</div>
+        </div>
+        <div class="card-head-actions">
+          <button type="button" class="small primary" id="obLoadContactsBtn">从机器人拉取群与好友</button>
+        </div>
+      </div>
+
+      <div class="setting-list">
+        <div class="setting-row">
+          <div class="setting-row-info">
+            <span class="setting-row-title">管理员 QQ 号 (ownerQQ)</span>
+            <div class="setting-row-desc">静默模式下仅管理员可对话，选定后自动加入私聊白名单。</div>
+          </div>
+          <div class="setting-row-ctrl" style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;align-items:center">
+            <div id="obOwnerPickerWrap" hidden style="min-width:min(240px,100%);max-width:100%">
+              <select id="obOwnerPicker" aria-label="从好友中选择管理员" style="width:100%"><option value="">从好友中选择管理员…</option></select>
+            </div>
+            <input type="text" id="obOwnerQQ" placeholder="或手动输入 QQ 号" style="width:min(170px,100%)">
+          </div>
+        </div>
+      </div>
+      <div class="meta u-mt-6" id="obContactsMsg" role="status"></div>
+
+      <div id="obQuotaGuardBanner" class="quota-guard-banner u-mt-10">
+        <div class="u-flex-1-min240">
+          <strong id="obQuotaGuardTitle"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.8 19.5 6v5.7c0 4.9-3.2 8.7-7.5 10.1-4.3-1.4-7.5-5.2-7.5-10.1V6L12 2.8Z"/></svg>群聊额度保护贴士：热闹大群建议开启「大群省流档」</strong>
+          <div class="meta" id="obQuotaGuardDesc" style="margin-top:3px">百人活跃群建议设为「仅 @提及 / 叫名字 / 拍一拍唤醒」，可节省 80% 以上额度。</div>
+        </div>
+        <button type="button" class="small primary" id="obApplyEcoPresetBtn">一键开启大群省流保护</button>
+      </div>
+
+      <details class="settings-group u-mt-10">
+        <summary>手动输入群号 / 私聊 QQ 号（拉取不到联系人列表时兜底）</summary>
+        <div class="settings-content">
+          <div class="row" style="flex-wrap:wrap;gap:12px">
+            <div class="u-flex-1-min220">
+              <label for="obAllowGroups">白名单群号（逗号分隔，与下方列表开关实时同步）</label>
+              <input type="text" id="obAllowGroups" placeholder="如：123456789, 987654321">
+            </div>
+            <div class="u-flex-1-min220">
+              <label for="obAllowPrivate">白名单私聊 QQ（逗号分隔）</label>
+              <input type="text" id="obAllowPrivate" placeholder="如：10001">
+            </div>
+          </div>
+          <div class="row" style="margin-top:10px;gap:10px;align-items:center">
+            <button type="button" class="small primary" id="obSaveWhitelistBtn">保存白名单</button>
+            <span class="meta" id="obWhitelistMsg" role="status"></span>
+          </div>
+        </div>
+      </details>
+    </section>
+    <section id="section-sessions" data-page="sessions" class="card span-all">
+      <div class="card-head-unified">
+        <div>
+          <h2>群聊与好友列表</h2>
+          <div class="meta">行首开关控制准入；点击任意行打开右侧抽屉查看单群唤醒、人设覆盖与日志。</div>
+        </div>
+        <div class="card-head-actions">
+          <button type="button" class="small" id="sessionsCompactAllBtn" title="无损瘦身全部活跃会话上下文，保留记忆与近期前情">全部瘦身</button>
+          <button type="button" class="small" id="sessionsRefreshBtn">刷新列表</button>
+        </div>
+      </div>
+      <div class="sess-toolbar">
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+        <div class="sess-filter-tabs" id="sessKindTabs" role="tablist" aria-label="群聊与好友切换">
+          <button type="button" class="sess-filter-tab is-active" role="tab" aria-selected="true" data-sess-kind="group">群聊</button>
+          <button type="button" class="sess-filter-tab" role="tab" aria-selected="false" data-sess-kind="private">好友</button>
+        </div>
+        <div class="sess-filter-tabs" id="sessFilterTabs" role="tablist" aria-label="列表状态筛选">
+          <button type="button" class="sess-filter-tab is-active" role="tab" aria-selected="true" data-sess-filter="enabled">已启用</button>
+          <button type="button" class="sess-filter-tab" role="tab" aria-selected="false" data-sess-filter="disabled">未启用</button>
+          <button type="button" class="sess-filter-tab" role="tab" aria-selected="false" data-sess-filter="all">全部</button>
+        </div>
+        </div>
+        <input type="search" id="sessSearchInput" class="sess-search-input" placeholder="搜索群名或群号…" aria-label="搜索群聊或好友">
+      </div>
+      <div id="sessionList"><div class="skeleton-list" aria-hidden="true"><div class="skeleton-line is-tall is-full"></div><div class="skeleton-line is-mid"></div><div class="skeleton-line is-short"></div></div></div>
+    </section>
+    <section id="section-sessions-v2-tools" data-page="sessions" class="card span-all">
+      <div class="card-head-unified">
+        <div>
+          <h2>全站工具调用日志与状态维护</h2>
+          <div class="meta">汇总跨群 AI 工具调用流水，或一键重置运行时会话状态。</div>
+        </div>
+      </div>
+
+      <details class="settings-group" style="margin-top:0">
+        <summary>展开查看全站 AI 工具调用总览日志（跨会话汇总）</summary>
+        <div class="settings-content">
+          <div class="row">
+            <button id="v2ToolLogLoad" class="small">加载工具日志</button>
+            <button id="v2ToolLogClear" class="small is-subtle-danger">清空工具日志</button>
+            <span class="meta" id="v2ToolLogMsg"></span>
+          </div>
+          <div id="v2ToolLogOutput" class="tool-log-table"><div class="apple-empty-state is-compact" role="status"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13h4.5l1.5 2.5h4L15.5 13H20"/><path d="M5.4 6h13.2a1.5 1.5 0 0 1 1.46 1.15L21.5 13v5a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2v-5l1.44-5.85A1.5 1.5 0 0 1 5.4 6Z"/></svg><div class="apple-empty-copy"><span class="apple-empty-title">暂无工具调用记录</span></div></div></div>
+        </div>
+      </details>
+
+      <div class="danger-zone">
+        <div><strong>重置二代状态</strong><div class="meta" style="margin:2px 0 0">清空全部二代会话、唤醒配置、未读消息与定时器；工具调用日志会保留。</div></div>
+        <button id="v2ResetBtn" class="danger small">重置</button>
+      </div>
+    </section>
+
+    <div class="save-bar span-all" id="wlSaveBar" data-page="sessions">
+      <div class="row" style="margin-top:0;align-items:center;gap:12px">
+        <span class="v2-dirty-hint" id="wlDirtyHint">白名单有未保存的修改</span>
+        <span class="meta" id="wlSaveMsg" role="status"></span>
+        <button type="button" class="small" id="wlRevertBtn" style="margin-left:auto">撤销修改</button>
+        <button type="button" class="primary" id="wlSaveBtn">保存白名单</button>
+      </div>
+    </div>
+<section id="section-activity" data-page="live" class="card span-all">
+      <h2>活动日志</h2>
+      <pre id="activity">（空）</pre>
+    </section>
+<div id="personaSubNavWrap" data-page="persona" class="span-all" style="margin-bottom:2px">
+      <div class="v2-main-tabs" id="personaMainTabs" role="tablist" aria-label="猫猫形象功能分组">
+        <button type="button" class="v2-main-tab is-active" role="tab" aria-selected="true" data-persona-tab="role"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.4"/><circle cx="9" cy="11" r="2"/><path d="M6.2 16a3.4 3.4 0 0 1 5.6 0M14.5 10h3.5M14.5 13.5h2.5"/></svg>角色卡</button>
+        <button type="button" class="v2-main-tab" role="tab" aria-selected="false" data-persona-tab="studio"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 1.8 4.6L18.5 9.4l-4.7 1.8L12 15.8l-1.8-4.6L5.5 9.4l4.7-1.8Z"/><path d="M18.5 16.5v4M16.5 18.5h4"/></svg>AGY 生图工作室</button>
+        <button type="button" class="v2-main-tab" role="tab" aria-selected="false" data-persona-tab="voice"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>声线与语音</button>
+        <button type="button" class="v2-main-tab" role="tab" aria-selected="false" data-persona-tab="mood"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19.5 12.6 12 20l-7.5-7.4A4.9 4.9 0 0 1 12 6.3a4.9 4.9 0 0 1 7.5 6.3Z"/></svg>心情与作息</button>
+        <button type="button" class="v2-main-tab" role="tab" aria-selected="false" data-persona-tab="style"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 14.5a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9.5h8M8 13h5"/></svg>群聊画风</button>
+        <button type="button" class="v2-main-tab" role="tab" aria-selected="false" data-persona-tab="stickers"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="17" height="17" rx="2.6"/><circle cx="8.8" cy="8.8" r="1.5"/><path d="m20.5 15.2-4.6-4.6L6 20.5"/></svg>表情包与颜文字</button>
+        <button type="button" class="v2-main-tab" role="tab" aria-selected="false" data-persona-tab="pet"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12.5" rx="2.4"/><path d="M8 20h8M12 16.5V20"/><circle cx="12" cy="10.2" r="2.1"/><path d="M9.4 8.2 8.8 6.8l1.5.5M14.6 8.2l.6-1.4-1.5.5"/></svg>GEMINI 桌宠</button>
+      </div>
+    </div>

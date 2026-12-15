@@ -9,6 +9,14 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  computeMoodTypingScale,
+  evolveEmotionalScar,
+  evolveSocialEnergy,
+  extractTransientUserState,
+  get4amBeijingDayKey,
+  getActiveTransientUserState,
+} from './autonomy-v20.js';
 
 export const DEFAULT_COMPANION_CONFIG = Object.freeze({
   moodEnabled: true,
@@ -413,6 +421,11 @@ export function createCompanionStateManager({
     valence: initialCfg.baselineValence,
     arousal: initialCfg.baselineArousal,
     moodUpdatedAt: now(),
+    social: 0.88,
+    socialUpdatedAt: now(),
+    scar: 0,
+    scarUpdatedAt: now(),
+    transientUserStates: {},
     lastReason: '刚醒来待机',
     scheduleDate: '',
     scheduleSeed: 0,
@@ -440,6 +453,13 @@ export function createCompanionStateManager({
           valence: clampNum(parsed.valence, -100, 100, initialCfg.baselineValence),
           arousal: clampNum(parsed.arousal, 0, 100, initialCfg.baselineArousal),
           moodUpdatedAt: Number.isFinite(Number(parsed.moodUpdatedAt)) ? Number(parsed.moodUpdatedAt) : now(),
+          social: clampNum(parsed.social, 0.05, 1.0, 0.88),
+          socialUpdatedAt: Number.isFinite(Number(parsed.socialUpdatedAt)) ? Number(parsed.socialUpdatedAt) : now(),
+          scar: clampNum(parsed.scar, 0, 1.0, 0),
+          scarUpdatedAt: Number.isFinite(Number(parsed.scarUpdatedAt)) ? Number(parsed.scarUpdatedAt) : now(),
+          transientUserStates: parsed.transientUserStates && typeof parsed.transientUserStates === 'object' && !Array.isArray(parsed.transientUserStates)
+            ? parsed.transientUserStates
+            : {},
           lastReason: cleanText(parsed.lastReason || '刚醒来待机', 100),
           scheduleDate: String(parsed.scheduleDate || ''),
           scheduleSeed: Math.max(0, Math.round(Number(parsed.scheduleSeed) || 0)),
@@ -464,7 +484,25 @@ export function createCompanionStateManager({
     const clock = getBeijingClock(nowMs);
     const circadian = resolveCircadianPhase(nowMs, circadianContext || {});
     const isLateNight = clock.totalMinutes < 390 || circadian.phase === 'sleeping';
-    const targetValence = cfg.baselineValence;
+    if (nowMs > (Number(state.scarUpdatedAt) || 0)) {
+      state.scar = evolveEmotionalScar({
+        prevScar: state.scar,
+        lastUpdatedAt: state.scarUpdatedAt || nowMs,
+        nowTs: nowMs,
+      });
+      state.scarUpdatedAt = nowMs;
+    }
+    if (nowMs - (Number(state.socialUpdatedAt) || nowMs) >= 8 * 60_000) {
+      state.social = evolveSocialEnergy({
+        prevSocial: state.social,
+        lastUpdatedAt: state.socialUpdatedAt || nowMs,
+        nowTs: nowMs,
+        isSleeping: circadian.phase === 'sleeping',
+        onTurn: false,
+      });
+      state.socialUpdatedAt = nowMs;
+    }
+    const targetValence = cfg.baselineValence - Math.round((Number(state.scar) || 0) * 8);
     const sleepFloor = Math.min(cfg.baselineArousal, 24);
     const targetArousal = circadian.phase === 'sleeping'
       ? sleepFloor
@@ -482,6 +520,8 @@ export function createCompanionStateManager({
     return {
       valence: Math.round(clampNum(state.valence, -100, 100, targetValence)),
       arousal: Math.round(clampNum(state.arousal, 0, 100, targetArousal)),
+      social: clampNum(state.social, 0.05, 1.0, 0.88),
+      scar: clampNum(state.scar, 0, 1.0, 0),
       isLateNight,
       circadian,
       cfg,
@@ -518,11 +558,61 @@ export function createCompanionStateManager({
     const da = clampNum(dArousal, -35, 35, 0);
     state.valence = clampNum(state.valence + dv, -100, 100, cfg.baselineValence);
     state.arousal = clampNum(state.arousal + da, 0, 100, cfg.baselineArousal);
+    state.scar = evolveEmotionalScar({
+      prevScar: state.scar,
+      lastUpdatedAt: state.scarUpdatedAt || nowMs,
+      nowTs: nowMs,
+      dValence: dv,
+    });
+    state.scarUpdatedAt = nowMs;
     state.moodUpdatedAt = nowMs;
     if (reason) state.lastReason = cleanText(reason, 100);
     saveState();
     log(`[companion] 心情波动 (${source}): dv=${dv >= 0 ? `+${dv}` : dv}, da=${da >= 0 ? `+${da}` : da} -> V=${Math.round(state.valence)} A=${Math.round(state.arousal)} (${state.lastReason})`);
     return getSnapshot(nowMs);
+  }
+
+  function recordChatInteraction({ scope = '', userText = '', isConflict = false, nowMs = now() } = {}) {
+    state.social = evolveSocialEnergy({
+      prevSocial: state.social,
+      lastUpdatedAt: state.socialUpdatedAt || nowMs,
+      nowTs: nowMs,
+      isSleeping: false,
+      onTurn: true,
+      isConflict: Boolean(isConflict),
+    });
+    state.socialUpdatedAt = nowMs;
+    if (!state.transientUserStates || typeof state.transientUserStates !== 'object') {
+      state.transientUserStates = {};
+    }
+    for (const [k, item] of Object.entries(state.transientUserStates)) {
+      if (!getActiveTransientUserState(item, nowMs)) delete state.transientUserStates[k];
+    }
+    let extracted = null;
+    const scKey = String(scope || '').trim();
+    if (scKey && userText) {
+      extracted = extractTransientUserState(userText, nowMs);
+      if (extracted) {
+        state.transientUserStates[scKey] = extracted;
+      }
+    }
+    return { social: state.social, transientUserState: extracted || getActiveTransientUserState(state.transientUserStates[scKey], nowMs) };
+  }
+
+  function getTransientUserState(scope = '', nowMs = now()) {
+    const scKey = String(scope || '').trim();
+    if (!scKey || !state.transientUserStates) return null;
+    return getActiveTransientUserState(state.transientUserStates[scKey], nowMs);
+  }
+
+  function getTypingScale(nowMs = now(), circadianContext = null) {
+    const dec = applyMoodDecay(nowMs, circadianContext);
+    return computeMoodTypingScale({
+      valence: dec.valence,
+      arousal: dec.arousal,
+      drowsiness: dec.circadian?.drowsiness || 0,
+      social: dec.social,
+    });
   }
 
   function setMood({ valence, arousal, reason = '管理员手动调整', nowMs = now() } = {}) {
@@ -609,11 +699,20 @@ export function createCompanionStateManager({
     const dec = applyMoodDecay(nowMs, circadianContext);
     const moodMeta = classifyMood(dec.valence, dec.arousal);
     const { clock, slots, currentSlotIndex, slot, realAct } = getCurrentSlotInfo(nowMs);
+    const typingScale = computeMoodTypingScale({
+      valence: dec.valence,
+      arousal: dec.arousal,
+      drowsiness: dec.circadian?.drowsiness || 0,
+      social: dec.social,
+    });
     return {
       config: cfg,
       mood: {
         valence: dec.valence,
         arousal: dec.arousal,
+        social: dec.social,
+        scar: dec.scar,
+        typingScale,
         ...moodMeta,
         isLateNight: dec.isLateNight,
         updatedAt: state.moodUpdatedAt,
@@ -622,6 +721,7 @@ export function createCompanionStateManager({
       circadian: dec.circadian,
       schedule: {
         dateStr: clock.dateStr,
+        logicalDayKey: get4amBeijingDayKey(nowMs),
         currentSlotIndex,
         currentSlot: slot,
         slots,
@@ -632,10 +732,18 @@ export function createCompanionStateManager({
     };
   }
 
+  function getState(nowMs = now(), circadianContext = null) {
+    return getSnapshot(nowMs, circadianContext).mood;
+  }
+
   return {
     nudgeMood,
     setMood,
     recordRealActivity,
+    recordChatInteraction,
+    getTransientUserState,
+    getTypingScale,
+    getState,
     regenerateSchedule,
     resolveCircadianPhase: (ts = now(), ctx = null) => resolveCircadianPhase(ts, ctx || {}),
     buildPromptLine,

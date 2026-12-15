@@ -172,18 +172,54 @@ function syncV2PresetCards(activeId) {
     v2LastActiveCustomPresetId = '';
   }
 
+  const isManualTuning = normActive === '';
+  const customCardEl = document.getElementById('v2CustomPresetCard');
+  if (customCardEl) {
+    const customBadgeEl = document.getElementById('v2CustomPresetBadge');
+    const customDescEl = document.getElementById('v2CustomPresetDesc');
+    const customCapEl = document.getElementById('v2CustomPresetCap');
+    if (isManualTuning) {
+      customCardEl.hidden = false;
+      customCardEl.dataset.manualTuning = '1';
+      if (customBadgeEl) customBadgeEl.textContent = '手动微调';
+      if (customDescEl) {
+        customDescEl.textContent = v2CustomPresetsCache.length > 0
+          ? '当前微调已热生效 · 未覆盖已存预设'
+          : '当前微调已热生效 · 点此可另存为预设';
+      }
+      if (customCapEl) customCapEl.textContent = '✓ 生效中';
+    } else {
+      delete customCardEl.dataset.manualTuning;
+      if (v2CustomPresetsCache.length === 0) {
+        customCardEl.hidden = false;
+        if (customBadgeEl) customBadgeEl.textContent = '未存';
+        if (customDescEl) customDescEl.textContent = '支持保存多套 · 不会被覆盖';
+        if (customCapEl) customCapEl.textContent = '点此新建';
+      } else {
+        customCardEl.hidden = true;
+      }
+    }
+  }
+
   document.querySelectorAll('[data-v2-eco-preset]').forEach((btn) => {
     if (btn.hidden) {
       btn.classList.remove('primary', 'is-active');
       return;
     }
-    const isCustomEmpty = btn.dataset.v2EcoPreset === 'custom' && v2CustomPresetsCache.length === 0;
-    const on = !isCustomEmpty && btn.dataset.v2EcoPreset === normActive;
+    const isCustomBtn = btn.dataset.v2EcoPreset === 'custom';
+    const isCustomEmpty = isCustomBtn && v2CustomPresetsCache.length === 0;
+    const on = isCustomBtn
+      ? (isManualTuning || (!isCustomEmpty && normActive === 'custom'))
+      : (btn.dataset.v2EcoPreset === normActive);
     btn.classList.toggle('primary', on);
     btn.classList.toggle('is-active', on);
     const act = btn.querySelector('.v2-preset-action');
-    if (act) act.textContent = isCustomEmpty ? '新建' : (on ? '✓ 生效中' : '切换');
-    if (on) {
+    if (act) {
+      act.textContent = isCustomBtn
+        ? (isManualTuning ? '另存预设' : (isCustomEmpty ? '新建' : (on ? '✓ 生效中' : '切换')))
+        : (on ? '✓ 生效中' : '切换');
+    }
+    if (on && !isManualTuning) {
       activeTitle = btn.querySelector('.v2-preset-top strong')?.textContent || '';
       activeDetail = btn.dataset.fullDesc || btn.title || '';
     }
@@ -701,6 +737,9 @@ async function saveV2Config(options = {}) {
       renderV2FeatureHub();
       if (typeof syncWakeSliderLabels === 'function') syncWakeSliderLabels();
       if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
+      if (typeof window !== 'undefined' && window.__lgAppleMotion?.showAutoSaveWhisper) {
+        window.__lgAppleMotion.showAutoSaveWhisper('section-social-v2');
+      }
     } else {
       await loadV2Config({ preserveFocused: true });
       if (!preserveActivePreset) syncV2PresetCards('');
@@ -802,7 +841,7 @@ function v2ToolLogCell(value, tool) {
 function renderV2ToolLog(entries) {
   const box = document.getElementById('v2ToolLogOutput');
   const list = entries || [];
-  if (!list.length) { box.innerHTML = '<span class="meta">（空）</span>'; return; }
+  if (!list.length) { patchHtmlIfChanged(box, renderAppleEmptyState({ icon: 'tray', title: '暂无工具调用记录' })); return; }
   let html = '<table><tr><th>时间</th><th>会话 key</th><th>工具名</th><th>状态</th><th>参数</th><th>错误信息</th></tr>';
   for (const e of list) {
     const time = e.time ? new Date(e.time).toLocaleString() : '-';
@@ -1061,6 +1100,40 @@ document.getElementById('v2SessionSelect')?.addEventListener('change', (ev) => {
 });
 
 // 发言模式保存栏：仅在 data-v2-config-scope 范围内有未保存修改时浮出
+function animateSaveBarFlag(bar, cls, on) {
+  if (!bar || !bar.classList) return;
+  const wasVisible = bar.classList.contains('is-dirty') || bar.classList.contains('is-saved');
+  if (on) {
+    if (bar.__lgCloseTimer) {
+      clearTimeout(bar.__lgCloseTimer);
+      bar.__lgCloseTimer = 0;
+    }
+    bar.classList.remove('is-closing');
+    bar.classList.add(cls);
+    return;
+  }
+  bar.classList.remove(cls);
+  const stillVisible = bar.classList.contains('is-dirty') || bar.classList.contains('is-saved');
+  if (wasVisible && !stillVisible) {
+    const root = document.documentElement;
+    const variant = root?.dataset?.themeVariant || '';
+    const skipAnim = Boolean(root?.classList?.contains('spring-reduced-motion') || variant === 'google-dark' || variant === 'google-light');
+    if (skipAnim) {
+      bar.classList.remove('is-closing');
+      return;
+    }
+    bar.classList.add('is-closing');
+    if (bar.__lgCloseTimer) clearTimeout(bar.__lgCloseTimer);
+    bar.__lgCloseTimer = setTimeout(() => {
+      bar.__lgCloseTimer = 0;
+      bar.classList.remove('is-closing');
+    }, 185);
+  }
+}
+if (typeof window !== 'undefined') {
+  window.__lgAnimateSaveBarFlag = animateSaveBarFlag;
+}
+
 const v2Dirty = new Set();
 const V2_SELF_SAVING_CONTROL_IDS = new Set([
   'v2PreSleepWaitCardMin',
@@ -1077,7 +1150,7 @@ function syncV2SaveBar() {
   const hint = document.getElementById('v2DirtyHint');
   if (!bar) return;
   const showFailureBar = v2AutoSaveFailed && v2Dirty.size > 0;
-  bar.classList.toggle('is-dirty', showFailureBar);
+  animateSaveBarFlag(bar, 'is-dirty', showFailureBar);
   if (hint) {
     hint.textContent = showFailureBar ? `自动保存失败（${v2Dirty.size} 项待重试）` : '';
   }
@@ -1095,6 +1168,7 @@ function scheduleScopedV2AutoSave(delayMs = 300) {
   }, delayMs);
 }
 function onV2ConfigEdit(ev) {
+  if (ev && ev.type === 'change') ev.__v2AutoSaveHandled = true;
   if (typeof window !== 'undefined' && (window.__v2HydratingForm || window.__cgHydratingForm)) return;
   const el = ev.target;
   if (!el || !el.closest || !el.closest('#section-social-v2')) return;
@@ -1140,11 +1214,11 @@ async function saveV2ConfigAndClear() {
   if (ok) {
     v2Dirty.clear();
     v2AutoSaveFailed = false;
-    syncV2SaveBar();
     const bar = document.getElementById('v2SaveBar');
-    bar?.classList.add('is-saved');
+    animateSaveBarFlag(bar, 'is-saved', true);
+    syncV2SaveBar();
     setTimeout(() => {
-      bar?.classList.remove('is-saved');
+      animateSaveBarFlag(bar, 'is-saved', false);
       const msg = document.getElementById('v2ConfigMsg');
       if (msg) msg.textContent = '';
     }, 1600);
@@ -1249,7 +1323,6 @@ document.getElementById('v2ToolLogClear').addEventListener('click', async () => 
   renderV2ToolLog([]);
 });
 
-
 // ── 发言模式：全部功能开关面板（拨动即保存、分类/状态筛选与搜索） ──────────────
 const V2_HUB_CATS = [
   { id: 'trigger', name: '群聊触发与互动', desc: '主动冒泡、蹲守、复读与入群欢迎。', icon: '<path d="M21 14.5a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>' },
@@ -1284,7 +1357,7 @@ const V2_HUB_FEATURES = [
   { id: 'stickerPrompt', cat: 'media', name: '表情摘要注入提示词', cost: 'mid', short: '附带常用表情摘要提高命中率', desc: '每次唤醒附带常用表情摘要，发表情更准但会增加提示词体积。', el: 'v2StickerIncludePrompt', body: (on) => ({ sticker: { includeInPrompt: on } }) },
   { id: 'stickerCollect', cat: 'media', name: 'AI 收藏表情', cost: 'low', short: '自动收藏群友常用表情', desc: '猫猫偶尔收藏群友发的表情并写简短备注。', el: 'v2StickerCollectEnabled', body: (on) => ({ sticker: { collect: { enabled: on } } }) },
 ];
-let v2HubTab = 'all';
+let v2HubTab = 'trigger';
 let v2HubFilter = 'all';
 let v2HubQuery = '';
 let v2HubSlangCfg = null;
@@ -1317,7 +1390,7 @@ function v2HubIsOn(f) {
 }
 
 function v2HubMatches(f) {
-  if (v2HubTab !== 'all' && f.cat !== v2HubTab) return false;
+  if (!v2HubQuery && v2HubTab && v2HubTab !== 'all' && f.cat !== v2HubTab) return false;
   const on = v2HubIsOn(f);
   if (v2HubFilter === 'high' && f.cost !== 'high') return false;
   if (v2HubFilter === 'on' && !on) return false;
@@ -1456,22 +1529,78 @@ function v2HubMountPreSleepExtra(container) {
   slot.append(wrap);
 }
 
+let __v2HubLastStructSig = '';
+
+function v2HubSyncCardNodeState(card, f) {
+  if (!card || !f) return;
+  const on = v2HubIsOn(f);
+  card.classList.toggle('is-off', !on);
+  const sw = card.querySelector('label.v2-switch');
+  if (sw) sw.title = on ? '点击关闭' : '点击开启';
+  const inp = card.querySelector('[data-feat-toggle]');
+  if (inp) {
+    if (inp.checked !== on) inp.checked = on;
+    inp.setAttribute('aria-checked', on ? 'true' : 'false');
+  }
+}
+
+function v2HubPatchFeatListInPlace(gridEl, feats) {
+  if (!gridEl || !Array.isArray(feats)) return false;
+  const cards = Array.from(gridEl.children).filter((el) => el && el.classList && el.classList.contains('v2-feat'));
+  if (cards.length !== feats.length) return false;
+  for (let i = 0; i < feats.length; i += 1) {
+    if (cards[i].dataset.featId !== feats[i].id) return false;
+  }
+  for (let i = 0; i < feats.length; i += 1) {
+    v2HubSyncCardNodeState(cards[i], feats[i]);
+  }
+  return true;
+}
+
 function renderV2FeatureHub({ animate = false, force = false } = {}) {
   const body = document.getElementById('v2HubBody');
-  if (!body) return;
+  if (!body) {
+    renderSlangQuickSwitches();
+    return;
+  }
   v2HubBindToggles(body);
   const all = v2HubAllFeatures();
   const totalEl = document.getElementById('v2HubTotal');
   if (totalEl) totalEl.textContent = String(all.length);
 
+  if (!V2_HUB_CATS.some((c) => c.id === v2HubTab)) {
+    v2HubTab = V2_HUB_CATS[0].id;
+  }
   const tabsEl = document.getElementById('v2HubTabs');
   if (tabsEl) {
-    const tabs = [{ id: 'all', name: '全部' }, ...V2_HUB_CATS];
-    const nextTabsHtml = tabs.map((t) => `<button type="button" role="tab" data-hub-tab="${t.id}" class="${v2HubTab === t.id ? 'is-active' : ''}" aria-selected="${v2HubTab === t.id}">${esc(t.name)}</button>`).join('');
-    if (nextTabsHtml !== __v2HubLastTabsHtml) {
-      __v2HubLastTabsHtml = nextTabsHtml;
-      tabsEl.innerHTML = nextTabsHtml;
+    const catSig = V2_HUB_CATS.map((t) => t.id).join(',');
+    if (tabsEl.dataset.hubCatSig !== catSig || !tabsEl.querySelector('[data-hub-tab]')) {
+      tabsEl.dataset.hubCatSig = catSig;
+      tabsEl.innerHTML = V2_HUB_CATS.map((t) => (
+        `<button type="button" role="tab" data-hub-tab="${t.id}" class="v2-hub-tab${v2HubTab === t.id ? ' is-active' : ''}" aria-selected="${v2HubTab === t.id}">`
+        + `<svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${t.icon}</svg>`
+        + `<span>${esc(t.name)}</span></button>`
+      )).join('');
+      if (typeof mountLiquidSegmented === 'function' && !tabsEl.__lgSeg) {
+        mountLiquidSegmented(tabsEl, {
+          itemSelector: '[data-hub-tab]',
+          activeClass: 'is-active',
+          onPick: (btn) => {
+            const nextId = btn?.dataset?.hubTab;
+            if (!nextId || nextId === v2HubTab) return;
+            v2HubTab = nextId;
+            renderV2FeatureHub({ animate: true });
+          },
+        });
+      }
+    } else {
+      tabsEl.querySelectorAll('[data-hub-tab]').forEach((btn) => {
+        const active = btn.dataset.hubTab === v2HubTab;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-selected', String(active));
+      });
     }
+    tabsEl.__lgSeg?.sync?.();
   }
   const filtersEl = document.getElementById('v2HubFilters');
   if (filtersEl) {
@@ -1494,16 +1623,50 @@ function renderV2FeatureHub({ animate = false, force = false } = {}) {
     renderSlangQuickSwitches();
     return;
   }
+
+  const visibleGroups = V2_HUB_CATS.map((cat) => {
+    const inCat = all.filter((f) => f.cat === cat.id);
+    const shown = inCat.filter(v2HubMatches);
+    return { cat, inCat, shown };
+  }).filter((g) => g.shown.length > 0);
+
+  const nextStructSig = JSON.stringify(visibleGroups.map((g) => [g.cat.id, g.shown.map((f) => f.id)]));
+  if (!animate && !force && visibleGroups.length > 0 && nextStructSig === __v2HubLastStructSig) {
+    const groupNodes = Array.from(body.querySelectorAll('.v2-hub-group'));
+    if (groupNodes.length === visibleGroups.length) {
+      let patchedAll = true;
+      for (let i = 0; i < visibleGroups.length; i += 1) {
+        const g = visibleGroups[i];
+        const gNode = groupNodes[i];
+        const gridEl = gNode.querySelector('.v2-hub-grid');
+        if (!v2HubPatchFeatListInPlace(gridEl, g.shown)) {
+          patchedAll = false;
+          break;
+        }
+        const countBtn = gNode.querySelector('.v2-hub-group-count');
+        if (countBtn) {
+          const onInCat = g.inCat.filter(v2HubIsOn).length;
+          const allOn = onInCat === g.inCat.length;
+          countBtn.textContent = `${onInCat} / ${g.inCat.length} 已启用`;
+          countBtn.title = `点击一键${allOn ? '关闭' : '开启'}本组全部 ${g.inCat.length} 项功能`;
+        }
+      }
+      if (patchedAll) {
+        __v2HubLastBodySig = nextBodySig;
+        renderSlangQuickSwitches();
+        return;
+      }
+    }
+  }
+
   __v2HubLastBodySig = nextBodySig;
+  __v2HubLastStructSig = nextStructSig;
 
   v2HubStashWelcomeExtra();
   v2HubStashMessageMergeExtra();
   v2HubStashPreSleepExtra();
 
-  const groups = V2_HUB_CATS.map((cat) => {
-    const inCat = all.filter((f) => f.cat === cat.id);
-    const shown = inCat.filter(v2HubMatches);
-    if (!shown.length) return '';
+  const groups = visibleGroups.map(({ cat, inCat, shown }) => {
     const onInCat = inCat.filter(v2HubIsOn).length;
     const allOn = onInCat === inCat.length;
     return `<div class="v2-hub-group"><div class="v2-hub-group-head"><div>`
@@ -1532,11 +1695,21 @@ function renderSlangQuickSwitches() {
   if (!box) return;
   v2HubBindToggles(box);
   const feats = V2_HUB_FEATURES.filter((f) => f.slang);
+  if (v2HubPatchFeatListInPlace(box, feats)) {
+    __v2HubLastSlangHtml = feats.map(v2HubCardHtml).join('');
+    return;
+  }
   const nextHtml = feats.map(v2HubCardHtml).join('');
-  if (nextHtml === __v2HubLastSlangHtml) return;
+  if (nextHtml === __v2HubLastSlangHtml && box.children.length > 0) return;
   __v2HubLastSlangHtml = nextHtml;
   box.innerHTML = nextHtml;
 }
+window.renderSlangQuickSwitches = renderSlangQuickSwitches;
+window.syncV2HubSlangCfg = function syncV2HubSlangCfg(nextCfg) {
+  v2HubSlangCfg = nextCfg && typeof nextCfg === 'object' ? { ...nextCfg } : {};
+  renderV2FeatureHub();
+};
+renderSlangQuickSwitches();
 
 async function v2HubToggleGroup(catId, btn) {
   const cat = V2_HUB_CATS.find((c) => c.id === catId);
@@ -1605,8 +1778,14 @@ async function refreshV2HubSlangCfg() {
 }
 
 async function v2HubToggle(f, input) {
+  if (input.__lgSaving) return;
   const on = input.checked;
-  input.disabled = true;
+  input.__lgSaving = true;
+  const swWrap = input.closest('label.v2-switch');
+  const cardEl = input.closest('.v2-feat');
+  swWrap?.classList.add('is-toggle-saving');
+  if (swWrap) swWrap.title = on ? '点击关闭' : '点击开启';
+  cardEl?.classList.toggle('is-off', !on);
   input.setAttribute('aria-checked', String(on));
   try {
     let r;
@@ -1632,2203 +1811,20 @@ async function v2HubToggle(f, input) {
   } catch (err) {
     input.checked = !on;
     input.setAttribute('aria-checked', String(!on));
+    if (swWrap) swWrap.title = !on ? '点击关闭' : '点击开启';
+    cardEl?.classList.toggle('is-off', on);
+    window.__lgToggleEngine?.syncInput?.(input);
     showConsoleToast('❌ 切换失败：' + (err?.message ?? err));
   } finally {
-    input.disabled = false;
+    input.__lgSaving = false;
+    swWrap?.classList.remove('is-toggle-saving');
   }
 }
 
 document.getElementById('v2HubTabs')?.addEventListener('click', (ev) => {
   const btn = ev.target.closest('[data-hub-tab]');
-  if (!btn) return;
+  if (!btn || btn.dataset.hubTab === v2HubTab) return;
   v2HubTab = btn.dataset.hubTab;
   renderV2FeatureHub({ animate: true });
 });
 
-const proactiveGroupsApi = '/api/whitelist/proactive-groups';
-const proactiveGroupWrites = new Set();
-let proactiveGroupPageVersion = 0;
-
-async function openProactiveGroups() {
-  const version = ++proactiveGroupPageVersion;
-  const hub = document.getElementById('v2FeatureHub');
-  const page = document.getElementById('v2GroupProactivePage');
-  const status = document.getElementById('v2GroupProactiveStatus');
-  const list = document.getElementById('v2GroupProactiveList');
-  const opPage = document.getElementById('v2OwnerProactivePage');
-  const mcPage = document.getElementById('v2MusicConfigPage');
-  if (!hub || !page || !status || !list) return;
-  if (opPage) { stopOwnerProactiveTimers(); opPage.hidden = true; }
-  if (mcPage) mcPage.hidden = true;
-  hub.hidden = true;
-  page.hidden = false;
-  list.replaceChildren();
-  status.textContent = '正在读取群白名单…';
-  document.getElementById('v2GroupProactiveBack')?.focus({ preventScroll: true });
-  window.animateSubPanel?.(page);
-  try {
-    await Promise.allSettled([...proactiveGroupWrites]);
-    const r = await api(proactiveGroupsApi);
-    if (version !== proactiveGroupPageVersion) return;
-    if (!r?.ok) throw new Error(r?.error || '读取失败');
-    if (!Array.isArray(r.groups) || !r.groups.length) {
-      status.textContent = '群白名单为空。请先到「群聊与好友」添加白名单群聊。';
-      return;
-    }
-    status.textContent = r.masterEnabled
-      ? '只在下方已开启的群里主动冒泡（即时保存生效）。'
-      : '总开关已关闭。可预先选群，打开「群聊主动冒泡」总开关后生效。';
-    list.innerHTML = r.groups.map(({ id, name, enabled }) =>
-      `<div class="v2-feat${enabled ? '' : ' is-off'}"><div class="v2-feat-main"><strong>${esc(name || ('群 ' + id))}</strong>`
-      + `<div class="v2-feat-desc">${esc(name ? `群号 ${id}` : id)}</div>`
-      + `</div><label class="v2-switch" title="${enabled ? '点击关闭' : '点击开启'}"><input type="checkbox" role="switch" aria-checked="${enabled ? 'true' : 'false'}" data-proactive-group="${esc(id)}" aria-label="${esc((name || '群') + ' ' + id + ' 主动冒泡')}"${enabled ? ' checked' : ''}><span></span></label></div>`
-    ).join('');
-    window.staggerRevealCards?.(Array.from(list.children).slice(0, 24), { baseDelay: 0, stepMs: 20, maxDelay: 180 });
-  } catch (err) {
-    if (version === proactiveGroupPageVersion) status.textContent = '读取群白名单失败：' + (err?.message ?? err);
-  }
-}
-
-function closeProactiveGroups(restoreFocus = true) {
-  ++proactiveGroupPageVersion;
-  const page = document.getElementById('v2GroupProactivePage');
-  const hub = document.getElementById('v2FeatureHub');
-  if (page) page.hidden = true;
-  if (hub) hub.hidden = false;
-  if (restoreFocus && hub) {
-    window.animateSubPanel?.(hub);
-    hub.querySelector('[data-open-proactive-groups]')?.focus({ preventScroll: true });
-  }
-}
-
-async function saveProactiveGroup(input) {
-  const enabled = input.checked;
-  input.disabled = true;
-  input.setAttribute('aria-checked', String(enabled));
-  input.closest('.v2-feat')?.classList.toggle('is-off', !enabled);
-  try {
-    const r = await api(proactiveGroupsApi, 'POST', { groupId: input.dataset.proactiveGroup, enabled });
-    if (!r?.ok) throw new Error(r?.error || '保存失败');
-    showConsoleToast(enabled ? '✅ 已开启该群主动冒泡' : '⏸ 已关闭该群主动冒泡');
-  } catch (err) {
-    input.checked = !enabled;
-    input.setAttribute('aria-checked', String(!enabled));
-    input.closest('.v2-feat')?.classList.toggle('is-off', enabled);
-    showConsoleToast('❌ 分群主动冒泡保存失败：' + (err?.message ?? err));
-  } finally {
-    input.disabled = false;
-  }
-}
-
-document.getElementById('v2HubBody')?.addEventListener('click', (ev) => {
-  if (ev.target.closest('[data-open-proactive-groups]')) void openProactiveGroups();
-  if (ev.target.closest('[data-open-proactive-owner]')) void openOwnerProactivePage();
-  if (ev.target.closest('[data-open-music-config]')) void openMusicConfigPage();
-});
-document.getElementById('v2GroupProactiveBack')?.addEventListener('click', () => closeProactiveGroups());
-
-// ── 管理员私聊主动搭话 · 独立二级调试页 ─────────────────────────────────────
-const ownerProactiveStatusApi = '/api/socialV2/owner-proactive/status';
-const ownerProactiveActionApi = '/api/socialV2/owner-proactive/action';
-let ownerProactivePageVersion = 0;
-let ownerProactiveLastStatus = null;
-let ownerProactiveTickTimer = null;
-let ownerProactivePollTimer = null;
-let ownerProactiveFormHydrated = false;
-
-function formatOpRemain(ms) {
-  const sec = Math.max(0, Math.floor(ms / 1000));
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  const s = sec % 60;
-  if (h > 0) return `${h} 小时 ${m} 分 ${s} 秒`;
-  if (m > 0) return `${m} 分 ${s} 秒`;
-  return `${s} 秒`;
-}
-
-function formatOpBjClock(ts) {
-  if (!ts) return '--';
-  const d = new Date(Number(ts) + 8 * 3600 * 1000);
-  const p = (n) => String(n).padStart(2, '0');
-  return `${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}`;
-}
-
-function renderOwnerProactiveLiveCards(st) {
-  if (!st) return;
-  const now = Date.now();
-  const badge = document.getElementById('v2OpModeBadge');
-  const hint = document.getElementById('v2OpStatusHint');
-  const masterSw = document.getElementById('v2OpMasterSwitch');
-  const nextCd = document.getElementById('v2OpNextCountdown');
-  const nextClk = document.getElementById('v2OpNextClock');
-  const nowPeriod = document.getElementById('v2OpNowPeriod');
-  const nowClk = document.getElementById('v2OpNowClock');
-  const alarmCountEl = document.getElementById('v2OpAlarmCount');
-  const nextAlarmHint = document.getElementById('v2OpNextAlarmHint');
-  const unans = document.getElementById('v2OpUnanswered');
-  const cdHint = document.getElementById('v2OpCooldownHint');
-  const botNote = document.getElementById('v2OpBotAdjustNote');
-  const alarmListEl = document.getElementById('v2OpAlarmList');
-  const logsEl = document.getElementById('v2OpLogs');
-
-  if (masterSw) {
-    masterSw.checked = st.enabled === true;
-    masterSw.setAttribute('aria-checked', String(st.enabled === true));
-  }
-  const modeMap = {
-    disabled: ['已关闭', ''],
-    sleeping: ['休眠中', 'is-sleep'],
-    paused_unanswered: ['读空气已暂停', 'is-paused'],
-    slot_sleep: ['休眠时段', 'is-sleep'],
-    temp_active: [`临时活跃(${st.effectiveTierLabel || '中档'})`, 'is-mid'],
-    active: [`${st.effectiveTierLabel || '活跃'}运行中`, st.effectiveTierKey === 'high' ? 'is-high' : (st.effectiveTierKey === 'low' ? 'is-low' : 'is-mid')],
-  };
-  const [badgeText, badgeCls] = modeMap[st.statusMode] || ['运行中', ''];
-  if (badge) {
-    badge.textContent = badgeText;
-    badge.className = 'v2-op-badge' + (badgeCls ? ' ' + badgeCls : '');
-  }
-  const ownerChannelsDesc = [
-    st.ownerQQ ? `QQ(${st.ownerQQ}${st.qqOnline ? '·在线' : ''})` : '',
-    st.ownerWechatId ? `微信(${st.ownerWechatRaw || st.ownerWechatId}${st.wechatOnline ? '·在线' : ''})` : '',
-  ].filter(Boolean).join(' + ') || '未配置';
-  const activeTargetLabel = st.activePlatform === 'wechat' ? '微信私聊' : 'QQ 私聊';
-  const platHintEl = document.getElementById('v2OpPlatformLiveHint');
-  if (platHintEl) {
-    platHintEl.textContent = st.configured
-      ? `已绑定主人通道：${ownerChannelsDesc} · 当前下一轮投递目标：${activeTargetLabel}（目标端离线时自动回退另一在线端）。`
-      : '请先在「基础设置」配置管理员 QQ 或在「微信桥接」配置主人微信 ID。';
-  }
-  if (hint) {
-    if (!st.configured) {
-      hint.textContent = '尚未配置管理员 QQ（ownerQQ）或主人微信 ID（wechat.ownerWechatId），请先配置至少一端。';
-    } else if (!st.enabled) {
-      hint.textContent = `总开关已关闭（${ownerChannelsDesc}）。可先调好首选平台、6 时段作息与闹钟参数，打开右上角开关立即生效。`;
-    } else if (st.statusMode === 'sleeping') {
-      hint.textContent = `当前处于休眠模式（当前目标：${activeTargetLabel}），早安催醒闹钟会按设定档位提醒与追催；若你在任意端表达不想睡了，模型会自主取消休眠。`;
-    } else if (st.statusMode === 'paused_unanswered') {
-      hint.textContent = `连续 ${st.unansweredProactiveCount} 条主动消息未获回复，已自动闭嘴防打扰，你在 QQ 或微信私聊任意开口就会立即恢复。`;
-    } else if (st.statusMode === 'temp_active' && st.tempActiveUntil > now) {
-      hint.textContent = `休眠时段开口已解锁临时活跃模式（当前目标：${activeTargetLabel}），剩余 ${formatOpRemain(st.tempActiveUntil - now)}。`;
-    } else {
-      hint.textContent = `主人通道：${ownerChannelsDesc} · 当前目标：${activeTargetLabel} · 到点结合北京时间、猫的记忆与双端近期对话自主决定是否搭话。`;
-    }
-  }
-
-  if (nextCd && nextClk) {
-    if (!st.enabled) {
-      nextCd.textContent = '未开启';
-      nextClk.textContent = '打开右上角开关后自动排期';
-    } else if (st.statusMode === 'sleeping') {
-      nextCd.textContent = st.wakeUpAt > now ? formatOpRemain(st.wakeUpAt - now) : '等待早安唤醒';
-      nextClk.textContent = st.wakeUpAt > 0 ? `早安闹钟：北京时间 ${formatOpBjClock(st.wakeUpAt)}` : '休眠中';
-    } else if (st.statusMode === 'paused_unanswered') {
-      nextCd.textContent = '等待回复解锁';
-      nextClk.textContent = '你发送任意私聊消息后立即恢复循环';
-    } else if (st.nextCheckAt > now) {
-      nextCd.textContent = formatOpRemain(st.nextCheckAt - now);
-      nextClk.textContent = `预计北京时间 ${formatOpBjClock(st.nextCheckAt)}${st.statusMode === 'slot_sleep' ? ' 结束休眠时段' : ' 唤醒思考'}`;
-    } else {
-      nextCd.textContent = '即将检查';
-      nextClk.textContent = '等待下一轮排期…';
-    }
-  }
-
-  if (nowPeriod && nowClk) {
-    const slotName = st.currentSlot?.name || '未知时段';
-    nowPeriod.textContent = st.isTempActive ? `${slotName} · 临时活跃` : `${slotName}（${st.effectiveTierLabel || '--'}）`;
-    nowClk.textContent = `北京时间 ${formatOpBjClock(now)}`;
-  }
-
-  const alarms = Array.isArray(st.eventAlarms) ? st.eventAlarms : [];
-  const tabAlarmBadge = document.getElementById('v2OpTabAlarmBadge');
-  if (tabAlarmBadge) {
-    tabAlarmBadge.textContent = String(alarms.length);
-    tabAlarmBadge.hidden = alarms.length === 0;
-  }
-  if (alarmCountEl && nextAlarmHint) {
-    alarmCountEl.textContent = `${alarms.length} 个`;
-    if (alarms.length > 0) {
-      const sorted = [...alarms].sort((a, b) => (a.nextFireAt || 0) - (b.nextFireAt || 0));
-      const soon = sorted[0];
-      nextAlarmHint.textContent = soon.nextFireAt > now
-        ? `最近：「${soon.title}」${formatOpRemain(soon.nextFireAt - now)}后`
-        : `最近：「${soon.title}」即将触发`;
-    } else {
-      nextAlarmHint.textContent = '暂无待触发闹钟';
-    }
-  }
-
-  if (unans && cdHint) {
-    const silentTxt = (st.consecutiveSilentCount || 0) > 0 ? ` · 连续沉默 ${st.consecutiveSilentCount} 次` : '';
-    unans.textContent = `未回复 ${st.unansweredProactiveCount ?? 0} / ${st.maxUnanswered ?? 2}${silentTxt}`;
-    if (st.cooldownUntil > now) {
-      cdHint.textContent = `冷却中：剩余 ${formatOpRemain(st.cooldownUntil - now)}`;
-    } else if (st.lastChatTime > 0) {
-      cdHint.textContent = `上次聊天 ${formatOpBjClock(st.lastChatTime)}（已过 ${Math.floor((now - st.lastChatTime) / 60000)} 分钟）`;
-    } else {
-      cdHint.textContent = '已过冷却期，可正常唤醒';
-    }
-  }
-
-  const circBadge = document.getElementById('v2OpCircadianBadge');
-  const circBar = document.getElementById('v2OpCircadianBar');
-  const circHint = document.getElementById('v2OpCircadianHint');
-  if (circBadge && circBar && circHint) {
-    const circ = st.circadian || {};
-    const phase = String(circ.phase || 'awake');
-    const wakePct = Math.round((Number(circ.wakeProgress ?? 1) || 0) * 100);
-    const drowsyPct = Math.round((Number(circ.drowsiness ?? 0) || 0) * 100);
-    if (phase === 'waking') {
-      circBadge.className = 'mem-clarity-pill is-fuzzy';
-      circBadge.textContent = `🌅 ${circ.label || '刚醒迷糊'} · 清醒 ${wakePct}%`;
-      circBar.style.width = `${Math.max(8, Math.min(100, wakePct))}%`;
-      circHint.textContent = circ.promptHint || '刚起床正慢慢醒神，字句软糯慢半拍';
-    } else if (phase === 'drowsy') {
-      circBadge.className = 'mem-clarity-pill is-fuzzy';
-      circBadge.textContent = `🌙 ${circ.label || '睡前犯困'} · 困意 ${drowsyPct}%`;
-      circBar.style.width = `${Math.max(8, Math.min(100, 100 - drowsyPct))}%`;
-      circHint.textContent = circ.promptHint || '夜深泛起困意，精力回落说话轻软简短';
-    } else if (phase === 'sleeping') {
-      circBadge.className = 'mem-clarity-pill is-trace';
-      circBadge.textContent = `💤 ${circ.label || '半梦半醒'}`;
-      circBar.style.width = '10%';
-      circHint.textContent = circ.promptHint || '正处于休息熟睡状态，被叫醒时迷糊软糯';
-    } else {
-      circBadge.className = 'mem-clarity-pill is-clear';
-      circBadge.textContent = `☀️ ${circ.label || '清醒在线'}`;
-      circBar.style.width = '100%';
-      circHint.textContent = '白昼清醒常态（唤醒度 100%），不附加多余作息提示词';
-    }
-  }
-
-  const nextEvBadge = document.getElementById('v2OpNextEventBadge');
-  const nextEvSum = document.getElementById('v2OpNextEventSummary');
-  const recentEvTrail = document.getElementById('v2OpRecentEventTrail');
-  if (nextEvBadge && nextEvSum && recentEvTrail) {
-    const ev = st.nextCandidateEvent || null;
-    const evIcons = {
-      busy_guard: '🛡️',
-      follow_up: '💬',
-      circadian_care: '🍵',
-      life_share: '📱',
-      memory_echo: '🧶',
-      long_absence_miss: '💗',
-    };
-    if (ev && ev.category) {
-      const icon = evIcons[ev.category] || '✨';
-      nextEvBadge.className = ev.recommendSilence
-        ? 'mem-clarity-pill is-fuzzy'
-        : 'mem-clarity-pill is-vivid';
-      nextEvBadge.textContent = `${icon} ${ev.label || ev.category}${ev.recommendSilence ? '（建议静默）' : ''}`;
-      nextEvSum.textContent = ev.summary || '结合上下文与时间差自动评估主动切口';
-    } else {
-      nextEvBadge.className = 'mem-clarity-pill is-trace';
-      nextEvBadge.textContent = '💬 待配置管理员';
-      nextEvSum.textContent = '配置管理员 QQ 后将实时展示下一轮主动关怀事件分类';
-    }
-    const recentEvs = Array.isArray(st.recentProactiveEvents) ? st.recentProactiveEvents : [];
-    if (recentEvs.length > 0) {
-      const trailStr = recentEvs
-        .slice(-3)
-        .map((e) => `${evIcons[e.category] || '·'}${e.label || e.category}`)
-        .join(' → ');
-      recentEvTrail.textContent = `近期已用切口：${trailStr}（自动降权轮换防套路）`;
-    } else {
-      recentEvTrail.textContent = '近期已用切口：暂无已发送主动记录（自动防复读轮换）';
-    }
-  }
-
-  const covWarn = document.getElementById('v2OpCoverageWarn');
-  if (covWarn) {
-    const cov = st.coverage;
-    if (cov && !cov.ok) {
-      const parts = [];
-      if (cov.missingHours?.length) parts.push(`漏配小时：${cov.missingHours.map((h) => `${h}:00`).join('、')}`);
-      if (cov.overlapHours?.length) parts.push(`重叠小时：${cov.overlapHours.map((h) => `${h}:00`).join('、')}`);
-      covWarn.textContent = `⚠️ 24 小时时段未完整无缝覆盖（${parts.join('；')}）`;
-      covWarn.hidden = false;
-    } else {
-      covWarn.hidden = true;
-    }
-  }
-
-  if (botNote) {
-    botNote.textContent = st.lastBotSlotAdjustNote
-      ? `最近 Bot 自动调整：${st.lastBotSlotAdjustNote}`
-      : '开启后，Bot 会在聊天中了解你的作息变化时自动微调对应时段权重。';
-  }
-
-  if (alarmListEl) {
-    if (!alarms.length) {
-      alarmListEl.innerHTML = '<div class="meta">暂无进行中的事件闹钟（在私聊中让 Bot 提醒/催促某事、约定稍后陪它、或互道晚安后会自动创建）</div>';
-    } else {
-      const tierBadge = (t) => (t === 'high'
-        ? '<span class="v2-op-badge is-high">高档</span>'
-        : (t === 'mid' ? '<span class="v2-op-badge is-mid">中档</span>' : '<span class="v2-op-badge is-low">低档</span>'));
-      alarmListEl.innerHTML = alarms.map((a) => {
-        const remainText = a.nextFireAt > now ? `${formatOpRemain(a.nextFireAt - now)} 后（${formatOpBjClock(a.nextFireAt)}）` : '即将触发';
-        return `<div class="v2-op-alarm-row">`
-          + `<div class="v2-op-alarm-main">`
-          + `<div class="v2-op-alarm-top">${tierBadge(a.tier)}<strong>${esc(a.title)}</strong><span class="meta">已催 ${a.nagCount || 0}/${a.maxNagCount || 3} 次 · 每 ${a.repeatMin || 20} 分追催</span></div>`
-          + `<div class="meta">下次提醒：${remainText}</div>`
-          + `</div>`
-          + `<button type="button" class="small" data-op-cancel-alarm="${esc(a.id)}">完成/取消</button>`
-          + `</div>`;
-      }).join('');
-    }
-  }
-
-  if (logsEl) {
-    const logs = Array.isArray(st.logs) ? st.logs : [];
-    logsEl.textContent = logs.length
-      ? logs.map((item) => (typeof item === 'string' ? item : item.text)).join('\n')
-      : '暂无大白话运行日志（开启开关或点击上方调试按钮后会实时记录）';
-  }
-}
-
-function hydrateOwnerProactiveForm(sched) {
-  if (!sched) return;
-  if (typeof window !== 'undefined') window.__opHydratingForm = true;
-  try {
-  const tierList = document.getElementById('v2OpTierList');
-  const slotList = document.getElementById('v2OpSlotList');
-  if (tierList) {
-    const keys = [
-      ['high', '高档'],
-      ['mid', '中档'],
-      ['low', '低档'],
-    ];
-    tierList.innerHTML = keys.map(([k, defLabel]) => {
-      const t = sched.tiers?.[k] || {};
-      const minM = Math.max(1, Math.round((Number(t.minMs) || 60000) / 60000));
-      const maxM = Math.max(minM, Math.round((Number(t.maxMs) || minM * 60000) / 60000));
-      return `<div class="v2-op-tier-row" data-op-tier="${k}">`
-        + `<strong>${esc(t.label || defLabel)}</strong>`
-        + `<label class="v2-op-inline-field"><span>最小间隔(分)</span><input type="number" data-tier-field="minMin" min="1" max="720" value="${minM}"></label>`
-        + `<label class="v2-op-inline-field"><span>最大间隔(分)</span><input type="number" data-tier-field="maxMin" min="1" max="720" value="${maxM}"></label>`
-        + `</div>`;
-    }).join('');
-  }
-  if (slotList) {
-    const slots = Array.isArray(sched.slots) ? sched.slots : [];
-    slotList.innerHTML = slots.map((s, idx) => {
-      const opts = [
-        ['sleep', '休眠'],
-        ['low', '低档'],
-        ['mid', '中档'],
-        ['high', '高档'],
-      ].map(([v, label]) => `<option value="${v}"${s.tier === v ? ' selected' : ''}>${label}</option>`).join('');
-      return `<div class="v2-op-slot-row" data-op-slot="${idx}">`
-        + `<label class="v2-op-inline-field"><span>时段 ${idx + 1} 名称</span><input type="text" data-slot-field="name" value="${esc(s.name || '')}"></label>`
-        + `<label class="v2-op-inline-field"><span>开始(时)</span><input type="number" data-slot-field="startHour" min="0" max="23" value="${Number(s.startHour) || 0}"></label>`
-        + `<label class="v2-op-inline-field"><span>结束(时)</span><input type="number" data-slot-field="endHour" min="0" max="24" value="${Number(s.endHour) || 0}"></label>`
-        + `<label class="v2-op-inline-field"><span>权重档位</span><select data-slot-field="tier">${opts}</select></label>`
-        + `</div>`;
-    }).join('');
-  }
-  const allowBotEl = document.getElementById('v2OpAllowBotAdjust');
-  if (allowBotEl) allowBotEl.checked = sched.allowBotAdjustSlots !== false;
-  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = String(v); };
-  setVal('v2OpPreferredPlatform', sched.preferredPlatform || 'last_active');
-  setVal('v2OpAlarmLowRepeatMin', sched.alarms?.lowRepeatMin ?? 20);
-  setVal('v2OpAlarmMidRepeatMin', sched.alarms?.midRepeatMin ?? 15);
-  setVal('v2OpAlarmHighDelayMin', sched.alarms?.highDelayMin ?? 30);
-  setVal('v2OpAlarmHighRepeatMin', sched.alarms?.highRepeatMin ?? 10);
-  setVal('v2OpAlarmMaxNag', sched.alarms?.maxNagCount ?? 3);
-  setVal('v2OpCooldownMin', Math.round((Number(sched.cooldownMs) || 0) / 60000));
-  setVal('v2OpSleepAlarmHours', sched.sleepAlarmHours ?? 6);
-  setVal('v2OpDaytimeUnlockHours', sched.daytimeUnlockHours ?? 2);
-  setVal('v2OpDaytimeUnlockTier', sched.daytimeUnlockTier || 'low');
-  setVal('v2OpMaxUnanswered', sched.maxUnanswered ?? 2);
-  } finally {
-    if (typeof window !== 'undefined') window.__opHydratingForm = false;
-  }
-}
-
-function collectOwnerProactiveScheduleFromForm() {
-  const prev = ownerProactiveLastStatus?.schedule || {};
-  const tiers = { ...(prev.tiers || {}), sleep: { label: '休眠', minMs: 0, maxMs: 0 } };
-  document.querySelectorAll('#v2OpTierList [data-op-tier]').forEach((row) => {
-    const k = row.dataset.opTier;
-    const defMin = k === 'high' ? 75 : (k === 'low' ? 180 : 120);
-    const minM = Math.max(1, Number(row.querySelector('[data-tier-field="minMin"]')?.value) || defMin);
-    const maxM = Math.max(minM, Number(row.querySelector('[data-tier-field="maxMin"]')?.value) || minM);
-    tiers[k] = {
-      label: prev.tiers?.[k]?.label || (k === 'high' ? '高档' : (k === 'low' ? '低档' : '中档')),
-      minMs: Math.round(minM * 60000),
-      maxMs: Math.round(maxM * 60000),
-    };
-  });
-  const slots = [];
-  document.querySelectorAll('#v2OpSlotList [data-op-slot]').forEach((row) => {
-    slots.push({
-      name: String(row.querySelector('[data-slot-field="name"]')?.value || '').trim() || '自定义时段',
-      startHour: Math.min(23, Math.max(0, Math.round(Number(row.querySelector('[data-slot-field="startHour"]')?.value) || 0))),
-      endHour: Math.min(24, Math.max(0, Math.round(Number(row.querySelector('[data-slot-field="endHour"]')?.value) || 0))),
-      tier: row.querySelector('[data-slot-field="tier"]')?.value || 'mid',
-    });
-  });
-  return {
-    preferredPlatform: document.getElementById('v2OpPreferredPlatform')?.value || prev.preferredPlatform || 'last_active',
-    allowBotAdjustSlots: document.getElementById('v2OpAllowBotAdjust')?.checked !== false,
-    cooldownMs: Math.max(0, Math.round((Number(document.getElementById('v2OpCooldownMin')?.value) || 0) * 60000)),
-    sleepAlarmHours: Math.max(0.5, Number(document.getElementById('v2OpSleepAlarmHours')?.value) || 6),
-    daytimeUnlockHours: Math.max(0.5, Number(document.getElementById('v2OpDaytimeUnlockHours')?.value) || 2),
-    daytimeUnlockTier: document.getElementById('v2OpDaytimeUnlockTier')?.value || 'low',
-    maxUnanswered: Math.max(1, Math.round(Number(document.getElementById('v2OpMaxUnanswered')?.value) || 2)),
-    goodnightKeywords: prev.goodnightKeywords,
-    alarms: {
-      lowRepeatMin: Math.max(1, Math.round(Number(document.getElementById('v2OpAlarmLowRepeatMin')?.value) || 20)),
-      midRepeatMin: Math.max(1, Math.round(Number(document.getElementById('v2OpAlarmMidRepeatMin')?.value) || 15)),
-      highDelayMin: Math.max(1, Math.round(Number(document.getElementById('v2OpAlarmHighDelayMin')?.value) || 30)),
-      highRepeatMin: Math.max(1, Math.round(Number(document.getElementById('v2OpAlarmHighRepeatMin')?.value) || 10)),
-      maxNagCount: Math.max(1, Math.round(Number(document.getElementById('v2OpAlarmMaxNag')?.value) || 3)),
-    },
-    tiers,
-    slots,
-  };
-}
-
-function stopOwnerProactiveTimers() {
-  if (ownerProactiveTickTimer) { clearInterval(ownerProactiveTickTimer); ownerProactiveTickTimer = null; }
-  if (ownerProactivePollTimer) { clearInterval(ownerProactivePollTimer); ownerProactivePollTimer = null; }
-}
-
-async function fetchOwnerProactiveStatus({ hydrateForm = false, version = ownerProactivePageVersion } = {}) {
-  const r = await api(ownerProactiveStatusApi);
-  if (version !== ownerProactivePageVersion) return null;
-  if (!r?.ok) throw new Error(r?.error || '读取状态失败');
-  ownerProactiveLastStatus = r;
-  renderOwnerProactiveLiveCards(r);
-  if (hydrateForm || !ownerProactiveFormHydrated) {
-    hydrateOwnerProactiveForm(r.schedule);
-    ownerProactiveFormHydrated = true;
-  }
-  return r;
-}
-
-async function openOwnerProactivePage() {
-  const version = ++ownerProactivePageVersion;
-  ownerProactiveFormHydrated = false;
-  const hub = document.getElementById('v2FeatureHub');
-  const gpPage = document.getElementById('v2GroupProactivePage');
-  const mcPage = document.getElementById('v2MusicConfigPage');
-  const page = document.getElementById('v2OwnerProactivePage');
-  if (!hub || !page) return;
-  if (gpPage) gpPage.hidden = true;
-  if (mcPage) mcPage.hidden = true;
-  hub.hidden = true;
-  page.hidden = false;
-  document.getElementById('v2OwnerProactiveBack')?.focus({ preventScroll: true });
-  window.animateSubPanel?.(page);
-  stopOwnerProactiveTimers();
-  try {
-    await fetchOwnerProactiveStatus({ hydrateForm: true, version });
-  } catch (err) {
-    const hint = document.getElementById('v2OpStatusHint');
-    if (hint) hint.textContent = '读取状态失败：' + (err?.message ?? err);
-  }
-  if (version !== ownerProactivePageVersion) return;
-  ownerProactiveTickTimer = setInterval(() => {
-    if (ownerProactiveLastStatus && !page.hidden) renderOwnerProactiveLiveCards(ownerProactiveLastStatus);
-  }, 1000);
-  ownerProactivePollTimer = setInterval(() => {
-    if (!page.hidden) void fetchOwnerProactiveStatus({ hydrateForm: false, version }).catch(() => {});
-  }, 5000);
-}
-
-function closeOwnerProactivePage(restoreFocus = true) {
-  ++ownerProactivePageVersion;
-  stopOwnerProactiveTimers();
-  const page = document.getElementById('v2OwnerProactivePage');
-  const hub = document.getElementById('v2FeatureHub');
-  if (page) page.hidden = true;
-  if (hub) hub.hidden = false;
-  if (restoreFocus && hub) {
-    renderV2FeatureHub();
-    window.animateSubPanel?.(hub);
-    hub.querySelector('[data-open-proactive-owner]')?.focus({ preventScroll: true });
-  }
-}
-
-document.getElementById('v2OwnerProactiveBack')?.addEventListener('click', () => closeOwnerProactivePage());
-document.getElementById('v2OpRefreshBtn')?.addEventListener('click', async () => {
-  try {
-    await fetchOwnerProactiveStatus({ hydrateForm: true });
-    showConsoleToast('✅ 已刷新作息与闹钟状态');
-  } catch (err) {
-    showConsoleToast('❌ 刷新失败：' + (err?.message ?? err));
-  }
-});
-document.getElementById('v2OpMasterSwitch')?.addEventListener('change', async (ev) => {
-  const on = ev.target.checked;
-  ev.target.disabled = true;
-  try {
-    const r = await api('/api/socialV2/config', 'POST', { proactive: { ownerPrivateEnabled: on }, activePreset: '' });
-    if (!r?.ok) throw new Error(r?.error || '保存失败');
-    const srcEl = document.getElementById('v2ProactiveOwnerPrivate');
-    if (srcEl) srcEl.checked = on;
-    markV2ManualPresetState();
-    await fetchOwnerProactiveStatus({ hydrateForm: false });
-    showConsoleToast(on ? '✅ 已开启管理员私聊主动搭话' : '⏸ 已关闭管理员私聊主动搭话');
-  } catch (err) {
-    ev.target.checked = !on;
-    showConsoleToast('❌ 开关保存失败：' + (err?.message ?? err));
-  } finally {
-    ev.target.disabled = false;
-  }
-});
-document.getElementById('v2OpPreferredPlatform')?.addEventListener('change', async (ev) => {
-  const preferredPlatform = ev.target.value || 'last_active';
-  try {
-    const r = await api('/api/socialV2/config', 'POST', { proactive: { ownerSchedule: { preferredPlatform } } });
-    if (!r?.ok) throw new Error(r?.error || '保存失败');
-    await fetchOwnerProactiveStatus({ hydrateForm: false });
-    showConsoleToast('已更新主动关怀首选平台');
-  } catch (err) {
-    showConsoleToast('首选平台保存失败：' + (err?.message ?? err));
-  }
-});
-function setOwnerProactiveSubTab(tabName) {
-  document.querySelectorAll('#v2OpTabs [data-op-tab]').forEach((b) => {
-    const active = b.dataset.opTab === tabName;
-    b.classList.toggle('is-active', active);
-    b.setAttribute('aria-selected', String(active));
-  });
-  document.querySelectorAll('#v2OwnerProactivePage [data-op-panel]').forEach((p) => {
-    p.hidden = p.dataset.opPanel !== tabName;
-  });
-}
-
-document.getElementById('v2OpTabs')?.addEventListener('click', (ev) => {
-  const btn = ev.target?.closest?.('[data-op-tab]');
-  if (!btn) return;
-  setOwnerProactiveSubTab(btn.dataset.opTab);
-});
-
-let __opAutoSaveTimer = null;
-async function saveOwnerProactiveScheduleFromUi({ silentToast = false } = {}) {
-  const msg1 = document.getElementById('v2OpSaveMsg');
-  const msg2 = document.getElementById('v2OpAlarmSaveMsg');
-  const pendingTxt = silentToast ? '自动保存中…' : '保存中…';
-  if (msg1) msg1.textContent = pendingTxt;
-  if (msg2) msg2.textContent = pendingTxt;
-  try {
-    const ownerSchedule = collectOwnerProactiveScheduleFromForm();
-    const r = await api('/api/socialV2/config', 'POST', { proactive: { ownerSchedule } });
-    if (!r?.ok) throw new Error(r?.error || '保存失败');
-    const st = await fetchOwnerProactiveStatus({ hydrateForm: !silentToast });
-    const covWarnTxt = st?.coverage && !st.coverage.ok ? '（注意：24小时时段存在漏配或重叠，请查看上方黄字提示）' : '';
-    const doneTxt = `✅ 已自动保存并立即重排${covWarnTxt}`;
-    if (msg1) msg1.textContent = doneTxt;
-    if (msg2) msg2.textContent = doneTxt;
-    if (!silentToast || covWarnTxt) {
-      showConsoleToast(covWarnTxt ? '⚠️ 已保存，但 6 时段存在漏配或重叠' : '✅ 配置已保存并立即生效');
-    }
-  } catch (err) {
-    const errTxt = '❌ 保存失败：' + (err?.message ?? err);
-    if (msg1) msg1.textContent = errTxt;
-    if (msg2) msg2.textContent = errTxt;
-    showConsoleToast(errTxt);
-  }
-}
-
-document.getElementById('v2OwnerProactivePage')?.addEventListener('change', (ev) => {
-  if (typeof window !== 'undefined' && (window.__opHydratingForm || window.__v2HydratingForm)) return;
-  const t = ev?.target;
-  if (!t || !t.matches || !t.matches('input,select,textarea')) return;
-  if (t.id === 'v2OpMasterSwitch' || t.id === 'v2OpPreferredPlatform') return;
-  if (__opAutoSaveTimer) clearTimeout(__opAutoSaveTimer);
-  __opAutoSaveTimer = setTimeout(() => {
-    __opAutoSaveTimer = null;
-    void saveOwnerProactiveScheduleFromUi({ silentToast: true });
-  }, 360);
-});
-
-document.getElementById('v2OpResetDefaultBtn')?.addEventListener('click', async () => {
-  if (!(await uiConfirm('确定恢复默认 6 时段作息权重与三档闹钟设置？'))) return;
-  try {
-    const r = await api(ownerProactiveActionApi, 'POST', { action: 'reset_default_schedule' });
-    if (!r?.ok) throw new Error(r?.error || '恢复失败');
-    if (r.status) {
-      ownerProactiveLastStatus = r.status;
-      renderOwnerProactiveLiveCards(r.status);
-      hydrateOwnerProactiveForm(r.status.schedule);
-    } else {
-      await fetchOwnerProactiveStatus({ hydrateForm: true });
-    }
-    showConsoleToast('✅ 已恢复默认作息与闹钟设置');
-  } catch (err) {
-    showConsoleToast('❌ 恢复默认失败：' + (err?.message ?? err));
-  }
-});
-document.getElementById('v2OwnerProactivePage')?.addEventListener('click', async (ev) => {
-  if (ev.target?.closest?.('[data-op-save]')) {
-    void saveOwnerProactiveScheduleFromUi();
-    return;
-  }
-  const cancelBtn = ev.target?.closest?.('[data-op-cancel-alarm]');
-  if (cancelBtn) {
-    const alarmId = cancelBtn.dataset.opCancelAlarm;
-    cancelBtn.disabled = true;
-    try {
-      const r = await api(ownerProactiveActionApi, 'POST', { action: 'cancel_alarm', alarmId });
-      if (!r?.ok) throw new Error(r?.error || '取消失败');
-      if (r.status) {
-        ownerProactiveLastStatus = r.status;
-        renderOwnerProactiveLiveCards(r.status);
-      } else {
-        await fetchOwnerProactiveStatus({ hydrateForm: false });
-      }
-      showConsoleToast('✅ 已结束该事件闹钟');
-    } catch (err) {
-      showConsoleToast('❌ 结束闹钟失败：' + (err?.message ?? err));
-    } finally {
-      cancelBtn.disabled = false;
-    }
-    return;
-  }
-  const btn = ev.target?.closest?.('[data-op-action]');
-  if (!btn) return;
-  const action = btn.dataset.opAction;
-  const msg = document.getElementById('v2OpActionMsg');
-  btn.disabled = true;
-  if (msg) msg.textContent = '执行中…';
-  try {
-    const r = await api(ownerProactiveActionApi, 'POST', { action });
-    if (!r?.ok) throw new Error(r?.error || r?.reason || '执行失败');
-    if (r.status) {
-      ownerProactiveLastStatus = r.status;
-      renderOwnerProactiveLiveCards(r.status);
-    } else {
-      await fetchOwnerProactiveStatus({ hydrateForm: false });
-    }
-    const labels = {
-      reschedule: '已重新随机排期',
-      run_check_now: r.triggered ? '已唤醒模型自主思考' : `本次未唤醒（${r.reason || '不满足条件'}）`,
-      force_trigger: '已强制唤醒模型思考',
-      enter_sleep: '已开启休眠并设早安催醒闹钟',
-      cancel_sleep: '已取消休眠并恢复 6 时段循环',
-      wake_reset: '已重置全部状态并重新排期',
-      clear_logs: '已清空运行日志',
-    };
-    const text = labels[action] || '执行成功';
-    if (msg) msg.textContent = '✅ ' + text;
-    showConsoleToast('✅ ' + text);
-  } catch (err) {
-    if (msg) msg.textContent = '❌ ' + (err?.message ?? err);
-    showConsoleToast('❌ ' + (err?.message ?? err));
-  } finally {
-    btn.disabled = false;
-  }
-});
-document.getElementById('v2GroupProactiveList')?.addEventListener('change', (ev) => {
-  const input = ev.target.closest('[data-proactive-group]');
-  if (!input) return;
-  const write = saveProactiveGroup(input);
-  proactiveGroupWrites.add(write);
-  void write.finally(() => proactiveGroupWrites.delete(write));
-});
-document.getElementById('v2HubFilters')?.addEventListener('click', (ev) => {
-  const btn = ev.target.closest('[data-hub-filter]');
-  if (!btn) return;
-  v2HubFilter = btn.dataset.hubFilter;
-  renderV2FeatureHub({ animate: true });
-});
-document.getElementById('v2HubSearch')?.addEventListener('input', (ev) => {
-  v2HubQuery = String(ev.target.value || '').trim().toLowerCase();
-  renderV2FeatureHub();
-});
-document.getElementById('v2RemindersDetails')?.addEventListener('toggle', function () {
-  if (this.open && typeof refreshReminders === 'function') void refreshReminders();
-});
-// 新人欢迎的模式与模板已移入功能卡片：修改后单独即时保存。
-for (const id of ['v2GroupWelcomeMode', 'v2GroupWelcomeTemplate']) {
-  document.getElementById(id)?.addEventListener('change', async () => {
-    if (typeof window !== 'undefined' && window.__v2HydratingForm) return;
-    try {
-      const r = await api('/api/socialV2/config', 'POST', {
-        groupWelcome: {
-          mode: document.getElementById('v2GroupWelcomeMode')?.value === 'ai' ? 'ai' : 'template',
-          template: (document.getElementById('v2GroupWelcomeTemplate')?.value || '').trim() || '欢迎 {name} 进群玩呀~',
-        },
-        activePreset: '',
-      });
-      if (r?.ok) markV2ManualPresetState();
-      showConsoleToast(r?.ok ? '✅ 新人欢迎设置已自动保存' : ('❌ 保存失败：' + (r?.error || '未知错误')));
-    } catch (err) {
-      showConsoleToast('❌ 保存失败：' + (err?.message ?? err));
-    }
-  });
-}
-// 对话合并等待期与最长等待秒数：边界修正后单独即时保存。
-for (const id of ['v2MessageMergeWaitSec', 'v2MessageMergeMaxWaitSec']) {
-  document.getElementById(id)?.addEventListener('change', async () => {
-    if (typeof window !== 'undefined' && window.__v2HydratingForm) return;
-    const waitEl = document.getElementById('v2MessageMergeWaitSec');
-    const maxEl = document.getElementById('v2MessageMergeMaxWaitSec');
-    if (!waitEl || !maxEl) return;
-    let waitSec = Number(waitEl.value);
-    if (!Number.isFinite(waitSec)) waitSec = 2;
-    waitSec = Math.min(30, Math.max(0.5, Math.round(waitSec * 10) / 10));
-    let maxSec = Number(maxEl.value);
-    if (!Number.isFinite(maxSec)) maxSec = 10;
-    maxSec = Math.min(60, Math.max(Math.max(waitSec, 1), Math.round(maxSec)));
-    waitEl.value = String(waitSec);
-    maxEl.value = String(maxSec);
-    try {
-      const r = await api('/api/socialV2/config', 'POST', {
-        wake: {
-          messageMergeWaitMs: Math.round(waitSec * 1000),
-          messageMergeMaxWaitMs: Math.round(maxSec * 1000),
-        },
-        activePreset: '',
-      });
-      if (r?.ok) markV2ManualPresetState();
-      showConsoleToast(r?.ok ? `✅ 对话合并窗口已自动保存（等待 ${waitSec}s / 最长 ${maxSec}s）` : ('❌ 保存失败：' + (r?.error || '未知错误')));
-    } catch (err) {
-      showConsoleToast('❌ 保存失败：' + (err?.message ?? err));
-    }
-  });
-}
-// 结束前蹲守观察时长：边界修正后单独即时保存，卡片框与高级设置框双向联动。
-for (const id of ['v2PreSleepWaitCardMin', 'v2PreSleepWaitMin']) {
-  document.getElementById(id)?.addEventListener('change', async (ev) => {
-    if (typeof window !== 'undefined' && window.__v2HydratingForm) return;
-    let minVal = Number(ev.target?.value);
-    if (!Number.isFinite(minVal) || minVal <= 0) minVal = 5;
-    minVal = Math.min(30, Math.max(0.5, Math.round(minVal * 10) / 10));
-    syncPreSleepWaitUi(minVal);
-    try {
-      const r = await api('/api/socialV2/config', 'POST', {
-        wake: { preSleepWaitMs: Math.round(minVal * 60000) },
-        activePreset: '',
-      });
-      if (r?.ok) markV2ManualPresetState();
-      showConsoleToast(r?.ok ? `✅ 结束前蹲守时长已设为 ${formatPreSleepHintText(minVal)}` : ('❌ 保存失败：' + (r?.error || '未知错误')));
-    } catch (err) {
-      showConsoleToast('❌ 保存失败：' + (err?.message ?? err));
-    }
-  });
-}
-// 高级参数里直接改源开关时，同步刷新功能卡片状态。
-// ── 网易云 / QQ 音乐听歌与点歌 · 独立二级设置页 ─────────────────────────────
-function renderMusicConfigStatus(data) {
-  if (!data) return;
-  if (typeof window !== 'undefined') window.__musicHydratingForm = true;
-  try {
-  const enabled = data.enabled !== false;
-  const masterSw = document.getElementById('v2MusicMasterSwitch');
-  const srcEl = document.getElementById('v2MusicEnabled');
-  const badge = document.getElementById('v2MusicStatusBadge');
-  if (masterSw) {
-    masterSw.checked = enabled;
-    masterSw.setAttribute('aria-checked', String(enabled));
-  }
-  if (srcEl) srcEl.checked = enabled;
-  if (badge) {
-    badge.textContent = enabled ? '已开启' : '已关闭';
-    badge.className = 'v2-op-badge' + (enabled ? ' is-mid' : '');
-  }
-  const cfg = data.config || {};
-  const clipEl = document.getElementById('v2MusicClipSec');
-  const platEl = document.getElementById('v2MusicPreferPlatform');
-  const covEl = document.getElementById('v2MusicIncludeCover');
-  const cmEl = document.getElementById('v2MusicIncludeComments');
-  if (clipEl) clipEl.value = String(cfg.defaultClipSec ?? 60);
-  if (platEl) platEl.value = cfg.preferPlatform || 'auto';
-  if (covEl) covEl.checked = cfg.includeCover !== false;
-  if (cmEl) cmEl.checked = cfg.includeComments !== false;
-
-  const cred = data.credentials || {};
-  const neMask = document.getElementById('v2MusicNeMask');
-  const qqMask = document.getElementById('v2MusicQqMask');
-  if (neMask) {
-    neMask.textContent = cred.hasNeteaseCookie ? `已配置 (${cred.neteaseMasked || 'MUSIC_U=***'})` : '未配置（免登录模式）';
-    neMask.className = 'v2-op-badge' + (cred.hasNeteaseCookie ? ' is-high' : '');
-  }
-  if (qqMask) {
-    qqMask.textContent = cred.hasQqMusicCookie ? `已配置 (${cred.qqMasked || '***'})` : '未配置（免登录模式）';
-    qqMask.className = 'v2-op-badge' + (cred.hasQqMusicCookie ? ' is-high' : '');
-  }
-  } finally {
-    if (typeof window !== 'undefined') window.__musicHydratingForm = false;
-  }
-}
-
-async function fetchMusicConfigStatus() {
-  const r = await api('/api/music/status');
-  if (!r?.ok) throw new Error(r?.error || '读取音乐配置失败');
-  renderMusicConfigStatus(r);
-  return r;
-}
-
-async function openMusicConfigPage() {
-  const hub = document.getElementById('v2FeatureHub');
-  const gpPage = document.getElementById('v2GroupProactivePage');
-  const opPage = document.getElementById('v2OwnerProactivePage');
-  const page = document.getElementById('v2MusicConfigPage');
-  if (!hub || !page) return;
-  if (gpPage) gpPage.hidden = true;
-  if (opPage) { stopOwnerProactiveTimers(); opPage.hidden = true; }
-  hub.hidden = true;
-  page.hidden = false;
-  document.getElementById('v2MusicConfigBack')?.focus({ preventScroll: true });
-  window.animateSubPanel?.(page);
-  try {
-    await fetchMusicConfigStatus();
-  } catch (err) {
-    showConsoleToast('❌ 读取音乐配置失败：' + (err?.message ?? err));
-  }
-}
-
-function closeMusicConfigPage(restoreFocus = true) {
-  const page = document.getElementById('v2MusicConfigPage');
-  const hub = document.getElementById('v2FeatureHub');
-  if (page) page.hidden = true;
-  if (hub) hub.hidden = false;
-  if (restoreFocus && hub) {
-    renderV2FeatureHub();
-    window.animateSubPanel?.(hub);
-    hub.querySelector('[data-open-music-config]')?.focus({ preventScroll: true });
-  }
-}
-
-document.getElementById('v2MusicConfigBack')?.addEventListener('click', () => closeMusicConfigPage());
-document.getElementById('v2MusicMasterSwitch')?.addEventListener('change', async (ev) => {
-  const on = ev.target.checked;
-  ev.target.disabled = true;
-  try {
-    const r = await api('/api/music/config', 'POST', { enabled: on });
-    if (!r?.ok) throw new Error(r?.error || '保存失败');
-    renderMusicConfigStatus(r);
-    showConsoleToast(on ? '✅ 已开启网易云 / QQ 音乐功能' : '⏸ 已关闭网易云 / QQ 音乐功能');
-  } catch (err) {
-    ev.target.checked = !on;
-    showConsoleToast('❌ 保存失败：' + (err?.message ?? err));
-  } finally {
-    ev.target.disabled = false;
-  }
-});
-let __musicCfgAutoSaveTimer = null;
-async function saveMusicConfigFromUi({ silentToast = false } = {}) {
-  const msg = document.getElementById('v2MusicSaveMsg');
-  if (msg) msg.textContent = silentToast ? '自动保存中…' : '保存中…';
-  try {
-    const clipVal = Math.min(120, Math.max(15, Math.round(Number(document.getElementById('v2MusicClipSec')?.value) || 60)));
-    const r = await api('/api/music/config', 'POST', {
-      config: {
-        defaultClipSec: clipVal,
-        preferPlatform: document.getElementById('v2MusicPreferPlatform')?.value || 'auto',
-        includeCover: document.getElementById('v2MusicIncludeCover')?.checked !== false,
-        includeComments: document.getElementById('v2MusicIncludeComments')?.checked !== false,
-      },
-    });
-    if (!r?.ok) throw new Error(r?.error || '保存失败');
-    renderMusicConfigStatus(r);
-    if (msg) msg.textContent = '✅ 已自动保存并立即生效';
-    if (!silentToast) showConsoleToast('✅ 音乐试听与点歌参数已保存');
-  } catch (err) {
-    if (msg) msg.textContent = '❌ ' + (err?.message ?? err);
-    showConsoleToast('❌ 保存失败：' + (err?.message ?? err));
-  }
-}
-document.getElementById('v2MusicSaveConfigBtn')?.addEventListener('click', () => {
-  if (__musicCfgAutoSaveTimer) { clearTimeout(__musicCfgAutoSaveTimer); __musicCfgAutoSaveTimer = null; }
-  void saveMusicConfigFromUi({ silentToast: false });
-});
-for (const id of ['v2MusicClipSec', 'v2MusicPreferPlatform', 'v2MusicIncludeCover', 'v2MusicIncludeComments']) {
-  document.getElementById(id)?.addEventListener('change', () => {
-    if (typeof window !== 'undefined' && (window.__musicHydratingForm || window.__v2HydratingForm)) return;
-    if (__musicCfgAutoSaveTimer) clearTimeout(__musicCfgAutoSaveTimer);
-    __musicCfgAutoSaveTimer = setTimeout(() => {
-      __musicCfgAutoSaveTimer = null;
-      void saveMusicConfigFromUi({ silentToast: true });
-    }, 300);
-  });
-}
-document.getElementById('v2MusicSaveNeBtn')?.addEventListener('click', async () => {
-  const inp = document.getElementById('v2MusicNeCookie');
-  const val = String(inp?.value || '').trim();
-  if (!val) { showConsoleToast('⚠️ 请先粘贴网易云 MUSIC_U 或 Cookie'); return; }
-  try {
-    const r = await api('/api/music/config', 'POST', { neteaseCookie: val });
-    if (!r?.ok) throw new Error(r?.error || '保存失败');
-    if (inp) inp.value = '';
-    renderMusicConfigStatus(r);
-    showConsoleToast('✅ 网易云音乐 VIP 凭据已加密保存');
-  } catch (err) {
-    showConsoleToast('❌ 保存失败：' + (err?.message ?? err));
-  }
-});
-document.getElementById('v2MusicClearNeBtn')?.addEventListener('click', async () => {
-  try {
-    const r = await api('/api/music/config', 'POST', { neteaseCookie: '' });
-    if (!r?.ok) throw new Error(r?.error || '清空失败');
-    renderMusicConfigStatus(r);
-    showConsoleToast('✅ 已清空网易云音乐凭据');
-  } catch (err) {
-    showConsoleToast('❌ 清空失败：' + (err?.message ?? err));
-  }
-});
-document.getElementById('v2MusicSaveQqBtn')?.addEventListener('click', async () => {
-  const inp = document.getElementById('v2MusicQqCookie');
-  const val = String(inp?.value || '').trim();
-  if (!val) { showConsoleToast('⚠️ 请先粘贴 QQ 音乐 Cookie'); return; }
-  try {
-    const r = await api('/api/music/config', 'POST', { qqMusicCookie: val });
-    if (!r?.ok) throw new Error(r?.error || '保存失败');
-    if (inp) inp.value = '';
-    renderMusicConfigStatus(r);
-    showConsoleToast('✅ QQ 音乐 VIP 凭据已加密保存');
-  } catch (err) {
-    showConsoleToast('❌ 保存失败：' + (err?.message ?? err));
-  }
-});
-document.getElementById('v2MusicClearQqBtn')?.addEventListener('click', async () => {
-  try {
-    const r = await api('/api/music/config', 'POST', { qqMusicCookie: '' });
-    if (!r?.ok) throw new Error(r?.error || '清空失败');
-    renderMusicConfigStatus(r);
-    showConsoleToast('✅ 已清空 QQ 音乐凭据');
-  } catch (err) {
-    showConsoleToast('❌ 清空失败：' + (err?.message ?? err));
-  }
-});
-document.getElementById('v2MusicTestBtn')?.addEventListener('click', async (ev) => {
-  const inp = document.getElementById('v2MusicTestInput');
-  const out = document.getElementById('v2MusicTestResult');
-  const target = String(inp?.value || '').trim();
-  if (!target) { showConsoleToast('⚠️ 请输入要测试的歌曲链接或关键词'); return; }
-  const btn = ev.currentTarget;
-  btn.disabled = true;
-  if (out) out.textContent = '正在解析歌曲详情、歌词与截取试听音轨…';
-  try {
-    const r = await api('/api/music/test', 'POST', { target });
-    if (!r?.ok) throw new Error(r?.error || '测试失败');
-    const s = r.song || {};
-    const a = r.audio || {};
-    const lines = [
-      `🎵 [${s.platformName || s.platform}] 《${s.title}》 - ${s.artists}${s.album ? `（专辑：${s.album}）` : ''} [${s.durationFormatted || '--'}]${s.isVip ? ' [VIP曲目]' : ' [免费曲目]'}`,
-      `🔗 链接：${s.shareUrl || '--'}`,
-      `🎧 音轨状态：${a.available ? `✅ 已生成原生试听 MP3（${Math.round((a.bytes || 0) / 1024)}KB，从 ${a.startSec || 0}s 截取 ${a.clipSec || 0}s${a.isTrialClip ? ' · 官方试听段' : ''}）` : `⚠️ 无可播音轨（${a.status}）`}`,
-      `📝 双语歌词：${r.lyricsPreview?.length ? `已获取（含翻译：${r.hasTranslation ? '是' : '否'}）` : '纯音乐或暂无歌词'} ｜ 热评：${r.hotCommentsCount || 0} 条`,
-      ...(r.lyricsPreview?.length ? ['--- 歌词前几行预览 ---', ...r.lyricsPreview] : []),
-    ];
-    if (out) out.textContent = lines.join('\n');
-  } catch (err) {
-    if (out) out.textContent = '❌ 解析失败：' + (err?.message ?? err);
-  } finally {
-    btn.disabled = false;
-  }
-});
-
-document.getElementById('section-social-v2')?.addEventListener('change', (ev) => {
-  if (ev.target?.closest?.('#v2FeatureHub, #v2GroupProactivePage, #v2OwnerProactivePage, #v2MusicConfigPage')) return;
-  if (ev.target?.type === 'checkbox') renderV2FeatureHub();
-});
-
-// 一级 3 标签切换（唤醒与频率 / 功能与工具开关 / 高级行为参数）
-function setV2MainTab(targetTab) {
-  const gpPage = document.getElementById('v2GroupProactivePage');
-  if (gpPage && !gpPage.hidden) closeProactiveGroups(false);
-  const opPage = document.getElementById('v2OwnerProactivePage');
-  if (opPage && !opPage.hidden) closeOwnerProactivePage(false);
-  const mcPage = document.getElementById('v2MusicConfigPage');
-  if (mcPage && !mcPage.hidden) closeMusicConfigPage(false);
-  document.querySelectorAll('#v2MainTabs [data-v2-main-tab]').forEach((b) => {
-    const active = b.dataset.v2MainTab === targetTab;
-    b.classList.toggle('is-active', active);
-    b.setAttribute('aria-selected', String(active));
-  });
-  let shownPanel = null;
-  document.querySelectorAll('#section-social-v2 [data-v2-panel]').forEach((panel) => {
-    const match = panel.dataset.v2Panel === targetTab;
-    panel.hidden = !match;
-    if (match) shownPanel = panel;
-  });
-  if (targetTab === 'features') {
-    renderV2FeatureHub({ animate: true });
-  } else if (shownPanel && typeof window.animateSubPanel === 'function') {
-    window.animateSubPanel(shownPanel);
-  }
-  document.getElementById('v2MainTabs')?.__lgSeg?.sync();
-}
-
-/**
- * 通用液态玻璃分段滑块：弹簧物理驱动水滴透镜 thumb，支持点选跳档与按住拖拽。
- * @param {HTMLElement} track 分段容器
- * @param {{ itemSelector: string, activeClass: string, onPick: (item: HTMLElement) => void }} opts
- */
-function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
-  if (!track || track.__lgSeg) return null;
-  const thumb = document.createElement('span');
-  thumb.className = 'ms-lg-thumb lg-seg-thumb';
-  thumb.setAttribute('aria-hidden', 'true');
-  track.prepend(thumb);
-
-  const st = { x: 0, y: 0, w: 0, h: 0, tx: 0, ty: 0, tw: 0, th: 0, vx: 0, vy: 0, vw: 0, vh: 0, raf: 0, lastT: 0, dragging: false, ready: false };
-  const reduced = () => Boolean(typeof __reducedMotionQuery !== 'undefined' && __reducedMotionQuery && __reducedMotionQuery.matches);
-  const items = () => Array.from(track.querySelectorAll(itemSelector));
-
-  const paint = (sx, sy) => {
-    thumb.style.width = `${Math.max(20, st.w).toFixed(2)}px`;
-    thumb.style.height = `${Math.max(20, st.h).toFixed(2)}px`;
-    thumb.style.transform = `translate3d(${st.x.toFixed(2)}px, ${st.y.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
-  };
-  const snap = () => {
-    st.x = st.tx; st.y = st.ty; st.w = st.tw; st.h = st.th;
-    st.vx = 0; st.vy = 0; st.vw = 0; st.vh = 0;
-    paint(1, 1);
-  };
-
-  const step = (now) => {
-    if (track.offsetParent === null) { st.raf = 0; return; }
-    const dt = Math.min(0.032, Math.max(0.001, (now - st.lastT) / 1000 || 0.016));
-    st.lastT = now;
-    const sub = dt * 0.5;
-    const k = st.dragging ? 780 : 395;
-    const c = st.dragging ? 42 : 22.8;
-    for (let i = 0; i < 2; i += 1) {
-      st.vx += (-k * (st.x - st.tx) - c * st.vx) * sub; st.x += st.vx * sub;
-      st.vy += (-k * (st.y - st.ty) - c * st.vy) * sub; st.y += st.vy * sub;
-      st.vw += (-k * (st.w - st.tw) - c * st.vw) * sub; st.w += st.vw * sub;
-      st.vh += (-k * (st.h - st.th) - c * st.vh) * sub; st.h += st.vh * sub;
-    }
-    // 速度耦合的水滴拉伸：飞行时横向拉长、纵向收窄，按住拖拽时整体微微鼓起
-    const spX = Math.abs(st.vx);
-    const spY = Math.abs(st.vy);
-    const boost = st.dragging ? 1.045 : 1;
-    const sx = (1 + Math.min(0.115, spX * 0.000105) - Math.min(0.045, spY * 0.000075)) * boost;
-    const sy = (1 - Math.min(0.068, spX * 0.000065) + Math.min(0.085, spY * 0.00009)) * boost;
-    paint(sx, sy);
-    const settled = !st.dragging
-      && Math.abs(st.x - st.tx) < 0.08 && Math.abs(st.y - st.ty) < 0.08
-      && Math.abs(st.w - st.tw) < 0.08 && Math.abs(st.h - st.th) < 0.08
-      && spX < 0.8 && spY < 0.8;
-    if (settled) { snap(); st.raf = 0; } else { st.raf = requestAnimationFrame(step); }
-  };
-  const wake = () => {
-    if (!st.raf) { st.lastT = performance.now(); st.raf = requestAnimationFrame(step); }
-  };
-
-  const sync = ({ immediate = false } = {}) => {
-    const active = items().find((el) => el.classList.contains(activeClass));
-    if (!active || track.offsetParent === null || active.offsetWidth === 0) return;
-    st.tx = active.offsetLeft; st.ty = active.offsetTop; st.tw = active.offsetWidth; st.th = active.offsetHeight;
-    if (immediate || !st.ready || reduced()) {
-      st.ready = true;
-      track.classList.add('has-lg-thumb');
-      snap();
-      return;
-    }
-    wake();
-  };
-
-  if (typeof ResizeObserver === 'function') {
-    new ResizeObserver(() => { if (!st.dragging) sync({ immediate: true }); }).observe(track);
-  }
-
-  let suppressClick = false;
-  track.addEventListener('click', (ev) => {
-    if (suppressClick) { suppressClick = false; ev.stopImmediatePropagation(); ev.preventDefault(); }
-  }, true);
-
-  track.addEventListener('pointerdown', (ev) => {
-    if (ev.button !== 0 || !st.ready) return;
-    const list = items();
-    if (!list.length) return;
-    const startX = ev.clientX;
-    const startY = ev.clientY;
-    let moved = false;
-    let nearest = null;
-
-    const follow = (clientX, clientY) => {
-      const r = track.getBoundingClientRect();
-      const relX = clientX - r.left;
-      const relY = clientY - r.top;
-      let rowTop = list[0].offsetTop;
-      let bestDy = Infinity;
-      for (const it of list) {
-        const dy = Math.abs(relY - (it.offsetTop + it.offsetHeight / 2));
-        if (dy < bestDy) { bestDy = dy; rowTop = it.offsetTop; }
-      }
-      const row = list.filter((it) => Math.abs(it.offsetTop - rowTop) <= 10);
-      let bestDx = Infinity;
-      let minL = Infinity;
-      let maxR = -Infinity;
-      for (const it of row) {
-        const dx = Math.abs(relX - (it.offsetLeft + it.offsetWidth / 2));
-        if (dx < bestDx) { bestDx = dx; nearest = it; }
-        minL = Math.min(minL, it.offsetLeft);
-        maxR = Math.max(maxR, it.offsetLeft + it.offsetWidth);
-      }
-      const w = nearest.offsetWidth;
-      const rawLeft = relX - w / 2;
-      const maxLeft = Math.max(minL, maxR - w);
-      let left = rawLeft;
-      if (rawLeft < minL) left = minL - (minL - rawLeft) * 0.2;
-      else if (rawLeft > maxLeft) left = maxLeft + (rawLeft - maxLeft) * 0.2;
-      st.tx = left;
-      st.ty = nearest.offsetTop;
-      st.tw = w;
-      st.th = nearest.offsetHeight;
-      wake();
-    };
-    const onMove = (mv) => {
-      if (!moved && Math.hypot(mv.clientX - startX, mv.clientY - startY) > 4) {
-        moved = true;
-        st.dragging = true;
-        track.classList.add('is-dragging');
-        try { track.setPointerCapture(ev.pointerId); } catch {}
-      }
-      if (moved) follow(mv.clientX, mv.clientY);
-    };
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-      if (!moved) return;
-      st.dragging = false;
-      track.classList.remove('is-dragging');
-      suppressClick = true;
-      setTimeout(() => { suppressClick = false; }, 0);
-      if (nearest && !nearest.classList.contains(activeClass)) onPick(nearest);
-      sync();
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-  });
-
-  track.addEventListener('keydown', (ev) => {
-    const key = ev.key;
-    if (key !== 'ArrowRight' && key !== 'ArrowLeft' && key !== 'Home' && key !== 'End') return;
-    const list = items().filter((el) => !el.disabled && el.offsetParent !== null);
-    if (list.length < 2) return;
-    const focusedIdx = list.indexOf(document.activeElement);
-    const activeIdx = list.findIndex((el) => el.classList.contains(activeClass));
-    const curIdx = focusedIdx >= 0 ? focusedIdx : (activeIdx >= 0 ? activeIdx : 0);
-    let nextIdx = curIdx;
-    if (key === 'ArrowRight') nextIdx = (curIdx + 1) % list.length;
-    else if (key === 'ArrowLeft') nextIdx = (curIdx - 1 + list.length) % list.length;
-    else if (key === 'Home') nextIdx = 0;
-    else if (key === 'End') nextIdx = list.length - 1;
-    const next = list[nextIdx];
-    if (!next) return;
-    ev.preventDefault();
-    next.focus();
-    onPick(next);
-    sync();
-  });
-
-  track.__lgSeg = { sync };
-  return track.__lgSeg;
-}
-
-(function initV2MainTabs() {
-  const tabs = document.getElementById('v2MainTabs');
-  if (!tabs) return;
-  tabs.addEventListener('click', (ev) => {
-    const btn = ev.target.closest('[data-v2-main-tab]');
-    if (btn) setV2MainTab(btn.dataset.v2MainTab);
-  });
-  const seg = mountLiquidSegmented(tabs, {
-    itemSelector: '[data-v2-main-tab]',
-    activeClass: 'is-active',
-    onPick: (btn) => setV2MainTab(btn.dataset.v2MainTab),
-  });
-  // 页面从隐藏切到可见时由 ResizeObserver 校准；这里补一次首帧定位
-  if (seg) requestAnimationFrame(() => seg.sync({ immediate: true }));
-})();
-
-(function mountPersonaLiquidTabs() {
-  const tabs = document.getElementById('personaMainTabs');
-  if (!tabs || tabs.__lgSeg) return;
-  const seg = mountLiquidSegmented(tabs, {
-    itemSelector: '[data-persona-tab]',
-    activeClass: 'is-active',
-    onPick: (btn) => {
-      if (typeof setPersonaMainTab === 'function') setPersonaMainTab(btn.dataset.personaTab);
-    },
-  });
-  if (seg) requestAnimationFrame(() => seg.sync({ immediate: true }));
-})();
-
-(function mountSlangLiquidTabs() {
-  const tabs = document.getElementById('slangMainTabs');
-  if (!tabs || tabs.__lgSeg) return;
-  const seg = mountLiquidSegmented(tabs, {
-    itemSelector: '[data-slang-tab]',
-    activeClass: 'is-active',
-    onPick: (btn) => {
-      if (typeof setSlangTab === 'function') setSlangTab(btn.dataset.slangTab);
-    },
-  });
-  if (seg) requestAnimationFrame(() => seg.sync({ immediate: true }));
-})();
-
-(function mountPageJumpNavs() {
-  document.querySelectorAll('.page-jump-nav').forEach((nav) => {
-    if (!nav || nav.__lgSeg) return;
-    const activateJump = (btn, { scroll = true } = {}) => {
-      const targetId = btn?.dataset?.jumpTarget || '';
-      nav.querySelectorAll('[data-jump-target]').forEach((b) => {
-        const on = b === btn;
-        b.classList.toggle('is-active', on);
-        b.setAttribute('aria-selected', String(on));
-      });
-      nav.__lgSeg?.sync();
-      if (!scroll || !targetId) return;
-      let el = document.getElementById(targetId);
-      if (!el) return;
-      if (targetId === 'section-onboarding-step2' && el.hidden) {
-        document.getElementById('obStatusEditBtn')?.click();
-      }
-      requestAnimationFrame(() => {
-        el = document.getElementById(targetId);
-        if (!el || el.hidden) return;
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        el.classList.add('search-highlight');
-        setTimeout(() => el.classList.remove('search-highlight'), 1200);
-      });
-    };
-    nav.addEventListener('click', (ev) => {
-      const btn = ev.target?.closest?.('[data-jump-target]');
-      if (btn) activateJump(btn, { scroll: true });
-    });
-    const seg = mountLiquidSegmented(nav, {
-      itemSelector: '[data-jump-target]',
-      activeClass: 'is-active',
-      onPick: (btn) => activateJump(btn, { scroll: true }),
-    });
-    if (seg) requestAnimationFrame(() => seg.sync({ immediate: true }));
-  });
-})();
-
-(function mountMemoryLiquidTabs() {
-  const tabs = document.getElementById('memMainTabs');
-  if (!tabs || tabs.__lgSeg) return;
-  const seg = mountLiquidSegmented(tabs, {
-    itemSelector: '[data-mem-top]',
-    activeClass: 'is-active',
-    onPick: (btn) => {
-      if (typeof setMemTopTab === 'function') setMemTopTab(btn.dataset.memTop);
-    },
-  });
-  if (seg) requestAnimationFrame(() => seg.sync({ immediate: true }));
-})();
-
-(function mountOnboardingModeTabs() {
-  const tabs = document.getElementById('obModeTabs');
-  if (!tabs || tabs.__lgSeg) return;
-  const seg = mountLiquidSegmented(tabs, {
-    itemSelector: '[data-ob-mode]',
-    activeClass: 'is-active',
-    onPick: (btn) => {
-      if (typeof syncObModeVisibility === 'function') {
-        syncObModeVisibility(btn.dataset.obMode, { animate: true });
-      }
-    },
-  });
-  if (seg) requestAnimationFrame(() => seg.sync({ immediate: true }));
-})();
-
-document.getElementById('v2StickerSendProb')?.addEventListener('input', function () {
-  const n = Number(this.value);
-  const clamped = Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 1;
-  const slider = document.getElementById('v2StickerProbSlider');
-  if (slider) slider.value = String(Math.round(clamped * 100));
-  if (typeof syncWakeSliderLabels === 'function') syncWakeSliderLabels();
-  if (typeof updateV2PromptOverheadCard === 'function') updateV2PromptOverheadCard();
-});
-
-// ── AI 语音条合成 (TTS) 设置与网页一键试听 ─────────────────────────────────
-function syncTtsEnginePanels() {
-  const engine = document.getElementById('v2TtsEngine')?.value || 'edge';
-  const show = (id, on) => { const el = document.getElementById(id); if (el) el.hidden = !on; };
-  show('v2TtsEdgePanel', engine === 'edge');
-  show('v2TtsDoubaoPanel', engine === 'doubao');
-  show('v2TtsGeminiPanel', engine === 'gemini');
-  show('v2TtsGoogleCloudPanel', engine === 'googlecloud');
-  show('v2TtsBreezePanel', engine === 'breeze');
-  show('v2TtsFishPanel', engine === 'fish');
-  show('v2TtsOpenaiPanel', engine === 'openai');
-  show('v2TtsGptPanel', engine === 'gptsovits');
-  const pill = document.getElementById('v2TtsStatusPill');
-  if (pill) {
-    const enabled = document.getElementById('v2TtsEnabled')?.checked === true;
-    const names = { edge: 'Edge-TTS', doubao: '豆包语音', system: '系统语音', gemini: 'Gemini TTS', googlecloud: 'Google Cloud TTS', breeze: 'BreezeBlue 云端语音', fish: 'Fish Audio · Drama 3', openai: 'OpenAI 兼容', gptsovits: 'GPT-SoVITS' };
-    pill.textContent = `${enabled ? '🟢 已启用' : '⏸ 未启用'} · ${names[engine] || engine}`;
-    pill.className = enabled ? 'pill g' : 'pill';
-  }
-}
-
-function parseTtsSliderInt(raw, def = 0, min = -50, max = 100) {
-  const m = /-?\d+/.exec(String(raw ?? ''));
-  if (!m) return def;
-  const n = Number(m[0]);
-  return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : def;
-}
-
-function formatTtsRate(val) {
-  const n = parseTtsSliderInt(val, 0, -50, 100);
-  return `${n >= 0 ? '+' : ''}${n}%`;
-}
-
-function formatTtsPitch(val) {
-  const n = parseTtsSliderInt(val, 0, -50, 50);
-  return `${n >= 0 ? '+' : ''}${n}Hz`;
-}
-
-function syncTtsSliderLabels() {
-  const rateEl = document.getElementById('v2TtsRate');
-  const rateVal = document.getElementById('v2TtsRateVal');
-  if (rateEl) {
-    if (rateVal) rateVal.textContent = formatTtsRate(rateEl.value);
-    if (typeof setLgSliderPct === 'function') setLgSliderPct(rateEl);
-  }
-  const pitchEl = document.getElementById('v2TtsPitch');
-  const pitchVal = document.getElementById('v2TtsPitchVal');
-  if (pitchEl) {
-    if (pitchVal) pitchVal.textContent = formatTtsPitch(pitchEl.value);
-    if (typeof setLgSliderPct === 'function') setLgSliderPct(pitchEl);
-  }
-}
-
-let v2TtsRoleVoicesState = {};
-
-function renderTtsRoleBindingsList() {
-  const box = document.getElementById('v2TtsRoleBindList');
-  if (!box) return;
-  const entries = Object.entries(v2TtsRoleVoicesState || {});
-  if (entries.length === 0) {
-    box.textContent = '当前尚未配置角色专属声线绑定。';
-    return;
-  }
-  box.innerHTML = entries.map(([roleName, item]) => {
-    const summary = [
-      item.engine ? `引擎:${item.engine}` : '跟随全局引擎',
-      item.voice || item.doubaoVoice || item.geminiVoice || item.googlecloudVoice || item.breezeVoiceId || item.fishVoiceId || item.openaiVoice || '',
-      item.gptsovitsRefAudio ? `参考音频:${item.gptsovitsRefAudio}` : '',
-    ].filter(Boolean).join(' · ');
-    return `<span class="pill" style="margin:2px 6px 2px 0;display:inline-flex;align-items:center;gap:6px">🎭 <b>${esc(roleName)}</b>（${esc(summary || '默认参数')}）<button type="button" class="small" data-tts-unbind-role="${esc(roleName)}" style="padding:0 6px;min-height:20px">移除</button></span>`;
-  }).join('');
-}
-
-function collectTtsConfigFromForm() {
-  const readTrim = (id) => document.getElementById(id)?.value?.trim() || '';
-  return {
-    enabled: document.getElementById('v2TtsEnabled')?.checked === true,
-    engine: document.getElementById('v2TtsEngine')?.value || 'edge',
-    voice: document.getElementById('v2TtsEdgeVoice')?.value || 'zh-CN-XiaoyiNeural',
-    rate: formatTtsRate(document.getElementById('v2TtsRate')?.value),
-    pitch: formatTtsPitch(document.getElementById('v2TtsPitch')?.value),
-    fallbackToSystem: document.getElementById('v2TtsFallbackSystem')?.checked !== false,
-    fallbackToText: document.getElementById('v2TtsFallbackText')?.checked !== false,
-    strictRoleVoice: document.getElementById('v2TtsStrictRoleVoice')?.checked === true,
-    roleVoices: { ...v2TtsRoleVoicesState },
-    doubaoApiKey: readTrim('v2TtsDoubaoKey'),
-    doubaoVoice: readTrim('v2TtsDoubaoVoice') || 'zh_female_vv_uranus_bigtts',
-    doubaoResourceId: readTrim('v2TtsDoubaoResourceId'),
-    doubaoSpeedRatio: Number(document.getElementById('v2TtsDoubaoSpeed')?.value ?? 1) || 1,
-    geminiApiKey: readTrim('v2TtsGeminiKey'),
-    geminiBaseUrl: readTrim('v2TtsGeminiBaseUrl'),
-    geminiModel: readTrim('v2TtsGeminiModel') || 'gemini-3.8-flash-lite-tts',
-    geminiVoice: readTrim('v2TtsGeminiVoice') || 'Kore',
-    googlecloudApiKey: readTrim('v2TtsGcKey'),
-    googlecloudBaseUrl: readTrim('v2TtsGcBaseUrl'),
-    googlecloudVoice: readTrim('v2TtsGcVoice') || 'cmn-CN-Wavenet-A',
-    googlecloudLanguageCode: readTrim('v2TtsGcLang') || 'cmn-CN',
-    googlecloudSpeakingRate: Number(document.getElementById('v2TtsGcRate')?.value ?? 1) || 1,
-    googlecloudPitch: Number.isFinite(Number(document.getElementById('v2TtsGcPitch')?.value)) ? Number(document.getElementById('v2TtsGcPitch').value) : 0,
-    googlecloudVolumeGainDb: Number.isFinite(Number(document.getElementById('v2TtsGcVolumeGain')?.value)) ? Number(document.getElementById('v2TtsGcVolumeGain').value) : 0,
-    googlecloudEffectsProfile: document.getElementById('v2TtsGcEffectsProfile')?.value || '',
-    breezeApiKey: readTrim('v2TtsBreezeApiKey'),
-    breezeBaseUrl: readTrim('v2TtsBreezeBaseUrl'),
-    breezeVoiceId: readTrim('v2TtsBreezeVoiceId'),
-    breezeModelId: readTrim('v2TtsBreezeModelId') || 'breeze-tts-2',
-    breezeOutputFormat: document.getElementById('v2TtsBreezeOutputFormat')?.value === 'wav' ? 'wav' : 'mp3',
-    breezeInstructions: readTrim('v2TtsBreezeInstructions'),
-    breezeGuidanceScale: Number.isFinite(Number(document.getElementById('v2TtsBreezeGuidanceScale')?.value)) ? Number(document.getElementById('v2TtsBreezeGuidanceScale').value) : 1,
-    breezeSpeakerBoost: document.getElementById('v2TtsBreezeSpeakerBoost')?.checked !== false,
-    fishApiKey: readTrim('v2TtsFishKey'),
-    fishVoiceId: readTrim('v2TtsFishVoice'),
-    fishInstructions: readTrim('v2TtsFishInstructions'),
-    openaiBaseUrl: readTrim('v2TtsOpenaiBaseUrl'),
-    openaiApiKey: readTrim('v2TtsOpenaiKey'),
-    openaiModel: readTrim('v2TtsOpenaiModel') || 'tts-1',
-    openaiVoice: readTrim('v2TtsOpenaiVoice') || 'alloy',
-    gptsovitsUrl: readTrim('v2TtsGptUrl') || 'http://127.0.0.1:9880/tts',
-    gptsovitsRefAudio: readTrim('v2TtsGptRefAudio'),
-    gptsovitsPromptText: readTrim('v2TtsGptPromptText'),
-    gptsovitsSplitMethod: document.getElementById('v2TtsGptSplitMethod')?.value || 'cut0',
-  };
-}
-
-function fillTtsConfigForm(cfg) {
-  if (!cfg || typeof cfg !== 'object') return;
-  const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = String(v); };
-  const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
-  setChk('v2TtsEnabled', cfg.enabled === true);
-  setVal('v2TtsEngine', cfg.engine || 'edge');
-  setVal('v2TtsEdgeVoice', cfg.voice || 'zh-CN-XiaoyiNeural');
-  setVal('v2TtsRate', parseTtsSliderInt(cfg.rate, 0, -50, 100));
-  setVal('v2TtsPitch', parseTtsSliderInt(cfg.pitch, 0, -50, 50));
-  syncTtsSliderLabels();
-  setChk('v2TtsFallbackSystem', cfg.fallbackToSystem !== false);
-  setChk('v2TtsFallbackText', cfg.fallbackToText !== false);
-  setVal('v2TtsDoubaoVoice', cfg.doubaoVoice || 'zh_female_vv_uranus_bigtts');
-  const dbPreset = document.getElementById('v2TtsDoubaoVoicePreset');
-  if (dbPreset) {
-    const matched = Array.from(dbPreset.options).some((o) => o.value === cfg.doubaoVoice);
-    if (matched) dbPreset.value = cfg.doubaoVoice;
-  }
-  setVal('v2TtsDoubaoResourceId', cfg.doubaoResourceId || '');
-  setVal('v2TtsDoubaoSpeed', cfg.doubaoSpeedRatio ?? 1);
-  const dbKeyEl = document.getElementById('v2TtsDoubaoKey');
-  if (dbKeyEl) dbKeyEl.placeholder = cfg.hasDoubaoApiKey ? '已保存 Key（留空保持不变）' : '语音技术 → 设置 → API Key（与方舟 Key 不通用）';
-  setVal('v2TtsGeminiBaseUrl', cfg.geminiBaseUrl || '');
-  const gmSel = document.getElementById('v2TtsGeminiModel');
-  const targetGm = cfg.geminiModel || 'gemini-3.8-flash-lite-tts';
-  if (gmSel) {
-    if (!Array.from(gmSel.options).some((o) => o.value === targetGm)) {
-      const opt = document.createElement('option');
-      opt.value = targetGm;
-      opt.textContent = targetGm;
-      gmSel.appendChild(opt);
-    }
-    gmSel.value = targetGm;
-  }
-  const targetGv = cfg.geminiVoice || 'Kore';
-  setVal('v2TtsGeminiVoice', targetGv);
-  const gvPreset = document.getElementById('v2TtsGeminiVoicePreset');
-  if (gvPreset) {
-    const matched = Array.from(gvPreset.options).some((o) => o.value === targetGv);
-    if (matched) gvPreset.value = targetGv;
-  }
-  const gk = document.getElementById('v2TtsGeminiKey');
-  if (gk) gk.placeholder = cfg.hasGeminiApiKey ? '已保存 Key（留空保持不变）' : '输入 Gemini API Key';
-  setVal('v2TtsGcBaseUrl', cfg.googlecloudBaseUrl || '');
-  const targetGcVoice = cfg.googlecloudVoice || 'cmn-CN-Wavenet-A';
-  setVal('v2TtsGcVoice', targetGcVoice);
-  setVal('v2TtsGcLang', cfg.googlecloudLanguageCode || 'cmn-CN');
-  const gcPreset = document.getElementById('v2TtsGcVoicePreset');
-  if (gcPreset) {
-    const matched = Array.from(gcPreset.options).some((o) => o.value === targetGcVoice);
-    if (matched) gcPreset.value = targetGcVoice;
-  }
-  setVal('v2TtsGcRate', cfg.googlecloudSpeakingRate ?? 1);
-  setVal('v2TtsGcPitch', cfg.googlecloudPitch ?? 0);
-  setVal('v2TtsGcVolumeGain', cfg.googlecloudVolumeGainDb ?? 0);
-  setVal('v2TtsGcEffectsProfile', cfg.googlecloudEffectsProfile || '');
-  const gcKeyEl = document.getElementById('v2TtsGcKey');
-  if (gcKeyEl) gcKeyEl.placeholder = cfg.hasGooglecloudApiKey ? '已保存 Key（留空保持不变）' : '输入 Google Cloud Text-to-Speech API Key';
-  setVal('v2TtsBreezeBaseUrl', cfg.breezeBaseUrl || '');
-  setVal('v2TtsBreezeVoiceId', cfg.breezeVoiceId || '');
-  setVal('v2TtsBreezeModelId', cfg.breezeModelId || 'breeze-tts-2');
-  setVal('v2TtsBreezeOutputFormat', cfg.breezeOutputFormat === 'wav' ? 'wav' : 'mp3');
-  setVal('v2TtsBreezeGuidanceScale', cfg.breezeGuidanceScale ?? 1);
-  setChk('v2TtsBreezeSpeakerBoost', cfg.breezeSpeakerBoost !== false);
-  setVal('v2TtsBreezeInstructions', cfg.breezeInstructions || '');
-  const brzKeyEl = document.getElementById('v2TtsBreezeApiKey');
-  if (brzKeyEl) brzKeyEl.placeholder = cfg.hasBreezeApiKey ? '已保存 Key（留空保持不变）' : '输入 brz_...（留空保持已存 Key）';
-  setVal('v2TtsFishVoice', cfg.fishVoiceId || '');
-  setVal('v2TtsFishInstructions', cfg.fishInstructions || '');
-  const fishKeyEl = document.getElementById('v2TtsFishKey');
-  if (fishKeyEl) fishKeyEl.placeholder = cfg.hasFishApiKey ? '已保存 Key（留空保持不变）' : '输入 Fish Audio Bearer API Key（留空保持已存 Key）';
-  setVal('v2TtsOpenaiBaseUrl', cfg.openaiBaseUrl || '');
-  setVal('v2TtsOpenaiModel', cfg.openaiModel || 'tts-1');
-  setVal('v2TtsOpenaiVoice', cfg.openaiVoice || 'alloy');
-  const okEl = document.getElementById('v2TtsOpenaiKey');
-  if (okEl) okEl.placeholder = cfg.hasOpenaiApiKey ? '已保存 Key（留空保持不变）' : '输入 Bearer Key';
-  setVal('v2TtsGptUrl', cfg.gptsovitsUrl || 'http://127.0.0.1:9880/tts');
-  setVal('v2TtsGptRefAudio', cfg.gptsovitsRefAudio || '');
-  setVal('v2TtsGptPromptText', cfg.gptsovitsPromptText || '');
-  setVal('v2TtsGptSplitMethod', cfg.gptsovitsSplitMethod || 'cut0');
-  setChk('v2TtsStrictRoleVoice', cfg.strictRoleVoice === true);
-  v2TtsRoleVoicesState = (cfg.roleVoices && typeof cfg.roleVoices === 'object' && !Array.isArray(cfg.roleVoices))
-    ? JSON.parse(JSON.stringify(cfg.roleVoices))
-    : {};
-  renderTtsRoleBindingsList();
-  syncTtsEnginePanels();
-}
-
-async function loadTtsConfig() {
-  try {
-    const r = await api('/api/voice/tts/config');
-    if (r?.ok && r.config) fillTtsConfigForm(r.config);
-  } catch {}
-}
-
-document.getElementById('v2TtsEnabled')?.addEventListener('change', syncTtsEnginePanels);
-document.getElementById('v2TtsEngine')?.addEventListener('change', syncTtsEnginePanels);
-document.getElementById('v2TtsRate')?.addEventListener('input', syncTtsSliderLabels);
-document.getElementById('v2TtsPitch')?.addEventListener('input', syncTtsSliderLabels);
-if (typeof upgradeLgGlassSliders === 'function') upgradeLgGlassSliders();
-syncTtsSliderLabels();
-document.getElementById('v2TtsDoubaoVoicePreset')?.addEventListener('change', function () {
-  const input = document.getElementById('v2TtsDoubaoVoice');
-  if (input && this.value) input.value = this.value;
-});
-document.getElementById('v2TtsGeminiVoicePreset')?.addEventListener('change', function () {
-  const input = document.getElementById('v2TtsGeminiVoice');
-  if (input && this.value) input.value = this.value;
-});
-document.getElementById('v2TtsGcVoicePreset')?.addEventListener('change', function () {
-  const voiceEl = document.getElementById('v2TtsGcVoice');
-  const langEl = document.getElementById('v2TtsGcLang');
-  if (voiceEl && this.value) voiceEl.value = this.value;
-  const opt = this.options?.[this.selectedIndex];
-  const lang = opt?.dataset?.lang || /^([a-z]{2,3}-[A-Z]{2})(?:-|$)/.exec(this.value || '')?.[1];
-  if (langEl && lang) langEl.value = lang;
-});
-
-document.getElementById('v2TtsRoleBindAddBtn')?.addEventListener('click', () => {
-  const roleName = document.getElementById('v2TtsRoleBindName')?.value?.trim() || '';
-  const msgEl = document.getElementById('v2TtsMsg');
-  if (!roleName) {
-    if (msgEl) { msgEl.textContent = '⚠️ 请先输入要绑定的角色卡名称'; msgEl.className = 'meta err'; }
-    return;
-  }
-  const eng = document.getElementById('v2TtsRoleBindEngine')?.value?.trim() || '';
-  const voiceId = document.getElementById('v2TtsRoleBindVoice')?.value?.trim() || '';
-  const gptRef = document.getElementById('v2TtsRoleBindGptRef')?.value?.trim() || '';
-  const gptPrompt = document.getElementById('v2TtsRoleBindGptPrompt')?.value?.trim() || '';
-  const entry = {};
-  if (eng) entry.engine = eng;
-  if (voiceId) {
-    const targetEng = eng || (document.getElementById('v2TtsEngine')?.value || 'edge');
-    if (targetEng === 'doubao') entry.doubaoVoice = voiceId;
-    else if (targetEng === 'gemini') entry.geminiVoice = voiceId;
-    else if (targetEng === 'googlecloud') entry.googlecloudVoice = voiceId;
-    else if (targetEng === 'breeze') entry.breezeVoiceId = voiceId;
-    else if (targetEng === 'fish') entry.fishVoiceId = voiceId;
-    else if (targetEng === 'openai') entry.openaiVoice = voiceId;
-    else entry.voice = voiceId;
-  }
-  if (gptRef) entry.gptsovitsRefAudio = gptRef;
-  if (gptPrompt) entry.gptsovitsPromptText = gptPrompt;
-  if (Object.keys(entry).length === 0) {
-    if (msgEl) { msgEl.textContent = '⚠️ 请至少选择专属引擎、音色 ID 或参考音频中的一项'; msgEl.className = 'meta err'; }
-    return;
-  }
-  v2TtsRoleVoicesState[roleName] = entry;
-  renderTtsRoleBindingsList();
-  if (msgEl) { msgEl.textContent = `🎭 已暂存角色「${roleName}」专属声线，点击「保存语音设置」后正式生效`; msgEl.className = 'meta ok'; }
-});
-
-document.getElementById('v2TtsRoleBindList')?.addEventListener('click', (ev) => {
-  const btn = ev.target.closest('[data-tts-unbind-role]');
-  if (!btn) return;
-  const roleName = btn.getAttribute('data-tts-unbind-role');
-  if (roleName && Object.prototype.hasOwnProperty.call(v2TtsRoleVoicesState, roleName)) {
-    delete v2TtsRoleVoicesState[roleName];
-    renderTtsRoleBindingsList();
-  }
-});
-
-document.getElementById('v2TtsPreviewBtn')?.addEventListener('click', async function () {
-  this.disabled = true;
-  const orig = this.textContent;
-  this.textContent = '⏳ 合成试听中…';
-  const msgEl = document.getElementById('v2TtsMsg');
-  const audioEl = document.getElementById('v2TtsPreviewAudio');
-  if (msgEl) { msgEl.textContent = '⏳ 正在合成试听音频…'; msgEl.className = 'meta'; }
-  try {
-    const text = document.getElementById('v2TtsPreviewText')?.value?.trim() || '主人好呀，这是一条测试语音，听起来自然吗？';
-    const previewRoleName = document.getElementById('v2TtsRoleBindName')?.value?.trim() || '';
-    const r = await api('/api/voice/tts/preview', 'POST', {
-      text,
-      roleName: previewRoleName,
-      config: collectTtsConfigFromForm(),
-    });
-    if (r?.ok && r.audioBase64) {
-      if (audioEl) {
-        audioEl.src = `data:${r.mimeType || 'audio/mpeg'};base64,${r.audioBase64}`;
-        audioEl.hidden = false;
-        audioEl.play?.().catch(() => {});
-      }
-      const kb = Math.max(1, Math.round((r.bytes || 0) / 1024));
-      const roleTag = r.hasRoleBinding ? ` · 角色声线:${r.roleName}` : '';
-      if (msgEl) { msgEl.textContent = `✅ 试听就绪（引擎：${r.engineUsed}${roleTag} · ${kb} KB）`; msgEl.className = 'meta ok'; }
-    } else {
-      if (msgEl) { msgEl.textContent = '❌ ' + (r?.error || '试听失败'); msgEl.className = 'meta err'; }
-    }
-  } catch (err) {
-    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
-  } finally {
-    this.disabled = false;
-    this.textContent = orig;
-  }
-});
-
-document.getElementById('v2TtsSaveBtn')?.addEventListener('click', async function () {
-  this.disabled = true;
-  const msgEl = document.getElementById('v2TtsMsg');
-  try {
-    const r = await api('/api/voice/tts/config', 'POST', { config: collectTtsConfigFromForm() });
-    if (r?.ok && r.config) {
-      for (const kid of ['v2TtsDoubaoKey', 'v2TtsGeminiKey', 'v2TtsGcKey', 'v2TtsBreezeApiKey', 'v2TtsFishKey', 'v2TtsOpenaiKey']) {
-        const kel = document.getElementById(kid);
-        if (kel) kel.value = '';
-      }
-      fillTtsConfigForm(r.config);
-      if (typeof renderV2FeatureHub === 'function') renderV2FeatureHub();
-      if (msgEl) { msgEl.textContent = '✅ 语音合成设置已保存并热生效'; msgEl.className = 'meta ok'; }
-      showConsoleToast('✅ 语音合成设置已保存');
-    } else {
-      if (msgEl) { msgEl.textContent = '❌ ' + (r?.error || '保存失败'); msgEl.className = 'meta err'; }
-    }
-  } catch (err) {
-    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
-  } finally {
-    this.disabled = false;
-  }
-});
-
-syncTtsEnginePanels();
-void loadTtsConfig();
-
-// ── TRPG 跑团骰娘 & AI KP 配置管理 ──────────────────────────────────────────
-function fillTrpgConfigForm(cfg = {}) {
-  if (typeof window !== 'undefined') window.__trpgHydratingForm = true;
-  try {
-    const enabled = cfg.enabled === true;
-    const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
-    setChk('v2TrpgEnabled', enabled);
-    setChk('v2TrpgRoast', cfg.personaRoastOnCrit !== false);
-    setChk('v2TrpgAiTools', cfg.allowAiTools !== false);
-    const ruleEl = document.getElementById('v2TrpgRuleSet');
-    if (ruleEl) ruleEl.value = cfg.ruleSet || 'coc7';
-    const groupsEl = document.getElementById('v2TrpgAllowGroups');
-    if (groupsEl) groupsEl.value = Array.isArray(cfg.allowGroups) ? cfg.allowGroups.join(', ') : '';
-    const pill = document.getElementById('v2TrpgStatusPill');
-    if (pill) {
-      pill.textContent = enabled ? '🟢 已启用' : '⏸ 未启用';
-      pill.className = enabled ? 'pill g' : 'pill';
-    }
-  } finally {
-    if (typeof window !== 'undefined') window.__trpgHydratingForm = false;
-  }
-}
-
-async function loadTrpgConfig() {
-  try {
-    const r = await api('/api/trpg/config');
-    if (r?.ok && r.config) fillTrpgConfigForm(r.config);
-  } catch {}
-}
-
-async function refreshTrpgSheets() {
-  const box = document.getElementById('v2TrpgSheetsList');
-  if (!box) return;
-  try {
-    const r = await api('/api/trpg/sheets');
-    const items = Array.isArray(r?.items) ? r.items : [];
-    if (!items.length) {
-      box.innerHTML = '<span class="meta">暂无已录入的人物卡（群友发送 <code>.st 侦查70 hp12 san60</code> 即可录入）。</span>';
-      return;
-    }
-    box.replaceChildren();
-    for (const s of items) {
-      const row = document.createElement('div');
-      row.className = 'wake-monitor-item';
-      const top = document.createElement('div');
-      top.className = 'wake-monitor-top';
-      const title = document.createElement('strong');
-      title.textContent = `${s.name || s.userId} (${s.sessionKey})`;
-      const delBtn = document.createElement('button');
-      delBtn.type = 'button';
-      delBtn.className = 'small danger';
-      delBtn.textContent = '删除';
-      delBtn.addEventListener('click', async () => {
-        await api('/api/trpg/sheets/delete', 'POST', { sessionKey: s.sessionKey, userId: s.userId });
-        void refreshTrpgSheets();
-      });
-      top.append(title, delBtn);
-      const attrs = document.createElement('div');
-      attrs.className = 'meta';
-      attrs.textContent = Object.entries(s.attrs || {}).map(([k, v]) => `${k}:${v}`).join(' · ') || '（空卡）';
-      row.append(top, attrs);
-      box.appendChild(row);
-    }
-  } catch {}
-}
-
-document.getElementById('v2TrpgEnabled')?.addEventListener('change', function () {
-  const pill = document.getElementById('v2TrpgStatusPill');
-  if (pill) {
-    pill.textContent = this.checked ? '🟢 已启用' : '⏸ 未启用';
-    pill.className = this.checked ? 'pill g' : 'pill';
-  }
-});
-
-let __trpgAutoSaveTimer = null;
-async function saveTrpgConfigFromUi({ silentToast = false } = {}) {
-  const saveBtn = document.getElementById('v2TrpgSaveBtn');
-  if (saveBtn) saveBtn.disabled = true;
-  const msgEl = document.getElementById('v2TrpgMsg');
-  try {
-    const payload = {
-      enabled: Boolean(document.getElementById('v2TrpgEnabled')?.checked),
-      personaRoastOnCrit: Boolean(document.getElementById('v2TrpgRoast')?.checked),
-      allowAiTools: Boolean(document.getElementById('v2TrpgAiTools')?.checked),
-      ruleSet: document.getElementById('v2TrpgRuleSet')?.value || 'coc7',
-      allowGroups: document.getElementById('v2TrpgAllowGroups')?.value || '',
-    };
-    const r = await api('/api/trpg/config', 'POST', { config: payload });
-    if (r?.ok && r.config) {
-      fillTrpgConfigForm(r.config);
-      if (typeof renderV2FeatureHub === 'function') renderV2FeatureHub();
-      if (msgEl) { msgEl.textContent = '✅ 跑团骰娘设置已自动保存并热生效'; msgEl.className = 'meta ok'; }
-      if (!silentToast) showConsoleToast('✅ 跑团骰娘设置已保存');
-    } else {
-      if (msgEl) { msgEl.textContent = '❌ ' + (r?.error || '保存失败'); msgEl.className = 'meta err'; }
-    }
-  } catch (err) {
-    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
-  } finally {
-    if (saveBtn) saveBtn.disabled = false;
-  }
-}
-document.getElementById('v2TrpgSaveBtn')?.addEventListener('click', function () {
-  if (__trpgAutoSaveTimer) { clearTimeout(__trpgAutoSaveTimer); __trpgAutoSaveTimer = null; }
-  void saveTrpgConfigFromUi({ silentToast: false });
-});
-for (const id of ['v2TrpgEnabled', 'v2TrpgRoast', 'v2TrpgAiTools', 'v2TrpgRuleSet', 'v2TrpgAllowGroups']) {
-  document.getElementById(id)?.addEventListener('change', () => {
-    if (typeof window !== 'undefined' && (window.__trpgHydratingForm || window.__v2HydratingForm)) return;
-    if (__trpgAutoSaveTimer) clearTimeout(__trpgAutoSaveTimer);
-    __trpgAutoSaveTimer = setTimeout(() => {
-      __trpgAutoSaveTimer = null;
-      void saveTrpgConfigFromUi({ silentToast: true });
-    }, 280);
-  });
-}
-
-document.getElementById('v2TrpgTestBtn')?.addEventListener('click', async function () {
-  const expr = document.getElementById('v2TrpgTestInput')?.value?.trim() || '1d100';
-  const msgEl = document.getElementById('v2TrpgMsg');
-  try {
-    const r = await api('/api/trpg/test-roll', 'POST', { expr });
-    if (r?.ok) {
-      const detail = r.repeat === 1
-        ? `${r.results?.[0]?.detail || ''} = ${r.total}`
-        : (r.results || []).map((x, i) => `#${i + 1}: ${x.total}`).join(' | ');
-      if (msgEl) { msgEl.textContent = `🎲 ${expr} → ${detail}`; msgEl.className = 'meta ok'; }
-    } else {
-      if (msgEl) { msgEl.textContent = '❌ ' + (r?.error || '试掷失败'); msgEl.className = 'meta err'; }
-    }
-  } catch (err) {
-    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
-  }
-});
-
-document.getElementById('v2TrpgRefreshSheetsBtn')?.addEventListener('click', () => void refreshTrpgSheets());
-void loadTrpgConfig();
-void refreshTrpgSheets();
-
-// ── 🔍 基米求真（群聊辟谣检测）配置与记录管理 ─────────────────────────────
-function fillFactCheckConfigForm(cfg = {}) {
-  if (typeof window !== 'undefined') window.__fcHydratingForm = true;
-  try {
-    const enabled = cfg.enabled === true;
-    const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
-    const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = String(v); };
-    setChk('v2FcEnabled', enabled);
-    setChk('v2FcAutoSniff', cfg.autoSniff === true);
-    setVal('v2FcKeywords', Array.isArray(cfg.triggerKeywords) ? cfg.triggerKeywords.join(', ') : '基米求真, 求真, 查真假, 帮查真假, 这是真的吗, 真的假的');
-    setVal('v2FcCooldown', cfg.cooldownSeconds ?? 300);
-    setVal('v2FcCacheHours', cfg.cacheHours ?? 24);
-    setVal('v2FcAllowGroups', Array.isArray(cfg.allowGroups) ? cfg.allowGroups.join(', ') : '');
-    const pill = document.getElementById('v2FcStatusPill');
-    if (pill) {
-      pill.textContent = enabled ? (cfg.autoSniff ? '🟢 已启用 · 自动嗅探' : '🟢 已启用 · 主动召唤') : '⏸ 未启用';
-      pill.className = enabled ? 'pill g' : 'pill';
-    }
-  } finally {
-    if (typeof window !== 'undefined') window.__fcHydratingForm = false;
-  }
-}
-
-async function loadFactCheckConfig() {
-  try {
-    const r = await api('/api/fact-check/config');
-    if (r?.ok && r.config) fillFactCheckConfigForm(r.config);
-  } catch {}
-}
-
-async function refreshFactCheckRecords() {
-  const box = document.getElementById('v2FcRecordsList');
-  if (!box) return;
-  try {
-    const r = await api('/api/fact-check/records');
-    const items = Array.isArray(r?.items) ? r.items : [];
-    if (!items.length) {
-      box.innerHTML = '<span class="meta">暂无辟谣记录。</span>';
-      return;
-    }
-    const labelMap = { rumor: '❌ 谣言', outdated: '🕒 旧闻翻炒', exaggerated: '⚠️ 夸大/断章', true: '✅ 属实', uncertain: '❓ 无定论' };
-    box.replaceChildren();
-    for (const item of items) {
-      const row = document.createElement('div');
-      row.className = 'wake-monitor-item';
-      const top = document.createElement('div');
-      top.className = 'wake-monitor-top';
-      const title = document.createElement('strong');
-      title.textContent = `${labelMap[item.verdict] || item.verdict} · ${item.sessionKey || '-'}`;
-      const ts = document.createElement('span');
-      ts.className = 'meta';
-      ts.textContent = item.ts ? new Date(item.ts).toLocaleString('zh-CN', { hour12: false }) : '';
-      top.append(title, ts);
-      const body = document.createElement('div');
-      body.className = 'meta';
-      body.style.whiteSpace = 'pre-wrap';
-      body.textContent = item.reply || item.preview || '';
-      row.append(top, body);
-      box.appendChild(row);
-    }
-  } catch {}
-}
-
-function syncFcStatusPill() {
-  const pill = document.getElementById('v2FcStatusPill');
-  const on = Boolean(document.getElementById('v2FcEnabled')?.checked);
-  const auto = Boolean(document.getElementById('v2FcAutoSniff')?.checked);
-  if (pill) {
-    pill.textContent = on ? (auto ? '🟢 已启用 · 自动嗅探' : '🟢 已启用 · 主动召唤') : '⏸ 未启用';
-    pill.className = on ? 'pill g' : 'pill';
-  }
-}
-
-document.getElementById('v2FcEnabled')?.addEventListener('change', syncFcStatusPill);
-document.getElementById('v2FcAutoSniff')?.addEventListener('change', syncFcStatusPill);
-
-let __fcAutoSaveTimer = null;
-async function saveFactCheckConfigFromUi({ silentToast = false } = {}) {
-  const saveBtn = document.getElementById('v2FcSaveBtn');
-  if (saveBtn) saveBtn.disabled = true;
-  const msgEl = document.getElementById('v2FcMsg');
-  try {
-    const payload = {
-      enabled: Boolean(document.getElementById('v2FcEnabled')?.checked),
-      autoSniff: Boolean(document.getElementById('v2FcAutoSniff')?.checked),
-      triggerKeywords: document.getElementById('v2FcKeywords')?.value || '',
-      cooldownSeconds: Number(document.getElementById('v2FcCooldown')?.value) || 300,
-      cacheHours: Number(document.getElementById('v2FcCacheHours')?.value) || 24,
-      allowGroups: document.getElementById('v2FcAllowGroups')?.value || '',
-    };
-    const r = await api('/api/fact-check/config', 'POST', { config: payload });
-    if (r?.ok && r.config) {
-      fillFactCheckConfigForm(r.config);
-      if (typeof renderV2FeatureHub === 'function') renderV2FeatureHub();
-      if (msgEl) { msgEl.textContent = '✅ 基米求真设置已自动保存并热生效'; msgEl.className = 'meta ok'; }
-      if (!silentToast) showConsoleToast('✅ 基米求真设置已保存');
-    } else {
-      if (msgEl) { msgEl.textContent = '❌ ' + (r?.error || '保存失败'); msgEl.className = 'meta err'; }
-    }
-  } catch (err) {
-    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
-  } finally {
-    if (saveBtn) saveBtn.disabled = false;
-  }
-}
-document.getElementById('v2FcSaveBtn')?.addEventListener('click', function () {
-  if (__fcAutoSaveTimer) { clearTimeout(__fcAutoSaveTimer); __fcAutoSaveTimer = null; }
-  void saveFactCheckConfigFromUi({ silentToast: false });
-});
-for (const id of ['v2FcEnabled', 'v2FcAutoSniff', 'v2FcKeywords', 'v2FcCooldown', 'v2FcCacheHours', 'v2FcAllowGroups']) {
-  document.getElementById(id)?.addEventListener('change', () => {
-    if (typeof window !== 'undefined' && (window.__fcHydratingForm || window.__v2HydratingForm)) return;
-    if (__fcAutoSaveTimer) clearTimeout(__fcAutoSaveTimer);
-    __fcAutoSaveTimer = setTimeout(() => {
-      __fcAutoSaveTimer = null;
-      void saveFactCheckConfigFromUi({ silentToast: true });
-    }, 280);
-  });
-}
-
-document.getElementById('v2FcTestBtn')?.addEventListener('click', async function () {
-  const text = document.getElementById('v2FcTestInput')?.value?.trim() || '';
-  const msgEl = document.getElementById('v2FcMsg');
-  try {
-    const r = await api('/api/fact-check/test-detect', 'POST', { text, hasForward: false, hasMedia: false });
-    if (r?.ok) {
-      const sigs = Array.isArray(r.matchedSignals) && r.matchedSignals.length ? r.matchedSignals.join(' + ') : '无命中特征';
-      const cacheNote = r.cached ? ' · 命中24h缓存!' : '';
-      if (msgEl) {
-        msgEl.textContent = `${r.triggered ? '✅ 会触发求真' : '⏸ 不会触发'} (${r.mode || r.reason || '-'}, 疑似分=${r.score ?? 0}, ${sigs}${cacheNote})`;
-        msgEl.className = r.triggered ? 'meta ok' : 'meta';
-      }
-    } else if (msgEl) {
-      msgEl.textContent = '❌ ' + (r?.error || '试测失败');
-      msgEl.className = 'meta err';
-    }
-  } catch (err) {
-    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
-  }
-});
-
-document.getElementById('v2FcRefreshBtn')?.addEventListener('click', () => void refreshFactCheckRecords());
-document.getElementById('v2FcClearBtn')?.addEventListener('click', async () => {
-  await api('/api/fact-check/records/clear', 'POST', {});
-  await refreshFactCheckRecords();
-  showConsoleToast('🧹 已清空辟谣缓存记录');
-});
-void loadFactCheckConfig();
-void refreshFactCheckRecords();
-
-// ── 一键回复速度档位（⚡ 极速秒回 / 💬 轻快自然 / 🐢 拟真慢打）──────────────────
-const V2_REPLY_SPEED_PRESETS = {
-  instant: {
-    label: '⚡ 极速秒回',
-    summary: '私聊合并 0.5s / 群聊 0.8s · 条间 0.35~0.75s · 0 长停顿 · 首条即返',
-    wake: { messageMergeWaitMs: 800, privateMessageMergeWaitMs: 500 },
-    send: {
-      burstIntervalMinMs: 350,
-      burstIntervalMaxMs: 750,
-      longGapProbability: 0,
-      gapBaseMs: 300,
-      gapPerCharMs: 10,
-      stickerGapMs: 200,
-      fastReturnAfterFirst: true,
-    },
-  },
-  snappy: {
-    label: '💬 轻快自然',
-    summary: '私聊合并 0.6s / 群聊 1.2s · 条间 0.4~0.9s · 0 长停顿 · 首条即返',
-    wake: { messageMergeWaitMs: 1200, privateMessageMergeWaitMs: 600 },
-    send: {
-      burstIntervalMinMs: 400,
-      burstIntervalMaxMs: 900,
-      longGapProbability: 0,
-      gapBaseMs: 380,
-      gapPerCharMs: 12,
-      stickerGapMs: 240,
-      fastReturnAfterFirst: true,
-    },
-  },
-  realistic: {
-    label: '🐢 拟真慢打',
-    summary: '合并 2.0s · 条间 1.0~2.8s · 15% 长停顿 · 全发完返回',
-    wake: { messageMergeWaitMs: 2000, privateMessageMergeWaitMs: 1500 },
-    send: {
-      burstIntervalMinMs: 1000,
-      burstIntervalMaxMs: 2800,
-      longGapProbability: 0.15,
-      gapBaseMs: 800,
-      gapPerCharMs: 20,
-      stickerGapMs: 800,
-      fastReturnAfterFirst: false,
-    },
-  },
-};
-
-function syncV2ReplySpeedPills(wakeCfg = {}, sendCfg = {}) {
-  const longProb = Number(sendCfg.longGapProbability ?? 0);
-  const maxGap = Number(sendCfg.burstIntervalMaxMs ?? 750);
-  const mergeWait = Number(wakeCfg.messageMergeWaitMs ?? 2000);
-  let activeKey = '';
-  if (longProb <= 0.01 && maxGap <= 780 && mergeWait <= 900) activeKey = 'instant';
-  else if (longProb <= 0.01 && maxGap <= 1000) activeKey = 'snappy';
-  else if (longProb >= 0.1 || maxGap >= 2000) activeKey = 'realistic';
-  document.querySelectorAll('[data-v2-speed-preset]').forEach((btn) => {
-    const on = btn.dataset.v2SpeedPreset === activeKey;
-    btn.classList.toggle('is-active', on);
-    btn.setAttribute('aria-pressed', String(on));
-  });
-  const noteEl = document.getElementById('v2ReplySpeedNote');
-  if (noteEl && activeKey && V2_REPLY_SPEED_PRESETS[activeKey]) {
-    noteEl.textContent = `当前生效：${V2_REPLY_SPEED_PRESETS[activeKey].summary}`;
-  }
-}
-
-document.getElementById('v2ReplySpeedBar')?.addEventListener('click', async (ev) => {
-  const btn = ev.target?.closest?.('[data-v2-speed-preset]');
-  if (!btn) return;
-  const preset = V2_REPLY_SPEED_PRESETS[btn.dataset.v2SpeedPreset];
-  if (!preset) return;
-  btn.disabled = true;
-  try {
-    const r = await api('/api/socialV2/config', 'POST', {
-      wake: preset.wake,
-      send: preset.send,
-      activePreset: '',
-    });
-    if (!r?.ok) throw new Error(r?.error || '保存失败');
-    await loadV2Config({ preserveFocused: true });
-    showConsoleToast(`✅ 已切换至「${preset.label}」：${preset.summary}`);
-  } catch (err) {
-    showConsoleToast('❌ 切换速度档位失败：' + (err?.message ?? err));
-  } finally {
-    btn.disabled = false;
-  }
-});
-
-// ── QQ 空间物理级分组热插拔面板控制 ──────────────────────────────────────────
-function renderQzoneSnapshot(data = {}, { fillForm = false } = {}) {
-  const cfg = data.config || {};
-  const cred = data.credential || {};
-  const ledger = data.ledger || {};
-  const mcpBadge = document.getElementById('qzMcpBadge');
-  if (mcpBadge) {
-    const active = Boolean(data.mcpToolActive ?? cfg.enabled);
-    mcpBadge.textContent = active ? '🟢 MCP：已挂载 qq_qzone' : '⏸ MCP：物理卸载 (0 Schema)';
-    mcpBadge.className = active ? 'pill g' : 'pill';
-  }
-  const authBadge = document.getElementById('qzAuthBadge');
-  if (authBadge) {
-    authBadge.textContent = cred.ready ? `🔑 凭据就绪 (${cred.uin || cred.mode || 'ok'})` : `凭据通道：${cfg.cookieMode || 'onebot'}`;
-    authBadge.className = cred.ready ? 'pill g' : 'pill';
-  }
-  const clearBtn = document.getElementById('qzClearPauseBtn');
-  if (clearBtn) clearBtn.hidden = !ledger.pausedReason;
-  const sumEl = document.getElementById('qzLedgerSummary');
-  if (sumEl) {
-    const pausePart = ledger.pausedReason ? ` · ⚠️ 熔断：${ledger.pausedReason}` : '';
-    sumEl.textContent = `今日账本 (${ledger.dateStr || '-'})：说说 ${ledger.posts ?? 0}/${cfg.dailyPostLimit ?? 3} · 互动 ${ledger.interactions ?? 0}/${cfg.dailyInteractLimit ?? 20} · 日程定时已发：${ledger.autoPostedToday ? '是' : '否'}${pausePart}`;
-  }
-  if (fillForm) {
-    if (typeof window !== 'undefined') window.__qzHydratingForm = true;
-    try {
-      const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
-      const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = String(v); };
-      setChk('qzEnabled', cfg.enabled === true);
-      setChk('qzAllowAutoSchedulePost', cfg.allowAutoSchedulePost === true);
-      setChk('qzLinkStudioSelfie', cfg.linkStudioSelfie !== false);
-      setVal('qzCookieMode', cfg.cookieMode || 'onebot');
-      setVal('qzDailyPostLimit', cfg.dailyPostLimit ?? 3);
-      setVal('qzMinPostIntervalMin', cfg.minPostIntervalMin ?? 30);
-      setVal('qzDailyInteractLimit', cfg.dailyInteractLimit ?? 20);
-      setVal('qzAutoPostHour', cfg.autoPostHour ?? 20);
-      setVal('qzManualCookie', cfg.manualCookie || '');
-      setVal('qzWebhookUrl', cfg.webhookUrl || '');
-    } finally {
-      if (typeof window !== 'undefined') window.__qzHydratingForm = false;
-    }
-  }
-}
-
-async function loadQzoneStatus({ fillForm = false, verify = false } = {}) {
-  try {
-    const r = await api('/api/qzone/status' + (verify ? '?verify=1' : ''));
-    if (r?.ok) renderQzoneSnapshot(r, { fillForm });
-  } catch {}
-}
-
-let __qzAutoSaveTimer = null;
-async function saveQzoneConfigFromUi({ silentToast = false } = {}) {
-  const saveBtn = document.getElementById('qzSaveConfigBtn');
-  if (saveBtn) saveBtn.disabled = true;
-  const msgEl = document.getElementById('qzStatusMsg');
-  try {
-    const payload = {
-      enabled: Boolean(document.getElementById('qzEnabled')?.checked),
-      allowAutoSchedulePost: Boolean(document.getElementById('qzAllowAutoSchedulePost')?.checked),
-      linkStudioSelfie: Boolean(document.getElementById('qzLinkStudioSelfie')?.checked),
-      cookieMode: document.getElementById('qzCookieMode')?.value || 'onebot',
-      dailyPostLimit: Number(document.getElementById('qzDailyPostLimit')?.value ?? 3),
-      minPostIntervalMin: Number(document.getElementById('qzMinPostIntervalMin')?.value ?? 30),
-      dailyInteractLimit: Number(document.getElementById('qzDailyInteractLimit')?.value ?? 20),
-      autoPostHour: Number(document.getElementById('qzAutoPostHour')?.value ?? 20),
-      manualCookie: document.getElementById('qzManualCookie')?.value ?? '',
-      webhookUrl: document.getElementById('qzWebhookUrl')?.value?.trim() || '',
-    };
-    const r = await api('/api/qzone/config', 'POST', { config: payload });
-    if (!r?.ok) throw new Error(r?.error || '保存失败');
-    renderQzoneSnapshot(r, { fillForm: true });
-    const refreshNote = r.mcpRefreshed ? '（MCP 热插拔已刷新）' : '';
-    if (msgEl) { msgEl.textContent = `✅ 已自动保存${refreshNote}`; msgEl.className = 'meta ok'; }
-    if (!silentToast || r.mcpRefreshed) showConsoleToast(`✅ QQ 空间配置已保存${refreshNote}`);
-  } catch (err) {
-    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
-  } finally {
-    if (saveBtn) saveBtn.disabled = false;
-  }
-}
-document.getElementById('qzSaveConfigBtn')?.addEventListener('click', function () {
-  if (__qzAutoSaveTimer) { clearTimeout(__qzAutoSaveTimer); __qzAutoSaveTimer = null; }
-  void saveQzoneConfigFromUi({ silentToast: false });
-});
-for (const id of ['qzEnabled', 'qzAllowAutoSchedulePost', 'qzLinkStudioSelfie', 'qzCookieMode', 'qzDailyPostLimit', 'qzMinPostIntervalMin', 'qzDailyInteractLimit', 'qzAutoPostHour', 'qzManualCookie', 'qzWebhookUrl']) {
-  document.getElementById(id)?.addEventListener('change', () => {
-    if (typeof window !== 'undefined' && (window.__qzHydratingForm || window.__v2HydratingForm)) return;
-    if (__qzAutoSaveTimer) clearTimeout(__qzAutoSaveTimer);
-    __qzAutoSaveTimer = setTimeout(() => {
-      __qzAutoSaveTimer = null;
-      void saveQzoneConfigFromUi({ silentToast: true });
-    }, 300);
-  });
-}
-
-document.getElementById('qzTestCookieBtn')?.addEventListener('click', async function () {
-  this.disabled = true;
-  const msgEl = document.getElementById('qzStatusMsg');
-  try {
-    const r = await api('/api/qzone/test-cookie', 'POST', {});
-    if (!r?.ok) throw new Error(r?.error || '获取 Cookie 失败');
-    if (msgEl) { msgEl.textContent = `✅ Cookie 有效 (QQ=${r.uin}, 来源=${r.source || r.mode})`; msgEl.className = 'meta ok'; }
-    await loadQzoneStatus({ fillForm: false });
-  } catch (err) {
-    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
-  } finally {
-    this.disabled = false;
-  }
-});
-
-document.getElementById('qzListFeedsBtn')?.addEventListener('click', async function () {
-  this.disabled = true;
-  const msgEl = document.getElementById('qzStatusMsg');
-  try {
-    const r = await api('/api/qzone/action', 'POST', { action: 'list_feeds', count: 3 });
-    if (!r?.ok) throw new Error(r?.error || '读取说说失败');
-    const first = Array.isArray(r.feeds) && r.feeds[0] ? `最新：${r.feeds[0].content.slice(0, 32)}` : '暂无说说';
-    if (msgEl) { msgEl.textContent = `✅ 读取到 ${r.feeds?.length ?? 0} 条说说（${first}）`; msgEl.className = 'meta ok'; }
-  } catch (err) {
-    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
-  } finally {
-    this.disabled = false;
-  }
-});
-
-document.getElementById('qzClearPauseBtn')?.addEventListener('click', async function () {
-  await api('/api/qzone/clear-pause', 'POST', {});
-  await loadQzoneStatus({ fillForm: false });
-  showConsoleToast('🔓 已解除空间风控熔断');
-});
-
-document.getElementById('qzQuickPostBtn')?.addEventListener('click', async function () {
-  const input = document.getElementById('qzQuickPostInput');
-  const content = String(input?.value || '').trim();
-  if (!content) { showConsoleToast('请先输入说说内容'); return; }
-  this.disabled = true;
-  const msgEl = document.getElementById('qzStatusMsg');
-  try {
-    const r = await api('/api/qzone/action', 'POST', { action: 'publish', content });
-    if (!r?.ok) throw new Error(r?.error || '发布失败');
-    if (input) input.value = '';
-    if (msgEl) { msgEl.textContent = `✅ 已发布说说 (tid=${r.tid || 'ok'})`; msgEl.className = 'meta ok'; }
-    await loadQzoneStatus({ fillForm: false });
-  } catch (err) {
-    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
-  } finally {
-    this.disabled = false;
-  }
-});
-
-document.getElementById('qzAutoPostNowBtn')?.addEventListener('click', async function () {
-  this.disabled = true;
-  const msgEl = document.getElementById('qzStatusMsg');
-  try {
-    const r = await api('/api/qzone/action', 'POST', { action: 'auto_post_now' });
-    if (!r?.ok) throw new Error(r?.error || '试发日程说说失败');
-    if (msgEl) { msgEl.textContent = `✅ 已发日程说说：${String(r.content || '').slice(0, 36)}`; msgEl.className = 'meta ok'; }
-    await loadQzoneStatus({ fillForm: false });
-  } catch (err) {
-    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
-  } finally {
-    this.disabled = false;
-  }
-});

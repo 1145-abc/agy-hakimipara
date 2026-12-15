@@ -56,7 +56,7 @@ export function attachOneBotEventDispatch(bot, ctx) {
       return;
     }
     try {
-      await handleIncoming('group', event.group_id, event, getCfg());
+      await handleIncoming('group', event.group_id, event, getCfg(), { liveOneBot: true });
     } catch (error) {
       log?.('处理群消息出错:', error?.message ?? error);
     }

@@ -25,6 +25,7 @@ import { agentsValue, SessionStats, sessionRows } from './lib/stats.mjs';
 import { Updater, UPDATE_INTERVAL_MS } from './lib/updater.mjs';
 
 const MINUTE = 60000;
+const SIDECAR_PKG_VERSION = (() => { try { return JSON.parse(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'package.json'), 'utf8')).version || ''; } catch { return ''; } })();
 const log = message => console.log(`[hagemi] ${message}`);
 if (trustSystemCerts()) log('using the system certificate store');
 
@@ -70,7 +71,7 @@ const panelPort = Number(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || process.env
 const hostProvidedToken = Boolean(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN);
 const panelToken = process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN || (hostProvidedToken ? '' : randomBytes(18).toString('hex'));
 const preloadFile = join(appDataDir, 'lib', 'node_modules', 'sidecar_sdk', 'preload.js');
-const scripts = { pane: rendererSource({ embedded: true }).source, desktop: rendererSource({ desktop: true }).source };
+const resolvePanelScript = host => rendererSource(host === 'desktop' ? { desktop: true } : { embedded: true }).source;
 let boundPanelPort = 0;
 const panel = new PanelServer({
   port: panelPort,
@@ -80,7 +81,7 @@ const panel = new PanelServer({
   log,
   files: {
     page: panelPage,
-    script: host => scripts[host] || scripts.pane,
+    script: resolvePanelScript,
     preload: () => { try { return readFileSync(preloadFile, 'utf8'); } catch { return ''; } },
     art: readArt,
   },
@@ -98,6 +99,7 @@ try { justUpdated = JSON.parse(readFileSync(updatedFile, 'utf8')); } catch { /* 
 const updater = new Updater({
   root: resolve(dirname(fileURLToPath(import.meta.url)), '..', '..'),
   installedRoot: join(geminiDir, 'config', 'plugins', 'agy-hakimipara'),
+  dataDir,
   log,
   autoInstall: () => settings.value.autoInstallUpdates,
   onChange: update => pets.broadcast({ t: 'update', update }),
@@ -379,6 +381,7 @@ function syncSidecarManifest() {
   if (!boundPanelPort) return;
   writePetSidecarManifest(manifestDirs, {
     pid: process.pid,
+    version: SIDECAR_PKG_VERSION,
     port: boundPanelPort,
     token: panelToken,
     dormant,
@@ -496,6 +499,7 @@ async function handleAdminRequest(reqObj = {}) {
     return {
       ok: true,
       pid: process.pid,
+      version: SIDECAR_PKG_VERSION,
       port: boundPanelPort,
       dormant,
       masterEnabled: !dormant,
@@ -517,6 +521,10 @@ async function handleAdminRequest(reqObj = {}) {
   if (action === 'check_upstream_update') {
     const update = await updater.check();
     return { ok: true, update };
+  }
+  if (action === 'install_upstream_update') {
+    const update = await updater.install();
+    return { ok: update.phase !== 'error', update };
   }
   if (dormant && action !== 'shutdown') {
     return { ok: false, dormant: true, error: '桌宠总开关当前已关闭，处于休眠状态' };
@@ -547,6 +555,10 @@ async function handleAdminRequest(reqObj = {}) {
   if (action === 'chat_send') {
     const msg = await chat.send({ text: reqObj.text || '', image: reqObj.image || null });
     return { ok: true, reply: msg, chat: chat.state() };
+  }
+  if (action === 'shutdown') {
+    setTimeout(shutdown, 40);
+    return { ok: true, shuttingDown: true };
   }
   if (action === 'chat_clear') {
     chat.clear();

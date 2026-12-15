@@ -1,0 +1,286 @@
+<section id="section-onboarding-status" data-page="onboarding" class="card span-all ob-status-card">
+          <div class="ob-status-head">
+            <span class="ob-status-dot" id="obStatusDot"></span>
+            <div style="flex:1;min-width:0">
+              <div class="ob-status-title" id="obStatusTitle">正在读取连接状态…</div>
+              <div class="meta" id="obStatusSub"></div>
+            </div>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <button type="button" class="small" id="obStatusTestBtn">测试连接</button>
+              <button type="button" class="small primary" id="obStatusEditBtn">修改连接</button>
+            </div>
+          </div>
+          <div class="ob-status-chips" id="obStatusChips"></div>
+          <div id="onebotWarn" class="lg-callout-banner is-warn" style="display:none">
+            <b><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m10.3 3.9-8.1 14a2 2 0 0 0 1.7 3h16.2a2 2 0 0 0 1.7-3l-8.1-14a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4.5M12 17h.01"/></svg>OneBot 机器人连接已建立，但接收状态异常</b>
+            <div class="meta" style="margin:4px 0" id="onebotWarnHint"></div>
+            <div class="meta" id="onebotWarnDiag">最近一个上游事件包：<b id="onebotWarnPkt">unknown</b>；机器人状态：<b id="onebotWarnGood">unknown</b>。</div>
+            <div class="meta" style="margin:4px 0">请点击上方「测试连接」，并检查你的 NapCat / LLOneBot / Lagrange 客户端是否处于 QQ 在线状态且开启了心跳事件。</div>
+          </div>
+        </section>
+
+        <section id="section-onboarding-step2" data-page="onboarding" class="card span-all">
+          <h2 data-note="保存后热重连，无需重启客户端"><span class="ob-step-pill">1</span>连接 OneBot 机器人</h2>
+          <div class="meta">通过标准 <b>OneBot v11 协议</b> 连接你自己运行的机器人客户端（NapCat / LLOneBot / SnowLuma / OpenQQ / Lagrange）。</div>
+
+          <div class="ob-import-hero">
+            <label class="u-mb-6" for="obImportPathInput"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5a2 2 0 0 1 2-2h4.2l2 2.2H19a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>自动识别本机机器人（推荐）</label>
+            <div class="row u-row-wrap">
+              <input type="text" id="obImportPathInput" class="u-flex-1-min240" placeholder="留空自动扫描常见目录，或粘贴 NapCat / LLOneBot / SnowLuma / OpenQQ / Lagrange 目录路径">
+              <button type="button" class="primary" id="obImportLocalBtn">自动识别并填入</button>
+            </div>
+            <div class="meta u-mt-6" id="obImportMsg">自动扫描本机常见协议端配置，只读填入端口与令牌，不修改原程序文件。</div>
+          </div>
+
+          <details class="settings-group" id="obManualPresetDetails" style="margin:10px 0 12px">
+            <summary>或手动选择机器人框架与查看配置指引</summary>
+            <div class="settings-content">
+              <div id="obPresetGrid" class="ob-preset-grid">加载预设中…</div>
+              <div id="obGuideBox" class="ob-guide-box">
+                <strong id="obGuideTitle">接入步骤指引</strong>
+                <ol id="obGuideSteps"></ol>
+              </div>
+            </div>
+          </details>
+
+          <label>连接方式</label>
+          <div class="ob-mode-tabs v2-main-tabs" id="obModeTabs" role="tablist" aria-label="OneBot 连接方式">
+            <button type="button" data-ob-mode="ws-reverse" class="v2-main-tab active is-active" role="tab" aria-selected="true">
+              <div class="ob-mode-head"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m17 3 4 4-4 4"/><path d="M3 11V9a2 2 0 0 1 2-2h16"/><path d="m7 21-4-4 4-4"/><path d="M21 13v2a2 2 0 0 1-2 2H3"/></svg><span>反向 WebSocket（最省心）</span></div>
+              <div class="meta">机器人在后台主动连入本插件，免开额外端口</div>
+            </button>
+            <button type="button" data-ob-mode="ws" class="v2-main-tab" role="tab" aria-selected="false">
+              <div class="ob-mode-head"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/></svg><span>正向 WebSocket（单端口）</span></div>
+              <div class="meta">插件主动连接机器人的 WS 服务端（收发合一）</div>
+            </button>
+            <button type="button" data-ob-mode="hybrid" class="v2-main-tab" role="tab" aria-selected="false">
+              <div class="ob-mode-head"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span>正向 WS + HTTP API</span></div>
+              <div class="meta">同时使用正向 WS 收事件与 HTTP 调动作</div>
+            </button>
+          </div>
+
+          <div id="obReverseBox">
+            <label>本插件反向 WebSocket 监听地址（复制到机器人网络配置中）</label>
+            <div class="ob-copy-box">
+              <code id="obReverseUrlText">ws://127.0.0.1:3120/onebot/v11/ws</code>
+              <button type="button" class="small" id="obCopyReverseBtn">复制地址</button>
+              <button type="button" class="small" id="obCopyOpenqqJsonBtn" hidden>复制 OpenQQ reverseWs 片段</button>
+            </div>
+          </div>
+
+          <div id="obForwardBox" hidden>
+            <label for="obWsUrl">机器人正向 WebSocket 地址 (wsUrl)</label>
+            <input type="text" id="obWsUrl" placeholder="ws://127.0.0.1:3001">
+          </div>
+
+          <div id="obHttpBox" hidden>
+            <label for="obHttpUrl">机器人 HTTP API 地址 (httpUrl，可选兜底)</label>
+            <input type="text" id="obHttpUrl" placeholder="http://127.0.0.1:3000">
+          </div>
+
+          <div class="u-mt-12">
+            <label for="obAccessToken">OneBot Access Token（鉴权令牌，建议设置以防本机其他程序误连） <span class="meta" id="obTokenSavedBadge"></span></label>
+            <div class="row">
+              <input class="u-flex-1" type="password" id="obAccessToken" placeholder="留空表示不修改已有令牌（若首次无令牌可留空或点右侧生成）" autocomplete="new-password">
+              <button type="button" class="small" id="obToggleTokenVis">显示</button>
+              <button type="button" class="small" id="obGenTokenBtn">随机生成</button>
+            </div>
+          </div>
+
+          <div class="row" style="margin-top:16px;flex-wrap:wrap;gap:10px">
+            <button type="button" class="primary" id="obSaveConnectBtn">保存并立即重连</button>
+            <button type="button" id="obTestConnBtn">测试连接状态</button>
+            <span class="meta" id="obSaveMsg" role="status"></span>
+          </div>
+          <div id="obProbeResult" class="ob-probe-result" hidden></div>
+
+          <details class="settings-group" id="obAdvancedDetails" style="margin-top:14px">
+            <summary>高级选项</summary>
+            <div class="settings-content">
+              <div class="row" style="gap:16px 24px;flex-wrap:wrap">
+                <label class="inline-check-label" style="display:flex;align-items:center;gap:8px;margin:0;width:auto;cursor:pointer"><input type="checkbox" id="obClearToken" style="width:auto;flex:0 0 auto"><span>清空已保存的 Token（无密码连接）</span></label>
+                <label class="inline-check-label" style="display:flex;align-items:center;gap:8px;margin:0;width:auto;cursor:pointer"><input type="checkbox" id="obTokenInQuery" style="width:auto;flex:0 0 auto"><span>正向连接时同时附加 <code>?access_token=</code> 查询参数</span></label>
+              </div>
+              <div class="row" style="margin-top:10px;flex-wrap:wrap;gap:8px;align-items:center">
+                <label class="u-no-shrink" for="obReversePath">反向 WS 自定义路径后缀</label>
+                <input type="text" id="obReversePath" placeholder="/onebot/v11/ws" style="max-width:260px">
+                <span class="meta">默认 <code>/onebot/v11/ws</code>，通常保持默认即可。</span>
+              </div>
+              <div class="ob-danger-zone">
+                <button type="button" class="small danger" id="obResetConnBtn" title="断开当前 OneBot 连接并清空之前保存的框架、端口与 Access Token，不影响白名单和角色记忆">清理旧连接方式</button>
+                <span class="meta">断开当前连接并清空保存的框架、地址与 Token；白名单、AI 引擎与角色记忆不受影响。</span>
+              </div>
+            </div>
+          </details>
+        </section>
+
+        <section id="section-onboarding-launcher" data-page="onboarding" class="card span-all">
+          <div class="bili-section-head">
+            <h2><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09Z"/><path d="m12 15-3-3a22 22 0 0 1 3.8-9.4A12.9 12.9 0 0 1 21 3a12.9 12.9 0 0 1-.4 8.2A22 22 0 0 1 12 15Z"/></svg>协议端后台守护</h2>
+            <span class="pill" id="obLauncherBadge">未启动</span>
+          </div>
+          <p class="meta">无窗口后台托管协议端进程，实时接管日志并随桥接退出自动清理。<span class="apple-help-tip" tabindex="0" role="note" aria-label="查看后台守护说明" data-tip="配置协议端可执行文件路径（如 sl.exe / napcat）后，桥接启动时通过 windowsHide 静默拉起进程，避免终端黑窗占屏或误触关闭。">?</span></p>
+          <div class="setting-list u-mt-8">
+            <label class="setting-row u-pointer">
+              <div class="setting-row-info">
+                <span class="setting-row-title">桥接启动时自动在后台无黑窗拉起协议端</span>
+                <div class="setting-row-desc">勾选后每次打开控制台或重启桥接会自动静默拉起协议端。</div>
+              </div>
+              <div class="setting-row-ctrl"><input type="checkbox" id="obLauncherEnabled"></div>
+            </label>
+            <label class="setting-row u-pointer">
+              <div class="setting-row-info">
+                <span class="setting-row-title">协议端意外退出时自动退避重启</span>
+                <div class="setting-row-desc">非手动停止时自动尝试重新拉起（2 分钟内连续崩溃 5 次自动熔断保护）。</div>
+              </div>
+              <div class="setting-row-ctrl"><input type="checkbox" id="obLauncherAutoRestart" checked></div>
+            </label>
+          </div>
+          <div class="row u-row-wrap-mt">
+            <label style="min-width:120px">协议端程序路径</label>
+            <input class="u-flex-1-min220" type="text" id="obLauncherPath" placeholder="例如 C:\SnowLuma\SnowLuma.exe 或 sl.exe">
+          </div>
+          <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">
+            <label style="min-width:120px">启动参数(可选)</label>
+            <input class="u-flex-1-min160" type="text" id="obLauncherArgs" placeholder="如 --headless 或留空">
+            <label style="min-width:100px">工作目录(可选)</label>
+            <input class="u-flex-1-min160" type="text" id="obLauncherCwd" placeholder="留空自动取程序所在目录">
+          </div>
+          <div class="row u-row-wrap-mt">
+            <button type="button" class="primary small" id="obLauncherSaveBtn">保存托管配置</button>
+            <button type="button" class="small" id="obLauncherStartBtn">▶ 后台无窗启动</button>
+            <button type="button" class="small" id="obLauncherRestartBtn">重启协议端</button>
+            <button type="button" class="small is-subtle-danger" id="obLauncherStopBtn">停止</button>
+            <button type="button" class="small" id="obLauncherWechatBtn">一键填入微信 3.9 本地桥</button>
+            <button type="button" class="small" id="obLauncherRefreshBtn">刷新日志</button>
+            <button type="button" class="small is-subtle-danger" id="obLauncherClearLogBtn">清空日志</button>
+            <span class="meta" id="obLauncherMsg" role="status"></span>
+          </div>
+          <div id="obWechatEnvBox" class="meta" style="margin-top:8px;line-height:1.6" hidden></div>
+          <details class="u-mt-10">
+            <summary class="u-summary-title"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4h11a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="M8.5 9h7M8.5 13h7M8.5 17h4.5"/></svg>协议端实时日志</summary>
+            <div class="console-log-wrap">
+              <button type="button" class="small console-log-copy" data-copy-pre="obLauncherLogs">复制</button>
+              <pre id="obLauncherLogs" class="console-log-pre">暂无协议端输出日志（点击「▶ 后台无窗启动」后实时接管输出）。</pre>
+            </div>
+          </details>
+        </section>
+
+        <section id="section-onboarding-wechat-dual" data-page="onboarding" class="card span-all">
+          <div class="bili-section-head">
+            <h2><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 14.5a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>微信并发通道</h2>
+            <div class="row" style="gap:6px">
+              <span class="pill" id="wxDualConnBadge">未连接</span>
+              <span class="pill" id="wxDualProcBadge">未启动</span>
+            </div>
+          </div>
+          <p class="meta">独立反向 WebSocket 通道，与 QQ 同步在线、会话物理隔离。<span class="apple-help-tip" tabindex="0" role="note" aria-label="查看微信通道说明" data-tip="默认路径 /onebot/v11/wechat，不占用 QQ 通道；可使用内置一键微信 3.9 本地桥，或将外部微信 OneBot v11 协议端连入下方地址。">?</span></p>
+          <div class="wx-connect-box u-mt-8">
+            <div class="wx-connect-row">
+              <span class="wx-connect-label">接入地址 (反向 WebSocket)</span>
+              <code class="wx-connect-url" id="wxDualWsUrl">ws://127.0.0.1:3120/onebot/v11/wechat</code>
+              <div class="wx-connect-actions">
+                <button type="button" class="small primary" id="wxDualCopyWsBtn">复制接入地址</button>
+                <button type="button" class="small" data-view="sessions">去白名单勾选微信群 →</button>
+              </div>
+            </div>
+            <div class="meta wx-connect-steps">三步接入：① 登录桌面微信 3.9.x → ② 点击「一键启动微信通道」→ ③ 在白名单页勾选允许发言的会话。</div>
+          </div>
+          <div class="setting-list u-mt-8">
+            <label class="setting-row u-pointer">
+              <div class="setting-row-info">
+                <span class="setting-row-title">桥接启动时自动拉起微信本地桥（与 QQ 同步上线）</span>
+                <div class="setting-row-desc">勾选后每次启动桥接会自动在后台无窗启动微信 3.9 并发通道。</div>
+              </div>
+              <div class="setting-row-ctrl"><input type="checkbox" id="wxDualAutoStart"></div>
+            </label>
+          </div>
+          <div class="row u-row-wrap-mt">
+            <label class="u-minw-110">微信机器人昵称</label>
+            <input class="u-flex-1-min180" type="text" id="wxDualSelfName" placeholder="如 微信哈基米">
+            <label class="u-minw-110">监听会话过滤</label>
+            <input type="text" id="wxDualWatch" placeholder="可选，逗号分隔群名/好友名，留空监听全部" style="flex:1.4;min-width:220px">
+          </div>
+          <div class="row u-row-wrap-mt">
+            <label class="u-minw-110">主人微信 ID</label>
+            <input class="u-flex-1-min220" type="text" id="wxDualOwnerId" placeholder="可选：填主人微信数字映射 ID（如 800000001）或备注名，与 QQ 私聊及桌宠双向互通猫的记忆">
+          </div>
+          <div class="row u-row-wrap-mt">
+            <button type="button" class="primary small" id="wxDualStartBtn">▶ 一键启动微信通道</button>
+            <button type="button" class="small" id="wxDualRestartBtn">重启微信通道</button>
+            <button type="button" class="small is-subtle-danger" id="wxDualStopBtn">停止微信通道</button>
+            <button type="button" class="small" id="wxDualSaveBtn">保存微信配置</button>
+            <button type="button" class="small" id="wxDualCheckEnvBtn">检测微信环境</button>
+            <button type="button" class="small" id="wxDualRefreshBtn">刷新</button>
+            <button type="button" class="small is-subtle-danger" id="wxDualClearLogBtn">清空日志</button>
+            <span class="meta" id="wxDualMsg" role="status"></span>
+          </div>
+          <div id="wxDualEnvBox" class="meta" style="margin-top:8px;line-height:1.6" hidden></div>
+          <details class="u-mt-10">
+            <summary class="u-summary-title"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4h11a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="M8.5 9h7M8.5 13h7M8.5 17h4.5"/></svg>微信通道实时日志</summary>
+            <div class="console-log-wrap">
+              <button type="button" class="small console-log-copy" data-copy-pre="wxDualLogs">复制</button>
+              <pre id="wxDualLogs" class="console-log-pre">暂无微信并发通道日志（点击「▶ 一键启动微信通道」即可与 QQ 同时在线）。</pre>
+            </div>
+          </details>
+        </section>
+
+        <section id="section-onboarding-checklist" data-page="onboarding" class="card span-all">
+          <h2 data-note="已完成的项目会自动折叠"><span class="ob-step-pill">2</span>收尾检查清单</h2>
+          <div class="ob-checklist">
+            <details class="settings-group ob-check-item" id="obCheckAgy">
+              <summary><span id="obCheckAgyTitle">AI 引擎：检测中…</span></summary>
+              <div class="settings-content">
+                <div class="meta" id="obCheckAgyDesc">支持纯客户端内置引擎或独立 agy CLI。</div>
+                <div class="row u-mt-8">
+                  <button type="button" class="small primary" data-view="overview" data-target="section-engine">前往模型与引擎设置 →</button>
+                </div>
+              </div>
+            </details>
+
+            <details class="settings-group ob-check-item" id="obCheckMcp" open>
+              <summary><span id="obCheckMcpTitle">MCP 权限放行规则（3 条）</span></summary>
+              <div class="settings-content">
+                <div class="meta">前往 <b>Antigravity 设置 → Permissions → MCP</b> 添加以下 3 条 <code>Allow</code> 规则，避免后台会话卡在人工审批：<span class="apple-help-tip" tabindex="0" role="note" aria-label="查看 MCP 放行原理" data-tip="客户端默认对首次 MCP 工具调用需手动点 Allow，而猫猫会话默认后台归档隐藏，预先放行此 3 条沙箱命名空间即可免审批顺畅回复。">?</span></div>
+                <div id="obMcpAllowRulesList" style="display:flex;flex-direction:column;gap:8px;margin:10px 0">
+                  <div class="ob-copy-box">
+                    <code class="ob-mcp-rule-code u-flex-1">agy-hakimipara_onebot/*</code>
+                    <span class="meta">核心收发/记忆/表情包</span>
+                    <button type="button" class="small" data-copy-mcp-rule="agy-hakimipara_onebot/*">复制</button>
+                  </div>
+                  <div class="ob-copy-box">
+                    <code class="ob-mcp-rule-code u-flex-1">agy-hakimipara_onebot-host/*</code>
+                    <span class="meta">桥接状态检测</span>
+                    <button type="button" class="small" data-copy-mcp-rule="agy-hakimipara_onebot-host/*">复制</button>
+                  </div>
+                  <div class="ob-copy-box">
+                    <code class="ob-mcp-rule-code u-flex-1">agy-hakimipara_web-search-safe/*</code>
+                    <span class="meta">受控联网搜索</span>
+                    <button type="button" class="small" data-copy-mcp-rule="agy-hakimipara_web-search-safe/*">复制</button>
+                  </div>
+                </div>
+                <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center">
+                  <button type="button" class="small primary" id="obCopyMcpRulesBtn">一次复制全部 3 条</button>
+                  <button type="button" class="small" id="obMarkMcpDoneBtn">我已在客户端设置里添加</button>
+                  <span class="meta" id="obCopyMcpRulesMsg">兜底保护已启用：若卡审批会自动带 <code>[需授权]</code> 浮现到客户端侧栏。</span>
+                </div>
+              </div>
+            </details>
+
+            <details class="settings-group ob-check-item" id="obCheckWhitelist">
+              <summary><span id="obCheckWhitelistTitle">白名单与管理员：检测中…</span></summary>
+              <div class="settings-content">
+                <div class="meta" id="obCheckWhitelistDesc">只有勾选的 QQ 群或私聊好友，猫猫才会接收和回复。</div>
+                <div class="row u-mt-8">
+                  <button type="button" class="small primary" data-view="sessions" data-target="section-sessions">前往勾选群与好友白名单 →</button>
+                </div>
+              </div>
+            </details>
+          </div>
+        </section>
+
+        <div class="page-jump-nav v2-main-tabs span-all" id="biliJumpNav" data-page="bilibili" role="tablist" aria-label="B站接入功能分组">
+          <button type="button" class="v2-main-tab is-active" data-jump-target="section-bili-config" role="tab" aria-selected="true"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6.5" width="18" height="13" rx="2.6"/><path d="m8 2.5 4 4 4-4"/><path d="M9 12v2M15 12v2"/></svg>账号与消息监听</button>
+          <button type="button" class="v2-main-tab" data-jump-target="section-bili-roam" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polygon points="16.2 7.8 14.1 14.1 7.8 16.2 9.9 9.9 16.2 7.8"/></svg>自主逛片漫游</button>
+          <button type="button" class="v2-main-tab" data-jump-target="section-bili-test-dm" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="9.5 7.5 16.5 12 9.5 16.5 9.5 7.5"/><rect x="3" y="4" width="18" height="16" rx="2.6"/></svg>私信与视频测试</button>
+        </div>

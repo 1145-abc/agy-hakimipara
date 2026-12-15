@@ -16,6 +16,7 @@ import { normalizeOwnerProactiveState } from '../owner-proactive.js';
 import { sanitizeForwardId } from '../forward.js';
 import { truncateText } from '../md-to-plain.js';
 import { createAsyncAtomicJsonWriter } from '../v2-hybrid-speedup.js';
+import { recordSoftError } from '../runtime-error-telemetry.js';
 
 export function createSocialV2Persistence({
   cfg,
@@ -44,8 +45,17 @@ export function createSocialV2Persistence({
   // Only use partial writes after this process has committed a complete baseline.
   let baseline = null;
   const dirtyKeys = new Set();
+  let dirtyAllScan = false;
   let batchTimer = null;
   let exportTimer = null;
+  let lastCommittedPaused = false;
+  let lastCommittedQuarantineSig = '{}';
+  const lastCommittedJsonByKey = new Map();
+  const persistenceStats = {
+    fullCommits: 0,
+    incrementalCommits: 0,
+    skippedUnchangedSessions: 0,
+  };
 
   function snapshot(keys) {
     const obj = {
@@ -118,37 +128,83 @@ export function createSocialV2Persistence({
     clearTimeout(batchTimer);
     clearTimeout(exportTimer);
     batchTimer = exportTimer = null;
+    dirtyAllScan = false;
     dirtyKeys.clear();
+  }
+
+  function buildJsonOnlySnapshotObject() {
+    return snapshot(socialV2.conversations.keys());
+  }
+
+  function updateFingerprintsFromObject(obj) {
+    lastCommittedPaused = Boolean(obj.paused);
+    lastCommittedQuarantineSig = JSON.stringify(obj.quarantinedConversations || {});
+    for (const [k, v] of Object.entries(obj.conversations || {})) {
+      lastCommittedJsonByKey.set(k, JSON.stringify(v));
+    }
+    for (const k of [...lastCommittedJsonByKey.keys()]) {
+      if (!socialV2.conversations.has(k)) lastCommittedJsonByKey.delete(k);
+    }
   }
 
   function buildSocialV2SnapshotObject() {
     clearBatch();
     const obj = snapshot(socialV2.conversations.keys());
-    baseline = commitSnapshot(obj, true) ? new Map(socialV2.conversations) : null;
+    if (commitSnapshot(obj, true)) {
+      baseline = new Map(socialV2.conversations);
+      updateFingerprintsFromObject(obj);
+      persistenceStats.fullCommits += 1;
+    } else {
+      baseline = null;
+    }
     return obj;
   }
 
   function persistChanges() {
     batchTimer = null;
-    // A removed/replaced conversation, including a same-size key swap, requires
-    // a full transaction. Never prune the database against a partial snapshot.
     let partial = baseline && baseline.size === socialV2.conversations.size;
     if (partial) {
       for (const [key, state] of baseline) {
         if (socialV2.conversations.get(key) !== state) { partial = false; break; }
       }
     }
+    const checkAll = dirtyAllScan;
+    dirtyAllScan = false;
     try {
-      if (partial && commitSnapshot(snapshot(dirtyKeys), false)) {
-        dirtyKeys.clear();
-        // Bound JSON staleness under continuous input. The shutdown hook also
-        // includes this pending export, even if the async writer is idle.
-        exportTimer ??= setTimeout(() => {
-          exportTimer = null;
-          socialV2AsyncWriter.schedule(buildSocialV2SnapshotObject);
-        }, 5000);
-        exportTimer.unref?.();
-        return;
+      if (partial) {
+        const candidateKeys = checkAll ? [...socialV2.conversations.keys()] : [...dirtyKeys];
+        const snap = snapshot(candidateKeys);
+        const qSig = JSON.stringify(snap.quarantinedConversations || {});
+        const metaChanged = lastCommittedPaused !== Boolean(snap.paused) || lastCommittedQuarantineSig !== qSig;
+        const filteredConvs = {};
+        let changedCnt = 0;
+        for (const [k, v] of Object.entries(snap.conversations || {})) {
+          const ser = JSON.stringify(v);
+          if (checkAll && lastCommittedJsonByKey.get(k) === ser) {
+            persistenceStats.skippedUnchangedSessions += 1;
+            continue;
+          }
+          filteredConvs[k] = v;
+          lastCommittedJsonByKey.set(k, ser);
+          changedCnt += 1;
+        }
+        if (changedCnt === 0 && !metaChanged) {
+          dirtyKeys.clear();
+          return;
+        }
+        const deltaObj = { ...snap, conversations: filteredConvs };
+        if (commitSnapshot(deltaObj, false)) {
+          lastCommittedPaused = Boolean(snap.paused);
+          lastCommittedQuarantineSig = qSig;
+          persistenceStats.incrementalCommits += 1;
+          dirtyKeys.clear();
+          exportTimer ??= setTimeout(() => {
+            exportTimer = null;
+            socialV2AsyncWriter.schedule(buildJsonOnlySnapshotObject);
+          }, 5000);
+          exportTimer.unref?.();
+          return;
+        }
       }
     } catch (error) {
       log('增量保存会话失败，改用完整快照:', error?.message ?? error);
@@ -172,18 +228,45 @@ export function createSocialV2Persistence({
     }
   }
 
-  function saveSocialV2State({ immediate = false, key } = {}) {
-    if (immediate) {
-      flushSocialV2StateNow();
+  function scheduleSaveInternal(key, keys) {
+    if (Array.isArray(keys) && keys.length > 0 && baseline && keys.every((k) => baseline.has(k))) {
+      for (const k of keys) dirtyKeys.add(k);
+      batchTimer ??= setTimeout(persistChanges, 350);
+      batchTimer.unref?.();
       return;
     }
-    if (key && baseline?.has(key) && !socialV2AsyncWriter.isPending()) {
+    if (key && baseline?.has(key)) {
       dirtyKeys.add(key);
       batchTimer ??= setTimeout(persistChanges, 350);
       batchTimer.unref?.();
       return;
     }
+    // 无参调用但会话集合结构未增删时，自动按内存 JSON 指纹仅增量写变更会话，彻底杜绝无参调用冲掉增量优化
+    if (!key && !keys && baseline && baseline.size > 0 && baseline.size === socialV2.conversations.size) {
+      let sameRefs = true;
+      for (const [bk, bst] of baseline) {
+        if (socialV2.conversations.get(bk) !== bst) { sameRefs = false; break; }
+      }
+      if (sameRefs) {
+        dirtyAllScan = true;
+        batchTimer ??= setTimeout(persistChanges, 350);
+        batchTimer.unref?.();
+        return;
+      }
+    }
     socialV2AsyncWriter.schedule(buildSocialV2SnapshotObject);
+  }
+
+  function saveSocialV2State({ immediate = false, key, keys, defer = false } = {}) {
+    if (immediate) {
+      flushSocialV2StateNow();
+      return;
+    }
+    if (defer) {
+      setImmediate(() => scheduleSaveInternal(key, keys));
+      return;
+    }
+    scheduleSaveInternal(key, keys);
   }
 
   globalThis.__qqCatFlushSocialV2State = () => {
@@ -375,11 +458,18 @@ export function createSocialV2Persistence({
         })();
         if (fileStamp !== null && nowStamp !== null && fileStamp !== nowStamp) {
           log('⚠️ state/social-v2.json 在本次加载期间被其它进程改写，跳过回写以免覆盖更新的状态（是否误开了第二个桥接实例？）');
+        } else if (hasRuntimeSnap && !jsonEditedOffline) {
+          socialV2AsyncWriter.schedule(buildJsonOnlySnapshotObject);
         } else {
           saveSocialV2State();
         }
       }
+      if (!baseline && runtimeDb?.upsertSessionStatesBatch) {
+        baseline = new Map(socialV2.conversations);
+        updateFingerprintsFromObject(snapshot(socialV2.conversations.keys()));
+      }
     } catch (error) {
+      recordSoftError('social-v2-persistence.load', error);
       log('读取 socialV2 状态失败:', error?.message ?? error);
     }
   }
@@ -516,5 +606,6 @@ export function createSocialV2Persistence({
     flushSocialV2StateNow,
     saveSocialV2State,
     loadSocialV2State,
+    getPersistenceStats: () => ({ ...persistenceStats }),
   };
 }

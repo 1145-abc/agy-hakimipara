@@ -1,3 +1,4 @@
+import { noteSimpleQuestion } from './simple-question-budget.js';
 import { loadMonitor } from '../load-monitor.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,7 +16,34 @@ import {
   segmentsToText as defaultSegmentsToText,
 } from './bootstrap-fs-and-lock.js';
 
+// 同一条入站消息共用起点；批量 @、整群回退及引用内的 @ 不追加等待窗口。
+// 即使底层 WS 切换 HTTP 或第三方适配器忽略 timeoutMs，入站队列也能按时恢复。
+const NAME_BUDGET_MS = 120;
+const QUOTE_BUDGET_MS = 280;
+
+async function readBefore(stage, deadline, current, commits, read) {
+  const started = performance.now();
+  const remaining = deadline - Date.now();
+  if (remaining <= 0 || !current()) return null;
+  let timer;
+  let closed = false;
+  const expired = new Promise(resolve => { timer = setTimeout(() => resolve(null), remaining); });
+  const active = () => !closed && Date.now() < deadline && current();
+  const effects = [];
+  try {
+    const value = await Promise.race([read({ active, deadline, expired, effects }), expired]);
+    if (!active()) return null;
+    commits.push(...effects);
+    return value;
+  } finally {
+    closed = true;
+    clearTimeout(timer);
+    loadMonitor.sample(stage, performance.now() - started);
+  }
+}
+
 export function createIncomingCommandAndChatHandler({
+  sessionRegistry = null,
   ROOT,
   MAX_MEDIA_COUNT,
   MAX_MEDIA_STORE_PER_KEY,
@@ -135,6 +163,7 @@ export function createIncomingCommandAndChatHandler({
   appendSocialV2Poke,
   getSocialV2State,
   scheduleWakeV2,
+  warmIncomingMediaForWake = null,
   isPokeBlockedByOverride,
   appendActivity,
   log,
@@ -176,7 +205,13 @@ export function createIncomingCommandAndChatHandler({
     const key = convKey(group != null ? 'group' : 'private', String(group ?? event.user_id),
       event._channel === 'wechat' ? 'wechat' : 'qq');
     for (const ticket of intake.get(key)?.pending ?? []) {
-      if (!ticket.id || ticket.id !== String(event.message_id)) continue;
+      const recalled = String(event.message_id);
+      if (ticket.quotes?.has(recalled) && !ticket.dispatching) {
+        ticket.quotes.delete(recalled);
+        // 引用正文已拼入待提交消息时，宁可放弃该条也不能提交撤回的媒体和转发权限。
+        if (ticket.resolvedQuotes.has(recalled)) ticket.staleQuote = true;
+      }
+      if (!ticket.id || ticket.id !== recalled) continue;
       ticket.recalled = true;
       if (!ticket.dispatching) ticket.release();
     }
@@ -215,6 +250,20 @@ export function createIncomingCommandAndChatHandler({
       return { handled: true };
     }
     if (ticket && currentMode === 'reserved2') reserve(ticket, key, event);
+    const bounded = ticket?.lane && incomingChannel === 'qq' && cfg.socialV2?.fastPath?.enabled !== false
+      && Array.isArray(event.message) && event.message.some(seg => seg?.type === 'at' || seg?.type === 'reply');
+    if (bounded && event.message.some(seg => seg?.type === 'reply')) {
+      ticket.quotes = new Set(event.message.filter(seg => seg?.type === 'reply').map(seg => String(seg.data?.id)));
+      ticket.resolvedQuotes = new Set();
+    }
+    const start = Date.now();
+    const sourceBot = bounded ? getBot?.() : null;
+    const epoch = sourceBot?._connectionEpoch;
+    const httpEpoch = sourceBot?._httpEpoch;
+    const current = () => !ticket?.recalled && !ticket?.staleQuote
+      && (!sourceBot || (getBot() === sourceBot && sourceBot._connectionEpoch === epoch && sourceBot._httpEpoch === httpEpoch))
+      && isSessionAllowedInCurrentMode(key);
+    const commits = [];
     const atPromiseByQq = new Map();
     const resolveAtName = (qq) => {
       if (kind !== 'group') return Promise.resolve(null);
@@ -230,21 +279,69 @@ export function createIncomingCommandAndChatHandler({
         if (activeNick && qqKey === String(event.self_id ?? activeSelfId ?? '')) {
           return activeNick;
         }
-        return resolveGroupMemberName(event.group_id, qq, incomingChannel);
+        if (!bounded) return resolveGroupMemberName(event.group_id, qq, incomingChannel);
+        return readBefore('intakeNameMs', start + NAME_BUDGET_MS, current, commits,
+          scope => resolveGroupMemberName(event.group_id, qq, incomingChannel, scope));
       })();
       atPromiseByQq.set(qqKey, p);
       return p;
     };
     const quotedForwardIds = [];
     const quotedMediaList = [];
+    const quotedMetaList = [];
     const replyPromiseById = new Map();
     let resolvedReplyInfoCount = 0;
+    const lookupLocalRecentReplyInfo = (msgKey) => {
+      if (!msgKey || currentMode !== 'reserved2' || typeof getSocialV2State !== 'function') return null;
+      const stLocal = getSocialV2State(key);
+      const pools = [stLocal?.recentMessages, stLocal?.unread];
+      for (const pool of pools) {
+        if (!Array.isArray(pool)) continue;
+        const hit = pool.findLast((m) => m && !m.recalled && String(m.messageId ?? '') === msgKey);
+        if (!hit) continue;
+        const cleanText = String(hit.plain || hit.text || '')
+          .replace(/\s*\[画面:[^\]]*\]/g, '')
+          .trim()
+          .slice(0, 200);
+        const fallbackUid = hit.userId != null
+          ? String(hit.userId)
+          : (hit.isSelf && (event.self_id ?? getSelfUserId?.()) != null ? String(event.self_id ?? getSelfUserId()) : null);
+        return {
+          sender: String(hit.sender || ''),
+          text: cleanText,
+          userId: fallbackUid,
+          forwardIds: Array.isArray(hit.forwardIds) ? [...hit.forwardIds] : [],
+          media: Array.isArray(hit.media) ? [...hit.media] : [],
+          seq: hit.seq ?? null,
+        };
+      }
+      return null;
+    };
     const resolveReply = (messageId) => {
       const msgKey = String(messageId ?? '');
       if (replyPromiseById.has(msgKey)) return replyPromiseById.get(msgKey);
       const p = (async () => {
-        const info = await resolveReplyInfo(kind, id, messageId, event.self_id, incomingChannel);
-        if (info && typeof info === 'object') resolvedReplyInfoCount += 1;
+        let info = bounded
+          ? await readBefore('intakeQuoteMs', start + QUOTE_BUDGET_MS, () => ticket.quotes.has(msgKey) && current(), commits,
+            scope => resolveReplyInfo(kind, id, messageId, event.self_id, incomingChannel, { ...scope, resolveAtName }))
+          : await resolveReplyInfo(kind, id, messageId, event.self_id, incomingChannel);
+        if (bounded && !ticket.quotes.has(msgKey)) return null;
+        if (!info && current()) {
+          info = lookupLocalRecentReplyInfo(msgKey);
+        }
+        if (info && typeof info === 'object') {
+          if (bounded) ticket.resolvedQuotes.add(msgKey);
+          resolvedReplyInfoCount += 1;
+          quotedMetaList.push({
+            messageId: msgKey,
+            seq: info.seq ?? null,
+            sender: String(info.sender || ''),
+            text: String(info.text || ''),
+            userId: info.userId ?? null,
+            forwardIds: Array.isArray(info.forwardIds) ? [...info.forwardIds] : [],
+            media: Array.isArray(info.media) ? [...info.media] : [],
+          });
+        }
         if (info?.forwardIds?.length) {
           for (const fid of info.forwardIds) {
             if (!quotedForwardIds.includes(fid)) quotedForwardIds.push(fid);
@@ -328,7 +425,8 @@ export function createIncomingCommandAndChatHandler({
       textContent = parsedSegs.textContent;
       plainContent = parsedSegs.plainContent;
       if (parsedSegs.hasReplySegment) {
-        quoteTargetIsSelf = resolvedReplyInfoCount > 0
+        // 未核实的引用只能显示占位，不能以二次 get_msg 重新开启等待或补授权限。
+        quoteTargetIsSelf = bounded || resolvedReplyInfoCount > 0
           ? parsedSegs.quoteTargetIsSelf
           : (typeof isQuoteTargetSelf === 'function'
             ? await isQuoteTargetSelf(rawSegments, kind, id, event.self_id, incomingChannel)
@@ -344,13 +442,13 @@ export function createIncomingCommandAndChatHandler({
         if (resolvedReplyInfoCount > 0 && event.self_id != null) {
           const infos = await Promise.all([...replyPromiseById.values()]);
           quoteTargetIsSelf = infos.some((info) => info?.userId != null && String(info.userId) === String(event.self_id));
-        } else if (typeof isQuoteTargetSelf === 'function') {
+        } else if (!bounded && typeof isQuoteTargetSelf === 'function') {
           quoteTargetIsSelf = await isQuoteTargetSelf(rawSegments, kind, id, event.self_id, incomingChannel);
         }
       }
     }
     const mediaList = [...directMedia, ...quotedMediaList].slice(0, MAX_MEDIA_COUNT);
-    if (ticket?.recalled || !isSessionAllowedInCurrentMode(key)) return { handled: true };
+    if (!current()) return { handled: true };
     if (!plainContent && !quoteTargetIsSelf) return { handled: true };
     const isOwner = checkOwner(event.user_id, incomingChannel);
     if (autoAsr && mediaList.some(m => m?.kind === 'audio')) {
@@ -380,7 +478,9 @@ export function createIncomingCommandAndChatHandler({
       await ticket.previous;
       loadMonitor.sample('intakeQueueMs', performance.now() - waitAt);
     }
-    if (ticket?.recalled || !isSessionAllowedInCurrentMode(key)) return { handled: true };
+    if (!current()) return { handled: true };
+    // 解析期间只准备缓存变更；通过撤回、权限、连接代际检查并轮到本消息时才提交。
+    for (const commit of commits) commit();
     if (ticket) ticket.dispatching = true;
     const seqRef = event.message_seq != null ? String(event.message_seq) : '';
     const refsToStore = [...new Set([messageRef, seqRef].filter(Boolean))];
@@ -436,6 +536,7 @@ export function createIncomingCommandAndChatHandler({
       mediaList,
       messageRef,
       quotedForwardIds,
+      quotedMetaList,
       quoteTargetIsSelf,
       isOwner,
       roleState,
@@ -498,6 +599,8 @@ export function createIncomingCommandAndChatHandler({
         forgetAgentToken(key);
         socialV2.conversations.delete(key);
         seenForwardIds.delete(key);
+        sessionRegistry?.cleanupSession?.({ key, sessionId: old, preserveTransport: true });
+        sessionRegistry?.sweepBoundedStores?.();
         saveSocialV2State();
         saveState();
         try { await withTimeout(api.stopSessionWork(old), DSH_CONTROL_TIMEOUT_MS, 'stopSessionWork'); }
@@ -713,11 +816,21 @@ export function createIncomingCommandAndChatHandler({
       appendActivity(`${key} 收到拍一拍事件（非 reserved2，仅记录）：${senderId} -> ${targetId}`);
       return;
     }
+    const POKE_MEMBER_NAME_BUDGET_MS = 450;
     let sender = senderId;
     if (kind === 'group' && senderId) {
+      let pokeTimer = null;
       try {
-        sender = await resolveGroupMemberName(Number(id), senderId, pokeChannel) || senderId;
-      } catch {}
+        const resolvedName = await Promise.race([
+          Promise.resolve(resolveGroupMemberName(Number(id), senderId, pokeChannel)),
+          new Promise((resolve) => {
+            pokeTimer = setTimeout(() => resolve(''), POKE_MEMBER_NAME_BUDGET_MS);
+          }),
+        ]);
+        sender = resolvedName || senderId;
+      } catch {} finally {
+        if (pokeTimer) clearTimeout(pokeTimer);
+      }
     }
     const targetIsSelf = !!targetId && selfId != null && String(targetId) === String(selfId);
     const isOwner = typeof isOwnerUser === 'function'
@@ -747,9 +860,9 @@ export function createIncomingCommandAndChatHandler({
     }
   }
 
-  async function handleIncoming(kind, id, event, cfg) {
+  async function handleIncoming(kind, id, event, cfg, { liveOneBot = false } = {}) {
     const receivedAt = Date.now();
-    const ticket = {};
+    const ticket = { liveOneBot };
     try {
       const prep = await preprocessIncomingMessage(kind, id, event, cfg, ticket);
       if (!prep || prep.handled || ticket.recalled) return;
@@ -768,6 +881,7 @@ export function createIncomingCommandAndChatHandler({
       mediaList,
       messageRef,
       quotedForwardIds,
+      quotedMetaList = [],
       quoteTargetIsSelf,
       isOwner,
       roleState,
@@ -891,7 +1005,20 @@ export function createIncomingCommandAndChatHandler({
         ? (sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id))
         : (sanitizeDisplayName(event.sender?.nickname || event.sender?.card) || '私聊');
       const allForwardIds = [...new Set([...extractForwardIds(event.message ?? []), ...quotedForwardIds])];
-      appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, allForwardIds, receivedAt);
+      const incoming = appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, allForwardIds, receivedAt);
+      // QQ 的 @ 段与正文不一定有空格。仅给实时、明确点名后的纯文字保留断句提示；
+      // 展示、权限、发给模型的原文及落盘快照均不改变。
+      if (incoming && ticket.liveOneBot && kind === 'group' && incomingChannel === 'qq'
+        && selfUserId && String(event.self_id) === String(selfUserId)
+        && !mediaList.length && !allForwardIds.length && Array.isArray(event.message)) {
+        const offset = event.message[0]?.type === 'reply' ? 1 : 0;
+        const at = event.message[offset];
+        const body = event.message[offset + 1];
+        if (event.message.length === offset + 2 && at?.type === 'at' && String(at.data?.qq) === String(selfUserId)
+          && body?.type === 'text' && typeof body.data?.text === 'string' && body.data.text.length <= 200) {
+          Object.defineProperty(incoming, 'mergeBody', { value: body.data.text.trim() });
+        }
+      }
       if (kind === 'group') {
         observeSmartChimeIncoming(getSocialV2State(key), { isOwner, now: Date.now() });
       }
@@ -916,6 +1043,9 @@ export function createIncomingCommandAndChatHandler({
       }
       const st = getSocialV2State(key);
 
+      if (incomingChannel === 'qq' && cfg.socialV2?.fastPath?.simpleQuestionCompact === true) {
+        noteSimpleQuestion(key, st.unread?.at(-1), event, receivedAt, selfUserId);
+      }
       const fcCfg = cfg.socialV2?.factCheck ?? {};
       const isAtOnlyGroup = kind === 'group' && resolveSessionWakeOverrideV2(key)?.preset === 'at_only';
       const isAtOnlyForFc = isAtOnlyGroup;
@@ -923,11 +1053,49 @@ export function createIncomingCommandAndChatHandler({
       const explicitAtSelfForRepeat = Boolean(effectiveSelfIdForRepeat)
         && Array.isArray(event?.message)
         && event.message.some((seg) => seg?.type === 'at' && String(seg.data?.qq) === effectiveSelfIdForRepeat);
-      const fcTrigger = detectFactCheckTrigger({
+      const replySegIds = Array.isArray(event?.message)
+        ? [...new Set(event.message.filter((s) => s?.type === 'reply' && s?.data?.id != null).map((s) => String(s.data.id).trim()).filter(Boolean))]
+        : [];
+      const extractStableMediaKeys = (items) => (Array.isArray(items)
+        ? [...new Set(items.map((m) => {
+          const rawFile = String(m?.file || m?.fileId || '').trim();
+          if (rawFile && !/^base64:\/\//i.test(rawFile)) {
+            return path.basename(rawFile.split('?')[0]);
+          }
+          return '';
+        }).filter((s) => s.length >= 6))]
+        : []);
+
+      let effFcTextContent = textContent;
+      let effFcMediaList = Array.isArray(mediaList) ? [...mediaList] : [];
+      let effFcForwardIds = [...allForwardIds];
+      let resolvedQuoteMeta = quotedMetaList[0] || null;
+      const findLocalMsgByMessageId = (msgId) => {
+        if (!msgId) return null;
+        for (const pool of [st.recentMessages, st.unread]) {
+          if (!Array.isArray(pool)) continue;
+          const hit = pool.findLast((m) => m && !m.recalled && String(m.messageId ?? '') === String(msgId));
+          if (hit) return hit;
+        }
+        return null;
+      };
+      const localQuotedMsg = replySegIds.length > 0 ? findLocalMsgByMessageId(replySegIds[0]) : null;
+      if (replySegIds.length > 0 && localQuotedMsg) {
+        if (!effFcMediaList.length && Array.isArray(localQuotedMsg.media) && localQuotedMsg.media.length) {
+          effFcMediaList = [...localQuotedMsg.media].slice(0, MAX_MEDIA_COUNT);
+        }
+        if (Array.isArray(localQuotedMsg.forwardIds) && localQuotedMsg.forwardIds.length) {
+          effFcForwardIds = [...new Set([...effFcForwardIds, ...localQuotedMsg.forwardIds])];
+        }
+      }
+
+      // 先探测是否命中求真；若用户引用了更早历史消息且 280ms 入站预算内超时未取到引用详情，在主动求真分支放宽至 1800ms 二次补取
+      let fcTrigger = detectFactCheckTrigger({
         plainContent,
-        textContent,
-        hasForward: allForwardIds.length > 0,
-        hasMedia: mediaList.length > 0,
+        textContent: effFcTextContent,
+        hasForward: effFcForwardIds.length > 0,
+        hasMedia: effFcMediaList.length > 0,
+        mediaKeys: extractStableMediaKeys(effFcMediaList),
         sessionKey: key,
         config: isAtOnlyForFc ? { ...fcCfg, autoSniff: false } : fcCfg,
         atOnly: isAtOnlyForFc,
@@ -935,8 +1103,85 @@ export function createIncomingCommandAndChatHandler({
         now: Date.now(),
         lastAutoAt: factCheckAutoCooldown.get(key) || 0,
       });
+
+      if (
+        fcTrigger.triggered
+        && fcTrigger.mode === 'manual'
+        && replySegIds.length > 0
+        && !resolvedQuoteMeta
+        && !localQuotedMsg
+        && typeof resolveReplyInfo === 'function'
+      ) {
+        try {
+          const lateInfo = await withTimeout(
+            resolveReplyInfo(kind, id, replySegIds[0], event.self_id, incomingChannel),
+            1800,
+            'factCheckQuoteFallback',
+          );
+          if (lateInfo && typeof lateInfo === 'object') {
+            resolvedQuoteMeta = {
+              messageId: replySegIds[0],
+              seq: null,
+              sender: String(lateInfo.sender || ''),
+              text: String(lateInfo.text || ''),
+              userId: lateInfo.userId ?? null,
+              forwardIds: Array.isArray(lateInfo.forwardIds) ? [...lateInfo.forwardIds] : [],
+              media: Array.isArray(lateInfo.media) ? [...lateInfo.media] : [],
+            };
+            if (resolvedQuoteMeta.media.length && !effFcMediaList.length) {
+              effFcMediaList = resolvedQuoteMeta.media.slice(0, MAX_MEDIA_COUNT);
+            }
+            if (resolvedQuoteMeta.forwardIds.length) {
+              effFcForwardIds = [...new Set([...effFcForwardIds, ...resolvedQuoteMeta.forwardIds])];
+            }
+            if (effFcTextContent.includes('[引用消息]') && (resolvedQuoteMeta.sender || resolvedQuoteMeta.text)) {
+              const qParts = [resolvedQuoteMeta.sender, resolvedQuoteMeta.text].filter(Boolean);
+              effFcTextContent = effFcTextContent.replace('[引用消息]', `[引用 ${qParts.join('：')}]`);
+            }
+            fcTrigger = detectFactCheckTrigger({
+              plainContent,
+              textContent: effFcTextContent,
+              hasForward: effFcForwardIds.length > 0,
+              hasMedia: effFcMediaList.length > 0,
+              mediaKeys: extractStableMediaKeys(effFcMediaList),
+              sessionKey: key,
+              config: isAtOnlyForFc ? { ...fcCfg, autoSniff: false } : fcCfg,
+              atOnly: isAtOnlyForFc,
+              explicitAtBot: explicitAtSelfForRepeat,
+              now: Date.now(),
+              lastAutoAt: factCheckAutoCooldown.get(key) || 0,
+            });
+          }
+        } catch {}
+      }
+
       if (fcTrigger.triggered) {
-        const cachedFc = fcTrigger.fingerprint
+        // 若引用解析或二次补取拿到了被引用图片/转发，同步写回当前入库消息与 messageMediaStore，确保快照预缓存与 qq_get_message_images 均可直接读取
+        if (replySegIds.length > 0) {
+          if (incoming && effFcTextContent !== incoming.text) {
+            incoming.text = effFcTextContent;
+          }
+          if (effFcMediaList.length > 0) {
+            if (incoming && (!Array.isArray(incoming.media) || incoming.media.length === 0)) {
+              incoming.media = [...effFcMediaList];
+              incoming.hasMedia = true;
+            }
+            let mediaByRef = messageMediaStore.get(key);
+            if (!mediaByRef) {
+              mediaByRef = new Map();
+              messageMediaStore.set(key, mediaByRef);
+            }
+            for (const refKey of [messageRef, incoming?.seq != null ? String(incoming.seq) : '', replySegIds[0], localQuotedMsg?.seq != null ? String(localQuotedMsg.seq) : ''].filter(Boolean)) {
+              if (!mediaByRef.has(refKey)) mediaByRef.set(refKey, effFcMediaList);
+            }
+          }
+          if (effFcForwardIds.length > 0 && incoming && (!Array.isArray(incoming.forwardIds) || incoming.forwardIds.length === 0)) {
+            incoming.forwardIds = [...effFcForwardIds];
+            incoming.hasForward = true;
+          }
+        }
+
+        const cachedFc = fcTrigger.fingerprint && factCheckStore
           ? factCheckStore.lookupCache(fcTrigger.fingerprint, fcCfg.cacheHours)
           : null;
         if (cachedFc) {
@@ -963,25 +1208,77 @@ export function createIncomingCommandAndChatHandler({
             return;
           }
         } else {
-          const recentUnread = Array.isArray(st.unread) ? st.unread.slice(-5) : [];
-          const mergedForwardIds = [...new Set([
-            ...allForwardIds,
-            ...recentUnread.flatMap((m) => (Array.isArray(m?.forwardIds) ? m.forwardIds : [])),
-          ])];
-          const anyMedia = mediaList.length > 0
-            || recentUnread.some((m) => m?.hasMedia || (Array.isArray(m?.media) && m.media.length > 0));
+          const hasExplicitQuote = replySegIds.length > 0;
+          const selfCarriesPayload = effFcMediaList.length > 0 || effFcForwardIds.length > 0;
+          let targetForwardIds = [];
+          let targetHasMedia = false;
+          let quotedTarget = null;
+          let targetMessageRefs = [];
+
+          if (hasExplicitQuote) {
+            const qId = replySegIds[0];
+            targetForwardIds = [...effFcForwardIds];
+            targetHasMedia = effFcMediaList.length > 0 || Boolean(localQuotedMsg?.hasMedia);
+            const imgMsgId = effFcMediaList.length > 0 && messageRef
+              ? messageRef
+              : String(localQuotedMsg?.messageId || qId);
+            quotedTarget = {
+              messageId: qId,
+              seq: localQuotedMsg?.seq ?? resolvedQuoteMeta?.seq ?? null,
+              imageMessageId: targetHasMedia ? imgMsgId : '',
+              sender: String(resolvedQuoteMeta?.sender || localQuotedMsg?.sender || ''),
+              preview: String(resolvedQuoteMeta?.text || localQuotedMsg?.plain || localQuotedMsg?.text || '')
+                .replace(/\s*\[画面:[^\]]*\]/g, '')
+                .trim()
+                .slice(0, 120),
+              hasMedia: targetHasMedia,
+              forwardIds: targetForwardIds,
+            };
+            targetMessageRefs = [...new Set([
+              messageRef,
+              incoming?.seq != null ? String(incoming.seq) : '',
+              qId,
+              localQuotedMsg?.seq != null ? String(localQuotedMsg.seq) : '',
+            ].filter(Boolean))];
+          } else if (selfCarriesPayload) {
+            targetForwardIds = [...effFcForwardIds];
+            targetHasMedia = effFcMediaList.length > 0;
+            targetMessageRefs = [...new Set([
+              messageRef,
+              incoming?.seq != null ? String(incoming.seq) : '',
+            ].filter(Boolean))];
+          } else {
+            const priorUnread = (Array.isArray(st.unread) ? st.unread : [])
+              .filter((m) => m && !m.isSelf && m !== incoming)
+              .slice(-3);
+            const latestPayloadMsg = [...priorUnread].reverse().find(
+              (m) => m?.hasMedia || (Array.isArray(m?.media) && m.media.length > 0) || (Array.isArray(m?.forwardIds) && m.forwardIds.length > 0),
+            );
+            if (latestPayloadMsg) {
+              targetForwardIds = Array.isArray(latestPayloadMsg.forwardIds) ? [...latestPayloadMsg.forwardIds] : [];
+              targetHasMedia = Boolean(latestPayloadMsg.hasMedia || (Array.isArray(latestPayloadMsg.media) && latestPayloadMsg.media.length > 0));
+              targetMessageRefs = [...new Set([
+                latestPayloadMsg.messageId != null ? String(latestPayloadMsg.messageId) : '',
+                latestPayloadMsg.seq != null ? String(latestPayloadMsg.seq) : '',
+              ].filter(Boolean))];
+            }
+          }
+
           const directive = buildFactCheckDirective({
             mode: fcTrigger.mode,
             sender,
-            hasForward: mergedForwardIds.length > 0,
-            forwardIds: mergedForwardIds,
-            hasMedia: anyMedia,
+            hasForward: targetForwardIds.length > 0,
+            forwardIds: targetForwardIds,
+            hasMedia: targetHasMedia,
+            quotedTarget,
           });
           pendingFactCheckByKey.set(key, {
             fingerprint: fcTrigger.fingerprint,
             mode: fcTrigger.mode,
             preview: plainContent.slice(0, 80),
             directive,
+            quotedTarget,
+            targetMessageRefs,
             at: Date.now(),
           });
           if (fcTrigger.mode === 'auto') {
@@ -1024,6 +1321,9 @@ export function createIncomingCommandAndChatHandler({
       } else {
         const reason = evaluateWakeTriggerV2(key, st, event, kind, textContent, plainContent, quoteTargetIsSelf);
         if (reason) {
+          if (mediaList.length > 0 && typeof warmIncomingMediaForWake === 'function') {
+            try { warmIncomingMediaForWake(key, messageRef ?? incoming?.seq, mediaList); } catch {}
+          }
           if (!st.bootstrapSent) {
             st.bootstrapSent = true;
             saveSocialV2State({ key });
@@ -1046,7 +1346,26 @@ export function createIncomingCommandAndChatHandler({
             appendActivity(`${key} [silence_judge] 旁路拦截低价值唤醒 (score=${judge.score}, ${judge.reason})`);
             log(`[silence_judge] ${key} 0 Token 拦截唤醒 (${reason}, score=${judge.score}, ${judge.reason})`);
           } else {
-            scheduleWakeV2(key, reason);
+            // atMention 还可能来自引用。只有正常入站、刚刚通过去重及全部消息钩子的
+            // 单条显式 @ + 纯文字才附带一次性提示；不写入快照、排队项或回放。
+            const direct = cfg.socialV2?.fastPath?.directAtTurbo === true && reason === 'atMention'
+              && incoming && ticket.liveOneBot && !ticket.recalled && !ticket.previous
+              && ticket.lane?.pending.size === 1 && incomingChannel === 'qq' && kind === 'group'
+              && event.post_type === 'message' && event.message_type === 'group' && event.sub_type === 'normal'
+              && Math.abs(receivedAt - Number(event.time) * 1000) <= 5000
+              && /^-?[1-9]\d*$/.test(ticket.id) && /^[1-9]\d*$/.test(String(event.user_id))
+              && explicitAtSelfForRepeat && String(event.self_id) === String(selfUserId)
+              && event.message.length === 2 && event.message[0]?.type === 'at'
+              && event.message[1]?.type === 'text' && typeof event.message[1].data?.text === 'string'
+              && !quoteTargetIsSelf && !mediaList.length && !allForwardIds.length;
+            if (direct) {
+              scheduleWakeV2(key, reason, null, {
+                msg: incoming, text: event.message[1].data.text.trim(),
+                intakeClear: () => !intake.has(key) && getSelfUserId() === selfUserId,
+              });
+            } else {
+              scheduleWakeV2(key, reason);
+            }
           }
         } else {
           extendPendingMessageMergeV2(key, st);

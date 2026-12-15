@@ -1,7 +1,60 @@
+import { createDomainContextFacade } from './domain-context-facade.js';
+import { assembleConsoleTemplate } from '../console-template-assembler.js';
+import { readConsoleHtmlCached } from '../console-template-assembler.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
+
+const STATIC_ASSET_GZIP_CACHE = new Map();
+const MAX_STATIC_GZIP_ENTRIES = 64;
+const STATIC_ASSET_STAT_TTL_MS = 1500;
+
+export function negotiateGzipPayload(req, rawPayload, minBytes = 1024) {
+  const buf = Buffer.isBuffer(rawPayload) ? rawPayload : Buffer.from(String(rawPayload ?? ''), 'utf8');
+  const acceptEnc = String(req?.headers?.['accept-encoding'] || '');
+  if (buf.length < minBytes || !/\bgzip\b/i.test(acceptEnc)) {
+    return { body: buf, gzipped: false };
+  }
+  return { body: zlib.gzipSync(buf, { level: 1 }), gzipped: true };
+}
+
+export function negotiateGzipPayloadAsync(req, rawPayload, minBytes = 1024) {
+  const buf = Buffer.isBuffer(rawPayload) ? rawPayload : Buffer.from(String(rawPayload ?? ''), 'utf8');
+  const acceptEnc = String(req?.headers?.['accept-encoding'] || '');
+  if (buf.length < minBytes || !/\bgzip\b/i.test(acceptEnc)) {
+    return Promise.resolve({ body: buf, gzipped: false });
+  }
+  return new Promise((resolve) => {
+    zlib.gzip(buf, { level: 1 }, (err, compressed) => {
+      if (err || !compressed) resolve({ body: buf, gzipped: false });
+      else resolve({ body: compressed, gzipped: true });
+    });
+  });
+}
+
+export function readStaticAssetWithGzipCache(absPath, { nowMs = Date.now(), statTtlMs = STATIC_ASSET_STAT_TTL_MS } = {}) {
+  const cached = STATIC_ASSET_GZIP_CACHE.get(absPath);
+  if (cached && statTtlMs > 0 && (nowMs - cached.checkedAt) < statTtlMs) {
+    return cached;
+  }
+  const st = fs.statSync(absPath);
+  const sig = st.mtimeMs + ':' + st.size;
+  if (cached && cached.sig === sig) {
+    cached.checkedAt = nowMs;
+    return cached;
+  }
+  const raw = fs.readFileSync(absPath);
+  const gz = raw.length >= 1024 ? zlib.gzipSync(raw, { level: 6 }) : null;
+  const entry = { sig, raw, gz, checkedAt: nowMs };
+  if (STATIC_ASSET_GZIP_CACHE.size >= MAX_STATIC_GZIP_ENTRIES) {
+    const oldest = STATIC_ASSET_GZIP_CACHE.keys().next().value;
+    if (oldest) STATIC_ASSET_GZIP_CACHE.delete(oldest);
+  }
+  STATIC_ASSET_GZIP_CACHE.set(absPath, entry);
+  return entry;
+}
 
 export function startConsoleServerRuntime(deps) {
   const {
@@ -164,6 +217,7 @@ export function startConsoleServerRuntime(deps) {
     onebotLauncher,
     priceTable,
     extensionManager,
+    extensionMarket,
     refImageStore,
     trpgStore,
     factCheckStore,
@@ -245,6 +299,7 @@ export function startConsoleServerRuntime(deps) {
     applyStickerNoteV2,
     assertGroupMember,
     backupPresetFile,
+    invalidateRolePresetCache,
     resolveWechatLauncherConfig,
     normalizeWechatConfig,
     isWechatKey,
@@ -411,44 +466,73 @@ export function startConsoleServerRuntime(deps) {
     writeRoleState,
   } = deps;
 
-  const isLiveAgentToken = (token) => {
-    if (typeof token !== 'string' || !token) return false;
-    for (const st of socialV2.conversations.values()) {
-      if (st?.agentToken && tokenEq(token, st.agentToken)) return true;
+  const v2AgentTokenIndex = new Map();
+  const biliAgentTokenIndex = new Map();
+
+  const lookupV2SessionByAgentToken = (token) => {
+    if (typeof token !== 'string' || !token) return null;
+    const cachedKey = v2AgentTokenIndex.get(token);
+    if (cachedKey) {
+      const st = socialV2.conversations.get(cachedKey);
+      if (st?.agentToken && tokenEq(token, st.agentToken)) {
+        return [cachedKey, st];
+      }
+      v2AgentTokenIndex.delete(token);
     }
-    for (const bTok of biliRuntime.sessionTokens.values()) {
-      if (bTok && tokenEq(token, bTok)) return true;
+    v2AgentTokenIndex.clear();
+    let matched = null;
+    for (const [k, st] of socialV2.conversations.entries()) {
+      if (st?.agentToken) {
+        v2AgentTokenIndex.set(st.agentToken, k);
+        if (!matched && tokenEq(token, st.agentToken)) matched = [k, st];
+      }
     }
-    return false;
+    return matched;
   };
 
-  const isBiliAgentToken = (token) => {
-    if (typeof token !== 'string' || !token) return false;
-    for (const bTok of biliRuntime.sessionTokens.values()) {
-      if (bTok && tokenEq(token, bTok)) return true;
+  const lookupBiliSessionByAgentToken = (token) => {
+    if (typeof token !== 'string' || !token) return null;
+    const cachedBKey = biliAgentTokenIndex.get(token);
+    if (cachedBKey) {
+      const bTok = biliRuntime.sessionTokens.get(cachedBKey);
+      if (bTok && tokenEq(token, bTok)) return [cachedBKey, bTok];
+      biliAgentTokenIndex.delete(token);
     }
-    return false;
+    biliAgentTokenIndex.clear();
+    let matched = null;
+    for (const [bKey, bTok] of biliRuntime.sessionTokens.entries()) {
+      if (bTok) {
+        biliAgentTokenIndex.set(bTok, bKey);
+        if (!matched && tokenEq(token, bTok)) matched = [bKey, bTok];
+      }
+    }
+    return matched;
   };
+
+  const isLiveAgentToken = (token) => Boolean(lookupV2SessionByAgentToken(token) || lookupBiliSessionByAgentToken(token));
+
+  const isBiliAgentToken = (token) => Boolean(lookupBiliSessionByAgentToken(token));
 
   const resolveAgentTokenIdentity = (token) => {
     if (typeof token !== 'string' || !token) {
       return { valid: false, kind: 'unknown', key: '', mid: '' };
     }
-    for (const [k, st] of socialV2.conversations.entries()) {
-      if (st?.agentToken && tokenEq(token, st.agentToken)) {
-        const isOwnerChat = typeof isOwnerChatSessionKey === 'function'
-          ? isOwnerChatSessionKey(k)
-          : isOwnerQqSessionKey(k);
-        return {
-          valid: true,
-          kind: isOwnerChat ? 'qq-owner' : 'qq-other',
-          channel: String(k).startsWith('wechat:') ? 'wechat' : 'qq',
-          key: k,
-          mid: '',
-        };
-      }
+    const v2Hit = lookupV2SessionByAgentToken(token);
+    if (v2Hit) {
+      const [k] = v2Hit;
+      const isOwnerChat = typeof isOwnerChatSessionKey === 'function'
+        ? isOwnerChatSessionKey(k)
+        : isOwnerQqSessionKey(k);
+      return {
+        valid: true,
+        kind: isOwnerChat ? 'qq-owner' : 'qq-other',
+        channel: String(k).startsWith('wechat:') ? 'wechat' : 'qq',
+        key: k,
+        mid: '',
+      };
     }
-    for (const [bKey, bTok] of biliRuntime.sessionTokens.entries()) {
+    const biliHit = lookupBiliSessionByAgentToken(token);
+    for (const [bKey, bTok] of (biliHit ? [biliHit] : [])) {
       if (bTok && tokenEq(token, bTok)) {
         const dmMatch = /^bili-dm:(\d{1,20})$/.exec(bKey);
         if (dmMatch) {
@@ -514,7 +598,8 @@ export function startConsoleServerRuntime(deps) {
   const qqAvatarCache = new Map();
   let server = null;
 
-  const bridgeRouter = createBridgeRouter({
+  const bridgeRouter = createBridgeRouter(createDomainContextFacade({
+    sessionRegistry: deps.sessionRegistry,
     getCfg,
     ROOT,
     CODE_ROOT,
@@ -598,6 +683,7 @@ export function startConsoleServerRuntime(deps) {
     triggerBiliRoamShare,
     resolveBiliStickerFilePath,
     SENSITIVE_RE,
+    rememberProtectedCredential: deps.rememberProtectedCredential || (() => {}),
     hasKnownTokenFragment,
     redactSensitiveText,
     redactKnownTokensOnly,
@@ -623,6 +709,7 @@ export function startConsoleServerRuntime(deps) {
     saveState,
     saveSocialV2State,
     extensionManager,
+    extensionMarket,
     getStickerEntries,
     setStickerEntries,
     get stickerStoreWritable() { return getStickerStoreWritable(); },
@@ -677,6 +764,7 @@ export function startConsoleServerRuntime(deps) {
     assertGroupMember,
     atomicWriteText,
     backupPresetFile,
+    invalidateRolePresetCache,
     get bot() { return getBot(); },
     get wechatBot() { return getWechatBot(); },
     get wechatLauncher() { return getWechatLauncher(); },
@@ -932,7 +1020,7 @@ export function startConsoleServerRuntime(deps) {
     withTimeout,
     writeRoleContent,
     writeRoleState,
-  });
+  }));
 
   const runtimeSidecarToken = String(
     process.env.QQ_CAT_SIDECAR_TOKEN
@@ -994,7 +1082,6 @@ export function startConsoleServerRuntime(deps) {
           ...(obj.status ? { status: obj.status } : {}),
         };
       }
-      res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', ...SECURITY_HEADERS });
       const redactTtsSecrets = (k, v) => (
         k === 'tts'
         && v
@@ -1005,7 +1092,28 @@ export function startConsoleServerRuntime(deps) {
           ? maskTtsConfig(v)
           : v
       );
-      res.end(JSON.stringify(obj, redactTtsSecrets, 2));
+      const jsonText = JSON.stringify(obj, redactTtsSecrets, 2);
+      if (Buffer.byteLength(jsonText, 'utf8') >= 16384 && /\bgzip\b/i.test(String(req?.headers?.['accept-encoding'] || ''))) {
+        void negotiateGzipPayloadAsync(req, jsonText, 1536).then(({ body: outBuf, gzipped }) => {
+          if (res.headersSent || res.writableEnded || res.destroyed) return;
+          res.writeHead(status, {
+            'content-type': 'application/json; charset=utf-8',
+            'vary': 'Accept-Encoding',
+            ...(gzipped ? { 'content-encoding': 'gzip' } : {}),
+            ...SECURITY_HEADERS,
+          });
+          res.end(outBuf);
+        });
+        return;
+      }
+      const { body: outBuf, gzipped } = negotiateGzipPayload(req, jsonText, 1536);
+      res.writeHead(status, {
+        'content-type': 'application/json; charset=utf-8',
+        'vary': 'Accept-Encoding',
+        ...(gzipped ? { 'content-encoding': 'gzip' } : {}),
+        ...SECURITY_HEADERS,
+      });
+      res.end(outBuf);
     };
     const readBody = (opts = undefined) => new Promise((resolve, reject) => {
       const customLimit = typeof opts === 'number' ? opts : opts?.maxBytes;
@@ -1146,9 +1254,12 @@ export function startConsoleServerRuntime(deps) {
       }
       return;
     }
-    if (req.method === 'GET' && url.pathname === '/feedback-qq-qr.jpg') {
+    if (req.method === 'GET' && (url.pathname === '/feedback-qq-qr.jpg' || url.pathname === '/feedback-qq-qr-light.jpg')) {
       try {
-        const buf = fs.readFileSync(path.join(CODE_ROOT, 'assets', 'feedback-qq-group-qr.jpg'));
+        const assetFile = url.pathname === '/feedback-qq-qr-light.jpg'
+          ? 'feedback-qq-group-qr-light.jpg'
+          : 'feedback-qq-group-qr.jpg';
+        const buf = fs.readFileSync(path.join(CODE_ROOT, 'assets', assetFile));
         res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'no-cache' });
         res.end(buf);
       } catch {
@@ -1165,10 +1276,11 @@ export function startConsoleServerRuntime(deps) {
         return;
       }
       try {
-        const cssBuf = fs.readFileSync(path.join(CODE_ROOT, 'public', 'styles', fileName));
+        const asset = readStaticAssetWithGzipCache(path.join(CODE_ROOT, 'public', 'styles', fileName));
+        const useGz = Boolean(asset.gz && /\bgzip\b/i.test(String(req.headers['accept-encoding'] || '')));
         const cacheControl = url.searchParams.has('v') ? 'public, max-age=31536000, immutable' : 'no-cache';
-        res.writeHead(200, { 'content-type': 'text/css; charset=utf-8', 'cache-control': cacheControl, ...SECURITY_HEADERS });
-        res.end(cssBuf);
+        res.writeHead(200, { 'content-type': 'text/css; charset=utf-8', 'cache-control': cacheControl, 'vary': 'Accept-Encoding', ...(useGz ? { 'content-encoding': 'gzip' } : {}), ...SECURITY_HEADERS });
+        res.end(useGz ? asset.gz : asset.raw);
       } catch {
         res.writeHead(404, SECURITY_HEADERS);
         res.end();
@@ -1183,10 +1295,11 @@ export function startConsoleServerRuntime(deps) {
         return;
       }
       try {
-        const jsBuf = fs.readFileSync(path.join(CODE_ROOT, 'public', 'views', fileName));
+        const asset = readStaticAssetWithGzipCache(path.join(CODE_ROOT, 'public', 'views', fileName));
+        const useGz = Boolean(asset.gz && /\bgzip\b/i.test(String(req.headers['accept-encoding'] || '')));
         const cacheControl = url.searchParams.has('v') ? 'public, max-age=31536000, immutable' : 'no-cache';
-        res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': cacheControl, ...SECURITY_HEADERS });
-        res.end(jsBuf);
+        res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': cacheControl, 'vary': 'Accept-Encoding', ...(useGz ? { 'content-encoding': 'gzip' } : {}), ...SECURITY_HEADERS });
+        res.end(useGz ? asset.gz : asset.raw);
       } catch {
         res.writeHead(404, SECURITY_HEADERS);
         res.end();
@@ -1429,7 +1542,7 @@ export function startConsoleServerRuntime(deps) {
           ...SECURITY_HEADERS,
         };
         try {
-          let html = fs.readFileSync(path.join(CODE_ROOT, 'public', 'console.html'), 'utf8');
+          let html = readConsoleHtmlCached(CODE_ROOT);
           const verSuffix = encodeURIComponent(getConsoleAssetVer());
           html = html
             .replace(/href="(\/styles\/[a-z0-9-]+\.css)(?:\?[^"]*)?"/gi, `href="$1?v=${verSuffix}"`)
@@ -1446,8 +1559,9 @@ export function startConsoleServerRuntime(deps) {
               pageHeaders['set-cookie'] = `__cat_sidecar_tok=${encodeURIComponent(runtimeSidecarToken)}; HttpOnly; SameSite=Strict; Path=/`;
             }
           }
-          res.writeHead(200, pageHeaders);
-          res.end(html);
+          const { body: htmlOut, gzipped: htmlGz } = negotiateGzipPayload(req, html, 1024);
+          res.writeHead(200, { ...pageHeaders, vary: 'Accept-Encoding', ...(htmlGz ? { 'content-encoding': 'gzip' } : {}) });
+          res.end(htmlOut);
         } catch {
           res.writeHead(500, pageHeaders);
           res.end('控制台页面缺失：public/console.html');
@@ -1465,8 +1579,9 @@ export function startConsoleServerRuntime(deps) {
           let petHtml = fs.readFileSync(path.join(CODE_ROOT, 'public', 'pet.html'), 'utf8');
           const verSuffix = encodeURIComponent(getConsoleAssetVer());
           petHtml = petHtml.replace(/src="(\/views\/[a-z0-9-]+\.js)(?:\?[^"]*)?"/gi, `src="$1?v=${verSuffix}"`);
-          res.writeHead(200, petHeaders);
-          res.end(petHtml);
+          const { body: petOut, gzipped: petGz } = negotiateGzipPayload(req, petHtml, 1024);
+          res.writeHead(200, { ...petHeaders, vary: 'Accept-Encoding', ...(petGz ? { 'content-encoding': 'gzip' } : {}) });
+          res.end(petOut);
         } catch {
           res.writeHead(500, petHeaders);
           res.end('桌宠页面缺失：public/pet.html');

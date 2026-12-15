@@ -1,3 +1,8 @@
+import { fileURLToPath as __shimFileUrl } from 'node:url';
+import { dirname as __shimDir, resolve as __shimResolve } from 'node:path';
+import { installSplitSourceTestShim as __installSplitShim } from './helpers/split-source-test-shim.mjs';
+__installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
+import { assembleConsoleTemplate } from '../src/console-template-assembler.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -14,7 +19,10 @@ import { createSendChainAndPromptQueue } from '../src/bridge/qq-send-chain-and-p
 import { createSocialV2CoreRoutes } from '../src/routes/social-v2-core.js';
 import { createUsageAndSystemRoutes } from '../src/routes/usage-and-system.js';
 import { buildFirstTurnSystemEnvelope, buildFollowUpEnvelope, executeClientLsTurn, discoverClientLanguageServer } from '../src/client-ls-runner.js';
-import { compactModelMessage, describeAge } from '../src/qq-model-view.js';
+import { selectHybridMemories } from '../src/bm25-search.js';
+import { createWakeAndRoleHelpers } from '../src/bridge/social-v2-wake-and-role-helpers.js';
+import { noteSimpleQuestion } from '../src/bridge/simple-question-budget.js';
+import { compactModelMessage, describeAge, sanitizeUntrustedText } from '../src/qq-model-view.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -27,8 +35,7 @@ const AG_TOK_FIELD = ['agent', 'Token'].join('');
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function buildEndToEndPromptPipeline({ hooks = null, promptDiet = true, recallDelayMs = 0, preCacheDelayMs = 0, onConcurrencyTick = null } = {}) {
-  const key = 'qq:group:952700';
+function buildEndToEndPromptPipeline({ key = 'qq:group:952700', hooks = null, promptDiet = true, recallDelayMs = 0, preCacheDelayMs = 0, onConcurrencyTick = null } = {}) {
   const now = Date.now();
   const cfg = {
     backend: 'agy-cli',
@@ -152,7 +159,7 @@ function buildEndToEndPromptPipeline({ hooks = null, promptDiet = true, recallDe
     shouldBlockSilentReply: () => false,
     getSocialV2State: () => st,
     saveSocialV2State: () => {},
-    isOwnerQqSessionKey: () => false,
+    isOwnerQqSessionKey: k => k === 'qq:private:' + cfg.ownerQQ,
     onOwnerPrivateIncomingV2: () => {},
     onOwnerPrivateSentV2: () => {},
     recordSmartChimeReply: () => {},
@@ -186,6 +193,7 @@ function buildEndToEndPromptPipeline({ hooks = null, promptDiet = true, recallDe
     cfg,
     socialV2,
     sqliteMemory: {
+      recordEvent: () => {},
       buildPromptInjection: ({ precomputedFacts }) => {
         const extra = Array.isArray(precomputedFacts) && precomputedFacts.length
           ? `｜向量召回：${precomputedFacts.map((f) => f.content).join('；')}`
@@ -236,7 +244,7 @@ function buildEndToEndPromptPipeline({ hooks = null, promptDiet = true, recallDe
     getStickerEntries: () => [{ id: 'stk_01', desc: '偷笑猫猫', pack: 'builtin' }],
     canonicalV2Key: (k) => k,
     allowed: () => true,
-    isOwnerQqSessionKey: () => false,
+    isOwnerQqSessionKey: k => k === 'qq:private:' + cfg.ownerQQ,
     getSocialV2State: () => st,
     saveSocialV2State: () => {},
     rememberSeenForwardIds: () => [],
@@ -253,7 +261,7 @@ function buildEndToEndPromptPipeline({ hooks = null, promptDiet = true, recallDe
     roleForWake: (k, opts) => queueRuntime.roleForWake(k, opts),
     selfIdentityTextV2: () => snapRuntime.selfIdentityTextV2(),
     extractContextQueryV2: (s) => (s.unread || []).map((m) => m.plain).join(' '),
-    formatMemoryV2: () => hooks?.legacyMemory?.() || '',
+    formatMemoryV2: (...args) => hooks?.legacyMemory?.(...args) || '',
     resolveSessionPromptHintsV2: (k) => queueRuntime.resolveSessionPromptHintsV2(k),
     formatParticipationV2: (s, k) => queueRuntime.formatParticipationV2(s, k),
     getVisibleStickerEntries: (list) => list,
@@ -326,7 +334,7 @@ function buildEndToEndPromptPipeline({ hooks = null, promptDiet = true, recallDe
     redactSensitiveText: (s) => s,
     canonicalV2Key: (k) => k,
     allowed: () => true,
-    isOwnerQqSessionKey: () => false,
+    isOwnerQqSessionKey: k => k === 'qq:private:' + cfg.ownerQQ,
     rememberSelfSentMessageId: () => {},
     markGroupMuted: () => {},
     sessionPolicy: () => 'reserved2',
@@ -376,7 +384,7 @@ function buildEndToEndPromptPipeline({ hooks = null, promptDiet = true, recallDe
     key,
     cfg,
     st,
-    sessionStats,
+    sessionStats, socialV2,
     dispatchedPrompts, timings,
     guidedWakes,
     budgets,
@@ -417,6 +425,181 @@ function extractSnapshotFromPrompt(promptStr) {
   const jsonLine = after.split('\n')[0];
   return JSON.parse(jsonLine);
 }
+
+// 真实记忆排序、组装、序号确认链路；只替换会话发送端，不发起网络请求。
+async function simpleTurn({ enabled = true, question = '2+3等于多少？', privateChat = false,
+  extra = {}, opts = {}, mutate, raw, diet = true, realIntake = false, owner = false } = {}) {
+  const key = privateChat ? 'qq:private:20002' : 'qq:group:952700';
+  const helper = createWakeAndRoleHelpers({ selectHybridMemories, sanitizeUntrustedText });
+  const env = buildEndToEndPromptPipeline({ key, promptDiet: diet, hooks: { legacyMemory: helper.formatMemoryV2 } });
+  const { cfg, st, sessionStats, queueRuntime, snapRuntime, socialV2 } = env;
+  cfg.socialV2.fastPath.simpleQuestionCompact = enabled;
+  if (owner) cfg.ownerQQ = '20002';
+  const wakeReason = privateChat ? 'private' : 'atMention';
+  await queueRuntime.deliverPromptNow(key, '', { wakeReason });
+  snapRuntime.acknowledgeMessagesV2(st, 5);
+  Object.assign(sessionStats, { conversationId: 'live', convTurns: 1 });
+  const now = Date.now();
+  st.activeTopics = [
+    ...Array.from({ length: 5 }, (_, i) => ({ text: '旧话题' + i + '周末去海边散步'.repeat(5), lastMentionAt: now - 10800000 - i })),
+    { text: '置顶话题', pinned: true, lastMentionAt: now - 14400000 },
+    { text: '待回答', pendingQuestion: '谁带水？', lastMentionAt: now - 14400000 },
+    { text: '刚提到的事', lastMentionAt: now },
+  ];
+  st.pendingThoughts = [{ text: '还有事情要说' }];
+  st.memberImpressions = { 林夕: { traits: ['当前提问者'] }, 甲: { pinned: true, traits: ['置顶印象'] } };
+  for (let i = 0; i < 6; i++) st.memberImpressions['离线' + i] = { traits: ['曾经讨论过水果店和学校附近的面馆'] };
+  if (privateChat) {
+    for (const id of [1, 2, 3]) socialV2.conversations.set('qq:group:' + id, { recentMessages: [
+      { time: now - id, userId: '20002', text: '共同群往事' + id },
+      { time: now, userId: '90001', text: '他人私事' },
+    ] });
+    socialV2.conversations.set('qq:group:4', { recentMessages: [{ userId: '90002', text: '无关群私事' }] });
+  }
+  const text = { type: 'text', data: { text: question } };
+  const event = { post_type: 'message', message_type: privateChat ? 'private' : 'group', sub_type: privateChat ? 'friend' : 'normal',
+    group_id: 952700, user_id: 20002, message_id: 106, self_id: 888888, time: Math.floor(now / 1000),
+    message: privateChat ? [text] : [{ type: 'at', data: { qq: '888888' } }, text] };
+  raw?.(event);
+  if (realIntake) {
+    const { createIncomingCommandAndChatHandler } = await import('../src/bridge/incoming-command-and-chat-handler.js');
+    const scheduled = [];
+    const handler = createIncomingCommandAndChatHandler({
+      ...env.scheduler, getCfg: () => cfg, getCurrentMode: () => 'reserved2',
+      getSocialV2: () => socialV2, getSocialV2State: () => st, getSelfUserId: () => '888888',
+      getSelfDisplayName: () => '哈基米', MAX_MEDIA_COUNT: 5, MAX_MEDIA_STORE_PER_KEY: 10,
+      sessionTransportMap: new Map(), qqEntityIds: { groups: new Set(), friends: new Set() }, messageMediaStore: new Map(),
+      modeAllowed: () => true, ignoredSender: () => false, isSessionAllowedInCurrentMode: () => true,
+      extractMediaFromSegments: () => [], pending: new Map(), readRoleState: () => ({}), sanitizeDisplayName: s => s,
+      convKey: () => key, factCheckAutoCooldown: new Map(), feedSlangWindow() {}, appendActivity() {}, log() {},
+      silenceJudge: { evaluateAsync: async () => ({ blocked: false }) }, repeatChain: { observe: () => ({}) },
+      hasAtAllWithoutExplicitSelf: () => false, isGroupMutedNow: () => false, resolveSessionWakeOverrideV2: () => null,
+      scheduleWakeV2: (_key, reason) => scheduled.push(reason),
+    });
+    event.sender = { nickname: '林夕' };
+    if (privateChat) delete event.group_id;
+    await handler.handleIncoming(event.message_type, privateChat ? event.user_id : event.group_id, event, cfg);
+    assert.deepEqual(scheduled, [wakeReason]);
+    assert.equal(st.unread[0].isOwner, owner);
+  } else {
+    const msg = env.pushIncoming(6, '林夕', (privateChat ? '' : '@哈基米 ') + question, extra);
+    Object.defineProperty(msg, 'receivedAt', { value: now });
+    noteSimpleQuestion(key, msg, event, now, '888888');
+  }
+  mutate?.(env);
+  await queueRuntime.deliverPromptNow(key, '', { wakeReason, scheduledAt: now, wakeAt: now, ...opts });
+  return env;
+}
+
+test('简单问句历史预算只裁旧话题、非活跃旧印象和共同群摘录，不动快照、协议或下一轮回忆', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  for (const privateChat of [false, true]) {
+    const question = privateChat ? 'CPU是什么？' : '1公里等于多少米？';
+    const full = await simpleTurn({ enabled: false, privateChat, question });
+    const small = await simpleTurn({ privateChat, question });
+    const a = full.dispatchedPrompts[1], b = small.dispatchedPrompts[1];
+    const { legacyMemory: oldBlock, ...before } = full.auditRecords[1].sections;
+    const { legacyMemory: shortBlock, ...after } = small.auditRecords[1].sections;
+    assert.equal(full.dispatchedPrompts[0], small.dispatchedPrompts[0]);
+    assert.deepEqual(before, after);
+    assert.equal(a.replace(oldBlock, shortBlock), b);
+    assert.ok(b.length < a.length && after.role && after.systemGuide && after.snapshot);
+    assert.deepEqual(full.guidedWakes, small.guidedWakes);
+    assert.deepEqual(full.budgets, small.budgets);
+    assert.equal((shortBlock.match(/旧话题/g) || []).length, 1);
+    assert.equal((shortBlock.match(/离线/g) || []).length, 1);
+    for (const phrase of ['置顶话题', '谁带水？', '当前提问者', '置顶印象', '刚提到的事', '还有事情要说']) {
+      assert.ok(shortBlock.includes(phrase), phrase);
+    }
+    if (privateChat) {
+      assert.equal((oldBlock.match(/共同群往事/g) || []).length, 3);
+      assert.equal((shortBlock.match(/共同群往事/g) || []).length, 1);
+      assert.match(shortBlock, /绝不提及对方不在的其他群/);
+      assert.doesNotMatch(a + b, /他人私事|无关群私事/);
+    }
+    const snapshot = extractSnapshotFromPrompt(b);
+    assert.deepEqual(snapshot, extractSnapshotFromPrompt(a));
+    assert.equal(snapshot.readThroughSeq, 6);
+    assert.ok(snapshot.messages[0].text.includes(question));
+    assert.equal(small.st.lastReadThroughSeq, 5);
+    assert.deepEqual([...small.st.modelSeenSeqs], [6]);
+    assert.equal(small.st._promptDietCursor.lastDeliveredSeq, 6);
+    assert.match(small.st._promptDietCursor.lastLegacySig, /^short:/);
+    small.snapRuntime.acknowledgeMessagesV2(small.st, 6);
+    small.sessionStats.convTurns++;
+    small.pushIncoming(7, '林夕', '上次我们说过什么？');
+    await small.queueRuntime.deliverPromptNow(small.key, '', { wakeReason: privateChat ? 'private' : 'atMention' });
+    const restored = small.auditRecords[2].sections.legacyMemory;
+    assert.equal((restored.match(/旧话题/g) || []).length, 5);
+    assert.equal((restored.match(/离线/g) || []).length, 6);
+    if (privateChat) assert.equal((restored.match(/共同群往事/g) || []).length, 3);
+    assert.deepEqual([...small.st.modelSeenSeqs], [7]);
+    t.diagnostic((privateChat ? 'private' : 'group') + ' prompt chars: ' + a.length + ' -> ' + b.length);
+  }
+});
+
+test('简单问句真实入站：直接 @ 和主人私聊有收益，已被 promptDiet 去重时不重新注入', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  for (const privateChat of [false, true]) {
+    const opts = { realIntake: true, privateChat, owner: privateChat };
+    const full = await simpleTurn({ ...opts, enabled: false });
+    const small = await simpleTurn(opts);
+    const a = full.dispatchedPrompts[1], b = small.dispatchedPrompts[1];
+    assert.ok(a.length > b.length);
+    assert.equal(a.replace(full.auditRecords[1].sections.legacyMemory, small.auditRecords[1].sections.legacyMemory), b);
+    t.diagnostic((privateChat ? 'owner' : 'group') + ' real intake prompt chars: ' + a.length + ' -> ' + b.length);
+  }
+  const repeat = async (env, enabled) => {
+    env.cfg.socialV2.fastPath.simpleQuestionCompact = enabled;
+    env.snapRuntime.acknowledgeMessagesV2(env.st, 6);
+    env.sessionStats.convTurns++;
+    const now = Date.now();
+    const msg = env.pushIncoming(7, '林夕', '@哈基米 2+3等于多少？');
+    Object.defineProperty(msg, 'receivedAt', { value: now });
+    noteSimpleQuestion(env.key, msg, {
+      post_type: 'message', message_type: 'group', sub_type: 'normal', group_id: 952700,
+      user_id: 20002, message_id: 107, self_id: 888888, time: Math.floor(now / 1000),
+      message: [{ type: 'at', data: { qq: '888888' } }, { type: 'text', data: { text: '2+3等于多少？' } }],
+    }, now, '888888');
+    await env.queueRuntime.deliverPromptNow(env.key, '', { wakeReason: 'atMention', scheduledAt: now, wakeAt: now });
+    assert.equal(env.auditRecords[2].sections.legacyMemory, '');
+    return env.dispatchedPrompts[2];
+  };
+  const base = await repeat(await simpleTurn({ enabled: false }), false);
+  assert.equal(await repeat(await simpleTurn({ enabled: false }), true), base);
+  assert.equal(await repeat(await simpleTurn(), true), base);
+  t.diagnostic('warm repeat prompt chars: ' + base.length + ' -> ' + base.length);
+});
+
+test('简单问句预算拒绝歧义、动作、附件、合批、换新、未读缺页、非实时或变更中的会话', async () => {
+  const cases = [
+    ...['这个呢？', '上次是谁？', '搜索一下CPU是什么', '帮我发一张图片', '记住2+3等于多少？', '继续', 'CPU是什么？再提醒我一下'].map(question => ({ question })),
+    { enabled: 'true' }, { enabled: false }, { diet: false },
+    { raw: e => { e.message.unshift({ type: 'reply', data: { id: '88' } }); } },
+    { raw: e => { e.message.push({ type: 'file', data: {} }); } },
+    { raw: e => { e.time -= 30; } }, { raw: e => { e.message[0].data.qq = '1234'; } },
+    { extra: { quoteTargetIsSelf: true } }, { extra: { hasMedia: true } }, { extra: { hasForward: true } },
+    { opts: { retry: { count: 1 } } }, { opts: { lookupContinuation: { priority: 'direct' } } },
+    { opts: { wakeReason: 'bootstrap' } }, { opts: { wakeReason: 'replyCheck' } },
+    { mutate: e => { e.sessionStats.rotationCount++; e.sessionStats.convTurns = 0; } },
+    { mutate: e => { e.sessionStats.running = true; } },
+    { mutate: e => { e.cfg.socialV2.fastPath.enabled = false; } },
+    { mutate: e => { e.st.unread[0] = { ...e.st.unread[0] }; } },
+    { mutate: e => { e.st._promptDietCursor.lastDeliveredSeq = 3; } },
+    { mutate: e => { e.pushIncoming(7, '路人', '还有我'); } },
+    { mutate: e => { e.cfg.socialV2.context.wakeMessageLimit = 1; e.pushIncoming(7, '路人', '迟到'); } },
+  ];
+  for (const [i, options] of cases.entries()) {
+    const env = await simpleTurn(options);
+    assert.equal((env.auditRecords[1].sections.legacyMemory.match(/旧话题/g) || []).length, 5, 'case ' + i);
+    const snap = extractSnapshotFromPrompt(env.dispatchedPrompts[1]);
+    if (snap.partial) {
+      assert.equal(snap.readThroughSeq, 6);
+      assert.ok(!env.st.modelSeenSeqs.has(7));
+      assert.equal(env.st._promptDietCursor.lastDeliveredSeq, 6);
+    }
+  }
+});
 
 test('Batch5-1: 同会话 promptDiet 增量游标去重——首轮完整建档、续聊剥离重复 recent 与不变记忆(>55% 字符缩减)、记忆变化即刻重注、换血轮 100% 重置', async () => {
   const legacyEnv = buildEndToEndPromptPipeline({ promptDiet: false });
@@ -717,6 +900,7 @@ test('Batch5-4: 默认配置、/api/socialV2/config 路由、/api/system/client-
     });
     const loaded = guard.loadConfig();
     assert.equal(loaded.socialV2.fastPath.adaptiveMerge, true);
+    assert.equal(loaded.socialV2.fastPath.simpleQuestionCompact, true);
     assert.equal(loaded.socialV2.fastPath.promptDiet, true, 'loadConfig 默认必须开启 socialV2.fastPath.promptDiet');
 
     const socialRoutes = createSocialV2CoreRoutes({
@@ -740,6 +924,15 @@ test('Batch5-4: 默认配置、/api/socialV2/config 路由、/api/system/client-
     );
     assert.equal(routeRes?.ok, true);
     assert.equal(loaded.socialV2.fastPath.promptDiet, false, 'POST /api/socialV2/config 应能热切换关闭 promptDiet');
+
+    for (const value of ['true', true, false, true]) {
+      await socialRoutes({ method: 'POST', headers: {} }, {}, new URL('http://localhost/api/socialV2/config'), {
+        readBody: async () => ({ fastPath: { simpleQuestionCompact: value } }),
+        sendJson: (payload) => { routeRes = payload; },
+      });
+      assert.equal(routeRes?.config?.fastPath?.simpleQuestionCompact, value === true);
+      assert.equal(guard.loadConfig().socialV2.fastPath.simpleQuestionCompact, value === true);
+    }
 
     const sysRoutes = createUsageAndSystemRoutes({
       getCfg: () => loaded,
@@ -779,10 +972,11 @@ test('Batch5-4: 默认配置、/api/socialV2/config 路由、/api/system/client-
     );
     assert.equal(speedupSummary?.ok, true);
     assert.equal(speedupSummary?.fastPath?.promptDiet, false);
+    assert.equal(speedupSummary?.fastPath?.simpleQuestionCompact, true);
     assert.equal(speedupSummary?.fastPath?.adaptiveMerge, false);
     assert.equal(guard.loadConfig().socialV2.fastPath.adaptiveMerge, false);
 
-    const html = await fs.promises.readFile(path.join(REPO_ROOT, 'public', 'console.html'), 'utf8');
+    const html = assembleConsoleTemplate(path.join(REPO_ROOT, 'public', 'console.html'));
     assert.ok(html.includes('data-cls-fp="adaptiveMerge"'));
     assert.ok(
       html.includes('data-cls-fp="promptDiet"'),
@@ -1125,6 +1319,75 @@ test('首句读取不被慢状态或慢轨迹阻塞，两路均单飞，取消�
   assert.deepEqual(failures, []);
 });
 
+test('QQ 引用长消息时按本次正文断句，完整问句缩短等待，半句保留续发时间', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const tick = async ms => {
+    t.mock.timers.tick(ms);
+    await new Promise(done => setImmediate(done));
+  };
+  async function run(kind, body, { quote = true, fast = true, paused = false, extend = false, customMs, media = [] } = {}) {
+    const key = 'qq:' + kind + ':20002';
+    const { cfg, st, scheduler, timings, dispatchedPrompts } = buildEndToEndPromptPipeline({ key });
+    cfg.socialV2.fastPath.punctFastDebounce = fast;
+    cfg.socialV2.wake.punctFastWaitMs = customMs;
+    st.wakeTimes = [];
+    st.unread = [];
+    st.recentMessages = [];
+    if (extend) {
+      scheduler.appendSocialV2Message(key, '小鱼', '还有', '还有', true, false, '107', [], '20002', [], Date.now());
+      scheduler.scheduleWakeV2(key, 'atMention');
+    }
+    const receivedAt = Date.now();
+    const message = [
+      ...(quote ? [{ type: 'reply', data: { id: '801' } }] : []),
+      { type: 'text', data: { text: body } },
+    ];
+    const { textContent, plainContent, quoteTargetIsSelf } = await parseIncomingMessageSegments(message, {
+      selfId: '888888',
+      resolveReply: async () => {
+        await tick(80); // 模拟 OneBot 查询，计入原有静默窗口。
+        return { sender: '哈基米', text: '旧消息'.repeat(66), userId: '888888' };
+      },
+    });
+    scheduler.appendSocialV2Message(key, '小鱼', textContent, plainContent, quoteTargetIsSelf, false, '108', media, '20002', [], receivedAt);
+    if (quote) assert.ok(!st.unread.at(-1).text.includes(body), '引用占满了 200 字展示前缀');
+    assert.equal(st.unread.at(-1).tail, body.slice(-200));
+    if (extend) {
+      assert.equal(scheduler.extendPendingMessageMergeV2(key, st), true);
+    } else {
+      const reason = scheduler.evaluateWakeTriggerV2(key, st, { message }, kind, textContent, plainContent, quoteTargetIsSelf);
+      assert.equal(reason, kind === 'private' ? 'private' : 'atMention');
+      scheduler.scheduleWakeV2(key, reason);
+    }
+    await tick(st.pendingWakeDeadlineAt - Date.now() - 1);
+    assert.equal(dispatchedPrompts.length, 0);
+    if (paused) cfg.socialV2.enabled = false;
+    await tick(1);
+    assert.equal(dispatchedPrompts.length, paused ? 0 : 1);
+    if (!paused) {
+      const snapshot = extractSnapshotFromPrompt(dispatchedPrompts[0]);
+      const last = snapshot.messages.at(-1);
+      assert.equal(last.tail || last.plain || last.text, body.slice(-200));
+      return timings[0].wakeAt - receivedAt;
+    }
+  }
+  const question = '明天几点见面？';
+  const direct = await run('private', question);
+  const group = await run('group', question);
+  t.diagnostic('模拟引用解析 80ms，收信至唤醒：私聊 ' + direct + 'ms，群聊 ' + group + 'ms');
+  assert.deepEqual([direct, group], [220, 220]);
+  assert.equal(await run('group', question, { extend: true }), 220);
+  assert.equal(await run('private', question, { customMs: 320 }), 320);
+  assert.equal(await run('private', question, { fast: false }), 600);
+  assert.equal(await run('private', question, { quote: false }), 220);
+  assert.equal(await run('private', '明天几点'), 220);
+  assert.equal(await run('group', question, { media: [{ kind: 'face', faceId: '2' }] }), 500);
+  assert.equal(await run('private', '这里有个问题'.repeat(40) + question, { quote: false }), 220);
+  assert.equal(await run('group', '对了，还有'), 2080);
+  assert.equal(await run('private', '对了，还有'), 680);
+  await run('group', question, { paused: true });
+});
+
 test('合并窗口提前准备记忆和图片，正常唤醒各一次，插件、限频和半句不抢跑', async (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
   const tick = async ms => {
@@ -1297,4 +1560,63 @@ test('换新时去掉快照已有的接力原文，时间与黑话移到角色�
   assert.ok(prompt.indexOf('测试词条') > prompt.indexOf('测试时钟'));
   assert.ok(prompt.indexOf('测试词条') < prompt.lastIndexOf('【本次消息快照】'));
   assert.ok(env.st._promptDietCursor);
+});
+
+test('极速抽屉：QQ 简单问句默认关闭，只保存本项，后端未确认时回滚', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const html = assembleConsoleTemplate(path.join(REPO_ROOT, 'public', 'console.html'));
+  const router = (fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'router.js'), 'utf8') + '\n' + fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'overview-dashboard.js'), 'utf8'));
+  const controls = new Map();
+  for (const [tag, key] of html.matchAll(/<input [^>]*data-cls-fp="([^"]+)"[^>]*>/g)) {
+    controls.set(key, {
+      checked: /\bchecked\b/.test(tag),
+      getAttribute: name => name === 'data-cls-fp' ? key : null,
+      closest(selector) { return selector === 'input[data-cls-fp]' ? this : null; },
+    });
+  }
+  const compact = controls.get('simpleQuestionCompact');
+  assert.equal(compact?.checked, true);
+  const calls = [], toasts = [], status = {};
+  let change, response;
+  const ctx = {
+    document: {
+      getElementById: id => id === 'ovClsBadge' ? {} : id === 'ovClsCompactStatus' ? status : null,
+      querySelectorAll: selector => selector === 'input[data-cls-fp]' ? [...controls.values()] : [],
+      addEventListener(type, fn) { if (type === 'change') change = fn; },
+    },
+    renderConcurrencyPanel() {}, lastKnownStatus: null, __ovLastSocialV2Config: null,
+    api: async (...args) => { calls.push(JSON.parse(JSON.stringify(args))); return response; },
+    showConsoleToast: message => toasts.push(message),
+  };
+  runInNewContext(router.slice(router.indexOf('function renderQqFirstReply('),
+    router.indexOf('function renderFfmpegCapabilityStatus(')), ctx);
+  for (const value of [true, 'true', false, undefined]) {
+    ctx.renderClientLsSpeedupPanel(null, { fastPath: { simpleQuestionCompact: value } });
+    assert.equal(compact.checked, value !== false);
+    assert.equal(controls.get('promptDiet').checked, true);
+    assert.equal(controls.get('directAtTurbo').checked, true);
+  }
+  const turbo = controls.get('directAtTurbo');
+  turbo.checked = true;
+  response = { ok: true, config: { fastPath: { directAtTurbo: true, promptDiet: true } } };
+  await change({ target: turbo });
+  assert.equal(compact.checked, true);
+  assert.match(toasts.at(-1), /已开启群聊直接 @ 加速/);
+  for (const [next, promptDiet] of [[true, true], [false, true], [true, false], [false, false]]) {
+    response = { ok: true, config: { fastPath: { simpleQuestionCompact: next, promptDiet, directAtTurbo: true } } };
+    compact.checked = next;
+    await change({ target: compact });
+    assert.deepEqual(calls.at(-1), ['/api/socialV2/config', 'POST', { fastPath: { simpleQuestionCompact: next } }]);
+    assert.equal(compact.checked, next);
+    assert.equal(turbo.checked, true);
+    assert.equal(controls.get('promptDiet').checked, promptDiet);
+    assert.equal(status.textContent.includes('未生效'), next && !promptDiet);
+    assert.match(toasts.at(-1), !next ? /已关闭.*简单问句/ : promptDiet ? /已开启.*简单问句/ : /已保存.*未生效/);
+  }
+  response = { ok: true, config: { fastPath: {} } };
+  compact.checked = true;
+  await change({ target: compact });
+  assert.equal(compact.checked, false);
+  assert.equal(compact.disabled, false);
+  assert.match(toasts.at(-1), /保存失败/);
 });

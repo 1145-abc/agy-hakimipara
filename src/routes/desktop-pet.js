@@ -41,6 +41,7 @@ import { hagemiPaths, resolveCrossPetArtFileAsync } from '../../sidecars/pet/lib
 import { cleanRoleCardForDesktopPet } from '../../sidecars/pet/lib/persona.mjs';
 import {
   HAGEMI_BASELINE_VERSION,
+  readInstalledUpstreamBaseline,
   Updater,
   UPSTREAM_RELEASES_URL,
   UPSTREAM_REPO_SLUG,
@@ -50,6 +51,7 @@ import {
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..', '..');
 const PET_SIDECAR_ENTRY = path.join(REPO_ROOT, 'sidecars', 'pet', 'main.mjs');
+const EXPECTED_PET_SIDECAR_VERSION = (() => { try { return JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).version || ''; } catch { return ''; } })();
 const LOOPBACK_ORIGIN_PREFIX = `${'ht'}${'tp'}://127.0.0.1:`;
 
 let managedPetSidecarChild = null;
@@ -182,7 +184,14 @@ async function ensureFloatingPetSidecar(ctx, { autoSpawn = false } = {}) {
   const existing = readSidecarManifest(ctx);
   if (existing) {
     const live = await callSidecarAdmin(existing, { method: 'GET', pathName: '/admin/status', timeoutMs: 1200 });
-    if (live?.ok) return { manifest: existing, status: live };
+    if (live?.ok) {
+      const versionMatches = !EXPECTED_PET_SIDECAR_VERSION || live.version === EXPECTED_PET_SIDECAR_VERSION;
+      if (versionMatches || !autoSpawn) return { manifest: existing, status: live };
+      await callSidecarAdmin(existing, { method: 'POST', pathName: '/admin/action', body: { action: 'shutdown' }, timeoutMs: 1000 }).catch(() => {});
+      try { if (Number(existing.pid) > 1) process.kill(Number(existing.pid), 'SIGTERM'); } catch {}
+      managedPetSidecarChild = null;
+      await new Promise((res) => setTimeout(res, 260));
+    }
   }
   if (!autoSpawn || !fs.existsSync(PET_SIDECAR_ENTRY)) {
     return { manifest: null, status: null };
@@ -382,9 +391,16 @@ export function createDesktopPetRoutes(ctx) {
     }
 
     if (req.method === 'GET' && url.pathname === '/api/pet/upstream-check') {
+      const hp = hagemiPaths();
+      const activeBaseline = readInstalledUpstreamBaseline({
+        root: REPO_ROOT,
+        dataDir: hp.dataDir,
+        fallback: HAGEMI_BASELINE_VERSION,
+      });
       const updater = new Updater({
         root: REPO_ROOT,
-        baselineVersion: HAGEMI_BASELINE_VERSION,
+        dataDir: hp.dataDir,
+        baselineVersion: activeBaseline,
         fetchFn: typeof ctx.petUpstreamFetchImpl === 'function' ? ctx.petUpstreamFetchImpl : proxyAwareFetch,
       });
       const state = await updater.checkNow();
@@ -393,9 +409,54 @@ export function createDesktopPetRoutes(ctx) {
         repoSlug: UPSTREAM_REPO_SLUG,
         repoUrl: UPSTREAM_REPO_URL,
         releasesUrl: UPSTREAM_RELEASES_URL,
-        baselineVersion: HAGEMI_BASELINE_VERSION,
+        baselineVersion: activeBaseline,
         ...state,
       });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/pet/upstream-install') {
+      const hp = hagemiPaths();
+      const { manifest, status } = await ensureFloatingPetSidecar(ctx, { autoSpawn: false });
+      if (status?.ok && manifest?.port && typeof ctx.petUpstreamFetchImpl !== 'function') {
+        try {
+          const rpcRes = await callFloatingSidecarAdmin(manifest, 'POST', { action: 'install_upstream_update' });
+          if (rpcRes?.update) {
+            ctx.appendActivity?.(`[desktop:pet] 已一键合并更新桌宠内核至原作者版本 v${rpcRes.update.currentVersion || rpcRes.update.latestVersion || ''}`);
+            sendJson({
+              ok: Boolean(rpcRes.ok && rpcRes.update.phase === 'installed'),
+              repoSlug: UPSTREAM_REPO_SLUG,
+              repoUrl: UPSTREAM_REPO_URL,
+              releasesUrl: UPSTREAM_RELEASES_URL,
+              ...rpcRes.update,
+            }, rpcRes.update.phase === 'error' ? 500 : 200);
+            return true;
+          }
+        } catch {}
+      }
+      const activeBaseline = readInstalledUpstreamBaseline({
+        root: REPO_ROOT,
+        dataDir: hp.dataDir,
+        fallback: HAGEMI_BASELINE_VERSION,
+      });
+      const updater = new Updater({
+        root: REPO_ROOT,
+        dataDir: hp.dataDir,
+        baselineVersion: activeBaseline,
+        fetchFn: typeof ctx.petUpstreamFetchImpl === 'function' ? ctx.petUpstreamFetchImpl : proxyAwareFetch,
+      });
+      const state = await updater.install();
+      if (state.phase === 'installed' && status?.ok && manifest?.port) {
+        callFloatingSidecarAdmin(manifest, 'POST', { action: 'shutdown' }).catch(() => {});
+      }
+      ctx.appendActivity?.(`[desktop:pet] 桌宠上游更新结果: phase=${state.phase} version=${state.currentVersion || state.latestVersion || ''}`);
+      sendJson({
+        ok: state.phase === 'installed' || state.phase === 'current',
+        repoSlug: UPSTREAM_REPO_SLUG,
+        repoUrl: UPSTREAM_REPO_URL,
+        releasesUrl: UPSTREAM_RELEASES_URL,
+        ...state,
+      }, state.phase === 'error' ? 500 : 200);
       return true;
     }
 
@@ -443,7 +504,7 @@ export function createDesktopPetRoutes(ctx) {
         upstreamRepoSlug: UPSTREAM_REPO_SLUG,
         upstreamRepoUrl: UPSTREAM_REPO_URL,
         upstreamReleasesUrl: UPSTREAM_RELEASES_URL,
-        upstreamBaselineVersion: HAGEMI_BASELINE_VERSION,
+        upstreamBaselineVersion: readInstalledUpstreamBaseline({ root: REPO_ROOT, dataDir: hp.dataDir, fallback: HAGEMI_BASELINE_VERSION }),
         shortcutHint: process.platform === 'darwin' ? '⌃⌥H (Control+Option+H)' : 'Ctrl+Alt+H',
         setupCommand: setupCommand(DESKTOP_SCRIPT, hp.desktopRuntimeDir),
         npmSetupCommand: 'npm run pet:setup',

@@ -20,6 +20,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { discoverClientLanguageServer, callClientLsRpc } from './client-ls-runner.js';
 import { resolveAgyBinary, resolveEffectiveBotAgyHome, inspectBotAgyHomeCredentials } from './agy-client.js';
+import { isExternalChatBackendMode, maskExternalApiConfig } from './external-chat-backend.js';
 import { createPinnedLookup, isPrivateIp } from './safe-fetch.js';
 import { HIGH_RISK_PERMISSION_ACTIONS, PERMISSION_ACTIONS } from './bot-permissions.js';
 
@@ -315,10 +316,12 @@ export async function runSystemDoctor({
     });
   }
 
-  // 5. Antigravity 客户端版本兼容性与双推理引擎
+  // 5. Antigravity 客户端版本兼容性与多推理引擎（含 OpenAI 兼容 / Google Gemini API）
   let discoveredLsEndpoint = null;
+  const configuredBackendMode = String(agyLiveStatus?.backendMode || effectiveCfg?.agy?.backendMode || 'auto').trim();
+  const extInfo = agyLiveStatus?.externalApi || maskExternalApiConfig(effectiveCfg?.agy?.externalApi);
   {
-    if (!skipNetworkProbes) {
+    if (!skipNetworkProbes && !isExternalChatBackendMode(configuredBackendMode)) {
       try {
         discoveredLsEndpoint = await discoverClientLanguageServer({ force: false, fetchImpl, homeDir });
       } catch {}
@@ -327,45 +330,71 @@ export async function runSystemDoctor({
     let agyBinExists = false;
     try { agyBinExists = Boolean(agyBin && fs.existsSync(agyBin) && fs.statSync(agyBin).isFile()); } catch {}
 
-    const lsVerRaw = String(discoveredLsEndpoint?.lsVersion || agyLiveStatus?.clientLsVersion || '').trim();
-    const lsSemver = lsVerRaw ? parseSemver(lsVerRaw) : null;
-    const lsVerCompat = !lsSemver || lsSemver[0] === 0 || compareSemver(lsSemver, [1, 15, 0]) >= 0;
+    if (isExternalChatBackendMode(configuredBackendMode)) {
+      const isGem = configuredBackendMode === 'gemini-api';
+      const extReady = isGem ? Boolean(extInfo?.geminiReady) : Boolean(extInfo?.openaiReady);
+      const engineReady = typeof engineReadyOverride === 'boolean'
+        ? engineReadyOverride
+        : Boolean(extReady || skipNetworkProbes);
+      pushCheck(checks, {
+        id: 'antigravity_engine',
+        title: 'AI 推理引擎与外部 API 连通配置',
+        status: engineReady ? 'ok' : (boundBridgePort > 0 ? 'fail' : 'warn'),
+        detail: isGem
+          ? `Google Gemini 官方 API 直连 · 模型=${extInfo?.geminiModel || 'gemini-2.5-flash'} · API Key=${extInfo?.hasGeminiApiKey ? `已配置(${extInfo.geminiApiKeyPreview})` : '未配置'}`
+          : `OpenAI 兼容 API 直连 (${extInfo?.openaiBaseUrl || '未填 Base URL'}) · 模型=${extInfo?.openaiModel || '未填'} · API Key=${extInfo?.hasOpenaiApiKey ? `已配置(${extInfo.openaiApiKeyPreview})` : (extReady ? '本地免密端点' : '未配置')}`,
+        advice: engineReady
+          ? ''
+          : '请前往「模型与思考 -> AI 推理引擎」填写完整的 Base URL、API Key 与模型名称。',
+        quickAction: !engineReady
+          ? { type: 'jump', page: 'models', label: '🧠 配置 API' }
+          : null,
+      });
+    } else {
+      const lsVerRaw = String(discoveredLsEndpoint?.lsVersion || agyLiveStatus?.clientLsVersion || '').trim();
+      const lsSemver = lsVerRaw ? parseSemver(lsVerRaw) : null;
+      const lsVerCompat = !lsSemver || lsSemver[0] === 0 || compareSemver(lsSemver, [1, 15, 0]) >= 0;
 
-    const cbOpen = Boolean(agyLiveStatus?.circuitBreaker?.open);
-    const isoNow = resolveEffectiveBotAgyHome(effectiveCfg.agy || {}, { dataDir: resolvedRoot });
-    const isoCreds = isoNow.enabled ? inspectBotAgyHomeCredentials(isoNow.effectiveHome) : null;
-    const backendMode = agyLiveStatus?.backend || effectiveCfg?.agy?.backendMode || 'auto';
-    const isoMissingCliAuth = Boolean(isoNow.enabled && backendMode === 'agy-cli' && !isoCreds?.hasCredentials);
+      const cbOpen = Boolean(agyLiveStatus?.circuitBreaker?.open);
+      const quotaFallbackOn = Boolean(agyLiveStatus?.quotaFallbackActive || extInfo?.fallbackReady);
+      const isoNow = resolveEffectiveBotAgyHome(effectiveCfg.agy || {}, { dataDir: resolvedRoot });
+      const isoCreds = isoNow.enabled ? inspectBotAgyHomeCredentials(isoNow.effectiveHome) : null;
+      const backendMode = agyLiveStatus?.backend || configuredBackendMode || 'auto';
+      const isoMissingCliAuth = Boolean(isoNow.enabled && backendMode === 'agy-cli' && !isoCreds?.hasCredentials);
 
-    const engineReady = typeof engineReadyOverride === 'boolean'
-      ? engineReadyOverride
-      : Boolean(discoveredLsEndpoint || agyBinExists || skipNetworkProbes);
+      const engineReady = typeof engineReadyOverride === 'boolean'
+        ? engineReadyOverride
+        : Boolean(discoveredLsEndpoint || agyBinExists || extInfo?.fallbackReady || skipNetworkProbes);
 
-    pushCheck(checks, {
-      id: 'antigravity_engine',
-      title: 'Antigravity 客户端版本兼容性与推理引擎',
-      status: !engineReady
-        ? (boundBridgePort > 0 ? 'fail' : 'warn')
-        : ((!lsVerCompat || cbOpen || isoMissingCliAuth) ? 'warn' : 'ok'),
-      detail: [
-        discoveredLsEndpoint
-          ? `Client LS 在线 (${discoveredLsEndpoint.address}${lsVerRaw ? ` · v${lsVerRaw}${lsVerCompat ? ' 兼容' : ' 版本偏旧'}` : ''})`
-          : (agyLiveStatus?.backend === 'client-ls' && engineReady ? 'Client LS 内置通道已连接' : '桌面 Client LS 未检出'),
-        agyBinExists ? `agy CLI 就绪` : '独立 CLI 免装模式',
-        isoNow.enabled ? `目录隔离(${isoCreds?.hasCredentials ? '凭据就绪' : '待同步凭据'})` : '',
-        cbOpen ? '⚠️ 429 熔断冷却中' : '',
-      ].filter(Boolean).join(' · '),
-      advice: !engineReady
-        ? '请保持 Google Antigravity 桌面客户端开启，或前往「模型与思考」配置独立 agy CLI。'
-        : (!lsVerCompat
-            ? `检测到客户端 LS 版本 v${lsVerRaw} 偏旧，建议更新 Antigravity 客户端以获得稳定的连接池与 MCP 兼容性。`
-            : (isoMissingCliAuth
-                ? '已开启独立 botAgyHome 隔离目录但缺少 CLI 登录凭据，请点击「同步桌面端登录凭据」。'
-                : (cbOpen ? '上游触发 429 限流保护，冷却结束后将自动恢复。' : ''))),
-      quickAction: (!engineReady || isoMissingCliAuth)
-        ? { type: 'jump', page: 'models', label: '🧠 引擎设置' }
-        : null,
-    });
+      pushCheck(checks, {
+        id: 'antigravity_engine',
+        title: 'Antigravity 客户端版本兼容性与推理引擎',
+        status: !engineReady
+          ? (boundBridgePort > 0 ? 'fail' : 'warn')
+          : ((!lsVerCompat || (cbOpen && !quotaFallbackOn) || isoMissingCliAuth) ? 'warn' : 'ok'),
+        detail: [
+          discoveredLsEndpoint
+            ? `Client LS 在线 (${discoveredLsEndpoint.address}${lsVerRaw ? ` · v${lsVerRaw}${lsVerCompat ? ' 兼容' : ' 版本偏旧'}` : ''})`
+            : (agyLiveStatus?.backend === 'client-ls' && engineReady ? 'Client LS 内置通道已连接' : '桌面 Client LS 未检出'),
+          agyBinExists ? `agy CLI 就绪` : '独立 CLI 免装模式',
+          isoNow.enabled ? `目录隔离(${isoCreds?.hasCredentials ? '凭据就绪' : '待同步凭据'})` : '',
+          extInfo?.autoFallbackOnQuota
+            ? `429备用API(${extInfo.fallbackReady ? `${extInfo.effectiveFallbackProvider}就绪` : '待配Key'})`
+            : '',
+          cbOpen ? (quotaFallbackOn ? '⚡ 429 冷却期间已由备用 API 无感接管' : '⚠️ 429 熔断冷却中') : '',
+        ].filter(Boolean).join(' · '),
+        advice: !engineReady
+          ? '请保持 Google Antigravity 桌面客户端开启，或前往「模型与思考」配置独立 agy CLI / OpenAI 兼容与 Gemini API。'
+          : (!lsVerCompat
+              ? `检测到客户端 LS 版本 v${lsVerRaw} 偏旧，建议更新 Antigravity 客户端以获得稳定的连接池与 MCP 兼容性。`
+              : (isoMissingCliAuth
+                  ? '已开启独立 botAgyHome 隔离目录但缺少 CLI 登录凭据，请点击「同步桌面端登录凭据」。'
+                  : (cbOpen && !quotaFallbackOn ? '上游触发 429 限流保护，可开启「额度耗尽自动切换备用 API」实现零中断续聊。' : ''))),
+        quickAction: (!engineReady || isoMissingCliAuth)
+          ? { type: 'jump', page: 'models', label: '🧠 引擎设置' }
+          : null,
+      });
+    }
   }
 
   // 6. 客户端 OneBot MCP 就绪态 + 只读域限 & 出站防泄露守卫
@@ -424,6 +453,14 @@ export async function runSystemDoctor({
         detail: mcpDetail,
         advice: mcpAdvice,
         quickAction: mcpFix,
+      });
+    } else if (isExternalChatBackendMode(configuredBackendMode)) {
+      pushCheck(checks, {
+        id: 'client_mcp_guard',
+        title: '纯 API 单轮信封协议与出站防泄露守卫',
+        status: replyGuardOn ? 'ok' : 'warn',
+        detail: `外部纯 API 模式（宿主原生接管 <cat-reply>/<lookup/> 协议与预缓存看图，免挂载 MCP） · ${guardSuffix}`,
+        advice: replyGuardOn ? '' : '建议保持 socialV2.fastPath.replyGuard 开启以拦截密钥/路径回显泄露。',
       });
     } else {
       pushCheck(checks, {

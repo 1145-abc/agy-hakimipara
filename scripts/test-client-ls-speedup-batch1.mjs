@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { EventEmitter } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import { wakeSlotPriority } from '../src/bridge/qq-send-chain-and-prompt-queue.js';
 import { AgyApiClient } from '../src/agy-client.js';
@@ -65,6 +67,62 @@ test('Batch1-1: createTranscriptFileWatcher 事件驱动极速唤醒 + registerC
     }
   } finally {
     await fs.promises.rm(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('新会话目录后建时先监听自己的父目录，无需等下一次 500ms 重挂', async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-watch-late-'));
+  const conv = path.join(tmpHome, '.gemini', 'antigravity', 'brain', 'conv-late');
+  fs.mkdirSync(conv, { recursive: true });
+  const watcher = createTranscriptFileWatcher('conv-late', tmpHome);
+  try {
+    const waiting = watcher.wait(350);
+    await delay(20);
+    const logDir = path.join(conv, '.system_generated', 'logs');
+    fs.mkdirSync(logDir, { recursive: true });
+    fs.writeFileSync(path.join(logDir, 'transcript.jsonl'), '{}\n');
+    assert.equal(await waiting, 'fs_event');
+    assert.equal(watcher.errorCount, 0);
+  } finally {
+    watcher.close();
+    fs.rmSync(tmpHome, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test('Windows 类异步句柄错误后有界重挂，旧回调不污染新句柄', async (t) => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-watch-handle-'));
+  const dir = path.join(tmpHome, '.gemini', 'antigravity', 'brain', 'conv-handle', '.system_generated', 'logs');
+  fs.mkdirSync(dir, { recursive: true });
+  const captures = [];
+  t.mock.method(fs, 'watch', (target, opts, notify) => {
+    const w = new EventEmitter();
+    w.close = () => w.emit('close');
+    captures.push({ target, w, notify });
+    return w;
+  });
+  const watcher = createTranscriptFileWatcher('conv-handle', tmpHome);
+  try {
+    const first = captures.find(x => x.target === dir);
+    assert.ok(first);
+    first.w.emit('error', Object.assign(new Error('synthetic invalidated handle'), { code: 'EPERM' }));
+    assert.equal(watcher.errorCount, 1);
+    assert.equal(await watcher.wait(8), 'timeout');
+    assert.equal(captures.filter(x => x.target === dir).length, 1);
+    await delay(510);
+    let resolved = false;
+    const waiting = watcher.wait(200).then(result => { resolved = true; return result; });
+    const generation = captures.filter(x => x.target === dir);
+    assert.equal(generation.length, 2);
+    first.w.emit('error', new Error('late error from old handle'));
+    first.notify('change', 'transcript.jsonl');
+    await Promise.resolve();
+    assert.equal(resolved, false);
+    assert.equal(watcher.errorCount, 1);
+    generation[1].notify('change', 'transcript.jsonl');
+    assert.equal(await waiting, 'fs_event');
+  } finally {
+    watcher.close();
+    fs.rmSync(tmpHome, { recursive: true, force: true, maxRetries: 3 });
   }
 });
 
@@ -187,6 +245,8 @@ test('Batch1-2: executeClientLsTurn 免 CLI 端到端 fs.watch 秒级收尾（�
     });
     const costMs = Date.now() - tStart;
     assert.equal(res.response, '<cat-reply seq="88">免CLI极速秒回</cat-reply>');
+    assert.equal(res.timings.firstTextSource, 'transcript');
+    assert.equal(res.timings.transcriptWatchErrors, 0);
     assert.equal(steps.length, 1);
     assert.ok(costMs < 400, `消除 80ms IDLE 睡眠与 450ms 盲轮询后应在 <400ms 内收尾，实测 ${costMs}ms`);
   } finally {

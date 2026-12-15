@@ -139,6 +139,46 @@ function runUnitTests() {
   const fp1 = computeClaimFingerprint('基米求真 明天起微信要全面收费啦！');
   const fp2 = computeClaimFingerprint('求真  明天起 微信要全面收费啦');
   assert.ok(fp1 && fp1 === fp2, 'claim fingerprint should ignore trigger words and punctuation');
+
+  // 5. 引用纯图片 + QQ 自动带出 @被引用人QQ号：严禁把 @QQ号 算作指纹导致不同图片串缓存
+  const fpQuotedImgNoKey = computeClaimFingerprint('[引用 荆棘：[图片]]@1115738123 基米求真 [画面:图片(998×1280, 269KB)]');
+  assert.equal(fpQuotedImgNoKey, '', '引用纯图片且无稳定 mediaKey 时必须返回空指纹，不能把 @1115738123 当正文缓存');
+  const fpTimeoutQuoteNoKey = computeClaimFingerprint('[引用消息]@1115738123 基米求真');
+  assert.equal(fpTimeoutQuoteNoKey, '', '引用解析超时仅剩 @QQ号 时绝不能生成脏缓存指纹');
+
+  const fpImgA = computeClaimFingerprint('[引用 荆棘：[图片]]@1115738123 基米求真', {
+    mediaKeys: ['E9FC0579D695B6C4130F189936B19E07.jpg'],
+  });
+  const fpImgB = computeClaimFingerprint('[引用 荆棘：[图片]]@1115738123 基米求真', {
+    mediaKeys: ['E65369E1C78709CE7761519A4A68F374.jpg'],
+  });
+  assert.ok(fpImgA && fpImgB && fpImgA !== fpImgB, '引用同一群友发送的两张不同图片求真必须生成不同指纹');
+
+  // 6. 引用文字主张（后面不跟额外问句，仅发“基米求真”）：应保留引用内的真实主张文本生成指纹
+  const fpQuotedClaim = computeClaimFingerprint('[引用 荆棘：明天起全市停水三天大家赶紧储水]@1115738123 基米求真');
+  assert.ok(fpQuotedClaim, '引用长文本主张求真应正常提取引用正文指纹');
+
+  // 7. 引用图片求真指令必须锁定被引用目标并排除无关合并转发与聊天记录
+  const dirQuotedImg = buildFactCheckDirective({
+    mode: 'manual',
+    sender: '闲潭',
+    hasForward: true,
+    forwardIds: ['unrelated-fwd-999'],
+    hasMedia: true,
+    quotedTarget: {
+      messageId: '1366201776',
+      seq: 1331,
+      imageMessageId: '798750295',
+      sender: '荆棘',
+      preview: '[图片]',
+      hasMedia: true,
+      forwardIds: [],
+    },
+  });
+  assert.ok(dirQuotedImg.includes('【引用锁定铁律】'), '引用求真指令必须包含引用锁定铁律');
+  assert.ok(dirQuotedImg.includes('1366201776'), '引用求真指令必须标明被引用 messageId');
+  assert.ok(dirQuotedImg.includes('798750295'), '引用求真指令必须标明关联媒体 messageId');
+  assert.ok(!dirQuotedImg.includes('unrelated-fwd-999'), '引用图片求真时严禁混入未读队列其他楼层的合并转发 ID');
 }
 
 async function runStoreAndRoutesTests() {

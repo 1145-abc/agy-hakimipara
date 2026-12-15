@@ -107,13 +107,24 @@ export function bumpProjectVersion(semver, root = defaultRoot) {
     fs.writeFileSync(webSearchPath, code, 'utf8');
   }
 
+  const replaceHtmlVersionBadges = (html) => html
+    .replace(/(id="brandVerBadge">)v[0-9A-Za-z.·β-]+(<\/span>)/g, `$1v${display}$2`)
+    .replace(/(id="updateBtnLabel">)(?:⬆\s*)?v[0-9A-Za-z.·β-]+(<\/span>)/g, `$1v${display}$2`)
+    .replace(/(id="footerVerBadge">)v[0-9A-Za-z.·β-]+(<\/b>)/g, `$1v${display}$2`);
+
   const consoleHtmlPath = path.join(root, 'public', 'console.html');
   if (fs.existsSync(consoleHtmlPath)) {
-    let html = fs.readFileSync(consoleHtmlPath, 'utf8');
-    html = html.replace(/(id="brandVerBadge">)v[0-9A-Za-z.·β-]+(<\/span>)/g, `$1v${display}$2`);
-    html = html.replace(/(id="updateBtnLabel">)⬆ v[0-9A-Za-z.·β-]+(<\/span>)/g, `$1⬆ v${display}$2`);
-    html = html.replace(/(id="footerVerBadge">)v[0-9A-Za-z.·β-]+(<\/b>)/g, `$1v${display}$2`);
-    fs.writeFileSync(consoleHtmlPath, html, 'utf8');
+    fs.writeFileSync(consoleHtmlPath, replaceHtmlVersionBadges(fs.readFileSync(consoleHtmlPath, 'utf8')), 'utf8');
+  }
+
+  const partialsDir = path.join(root, 'public', 'partials');
+  if (fs.existsSync(partialsDir)) {
+    for (const fn of fs.readdirSync(partialsDir).filter((n) => n.endsWith('.html'))) {
+      const fp = path.join(partialsDir, fn);
+      const orig = fs.readFileSync(fp, 'utf8');
+      const next = replaceHtmlVersionBadges(orig);
+      if (next !== orig) fs.writeFileSync(fp, next, 'utf8');
+    }
   }
 
   const readmePath = path.join(root, 'README.md');

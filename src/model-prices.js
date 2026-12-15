@@ -113,6 +113,126 @@ export const DEFAULT_PRICE_TABLE = {
     'deepseek-pro': {
       label: 'DeepSeek-V4-Pro-0813（旧模型名）',
       off: { cacheHit: 0.15, cacheMiss: 4.5, cacheWrite: 4.5, output: 13.5 }
+    },
+    'deepseek-chat': {
+      label: 'DeepSeek-V3 (deepseek-chat)',
+      noPeak: true,
+      off: { cacheHit: 0.5, cacheMiss: 2, cacheWrite: 2, output: 8 }
+    },
+    'deepseek-reasoner': {
+      label: 'DeepSeek-R1 (deepseek-reasoner)',
+      noPeak: true,
+      off: { cacheHit: 1, cacheMiss: 4, cacheWrite: 4, output: 16 }
+    },
+    'gpt-4o': {
+      label: 'GPT-4o (OpenAI API · 折算 CNY)',
+      noPeak: true,
+      off: { cacheHit: 9.06, cacheMiss: 18.13, cacheWrite: 18.13, output: 72.5 }
+    },
+    'gpt-4o-mini': {
+      label: 'GPT-4o mini (OpenAI API · 折算 CNY)',
+      noPeak: true,
+      off: { cacheHit: 0.54, cacheMiss: 1.09, cacheWrite: 1.09, output: 4.35 }
+    },
+    'gpt-4.1': {
+      label: 'GPT-4.1 (OpenAI API · 折算 CNY)',
+      noPeak: true,
+      off: { cacheHit: 3.63, cacheMiss: 14.5, cacheWrite: 14.5, output: 58 }
+    },
+    'gpt-4.1-mini': {
+      label: 'GPT-4.1 mini (OpenAI API · 折算 CNY)',
+      noPeak: true,
+      off: { cacheHit: 0.73, cacheMiss: 2.9, cacheWrite: 2.9, output: 11.6 }
+    },
+    'gpt-4.1-nano': {
+      label: 'GPT-4.1 nano (OpenAI API · 折算 CNY)',
+      noPeak: true,
+      off: { cacheHit: 0.18, cacheMiss: 0.73, cacheWrite: 0.73, output: 2.9 }
+    },
+    'gemini-2.5-pro': {
+      label: 'Gemini 2.5 Pro (Google API · 折算 CNY)',
+      noPeak: true,
+      off: { cacheHit: 2.25, cacheMiss: 9.06, cacheWrite: 9.06, output: 72.5 }
+    },
+    'gemini-2.5-flash': {
+      label: 'Gemini 2.5 Flash (Google API · 折算 CNY)',
+      noPeak: true,
+      off: { cacheHit: 0.54, cacheMiss: 2.18, cacheWrite: 2.18, output: 18.13 }
+    },
+    'gemini-2.5-flash-lite': {
+      label: 'Gemini 2.5 Flash-Lite (Google API · 折算 CNY)',
+      noPeak: true,
+      off: { cacheHit: 0.18, cacheMiss: 0.73, cacheWrite: 0.73, output: 2.9 }
+    },
+    'gemini-2.0-flash': {
+      label: 'Gemini 2.0 Flash (Google API · 折算 CNY)',
+      noPeak: true,
+      off: { cacheHit: 0.18, cacheMiss: 0.73, cacheWrite: 0.73, output: 2.9 }
+    },
+    'claude-3-7-sonnet': {
+      label: 'Claude 3.7 Sonnet (兼容 API · 折算 CNY)',
+      noPeak: true,
+      off: { cacheHit: 2.18, cacheMiss: 21.75, cacheWrite: 27.19, output: 108.75 }
+    },
+    'claude-sonnet-4-5': {
+      label: 'Claude Sonnet 4.5 (兼容 API · 折算 CNY)',
+      noPeak: true,
+      off: { cacheHit: 2.18, cacheMiss: 21.75, cacheWrite: 27.19, output: 108.75 }
+    },
+    'gemini-4-carbon': {
+      label: 'Gemini 4 Carbon (折算 CNY)',
+      noPeak: true,
+      off: { cacheHit: 1.45, cacheMiss: 29, cacheWrite: 29, output: 145 }
+    },
+    'gemini-4-argon': {
+      label: 'Gemini 4 Argon (折算 CNY)',
+      noPeak: true,
+      off: { cacheHit: 1.45, cacheMiss: 29, cacheWrite: 29, output: 145 }
+    },
+    'gemini-4-neon': {
+      label: 'Gemini 4 Neon (折算 CNY)',
+      noPeak: true,
+      off: { cacheHit: 1.09, cacheMiss: 21.75, cacheWrite: 21.75, output: 108.75 }
+    },
+    'gemini-4-hydrogen': {
+      label: 'Gemini 4 Hydrogen (折算 CNY)',
+      noPeak: true,
+      off: { cacheHit: 0.54, cacheMiss: 10.88, cacheWrite: 10.88, output: 54.38 }
+    },
+    'gemini-3.8-flash': {
+      label: 'Gemini 3.8 Flash (折算 CNY)',
+      noPeak: true,
+      off: { cacheHit: 0.54, cacheMiss: 5.44, cacheWrite: 5.44, output: 27.19 }
+    },
+    'gemini-3.6-flash': {
+      label: 'Gemini 3.6 Flash (折算 CNY)',
+      noPeak: true,
+      off: { cacheHit: 0.54, cacheMiss: 5.44, cacheWrite: 5.44, output: 27.19 }
+    },
+    'gemini-3.5-flash-lite': {
+      label: 'Gemini 3.5 Flash-Lite (折算 CNY)',
+      noPeak: true,
+      off: { cacheHit: 0.22, cacheMiss: 2.18, cacheWrite: 2.18, output: 18.13 }
+    },
+    'claude-opus-5-5': {
+      label: 'Claude Opus 5.5 (折算 CNY)',
+      noPeak: true,
+      off: { cacheHit: 1.45, cacheMiss: 29, cacheWrite: 36.25, output: 145 }
+    },
+    'claude-sonnet-5-5': {
+      label: 'Claude Sonnet 5.5 (折算 CNY)',
+      noPeak: true,
+      off: { cacheHit: 0.73, cacheMiss: 14.5, cacheWrite: 18.13, output: 72.5 }
+    },
+    'claude-haiku-5-5': {
+      label: 'Claude Haiku 5.5 (折算 CNY)',
+      noPeak: true,
+      off: { cacheHit: 0.07, cacheMiss: 0.73, cacheWrite: 0.91, output: 3.63 }
+    },
+    'gpt-oss-120b': {
+      label: 'GPT-OSS 120B (折算 CNY)',
+      noPeak: true,
+      off: { cacheHit: 0.54, cacheMiss: 1.09, cacheWrite: 1.09, output: 4.35 }
     }
   },
   // 未知模型的兜底价：按 flash 计，并在返回值里标 estimated=true，控制台会提示。
@@ -179,6 +299,58 @@ export const GOOGLE_OFFICIAL_PRICE_TABLE = {
     'gpt-oss-120b': {
       label: 'GPT-OSS 120B（全思考档位统一）',
       off: { cacheHit: 0.075, cacheMiss: 0.15, cacheWrite: 0.15, output: 0.6 }
+    },
+    'deepseek-chat': {
+      label: 'DeepSeek V3 (OpenAI 兼容 API)',
+      off: { cacheHit: 0.07, cacheMiss: 0.27, cacheWrite: 0.27, output: 1.1 }
+    },
+    'deepseek-reasoner': {
+      label: 'DeepSeek R1 (OpenAI 兼容 API)',
+      off: { cacheHit: 0.14, cacheMiss: 0.55, cacheWrite: 0.55, output: 2.19 }
+    },
+    'gpt-4o': {
+      label: 'GPT-4o (OpenAI API)',
+      off: { cacheHit: 1.25, cacheMiss: 2.5, cacheWrite: 2.5, output: 10 }
+    },
+    'gpt-4o-mini': {
+      label: 'GPT-4o mini (OpenAI API)',
+      off: { cacheHit: 0.075, cacheMiss: 0.15, cacheWrite: 0.15, output: 0.6 }
+    },
+    'gpt-4.1': {
+      label: 'GPT-4.1 (OpenAI API)',
+      off: { cacheHit: 0.5, cacheMiss: 2, cacheWrite: 2, output: 8 }
+    },
+    'gpt-4.1-mini': {
+      label: 'GPT-4.1 mini (OpenAI API)',
+      off: { cacheHit: 0.1, cacheMiss: 0.4, cacheWrite: 0.4, output: 1.6 }
+    },
+    'gpt-4.1-nano': {
+      label: 'GPT-4.1 nano (OpenAI API)',
+      off: { cacheHit: 0.025, cacheMiss: 0.1, cacheWrite: 0.1, output: 0.4 }
+    },
+    'gemini-2.5-pro': {
+      label: 'Gemini 2.5 Pro (Google Gemini API)',
+      off: { cacheHit: 0.31, cacheMiss: 1.25, cacheWrite: 1.25, output: 10 }
+    },
+    'gemini-2.5-flash': {
+      label: 'Gemini 2.5 Flash (Google Gemini API)',
+      off: { cacheHit: 0.075, cacheMiss: 0.3, cacheWrite: 0.3, output: 2.5 }
+    },
+    'gemini-2.5-flash-lite': {
+      label: 'Gemini 2.5 Flash-Lite (Google Gemini API)',
+      off: { cacheHit: 0.025, cacheMiss: 0.1, cacheWrite: 0.1, output: 0.4 }
+    },
+    'gemini-2.0-flash': {
+      label: 'Gemini 2.0 Flash (Google Gemini API)',
+      off: { cacheHit: 0.025, cacheMiss: 0.1, cacheWrite: 0.1, output: 0.4 }
+    },
+    'claude-3-7-sonnet': {
+      label: 'Claude 3.7 Sonnet (兼容 API)',
+      off: { cacheHit: 0.3, cacheMiss: 3, cacheWrite: 3.75, output: 15 }
+    },
+    'claude-sonnet-4-5': {
+      label: 'Claude Sonnet 4.5 (兼容 API)',
+      off: { cacheHit: 0.3, cacheMiss: 3, cacheWrite: 3.75, output: 15 }
     }
   },
   fallbackModel: 'gemini-4-neon'
@@ -208,8 +380,11 @@ const MODEL_BASE_ALIAS_MAP = Object.freeze({
 export function normalizePriceModelKey(model) {
   let s = String(model ?? '').trim().toLowerCase();
   if (!s) return '';
+  s = s.replace(/^models\//i, '').replace(/^(?:openai|google|anthropic|deepseek)\//i, '');
   s = s.replace(/\s*[\(\[（【]\s*(?:minimal|low|medium|high|xhigh|max|tiered|thinking)\s*[\)\]）】]\s*$/i, '').trim();
   s = s.replace(/(?:-(?:minimal|low|medium|high|xhigh|max|tiered|thinking))+(?=$|-preview\b)/gi, '');
+  s = s.replace(/(?:-preview)?-(?:latest|20\d{2}-\d{2}-\d{2}|20\d{6}|[01]\d-[0-3]\d|00\d)$/i, '');
+  s = s.replace(/-preview$/i, '');
   s = s.replace(/\s+/g, '-');
   return MODEL_BASE_ALIAS_MAP[s] || s;
 }
@@ -276,7 +451,7 @@ export function resolvePriceTable(override, baseTable = DEFAULT_PRICE_TABLE) {
       // 只有用户/内置条目**自己**没写 cacheWrite 时才跟随 cacheMiss；
       // 否则会从兜底模型继承一个不相干的 cacheWrite 价（静默算错钱）。
       if (!Number.isFinite(Number(given.cacheWrite))) off.cacheWrite = off.cacheMiss;
-      merged.models[name] = { label: entry.label ?? base?.label ?? name, off };
+      merged.models[name] = { label: entry.label ?? base?.label ?? name, ...((entry.noPeak ?? base?.noPeak) ? { noPeak: true } : {}), off };
     }
   }
   if (typeof merged.fallbackModel !== 'string' || !merged.models[merged.fallbackModel]) {
@@ -322,8 +497,8 @@ export function ratesAt(model, atMs, table = DEFAULT_PRICE_TABLE) {
   const fallbackHit = !key ? lookupPriceModelEntry(table.fallbackModel, table) : null;
   const chosen = matched?.entry ?? fallbackHit?.entry ?? table.models[table.fallbackModel];
   const off = chosen.off;
-  const hasPeak = table.peakMultiplier !== 1 && Array.isArray(table.peakWindows) && table.peakWindows.length > 0;
-  const peak = isPeakAt(atMs, table);
+  const hasPeak = !chosen.noPeak && table.peakMultiplier !== 1 && Array.isArray(table.peakWindows) && table.peakWindows.length > 0;
+  const peak = hasPeak ? isPeakAt(atMs, table) : false;
   const factor = peak ? table.peakMultiplier : 1;
   return {
     model: key || table.fallbackModel,

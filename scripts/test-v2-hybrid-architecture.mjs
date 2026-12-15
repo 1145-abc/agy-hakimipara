@@ -1,3 +1,8 @@
+import { fileURLToPath as __shimFileUrl } from 'node:url';
+import { dirname as __shimDir, resolve as __shimResolve } from 'node:path';
+import { installSplitSourceTestShim as __installSplitShim } from './helpers/split-source-test-shim.mjs';
+__installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
+import { assembleConsoleTemplate } from '../src/console-template-assembler.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -775,13 +780,13 @@ test('Last-Mile Closure: Sandboxed ExtensionManager + runtime.db pruneMissing + 
     assert.equal(consolidatedViaRoute, 1);
     assert.equal(mem.getOverview().counts.dlqPending, 0);
 
-    const htmlSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'console.html'), 'utf8');
+    const htmlSrc = assembleConsoleTemplate(path.join(__dirname, '..', 'public', 'console.html'));
     assert.ok(htmlSrc.includes('id="memPaneWiki"'));
     assert.ok(htmlSrc.includes('id="memPaneDlq"'));
     assert.ok(htmlSrc.includes('id="usageDailyBillBox"'));
     assert.ok(htmlSrc.includes('id="doctorAutoHealBtn"'));
 
-    const memViewSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'views', 'memory.js'), 'utf8');
+    const memViewSrc = (fs.readFileSync(path.join(__dirname, '..', 'public', 'views', 'memory.js'), 'utf8') + '\n' + fs.readFileSync(path.join(__dirname, '..', 'public', 'views', 'memory-starmap.js'), 'utf8'));
     for (const act of PERMISSION_ACTIONS) {
       assert.ok(memViewSrc.includes(`'${act}'`), `memory.js PERM_UI_ACTIONS must include ${act}`);
     }
@@ -1310,7 +1315,7 @@ test('Batch 3 & Phase 4 Final: Pure <2,000-line bridge.js assembly layer + all 2
     assert.ok(wakeHelpers.findSplitBoundaryWarning(['我觉得这件事是', '真的挺离谱'])?.includes('同一句话拆开'));
 
     const bridgeModFiles = fs.readdirSync(path.join(__dirname, '..', 'src', 'bridge')).filter((f) => f.endsWith('.js'));
-    assert.equal(bridgeModFiles.length, 29, `expected 29 src/bridge/*.js modules, got ${bridgeModFiles.length}`);
+    assert.equal(bridgeModFiles.length, 31, `expected 31 src/bridge/*.js modules, got ${bridgeModFiles.length}`);
 
     const bridgeLines = fs.readFileSync(path.join(__dirname, '..', 'src', 'bridge.js'), 'utf8').split('\n').length;
     assert.ok(bridgeLines < 2000, `src/bridge.js must be slimmed to a pure assembly layer under 2,000 lines, got ${bridgeLines}`);

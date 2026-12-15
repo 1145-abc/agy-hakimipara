@@ -1,3 +1,8 @@
+import { fileURLToPath as __shimFileUrl } from 'node:url';
+import { dirname as __shimDir, resolve as __shimResolve } from 'node:path';
+import { installSplitSourceTestShim as __installSplitShim } from './helpers/split-source-test-shim.mjs';
+__installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
+import { assembleConsoleTemplate } from '../src/console-template-assembler.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -6,16 +11,19 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { AgyApiClient } from '../src/agy-client.js';
+import { attachOneBotEventDispatch } from '../src/events/onebot-dispatch.js';
 import {
   parseIncomingMessageSegments,
   segmentsToText,
 } from '../src/bridge/bootstrap-fs-and-lock.js';
 import { createConfigAndTokenGuard } from '../src/bridge/config-and-token-guard.js';
+import { createGroupMemberAndReplyResolver } from '../src/bridge/group-member-reply-resolver.js';
 import { createIncomingCommandAndChatHandler } from '../src/bridge/incoming-command-and-chat-handler.js';
 import { createMuxAndNoticeRuntime } from '../src/bridge/mux-and-notice-runtime.js';
 import { createSendChainAndPromptQueue } from '../src/bridge/qq-send-chain-and-prompt-queue.js';
 import { createWakePromptAndScheduler } from '../src/bridge/wake-prompt-and-scheduler.js';
 import { createTrajectoryReader, executeClientLsTurn } from '../src/client-ls-runner.js';
+import { extractStreamableFastReplyPrefix } from '../src/v2-hybrid-speedup.js';
 import {
   DEFAULT_PUNCT_FAST_WAIT_MS,
   hasTerminalSentencePunctuation,
@@ -57,6 +65,125 @@ async function runTurnAndWaitEnd(client, sessionId, text) {
   await client.sessions.prompt({ sessionId, text });
   return donePromise;
 }
+
+// 真实续聊入口和临时 JSONL；仅模拟 RPC，异步读钩子只匹配本测试文件。
+async function createTranscriptFixture(t) {
+  const homeDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'ls-cold-'));
+  t.after(() => fs.promises.rm(homeDir, { recursive: true, force: true, maxRetries: 3 }));
+  const conversationId = 'cold';
+  const dir = path.join(homeDir, DOT_ROOT, APP_DIR, 'brain', conversationId, SYS_GEN_DIR, 'logs');
+  await fs.promises.mkdir(dir, { recursive: true });
+  const file = path.join(dir, 'transcript_full.jsonl');
+  const line = (step_index, content) => JSON.stringify({ type: 'PLANNER_RESPONSE', step_index, content });
+  const old = line(0, '历史'.repeat(52000));
+  const io = { opens: 0, reads: 0, closes: 0, calls: [], afterRead: null };
+  const open = fs.promises.open;
+  t.mock.method(fs.promises, 'open', async (...args) => {
+    const handle = await open(...args);
+    if (args[0] !== file) return handle;
+    io.opens++;
+    return {
+      async read(...params) {
+        assert.ok(params[2] <= 128 * 1024);
+        const result = await handle.read(...params);
+        io.reads++;
+        await io.afterRead?.(io.reads);
+        return result;
+      },
+      async close() { io.closes++; await handle.close(); },
+    };
+  });
+  async function run(append, turnState = {}) {
+    const deltas = [];
+    const result = await executeClientLsTurn({
+      homeDir, conversationId, stateDir: '', turnState, promptText: '你好', sessionKey: 'qq:group:42',
+      endpointOverride: { address: '127.0.0.1:57908' }, timeoutMs: 15000,
+      fetchImpl: async url => {
+        const method = String(url).split('/').pop();
+        io.calls.push(method);
+        if (method === 'SendUserCascadeMessage') fs.appendFileSync(file, append);
+        const value = method === 'GetConversation' ? { state: { runState: 'RUN_STATE_IDLE' } }
+          : method === 'GetCascadeTrajectory' ? { status: 'IDLE', trajectory: { steps: [] } } : {};
+        return { ok: true, status: 200, text: async () => JSON.stringify(value) };
+      },
+      onTextDelta(text, step) { deltas.push([text, step]); },
+    });
+    return { result, deltas };
+  }
+  return { file, line, old, io, run };
+}
+
+test('续聊大日志分片让出事件循环，跨 UTF-8 和未完尾行只解析一次，热读不重扫', async t => {
+  const { file, line, old, io, run } = await createTranscriptFixture(t);
+  const reply = Buffer.from(line(2, '新😀消息'));
+  const cut = reply.indexOf('😀') + 2;
+  fs.writeFileSync(file, old + '\r\n\ninvalid\n' + line(1, '过去') + '\n');
+  fs.appendFileSync(file, reply.subarray(0, cut));
+  let yielded = false;
+  setImmediate(() => { yielded = true; });
+  const first = run(Buffer.concat([reply.subarray(cut), Buffer.from('\n' + line(3, '下一句'))]));
+  assert.deepEqual(io.calls, [], '读完历史之前不应提交');
+  assert.deepEqual((await first).deltas, [['新😀消息', 2], ['下一句', 3]]);
+  assert.ok(yielded && io.reads >= 3);
+  assert.equal(io.closes, 1);
+  const next = await run('\n' + line(4, '续聊') + '\n');
+  assert.deepEqual(next.deltas, [['续聊', 4]]);
+  assert.equal(io.opens, 1);
+  assert.equal(io.calls.filter(m => m === 'SendUserCascadeMessage').length, 2);
+});
+
+test('续聊大日志轮换、截断和读取中重写不回放旧消息，完整尾行无换行也计入历史', async t => {
+  const { file, line, old, io, run } = await createTranscriptFixture(t);
+  fs.writeFileSync(file, old);
+  assert.deepEqual((await run('\n' + line(1, '本轮') + '\n')).deltas, [['本轮', 1]]);
+  fs.renameSync(file, file + '.old');
+  fs.writeFileSync(file, old + '\n' + line(1, '旧消息'.repeat(5000)) + '\n');
+  assert.deepEqual((await run(line(2, '轮换') + '\n')).deltas, [['轮换', 2]]);
+  assert.equal(io.opens, 2);
+  fs.writeFileSync(file, old + '\n');
+  let changed = false;
+  io.afterRead = () => {
+    if (changed) return;
+    changed = true;
+    fs.writeFileSync(file, line(0, '历史') + '\n' + line(1, '同样是历史') + '\n');
+  };
+  assert.deepEqual((await run(line(2, '截断') + '\n')).deltas, [['截断', 2]]);
+  assert.ok(changed);
+  assert.equal(io.opens, io.closes);
+});
+
+test('续聊读取中取消不发 RPC、不缓存半份历史，之后可正常重读', async t => {
+  const { file, line, old, io, run } = await createTranscriptFixture(t);
+  fs.writeFileSync(file, old + '\n');
+  const turnState = {};
+  io.afterRead = n => { if (n === 2) turnState.aborted = true; };
+  const aborted = await run('', turnState);
+  assert.ok(aborted.result.aborted);
+  assert.deepEqual(aborted.deltas, []);
+  assert.deepEqual(io.calls, []);
+  assert.equal(io.closes, 1);
+  const retry = await run(line(1, '恢复'));
+  assert.deepEqual(retry.deltas, [['恢复', 1]]);
+  assert.equal(io.opens, 2);
+  assert.equal(io.closes, 2);
+});
+
+test('同一大日志的并发基线单飞，取消等待者不影响正在加载的回合', async t => {
+  const { file, line, old, io, run } = await createTranscriptFixture(t);
+  fs.writeFileSync(file, old + '\n');
+  const other = {};
+  let follower;
+  io.afterRead = n => {
+    if (n !== 1) return;
+    follower = run('', other);
+    other.aborted = true;
+  };
+  assert.deepEqual((await run(line(1, '继续'))).deltas, [['继续', 1]]);
+  assert.ok((await follower).result.aborted);
+  assert.equal(io.opens, 1);
+  assert.equal(io.closes, 1);
+  assert.equal(io.calls.filter(m => m === 'SendUserCascadeMessage').length, 1);
+});
 
 test('Batch6-1: 防抖窗口抢跑预建 Standby Cascade 覆盖新会话首轮、途中 inFlight 接管与 55 分钟空闲换新', async () => {
   const tmpHome = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'hakimi-b6-prewarm-'));
@@ -266,6 +393,123 @@ test('Batch6-1: 防抖窗口抢跑预建 Standby Cascade 覆盖新会话首轮�
   } finally {
     await fs.promises.rm(tmpHome, { recursive: true, force: true });
   }
+});
+
+test('直 @ 加速：真实入站路径仅对空闲固定后端的单条完句缩窗，续发、插件和自定义等待优先', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const tick = async ms => {
+    t.mock.timers.tick(ms);
+    await new Promise(done => setImmediate(done));
+  };
+  const at = { type: 'at', data: { qq: '888888' } };
+  const text = (s = ' 今天吃什么？') => ({ type: 'text', data: { text: s } });
+  const key = 'qq:group:77001';
+  const trial = async (mode, opts = {}) => {
+    const start = Date.now(), sent = [], errors = [];
+    const cfg = { socialV2: {
+      enabled: true, memoryV2: { enabled: false }, factCheck: { enabled: false },
+      wake: opts.wake || {}, fastPath: { directAtTurbo: true, ...opts.fp },
+    } };
+    const st = {
+      bootstrapSent: true, unread: [], recentMessages: [], wakeTimes: [], lastUnreadSeq: 0,
+      wakeConfig: { triggers: { atMention: true, nameMention: true }, directBatchWindowMs: 500 },
+    };
+    const socialV2 = { paused: false, conversations: new Map([[key, st]]) };
+    const session = { lastBackend: mode, running: !!opts.busy, queue: [] };
+    const api = Object.assign(Object.create(AgyApiClient.prototype), {
+      backendMode: mode, _sessions: new Map([['sid', session]]), _clientLsStatus: { connected: true },
+    });
+    const extensionManager = {
+      hasHook: () => opts.unknown ? new Promise(() => {}) : Promise.resolve(!!opts.hook),
+      runHook: async hook => ({ skip: hook === 'onBeforeWake' && opts.hook === 'skip' }),
+    };
+    const common = {
+      cfg, socialV2, extensionManager, getState: () => ({ sessions: { [key]: 'sid' } }),
+      getCurrentMode: () => 'reserved2', getSelfUserId: () => '888888', getSocialV2State: () => st,
+      isSessionAllowedInCurrentMode: () => !opts.deny, isGroupMutedNow: () => false,
+      saveSocialV2State() {}, resolveSessionWakeOverrideV2: () => null, hasAtAllWithoutExplicitSelf: () => false,
+      pendingWakeKeys: new Set(), collectors: new Map(), v2TurnStartAt: new Map(), log() {},
+    };
+    const scheduler = createWakePromptAndScheduler({
+      ...common, promptQueues: new Map(), seenMessageIds: new Set(), MAX_SEEN_MESSAGE_IDS: 50,
+      isIdleAgyGroup: () => api.isIdleFixedBackendSession('sid'), isOwnerQqSessionKey: () => false,
+      rememberSeenForwardIds: (_k, ids) => ids, getSelfNickCandidates: () => ['哈基米'],
+      rollbackFactCheckAutoCooldown() {}, clearPendingFactCheckCooldown() {}, armPendingWakeLease() {},
+      deliverPrompt: (_key, _txt, o) => { sent.push(o.wakeAt - start); },
+    });
+    const handler = createIncomingCommandAndChatHandler({
+      ...common, ...scheduler, MAX_MEDIA_COUNT: 5, MAX_MEDIA_STORE_PER_KEY: 10,
+      sessionTransportMap: new Map(), qqEntityIds: { groups: new Set() }, messageMediaStore: new Map(),
+      modeAllowed: () => true, ignoredSender: () => false, getSelfDisplayName: () => '哈基米',
+      resolveReplyInfo: async () => ({ userId: '888888', text: '上条消息' }),
+      extractMediaFromSegments: segs => segs.some(n => n.type === 'image') ? [{ file: 'fixture.png' }] : [],
+      getSocialV2: () => socialV2, pending: new Map(), readRoleState: () => ({}), sanitizeDisplayName: s => s,
+      convKey: () => key, factCheckAutoCooldown: new Map(), feedSlangWindow() {}, appendActivity() {},
+      silenceJudge: { evaluateAsync: async () => {
+        if (opts.parse) await tick(opts.parse);
+        return { blocked: !!opts.block };
+      } },
+      repeatChain: { observe: () => ({}) },
+    });
+    let receive;
+    attachOneBotEventDispatch({
+      onGroupMessage(fn) { receive = fn; }, onPrivateMessage() {}, onNotice() {}, onEvent() {}, onBotStatus() {}, on() {},
+    }, { getCfg: () => cfg, handleIncoming: handler.handleIncoming, log: (...args) => errors.push(args) });
+    const event = {
+      post_type: 'message', message_type: 'group', sub_type: 'normal', group_id: 77001,
+      self_id: 888888, time: Math.floor(start / 1000), user_id: 23333, message_id: 101,
+      message: opts.segs || [at, text()], ...opts.event,
+    };
+    if (opts.synthetic) await handler.handleIncoming('group', 77001, event, cfg);
+    else await receive(event);
+    await new Promise(done => setImmediate(done));
+    if (opts.expectedPlain) {
+      assert.equal(st.unread.at(-1).plain, opts.expectedPlain);
+      assert.equal(st.unread.at(-1).tail, opts.expectedPlain);
+      assert.doesNotMatch(JSON.stringify(st.unread), /mergeBody/);
+    }
+    if (opts.switch) api.backendMode = 'auto';
+    if (opts.queue) session.queue.push({});
+    if (opts.burst) {
+      await tick(60);
+      await receive({ ...event, message_id: 102, message: [at, text(' 再加一个人！')] });
+    }
+    for (const ms of [120, 150, 220, 280, 350, 500, 2000, 3000]) {
+      const dt = start + ms - Date.now();
+      if (dt >= 0) await tick(dt);
+    }
+    assert.deepEqual(errors, []);
+    return sent;
+  };
+  for (const mode of ['client-ls', 'agy-cli']) {
+    const off = await trial(mode, { fp: { directAtTurbo: false } });
+    const on = await trial(mode);
+    t.diagnostic(mode + ' 模拟收信至唤醒：' + off + ' → ' + on + ' ms');
+    assert.deepEqual(off, [220]);
+    assert.deepEqual(on, [120]);
+    const adjacent = { fp: { directAtTurbo: false }, segs: [at, text('今晚吃什么？')], expectedPlain: '@哈基米今晚吃什么？' };
+    assert.deepEqual(await trial(mode, adjacent), [220]);
+    assert.deepEqual(await trial(mode, { ...adjacent, fp: {} }), [120]);
+    assert.deepEqual(await trial(mode, { ...adjacent, wake: { punctFastWaitMs: 350 } }), [350]);
+    assert.deepEqual(await trial(mode, { ...adjacent, fp: { punctFastDebounce: false } }), [500]);
+    assert.deepEqual(await trial(mode, { ...adjacent, segs: [{ type: 'reply', data: { id: 50 } }, ...adjacent.segs] }), [220]);
+    assert.deepEqual(await trial(mode, { segs: [at, text('我跟你说，')] }), [2000]);
+    assert.deepEqual(await trial(mode, { segs: [at, text('？')] }), [500]);
+    assert.deepEqual(await trial(mode, { parse: 80 }), [120]);
+    assert.deepEqual(await trial(mode, { parse: 150 }), [150]);
+    assert.deepEqual(await trial(mode, { segs: [at, text(' 还有，')] }), [2000]);
+    assert.deepEqual(await trial(mode, { segs: [at, text(), { type: 'image', data: { file: 'fixture.png' } }] }), [500]);
+    assert.deepEqual(await trial(mode, { burst: true }), [280]);
+    for (const opts of [
+      { synthetic: true }, { switch: true }, { unknown: true }, { hook: true }, { event: { time: 1 } },
+      { busy: true }, { queue: true }, { wake: { directBatchWindowMs: 900 } }, { wake: { messageMergeWaitMs: 3000 } },
+      { segs: [text('哈基米 今天吃什么？')] }, { segs: [{ type: 'reply', data: { id: 50 } }, at, text()] },
+      { segs: [{ type: 'forward', data: { id: 45 } }, at, text()] }, { fp: { directAtTurbo: 'true' } },
+    ]) assert.deepEqual(await trial(mode, opts), [220], JSON.stringify(opts));
+    assert.deepEqual(await trial(mode, { wake: { punctFastWaitMs: 350 } }), [350]);
+    for (const opts of [{ deny: true }, { block: true }, { hook: 'skip' }]) assert.deepEqual(await trial(mode, opts), []);
+  }
+  assert.deepEqual(await trial('auto'), [220]);
 });
 
 test('Batch6-2: 完句终结标点 220ms 极速防抖（群聊直呼 + 私聊）与 scheduleWakeV2 防抖抢跑联动', async (t) => {
@@ -876,6 +1120,8 @@ test('Batch6-3: 入站消息段单遍并发去重解析（消除 3 次串行解�
   assert.equal(committed.at(-1), '@阿良[语音转写: 你好]');
   console.log('[Perf6] concurrent voice + nickname (55ms each):', Date.now() - voiceStart, 'ms');
   const recalled = send(106, [at, text('撤回')]);
+  await Promise.resolve(); // 确保请求已发出，避免测试只覆盖查名前撤回。
+  assert.ok(inFlight > 0);
   handler.recallIncoming({ group_id: 99001, message_id: 106 });
   await send(107, [text('继续')]);
   assert.ok(inFlight > 0, '撤回后无需继续等昵称');
@@ -1059,6 +1305,7 @@ test('Batch6-4: 无磁盘日志续聊内存轨迹基线缓存（免除发车前�
     assert.equal(loadedCfg.socialV2.fastPath.punctFastDebounce, true);
     assert.equal(loadedCfg.socialV2.fastPath.streamClosedShort, true);
     assert.equal(loadedCfg.socialV2.fastPath.adaptiveQuestions, true);
+    assert.equal(loadedCfg.socialV2.fastPath.directAtTurbo, true);
 
     const socialRoutes = createSocialV2CoreRoutes({
       ROOT: tmpHome,
@@ -1080,6 +1327,14 @@ test('Batch6-4: 无磁盘日志续聊内存轨迹基线缓存（免除发车前�
     );
     assert.equal(socialUpdateOut?.ok, true);
     assert.equal(loadedCfg.socialV2.fastPath.punctFastDebounce, false);
+    for (const directAtTurbo of ['false', true, false, true]) {
+      await socialRoutes(
+        { method: 'POST', headers: {} }, {}, new URL('http://localhost/api/socialV2/config'),
+        { readBody: async () => ({ fastPath: { directAtTurbo } }), sendJson: payload => { socialUpdateOut = payload; } },
+      );
+      assert.equal(socialUpdateOut.config.fastPath.directAtTurbo, directAtTurbo === true);
+      assert.equal(cfgGuard.loadConfig().socialV2.fastPath.directAtTurbo, directAtTurbo === true);
+    }
 
     const sysRoutes = createUsageAndSystemRoutes({
       getCfg: () => loadedCfg,
@@ -1119,21 +1374,111 @@ test('Batch6-4: 无磁盘日志续聊内存轨迹基线缓存（免除发车前�
     assert.equal(speedupSummary?.ok, true);
     assert.equal(speedupSummary?.fastPath?.debouncePrewarm, true);
     assert.equal(speedupSummary?.fastPath?.punctFastDebounce, false);
+    assert.equal(speedupSummary.fastPath.directAtTurbo, true);
     for (const k of ['streamClosedShort', 'adaptiveQuestions', 'voiceQueueOverlap']) {
       assert.equal(speedupSummary.fastPath[k], false);
       assert.equal(cfgGuard.loadConfig().socialV2.fastPath[k], false);
     }
 
-    const consoleHtml = await fs.promises.readFile(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+    const consoleHtml = assembleConsoleTemplate(path.join(REPO_ROOT, 'public/console.html'));
     for (const k of ['streamClosedShort', 'adaptiveQuestions', 'debouncePrewarm', 'voiceQueueOverlap']) {
       assert.ok(consoleHtml.includes(`data-cls-fp="${k}"`));
     }
     assert.ok(consoleHtml.includes('data-cls-fp="punctFastDebounce"'), 'console.html 应包含完句极速防抖 (220ms) 开关');
+    assert.match(consoleHtml, /<input type="checkbox" data-cls-fp="directAtTurbo" checked \/>/);
   } finally {
     await fs.promises.rm(tmpHome, { recursive: true, force: true });
   }
 });
 
+
+test('慢状态下 guided 纯文本跨 64 字仍单飞观察到首泡，已就绪、审批、取消或超预算即停止', async t => {
+  const start = Date.now();
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start });
+  const open = '<cat-reply seq="1">';
+  const close = '</cat-reply>';
+  const partial = size => open + '书'.repeat(size - open.length);
+  const run = async (name, prefix, { guidedWake = true, sessionKey = 'qq:group:8801', rawEnvelope = false } = {}) => {
+    const early = [], deltas = [], ready = [];
+    const turnState = {};
+    let sent = 0, statuses = 0, approvals = 0, reading = 0, peak = 0;
+    const json = obj => ({ ok: true, status: 200, text: async () => JSON.stringify(obj) });
+    const fetchImpl = async url => {
+      const method = String(url).split('/').pop();
+      if (method === 'SendUserCascadeMessage') {
+        sent++;
+        if (name === 'cancel') setTimeout(() => { turnState.aborted = true; }, 85);
+      }
+      if (method === 'GetConversation') {
+        const first = ++statuses === 1;
+        if (first) await sleep(700);
+        return json({ state: { runState: first ? 'RUN_STATE_RUNNING' : 'RUN_STATE_IDLE' } });
+      }
+      if (method !== 'GetCascadeTrajectory') return json({});
+      const steps = [{ type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'DONE', plannerResponse: { response: '旧消息' } }];
+      if (!sent) return json({ trajectory: { steps } });
+      const ms = Date.now() - start;
+      peak = Math.max(peak, ++reading);
+      if (ms < 700) early.push(ms);
+      if (name === 'cancel' && early.length === 2) await sleep(100);
+      const pending = name === 'approval' && ms >= 65 && ms < 700;
+      const done = turnState.aborted || ms >= (name === 'budget' ? 700 : 180);
+      const response = !done || prefix.endsWith(close) ? prefix
+        : name === 'closing' ? partial(64) + close : prefix + '看看新书吧' + close;
+      steps.push({ type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: done ? 'DONE' : 'GENERATING', plannerResponse: { response } });
+      reading--;
+      return json({ status: pending ? 'WAITING_FOR_APPROVAL' : done ? 'IDLE' : 'RUNNING', trajectory: { steps } });
+    };
+    await executeClientLsTurn({
+      homeDir: path.join(os.tmpdir(), 'no-transcript-' + name + start), stateDir: '',
+      conversationId: 'guided-boundary-' + name, sessionKey, rawEnvelope,
+      endpointOverride: { address: '127.0.0.1:56689' }, guidedWake, fetchImpl, turnState,
+      promptText: '推荐一本新书', onWaitingApproval: () => approvals++,
+      onTextDelta(delta, _step, full) {
+        deltas.push(delta);
+        const parsed = extractStreamableFastReplyPrefix(full, { guidedWake, allowClosedShort: true, allowSentenceSplit: true });
+        if (parsed.completedBubbles.length) ready.push(Date.now() - start);
+      },
+    });
+    assert.equal(sent, 1, name);
+    assert.equal(peak, 1, name);
+    assert.equal(statuses, name === 'cancel' ? 1 : 2, name);
+    return { early, ready, approvals, deltas };
+  };
+  const turns = {
+    len63: run('63', partial(63)), len64: run('64', partial(64)), len65: run('65', partial(65), { sessionKey: 'private:8802' }),
+    closing: run('closing', partial(64) + '</cat-'),
+    closed: run('closed', partial(64) + close), split: run('split', partial(64) + '||'),
+    sentence: run('sentence', partial(64) + '。接下来一起看书吧'),
+    unguided: run('unguided', partial(64), { guidedWake: false }),
+    raw: run('raw', partial(64), { rawEnvelope: true }), other: run('other', partial(64), { sessionKey: 'other' }),
+    oversized: run('oversized', open + '书'.repeat(161)), plain: run('plain', '书'.repeat(64)),
+    budget: run('budget', partial(64)), cancel: run('cancel', partial(64)), approval: run('approval', partial(64)),
+  };
+  const tick = async () => {
+    for (let i = 0; i < 200; i++) {
+      await new Promise(done => setImmediate(done));
+      t.mock.timers.tick(5);
+    }
+  };
+  const [rows] = await Promise.all([Promise.all(Object.values(turns)), tick()]);
+  const seen = Object.fromEntries(Object.keys(turns).map((key, i) => [key, rows[i]]));
+  t.diagnostic('首泡可解析时间 (模拟 ms): ' + JSON.stringify([seen.len63, seen.len64, seen.len65].map(row => row.ready[0])));
+  for (const key of ['len63', 'len64', 'len65', 'closing']) {
+    const { early, ready, deltas } = seen[key];
+    assert.deepEqual(ready, [195], key);
+    assert.deepEqual(early, [0, 65, 130, 195], key);
+    assert.equal(deltas.length, 2, key);
+  }
+  for (const key of ['closed', 'split', 'sentence', 'unguided', 'raw', 'other', 'oversized', 'plain']) {
+    assert.deepEqual(seen[key].early, [0], key);
+  }
+  assert.deepEqual(seen.budget.early, [0, 65, 130, 195, 260]);
+  assert.deepEqual(seen.cancel.early, [0, 65]);
+  assert.deepEqual(seen.cancel.deltas, [partial(64)]);
+  assert.deepEqual(seen.approval.early, [0, 65]);
+  assert.equal(seen.approval.approvals, 1);
+});
 
 test('无盘轨迹使用原始索引，生成与审批步骤原位更新，工具和用量仅消费一次', () => {
   const history = Array.from({ length: 2000 }, () => ({
@@ -1749,4 +2094,123 @@ test('语音排队只采用有效文本，备用失败或仅返回文件不打�
     }
     await tick(2500);
   }
+});
+
+test('QQ 入站：昵称与引用只等同一条消息的预算，回退保序，迟到响应不能补授权限', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const tick = async ms => {
+    t.mock.timers.tick(ms);
+    await new Promise(done => setImmediate(done));
+  };
+  const calls = [], log = [], granted = [];
+  const pending = () => (...args) => {
+    const request = Promise.withResolvers();
+    calls.push({ ...request, args, ms: args.at(-1)?.timeoutMs });
+    return request.promise;
+  };
+  const bot = { _connectionEpoch: 1, getMessage: pending(), getGroupMemberInfo: pending(), getGroupMemberList: pending() };
+  const extractMediaFromSegments = segs => segs.filter(s => s.type === 'image').map(s => s.data);
+  const resolver = createGroupMemberAndReplyResolver({
+    getBotForKey: () => bot, segmentsToText, extractMediaFromSegments,
+    rememberSeenForwardIds: (...args) => granted.push(args),
+  });
+  const media = new Map();
+  let allowed = true;
+  const handler = createIncomingCommandAndChatHandler({
+    ...resolver, convKey: (kind, id) => 'qq:' + kind + ':' + id, getBot: () => bot,
+    MAX_MEDIA_COUNT: 4, MAX_MEDIA_STORE_PER_KEY: 8, messageMediaStore: media, extractMediaFromSegments,
+    sessionTransportMap: new Map(), qqEntityIds: { groups: new Set() }, pending: new Map(),
+    modeAllowed: () => true, isSessionAllowedInCurrentMode: () => allowed, ignoredSender: () => false,
+    getCurrentMode: () => 'reserved2', getSelfUserId: () => '888', getSelfDisplayName: () => '小猫',
+    getSocialV2: () => ({ paused: true }), getSocialV2State: () => ({}), readRoleState: () => ({}),
+    appendSocialV2Message: (key, sender, text, plain, self, owner, id, items, userId, fids) =>
+      log.push({ id, text, self, items, fids }),
+    sanitizeDisplayName: s => s, feedSlangWindow() {}, isGroupMutedNow: () => false, appendActivity() {},
+  });
+  const name = { type: 'at', data: { qq: '666' } };
+  const quote = id => ({ type: 'reply', data: { id } });
+  const send = (id, segments = [], gid = 55) => handler.handleIncoming('group', gid, {
+    group_id: gid, message_id: id, user_id: 99, self_id: 888,
+    message: [...segments, { type: 'text', data: { text: '你好' } }],
+  }, {});
+  const response = (id, extra = {}) => ({
+    group_id: 55, message_id: id, user_id: 888, sender: { nickname: '小猫' },
+    message: [{ type: 'forward', data: { id: 'example' } }, { type: 'image', data: { file: 'demo' } }],
+    ...extra,
+  });
+
+  const first = send(1, [name, name]);
+  await tick(0);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].ms, 120);
+  await tick(80);
+  calls[0].resolve(null);
+  const next = send(2);
+  await send(3, [], 56);
+  await tick(0);
+  assert.equal(calls[1].ms, 40, '群名单只用剩余时间');
+  await tick(39);
+  assert.deepEqual(log.map(x => x.id), [3]);
+  await tick(1);
+  await Promise.all([first, next]);
+  assert.deepEqual(log.map(x => x.id), [3, 1, 2]);
+  assert.equal(log[1].text, '@666@666你好');
+  calls[1].resolve([{ user_id: 666, nickname: '过时名片' }]);
+  await tick(0);
+  assert.equal(resolver.groupMemberNameCache.size, 0);
+
+  const slow = send(4, [quote(40)]);
+  await tick(0);
+  assert.equal(calls[2].ms, 280);
+  await tick(280);
+  await slow;
+  assert.deepEqual(log.at(-1), { id: 4, text: '[引用消息]你好', self: false, items: [], fids: [] });
+  calls[2].resolve(response(40));
+  await tick(0);
+  assert.equal(calls.length, 3);
+  assert.equal(resolver.replyInfoCache.size, 0);
+  assert.equal(media.size, 0);
+  assert.deepEqual(granted, []);
+
+  const nested = send(5, [quote(40)]);
+  await tick(0);
+  await tick(170);
+  calls[3].resolve(response(40, { message: [name] }));
+  await tick(0);
+  await nested;
+  assert.equal(calls.length, 4, '引用内的昵称不得另开等待窗口');
+  assert.equal(log.at(-1).text, '[引用 小猫：@666]你好');
+  assert.ok(log.at(-1).self, '及时核实身份的引用仍正常触发');
+  await send(6, [quote(40)]);
+  assert.equal(calls.length, 4, '已验证引用仍能复用缓存');
+
+  for (const id of [7, 8, 9, 10, 11]) {
+    const job = send(id, [quote(id + 100)]);
+    await tick(0);
+    if (id === 7) handler.recallIncoming({ group_id: 55, message_id: id });
+    if (id === 8) allowed = false;
+    if (id === 9) bot._connectionEpoch++;
+    if (id === 10) handler.recallIncoming({ group_id: 55, message_id: id + 100 });
+    calls.at(-1).resolve(response(id + 100, id === 11 ? { group_id: 56 } : {}));
+    await job;
+    allowed = true;
+  }
+  assert.deepEqual(log.filter(x => x.id > 6).map(x => [x.id, x.self, x.text]), [
+    [10, false, '[引用消息]你好'], [11, false, '[引用消息]你好'],
+  ]);
+  assert.equal(media.size, 0);
+  assert.deepEqual(granted, []);
+  assert.equal([...resolver.replyInfoCache.values()].filter(x => x.info).length, 1);
+
+  const before = calls.length;
+  const changed = send(12, [quote(40)]);
+  const concurrent = send(13, [quote(40)]);
+  await tick(0);
+  assert.equal(calls.length, before + 1, '新连接不能命中旧引用，两条并发查询只发一次请求');
+  handler.recallIncoming({ group_id: 55, message_id: 12 });
+  calls.at(-1).resolve(response(40, { message: [{ type: 'text', data: { text: '已核实' } }] }));
+  await Promise.all([changed, concurrent]);
+  assert.equal(log.at(-1).id, 13);
+  assert.match(log.at(-1).text, /已核实/);
+  assert.equal(log.some(row => row.id === 12), false, '撤回不得影响共享同一原始请求的另一条消息');
 });

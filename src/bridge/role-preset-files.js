@@ -50,6 +50,18 @@ export function createRoleAndPresetFileManager({
 }) {
   const ROLES_DIR = path.join(rootDir, 'roles');
   const PRESET_BACKUP_DIR = path.join(stateDir, 'preset-backups');
+  const ROLE_PRESET_STAT_TTL_MS = 1500;
+  const roleFileHotCache = new Map(); // filePath -> { content, mtimeMs, size, checkedAt }
+  let presetFileHotCache = null; // { filePath, content, mtimeMs, size, checkedAt }
+
+  function invalidateRolePresetCache(roleName = '') {
+    if (roleName) {
+      roleFileHotCache.delete(path.join(ROLES_DIR, `${roleName}.md`));
+    } else {
+      roleFileHotCache.clear();
+    }
+    presetFileHotCache = null;
+  }
 
   function listRoles() {
     try {
@@ -153,12 +165,36 @@ export function createRoleAndPresetFileManager({
   }
 
   function readRoleContent(name) {
-    return fs.readFileSync(roleFilePath(name), 'utf8');
+    const fp = roleFilePath(name);
+    const now = Date.now();
+    const hit = roleFileHotCache.get(fp);
+    if (hit && (now - hit.checkedAt) < ROLE_PRESET_STAT_TTL_MS) {
+      return hit.content;
+    }
+    const st = fs.statSync(fp);
+    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+      hit.checkedAt = now;
+      return hit.content;
+    }
+    const content = fs.readFileSync(fp, 'utf8');
+    roleFileHotCache.set(fp, { content, mtimeMs: st.mtimeMs, size: st.size, checkedAt: now });
+    if (roleFileHotCache.size > 64) {
+      const oldest = roleFileHotCache.keys().next().value;
+      if (oldest !== undefined) roleFileHotCache.delete(oldest);
+    }
+    return content;
   }
 
   function writeRoleContent(name, content) {
     fs.mkdirSync(ROLES_DIR, { recursive: true });
-    atomicWriteText(roleFilePath(name), content + (content.endsWith('\n') ? '' : '\n'));
+    const fp = roleFilePath(name);
+    const normalized = content + (content.endsWith('\n') ? '' : '\n');
+    roleFileHotCache.delete(fp);
+    atomicWriteText(fp, normalized);
+    try {
+      const st = fs.statSync(fp);
+      roleFileHotCache.set(fp, { content: normalized, mtimeMs: st.mtimeMs, size: st.size, checkedAt: Date.now() });
+    } catch {}
   }
 
   function knownPresetName(raw) {
@@ -173,16 +209,29 @@ export function createRoleAndPresetFileManager({
 
   function readPresetPromptText(_name) {
     const file = catAgentsMdPath();
-    if (!fs.existsSync(file)) {
+    const now = Date.now();
+    if (presetFileHotCache && presetFileHotCache.filePath === file && (now - presetFileHotCache.checkedAt) < ROLE_PRESET_STAT_TTL_MS) {
+      return { text: presetFileHotCache.content, prefix: presetFileHotCache.content };
+    }
+    let st = null;
+    try {
+      st = fs.statSync(file);
+    } catch {
       const fallback = path.join(codeRoot, 'cat-workspace', 'AGENTS.md');
       if (fs.existsSync(fallback)) {
         fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.copyFileSync(fallback, file);
+        st = fs.statSync(file);
       } else {
         throw new Error('找不到隔离沙箱协议文件 cat-workspace/AGENTS.md');
       }
     }
+    if (presetFileHotCache && presetFileHotCache.filePath === file && presetFileHotCache.mtimeMs === st.mtimeMs && presetFileHotCache.size === st.size) {
+      presetFileHotCache.checkedAt = now;
+      return { text: presetFileHotCache.content, prefix: presetFileHotCache.content };
+    }
     const content = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+    presetFileHotCache = { filePath: file, content, mtimeMs: st.mtimeMs, size: st.size, checkedAt: now };
     return { text: content, prefix: content };
   }
 
@@ -191,6 +240,7 @@ export function createRoleAndPresetFileManager({
   }
 
   function backupPresetFile(name) {
+    presetFileHotCache = null;
     const file = catAgentsMdPath();
     if (!fs.existsSync(file)) return null;
     fs.mkdirSync(PRESET_BACKUP_DIR, { recursive: true });
@@ -256,5 +306,6 @@ export function createRoleAndPresetFileManager({
     listPresetBackups,
     presetStatus,
     presetPromptWarnings,
+    invalidateRolePresetCache,
   };
 }

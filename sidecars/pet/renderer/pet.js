@@ -18,6 +18,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
   document.getElementById(HOST_ID)?.remove();
   const host = document.createElement('div');
   host.id = HOST_ID;
+  host.dataset.home = home;
   host.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;z-index:2147483000;';
   const root = host.attachShadow({ mode: 'closed' });
   const sheet = new CSSStyleSheet();
@@ -38,9 +39,13 @@ HAGEMI.boot = async function boot(send, options = {}) {
     return element;
   };
   const stage = make('div', 'stage');
-  const backCanvas = make('canvas', 'layer', stage);
-  const glCanvas = make('canvas', 'layer', stage);
-  const frontCanvas = make('canvas', 'layer', stage);
+  const backCanvas = document.createElement('canvas');
+  const bodyCanvas = make('canvas', 'layer', stage);
+  // CPU-backed 2D Skia surface merges straight into the window's root sRGB paint tile instead of
+  // promoting an independent GPU SharedImage / DirectComposition SwapChain overlay rectangle.
+  const bodyCtx = bodyCanvas.getContext('2d', { alpha: true, willReadFrequently: true }) || bodyCanvas.getContext('2d');
+  const glCanvas = document.createElement('canvas');
+  const frontCanvas = document.createElement('canvas');
   const hit = make('div', 'hit', stage);
   // Nothing to catch until her first pose brings its outline.
   hit.style.clipPath = 'polygon(0 0, 0 0, 0 0)';
@@ -67,7 +72,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
   let desktopState = { supported: false }, deskCard = null;
   let hudRows = [];
   let scale = 0, pixelRatio = 0, screenRatio = 0, spriteW = 0, spriteH = 0;
-  let x = 0, y = 0, vx = 0, vy = 0;
+  let x = 0, y = 0, vx = 0, vy = 0, lastStageLeft = '', lastStageTop = '';
   let dragging = null;
   const abort = new AbortController();
   const listen = (target, type, handler, extra = {}) => target.addEventListener(type, handler, { signal: abort.signal, ...extra });
@@ -184,6 +189,10 @@ HAGEMI.boot = async function boot(send, options = {}) {
     hit.style.top = `${MARGIN * scale}px`;
     hit.style.width = `${STAGE.w * scale}px`;
     hit.style.height = `${spriteH}px`;
+    if (bodyCanvas.width !== pixelW || bodyCanvas.height !== pixelH) {
+      bodyCanvas.width = pixelW;
+      bodyCanvas.height = pixelH;
+    }
     rig.resize(pixelW, pixelH);
     fx.resize(pixelW, pixelH);
     keepInBounds();
@@ -400,9 +409,14 @@ HAGEMI.boot = async function boot(send, options = {}) {
     if (updateState.reason) make('div', 'panel-note update-reason', updateCard).textContent = ui[`update_reason_${updateState.reason}`] || '';
     const action = button('update-button', updateCard);
     const install = updateState.phase === 'available' && updateState.canInstall;
-    action.textContent = install ? ui.update_install : updateState.phase === 'checking' ? ui.update_checking : updateState.phase === 'installing' ? ui.update_installing : updateState.phase === 'installed' ? ui.update_installed : ui.update_check;
+    const targetVer = updateState.latestVersion || updateState.latestSha?.slice(0, 7) || '';
+    const installLabel = fillIn(ui.update_install || '✨ One-click update to v{version}', { version: targetVer }).replace(/\s+v$/, '');
+    action.textContent = install ? installLabel : updateState.phase === 'checking' ? ui.update_checking : updateState.phase === 'installing' ? ui.update_installing : updateState.phase === 'installed' ? ui.update_installed : ui.update_check;
     action.disabled = ['checking', 'installing', 'installed'].includes(updateState.phase);
     action.addEventListener('click', () => send({ type: install ? 'update_install' : 'update_check' }));
+    if (install) {
+      button('update-button soft', updateCard, ui.update_recheck || ui.update_check || '🐾 Check again', () => send({ type: 'update_check' }));
+    }
     const upstreamHref = updateState.phase === 'available'
       ? (updateState.releaseUrl || updateState.repoUrl || '')
       : (updateState.repoUrl || '');
@@ -696,9 +710,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     updateCard = make('div', 'update-card', into);
     renderUpdate();
     field(ui.autoCheckUpdates, check(s.autoCheckUpdates, value => patch({ autoCheckUpdates: value })));
-    if (updateState.reason !== 'integrated_interop') {
-      field(ui.autoInstallUpdates, check(s.autoInstallUpdates, value => patch({ autoInstallUpdates: value })));
-    }
+    field(ui.autoInstallUpdates || 'Auto-update new releases', check(s.autoInstallUpdates, value => patch({ autoInstallUpdates: value })));
     section(ui.section_licenses || 'Credits and licenses');
     for (const key of ['license_code', 'license_art', 'license_inspired', 'license_fan']) make('div', 'panel-note', into).textContent = ui[key] || '';
     const links = make('div', 'panel-note', into);
@@ -779,14 +791,15 @@ HAGEMI.boot = async function boot(send, options = {}) {
     listen(head, 'pointerdown', event => {
       if (event.button !== 0 || event.target.closest?.('button, select')) return;
       head.setPointerCapture(event.pointerId);
+      host.dataset.dragging = '1';
       drag = { id: event.pointerId, dx: event.clientX - (chatSpot?.left || 0), dy: event.clientY - (chatSpot?.top || 0) };
     });
     listen(head, 'pointermove', event => {
       if (!drag || event.pointerId !== drag.id) return;
-      chatSpot = { left: event.clientX - drag.dx, top: event.clientY - drag.dy };
+      chatSpot = { left: Math.round(event.clientX - drag.dx), top: Math.round(event.clientY - drag.dy) };
       placeChat();
     });
-    const endDrag = () => { drag = null; };
+    const endDrag = () => { drag = null; delete host.dataset.dragging; };
     listen(head, 'pointerup', endDrag);
     listen(head, 'pointercancel', endDrag);
     portrait(face, 'idle', true);
@@ -1059,6 +1072,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     event.preventDefault();
     hit.setPointerCapture(event.pointerId);
     clearTimeout(hoverTimer);
+    host.dataset.dragging = '1';
     dragging = { id: event.pointerId, startX: event.clientX, startY: event.clientY, offsetX: event.clientX - x, offsetY: event.clientY - y, moved: false, at: performance.now(), px: event.clientX, py: event.clientY };
     closeBubble();
     hideHud();
@@ -1084,6 +1098,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     if (!dragging || (event.pointerId !== undefined && event.pointerId !== dragging.id)) return;
     const now = performance.now(), wasDrag = dragging.moved, heldAt = dragging.at, startY = dragging.startY;
     dragging = null;
+    delete host.dataset.dragging;
     if (wasDrag) {
       animator.clearOverride('dragged');
       if (shakeFlips >= 4) {
@@ -1228,8 +1243,12 @@ HAGEMI.boot = async function boot(send, options = {}) {
     // A window dragged to a screen with another scale need not resize, so the scale is checked here.
     const ratio = window.devicePixelRatio || 1, snap = value => Math.round(value * ratio) / ratio;
     if (ratio !== screenRatio) applySize();
-    // Placed on whole screen pixels for the same reason as the canvas size; the steps are too small to see.
-    stage.style.transform = `translate3d(${snap(x - (STAGE.w / 2 + MARGIN) * scale)}px, ${snap(y - (STAGE.h / 2 + MARGIN) * scale)}px, 0)`;
+    // Placed on whole screen pixels via 2D fixed offsets so Chromium does not promote a 600x600
+    // 3D compositor surface over underlying backdrop-filter glass panels.
+    const nextStageLeft = `${snap(x - (STAGE.w / 2 + MARGIN) * scale)}px`;
+    const nextStageTop = `${snap(y - (STAGE.h / 2 + MARGIN) * scale)}px`;
+    if (nextStageLeft !== lastStageLeft) { lastStageLeft = nextStageLeft; stage.style.left = nextStageLeft; }
+    if (nextStageTop !== lastStageTop) { lastStageTop = nextStageTop; stage.style.top = nextStageTop; }
 
     // Persist where she was left, once she has settled.
     if (!dragging && !vx && !vy && (Math.abs(x - savedAt.x) > 1 || Math.abs(y - savedAt.y) > 1)) {
@@ -1271,7 +1290,13 @@ HAGEMI.boot = async function boot(send, options = {}) {
       if (fade >= 1) previous = null;
     }
     rig.draw(current, previous, fade, P, clock, frameData.blink, pixelRatio, scale);
-    fx.draw(dt, clock, scale * pixelRatio, MARGIN * scale * pixelRatio, { shiftX: P.shiftX, shiftY: P.shiftY, bob: P.bob, sleeping: frameData.sleeping });
+    const fxLayers = fx.draw(dt, clock, scale * pixelRatio, MARGIN * scale * pixelRatio, { shiftX: P.shiftX, shiftY: P.shiftY, bob: P.bob, sleeping: frameData.sleeping });
+    if (bodyCtx && bodyCanvas.width > 0 && bodyCanvas.height > 0) {
+      bodyCtx.clearRect(0, 0, bodyCanvas.width, bodyCanvas.height);
+      if (fxLayers?.hasBack) bodyCtx.drawImage(backCanvas, 0, 0);
+      bodyCtx.drawImage(glCanvas, 0, 0);
+      if (fxLayers?.hasFront) bodyCtx.drawImage(frontCanvas, 0, 0);
+    }
 
     stepSpeech(dt, now);
     if (speech) placeBubble();

@@ -4,6 +4,24 @@ let currentLiveModel = '';
 let currentLiveEffort = '';
 let currentActiveTurns = 0;
 let lastKnownStatus = null;
+let msActiveProvider = '';
+
+function getEffectiveEngineMode(status) {
+  const s = status || lastKnownStatus;
+  const fromStatus = String(s?.agy?.backend || s?.agy?.backendMode || '').trim();
+  if (fromStatus === 'openai-compat' || fromStatus === 'gemini-api' || fromStatus === 'client-ls' || fromStatus === 'agy-cli') {
+    return fromStatus;
+  }
+  if (msActiveProvider === 'openai-compat' || msActiveProvider === 'gemini-api') {
+    return msActiveProvider;
+  }
+  return fromStatus;
+}
+
+function isExternalEngineActive(status) {
+  const mode = getEffectiveEngineMode(status);
+  return mode === 'openai-compat' || mode === 'gemini-api';
+}
 
 function formatModelBadge(model, effort) {
   const m = String(model || '').trim();
@@ -28,28 +46,84 @@ function updateLiveActiveBadge(count) {
     badge.classList.toggle('live-busy', n > 0);
     badge.title = n > 0 ? `${n} 个回合正在思考中` : '当前无活跃回合';
   }
+  const abortBtn = document.getElementById('liveAbortBtn');
+  if (abortBtn) {
+    abortBtn.classList.toggle('is-live-idle', n === 0);
+  }
 }
 
 function applyBackendBranding(status) {
-  const isAgy = (status?.backend || currentBackend) === 'agy-cli';
-  const useClientLs = isAgy && status?.agy?.backend === 'client-ls';
+  const effStatus = status || lastKnownStatus;
+  const isAgy = (effStatus?.backend || currentBackend) === 'agy-cli';
+  const agyMode = getEffectiveEngineMode(effStatus);
+  const isOpenAi = isAgy && agyMode === 'openai-compat';
+  const isGeminiApi = isAgy && agyMode === 'gemini-api';
+  const quotaFallback = Boolean(isAgy && effStatus?.agy?.quotaFallbackActive);
+  const useClientLs = isAgy && agyMode === 'client-ls';
   const brandSub = document.getElementById('brandSubtitle');
   const bottomSub = document.getElementById('sidebarBottomSub');
   const metricLabel = document.getElementById('metricDshLabel');
   const dshTitle = document.getElementById('engineSectionTitle');
-  if (brandSub) brandSub.textContent = useClientLs ? 'By Bilibili 陆嘉静 · 内置引擎' : 'By Bilibili 陆嘉静 · AGY 引擎';
-  if (bottomSub) bottomSub.innerHTML = '<span class="local-dot"></span>' + (useClientLs ? 'QQ ↔ 客户端内置引擎' : 'QQ ↔ AGY 独立引擎');
-  if (metricLabel) metricLabel.textContent = useClientLs ? 'Antigravity 内置引擎' : 'AGY 推理引擎';
-  if (dshTitle) dshTitle.textContent = '模型与思考强度';
+  if (brandSub) {
+    brandSub.textContent = isOpenAi
+      ? 'By Bilibili 陆嘉静 · OpenAI API'
+      : (isGeminiApi
+        ? 'By Bilibili 陆嘉静 · Gemini API'
+        : (quotaFallback
+          ? 'By Bilibili 陆嘉静 · API 兜底中'
+          : (useClientLs ? 'By Bilibili 陆嘉静 · 内置引擎' : 'By Bilibili 陆嘉静 · AGY 引擎')));
+  }
+  if (bottomSub) {
+    const linkLabel = isOpenAi
+      ? 'QQ ↔ OpenAI 兼容 API'
+      : (isGeminiApi
+        ? 'QQ ↔ Gemini 官方 API'
+        : (quotaFallback
+          ? 'QQ ↔ 外部 API 额度兜底'
+          : (useClientLs ? 'QQ ↔ 客户端内置引擎' : 'QQ ↔ AGY 独立引擎')));
+    bottomSub.innerHTML = '<span class="local-dot"></span>' + linkLabel;
+  }
+  if (metricLabel) {
+    metricLabel.textContent = isOpenAi
+      ? 'OpenAI 兼容引擎'
+      : (isGeminiApi
+        ? 'Google Gemini API'
+        : (quotaFallback
+          ? 'AGY 引擎 (API 兜底)'
+          : (useClientLs ? 'Antigravity 内置引擎' : 'AGY 推理引擎')));
+  }
+  if (dshTitle) dshTitle.textContent = (isOpenAi || isGeminiApi) ? '主聊天模型选择' : '模型与思考强度';
 }
 
 const MS_EFFORT_DEFS = [
-  { id: 'low',    icon: '⚡', title: '低 · Low',    desc: '直觉秒回 · 高频水群闲聊' },
-  { id: 'medium', icon: '⚖️', title: '中 · Medium', desc: '均衡推荐 · 兼顾网感与速度' },
-  { id: 'high',   icon: '🧠', title: '高 · High（🐢 重型慢速）',   desc: '深度思考 · 群聊较慢（适合复杂查证）' },
-  { id: 'xhigh',  icon: '🌌', title: '极高 · XHigh（🐢 重型慢速）', desc: '超深推演 · 群聊很慢（旗舰高难预算）' },
-  { id: 'max',    icon: '🔥', title: '最大 · Max',   desc: '满血极限思考预算' },
+  { id: 'low',    paths: ['M13 2 4 14h7l-1 8 9-12h-7l1-8z'], title: '低 · Low',    badge: '',     desc: '直觉秒回 · 高频水群闲聊' },
+  { id: 'medium', paths: ['M4 7h16', 'M4 17h16', 'M9 4v6', 'M15 14v6'], title: '中 · Medium', badge: '',     desc: '均衡推荐 · 兼顾网感与速度' },
+  { id: 'high',   paths: ['M9.5 3a3.5 3.5 0 0 0-3.3 4.7A3.5 3.5 0 0 0 5 14.3 3.5 3.5 0 0 0 9.5 21h.5V3h-.5Z', 'M14.5 3a3.5 3.5 0 0 1 3.3 4.7 3.5 3.5 0 0 1 1.2 6.6A3.5 3.5 0 0 1 14.5 21H14V3h.5Z'], title: '高 · High',   badge: '慢速', desc: '深度思考 · 群聊较慢（适合复杂查证）' },
+  { id: 'xhigh',  paths: ['m12 2.5 2.1 5.4 5.4 2.1-5.4 2.1-2.1 5.4-2.1-5.4-5.4-2.1 5.4-2.1 2.1-5.4Z', 'M19 16v4', 'M17 18h4'], title: '极高 · XHigh', badge: '慢速', desc: '超深推演 · 群聊很慢（旗舰高难预算）' },
+  { id: 'max',    paths: ['M12 2.5c2.2 3.4 5.5 5.6 5.5 10.2a5.5 5.5 0 1 1-11 0c0-2.6 1.3-4.8 2.8-6.4.4 1.8 1.5 2.7 2.7 2.7.5-2.1.4-4.3 0-6.5Z'], title: '最大 · Max',   badge: '',     desc: '满血极限思考预算' },
 ];
+
+function buildEffortSfGlyph(paths) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const mk = (tag) => (typeof document.createElementNS === 'function' ? document.createElementNS(ns, tag) : document.createElement(tag));
+  const svg = mk('svg');
+  if (svg.classList && svg.classList.add) svg.classList.add('lg-sf-ico');
+  if (svg.setAttribute) {
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.75');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+  }
+  for (const d of (paths || [])) {
+    const p = mk('path');
+    if (p.setAttribute) p.setAttribute('d', d);
+    if (svg.appendChild) svg.appendChild(p);
+  }
+  return svg;
+}
 
 const MS_FAMILY_DESCRIPTIONS = {
   'gemini-4-neon': '旗舰高频群聊主力 · 反应敏锐懂梗',
@@ -115,9 +189,11 @@ function splitModelAndEffort(rawId, rawName = '') {
 
 function buildModelFamilies(models, currentFullModel) {
   const map = new Map();
+  const externalActive = isExternalEngineActive();
   const list = Array.isArray(models) ? models.filter((x) => x && x.id) : [];
   for (const item of list) {
-    if (String(item.id || '').trim().toLowerCase() === 'gemini-pro-orchestrator-argon') continue;
+    const rawLow = String(item.id || '').trim().toLowerCase();
+    if (!externalActive && (rawLow === 'gemini-pro-orchestrator-argon' || /^gpt(?:-|_|$)/.test(rawLow) || rawLow.includes('gpt-oss'))) continue;
     const sp = splitModelAndEffort(item.id, item.name);
     let fam = map.get(sp.baseId);
     if (!fam) {
@@ -142,8 +218,11 @@ function buildModelFamilies(models, currentFullModel) {
   }
   const curSp = splitModelAndEffort(currentFullModel, currentFullModel);
   // 仅当后端尚未返回任何可用模型清单（离线空表）时才用当前配置模型兜底；
-  // 若已拿到当前账号真实可用模型列表，绝不把已下架或无权限的旧模型伪造成「自定义模型」卡片误导用户！
-  if (list.length === 0 && curSp.baseId && !map.has(curSp.baseId)) {
+  // 外部 API 直连模式下若当前填写的自定义模型不在 /models 列表中，也保留该卡片便于切换。
+  const allowFallbackCard = externalActive
+    ? Boolean(curSp.baseId && !map.has(curSp.baseId))
+    : Boolean(list.length === 0 && curSp.baseId && !/^gpt(?:-|_|$)|gpt-oss/i.test(curSp.baseId) && !map.has(curSp.baseId));
+  if (allowFallbackCard) {
     const extraFam = {
       baseId: curSp.baseId,
       cleanName: curSp.cleanName,
@@ -212,7 +291,9 @@ function syncResolvedModelInputs() {
   if (hidModel) hidModel.value = finalModelId;
   if (hidEffort) hidEffort.value = finalEffort;
   if (prevEl) {
-    prevEl.textContent = finalModelId ? `${finalModelId} (effort=${finalEffort})` : '—';
+    prevEl.textContent = finalModelId
+      ? (isExternalEngineActive() ? `${finalModelId} (API 直连)` : `${finalModelId} (effort=${finalEffort})`)
+      : '—';
   }
 }
 
@@ -241,32 +322,16 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
   syncResolvedModelInputs();
   const curFam = msFamilies.find((f) => f.baseId === msSelectedBaseId) || null;
 
-  // 自动隐藏当前账号根本没有可用模型的厂商筛选胶囊（例如仅开放 4h 的学生账号直接隐藏 Claude / 其他胶囊）
-  const presentVendors = new Set(msFamilies.map((f) => f.vendor));
-  document.querySelectorAll('#msVendorTabs [data-ms-vendor]').forEach((tabBtn) => {
-    const v = tabBtn.dataset.msVendor || 'all';
-    if (v === 'all') {
-      tabBtn.hidden = false;
-    } else {
-      tabBtn.hidden = !presentVendors.has(v);
-    }
-  });
-  if (msVendorFilter !== 'all' && !presentVendors.has(msVendorFilter)) {
-    msVendorFilter = 'all';
-    document.querySelectorAll('#msVendorTabs [data-ms-vendor]').forEach((b) => {
-      b.classList.toggle('active', b.dataset.msVendor === 'all');
-    });
-  }
-
-  // 1. 按厂商分组分行（第一排 Gemini、第二排 Claude、若有其他则第三排）；点选模型时原地复用 DOM 保留动效
-  const vendorOrder = msVendorFilter === 'all' ? ['gemini', 'claude', 'other'] : [msVendorFilter];
+  // 全部基座模型合并为统一双排四列网格（不再显示左侧厂商筛选栏或拆成多行）
+  msVendorFilter = 'all';
+  const vendorOrder = ['gemini', 'claude', 'other'];
   const groupedRows = [];
   for (const v of vendorOrder) {
     const items = msFamilies.filter((f) => f.vendor === v);
     if (items.length > 0) groupedRows.push({ vendor: v, items });
   }
   const orderedFams = groupedRows.flatMap((g) => g.items);
-  const existingCards = Array.from(grid.querySelectorAll('button.ms-model-card'));
+  const existingCards = Array.from(grid.querySelectorAll(':scope > button.ms-model-card'));
   const sameModelLayout =
     orderedFams.length > 0 &&
     grid.dataset.vendorFilter === msVendorFilter &&
@@ -292,67 +357,64 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
   } else {
     grid.replaceChildren();
     grid.dataset.vendorFilter = msVendorFilter;
-    for (const group of groupedRows) {
-      const rowEl = document.createElement('div');
-      rowEl.className = 'ms-vendor-row';
-      rowEl.dataset.vendorRow = group.vendor;
-      for (const fam of group.items) {
-        const varCount = Object.keys(fam.variants).length;
-        const isSel = fam.baseId === msSelectedBaseId;
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.dataset.baseId = fam.baseId;
-        btn.className = 'ms-model-card' + (isSel ? ' is-selected' : '');
-        btn.setAttribute('role', 'radio');
-        btn.setAttribute('aria-checked', String(isSel));
+    for (const fam of orderedFams) {
+      const varCount = Object.keys(fam.variants).length;
+      const isSel = fam.baseId === msSelectedBaseId;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.dataset.baseId = fam.baseId;
+      btn.className = 'ms-model-card' + (isSel ? ' is-selected' : '');
+      btn.setAttribute('role', 'radio');
+      btn.setAttribute('aria-checked', String(isSel));
 
-        const top = document.createElement('div');
-        top.className = 'ms-card-top';
-        const vTag = document.createElement('span');
-        vTag.className = 'ms-vendor-tag ' + fam.vendor;
-        const logoUrl = fam.vendorIcon ? MS_VENDOR_LOGOS[fam.vendorIcon] : '';
-        if (logoUrl) {
-          const logoImg = document.createElement('img');
-          logoImg.className = 'ms-vendor-logo';
-          logoImg.src = logoUrl;
-          logoImg.alt = '';
-          logoImg.setAttribute('aria-hidden', 'true');
-          const labelSpan = document.createElement('span');
-          labelSpan.textContent = fam.vendorText || fam.vendorLabel;
-          vTag.append(logoImg, labelSpan);
-        } else {
-          vTag.textContent = fam.vendorText || fam.vendorLabel;
-        }
-        const rightWrap = document.createElement('span');
-        rightWrap.className = 'ms-card-top-right';
-        const tHint = document.createElement('span');
-        tHint.className = 'ms-tier-hint';
-        const tierCount = varCount > 0 ? varCount : getStandaloneSupportedEfforts(fam).length;
-        tHint.textContent = `${tierCount} 档思考可选`;
-        const chk = document.createElement('span');
-        chk.className = 'ms-check-dot';
-        chk.setAttribute('aria-hidden', 'true');
-        chk.textContent = '✓';
-        rightWrap.append(tHint, chk);
-        top.append(vTag, rightWrap);
-
-        const mName = document.createElement('div');
-        mName.className = 'ms-model-name';
-        mName.textContent = fam.cleanName;
-
-        const mDesc = document.createElement('div');
-        mDesc.className = 'ms-model-desc';
-        mDesc.textContent = fam.desc;
-
-        btn.append(top, mName, mDesc);
-        btn.addEventListener('click', () => {
-          const changedModel = msSelectedBaseId !== fam.baseId;
-          msSelectedBaseId = fam.baseId;
-          renderModelStudioUI({ reason: changedModel ? 'select-model' : 'reselect-model' });
-        });
-        rowEl.appendChild(btn);
+      const top = document.createElement('div');
+      top.className = 'ms-card-top';
+      const vTag = document.createElement('span');
+      vTag.className = 'ms-vendor-tag ' + fam.vendor;
+      const logoUrl = fam.vendorIcon ? MS_VENDOR_LOGOS[fam.vendorIcon] : '';
+      if (logoUrl) {
+        const logoImg = document.createElement('img');
+        logoImg.className = 'ms-vendor-logo';
+        logoImg.src = logoUrl;
+        logoImg.alt = '';
+        logoImg.setAttribute('aria-hidden', 'true');
+        const labelSpan = document.createElement('span');
+        labelSpan.textContent = fam.vendorText || fam.vendorLabel;
+        vTag.append(logoImg, labelSpan);
+      } else {
+        vTag.textContent = fam.vendorText || fam.vendorLabel;
       }
-      grid.appendChild(rowEl);
+      const rightWrap = document.createElement('span');
+      rightWrap.className = 'ms-card-top-right';
+      const tHint = document.createElement('span');
+      tHint.className = 'ms-tier-hint';
+      const tierCount = varCount > 0 ? varCount : getStandaloneSupportedEfforts(fam).length;
+      tHint.textContent = isExternalEngineActive() ? 'API 直连' : `${tierCount} 档思考可选`;
+      const chk = document.createElement('span');
+      chk.className = 'ms-check-dot';
+      chk.setAttribute('aria-hidden', 'true');
+      chk.textContent = '✓';
+      rightWrap.append(tHint, chk);
+      top.append(vTag, rightWrap);
+
+      const mName = document.createElement('div');
+      mName.className = 'ms-model-name';
+      mName.textContent = fam.cleanName;
+
+      const mDesc = document.createElement('div');
+      mDesc.className = 'ms-model-desc';
+      mDesc.textContent = fam.desc;
+
+      btn.append(top, mName, mDesc);
+      btn.addEventListener('click', () => {
+        const changedModel = msSelectedBaseId !== fam.baseId;
+        msSelectedBaseId = fam.baseId;
+        renderModelStudioUI({ reason: changedModel ? 'select-model' : 'reselect-model' });
+        if (changedModel && typeof window.autoSaveModelSelection === 'function') {
+          window.autoSaveModelSelection();
+        }
+      });
+      grid.appendChild(btn);
     }
   }
 
@@ -365,8 +427,11 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
     : (isStandaloneOnly ? standaloneEfforts : famVarKeys);
 
   if (hint) {
+    const extMode = getEffectiveEngineMode();
     const nextHint = curFam
-      ? `「${curFam.cleanName}」支持独立切换 ${activeSupportedKeys.map((k) => k.toUpperCase()).join(' / ')} 思考档位`
+      ? (isExternalEngineActive()
+        ? `「${curFam.cleanName}」当前走 ${extMode === 'gemini-api' ? 'Google Gemini 官方 API' : 'OpenAI 兼容 API'} 直连（思考预算由模型服务端决定，可在「机器人接入」页填写任意模型 ID）`
+        : `「${curFam.cleanName}」支持独立切换 ${activeSupportedKeys.map((k) => k.toUpperCase()).join(' / ')} 思考档位`)
       : '';
     if (hint.textContent !== nextHint) {
       hint.textContent = nextHint;
@@ -396,7 +461,7 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
       pill.disabled = !supported;
       pill.setAttribute('aria-checked', String(selected));
       const sm = pill.querySelector('small');
-      if (sm) sm.textContent = supported ? def.desc : '🔒 当前模型未开放';
+      if (sm) sm.textContent = supported ? def.desc : '当前模型未开放';
     });
   } else {
     track.replaceChildren();
@@ -417,9 +482,21 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
       pill.setAttribute('aria-checked', String(selected));
 
       const st = document.createElement('strong');
-      st.textContent = `${def.icon} ${def.title}`;
+      const headWrap = document.createElement('span');
+      headWrap.className = 'ms-effort-head';
+      headWrap.appendChild(buildEffortSfGlyph(def.paths));
+      const titleSpan = document.createElement('span');
+      titleSpan.textContent = def.title;
+      headWrap.appendChild(titleSpan);
+      if (def.badge) {
+        const badgeSpan = document.createElement('span');
+        badgeSpan.className = 'ms-effort-badge';
+        badgeSpan.textContent = def.badge;
+        headWrap.appendChild(badgeSpan);
+      }
+      st.appendChild(headWrap);
       const sm = document.createElement('small');
-      sm.textContent = supported ? def.desc : '🔒 当前模型未开放';
+      sm.textContent = supported ? def.desc : '当前模型未开放';
       pill.append(st, sm);
       pill.addEventListener('click', () => {
         if (track.__suppressNextClick) {
@@ -427,8 +504,12 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
           return;
         }
         if (pill.disabled) return;
+        const changedEffort = msSelectedEffort !== def.id;
         msSelectedEffort = def.id;
         renderModelStudioUI({ reason: 'select-effort' });
+        if (changedEffort && typeof window.autoSaveModelSelection === 'function') {
+          window.autoSaveModelSelection();
+        }
       });
       track.appendChild(pill);
     }
@@ -442,21 +523,105 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
   }
 }
 
-// ── Apple iOS 26 液态玻璃水滴滑块物理引擎（2D 二阶胡克弹簧 + 速度耦合水滴拉长 + 无级拖拽吸附）──
+// ── Apple iOS 26 / Kyant0 液态玻璃水滴滑块物理引擎（2D 二阶胡克弹簧 + pressProgress 鼓起浮升 + 速度耦合拉伸倾斜 + 指数橡皮筋边界阻尼）──
 const __lgSlider = {
   ready: false,
   raf: 0,
   lastT: 0,
+  pressed: false,
   dragging: false,
+  pressP: 0, vPress: 0,
+  gelX: 0, vGelX: 0, gelY: 0, vGelY: 0,
+  skew: 0, vSkew: 0,
+  overRatio: 0,
   x: 0, y: 0, w: 0, h: 0,
   vx: 0, vy: 0, vw: 0, vh: 0,
   tx: 0, ty: 0, tw: 0, th: 0,
+  liveBaseW: 0, liveBaseH: 0,
+  lastPaintW: -1, lastPaintH: -1,
+  lastBorderRadius: '',
+  lastLiveClass: false,
+  lastVars: Object.create(null),
+  cachedPills: null,
+  cachedChildCount: -1,
+  isBypassed() {
+    const root = document.documentElement;
+    if (Boolean(__reducedMotionQuery && __reducedMotionQuery.matches)) return true;
+    if (!root) return false;
+    if (root.classList?.contains('spring-reduced-motion')) return true;
+    const variant = root.dataset ? root.dataset.themeVariant : root.getAttribute?.('data-theme-variant');
+    return typeof variant === 'string' && variant.startsWith('google-');
+  },
+  isNoMagnetic() {
+    const root = document.documentElement;
+    return Boolean(root && ((root.dataset && root.dataset.noMagnetic === '1') || root.getAttribute?.('data-no-magnetic') === '1'));
+  },
 };
 
+function setEffortTrackVar(track, prop, val) {
+  if (__lgSlider.lastVars[prop] === val) return;
+  __lgSlider.lastVars[prop] = val;
+  track.style?.setProperty?.(prop, val);
+}
+const qEffortPress = (v) => (v <= 0.004 ? '0' : (v >= 0.985 ? '1' : (Math.round(v * 40) / 40).toFixed(3)));
+const qEffortGel = (v) => (v <= 0.003 ? '0' : (Math.round(v * 60) / 60).toFixed(3));
+const qEffortChroma = (v) => (v <= 0.01 ? '0' : (Math.round(v * 32) / 32).toFixed(3));
+const qEffortSkew = (v) => (Math.abs(v) < 0.12 ? '0deg' : `${(Math.round(v * 4) / 4).toFixed(2)}deg`);
+
+function getEffortTrackPills(track, force = false) {
+  const len = track && track.children ? track.children.length : 0;
+  if (force || !__lgSlider.cachedPills || len !== __lgSlider.cachedChildCount) {
+    __lgSlider.cachedPills = track ? Array.from(track.querySelectorAll('button.ms-effort-pill')) : [];
+    __lgSlider.cachedChildCount = track && track.children ? track.children.length : 0;
+  }
+  return __lgSlider.cachedPills;
+}
+
+function getEffortThumbEl(track) {
+  if (!track) return null;
+  if (track.__lgThumbEl && track.__lgThumbEl.parentElement === track) return track.__lgThumbEl;
+  const found = track.querySelector(':scope > .ms-lg-thumb');
+  track.__lgThumbEl = found || null;
+  return track.__lgThumbEl;
+}
+
 function stepLiquidEffortThumb(now) {
+  if (typeof __lgSlider.pendingDragFn === 'function') {
+    const fn = __lgSlider.pendingDragFn;
+    __lgSlider.pendingDragFn = null;
+    fn();
+  }
   const track = document.getElementById('msEffortTrack');
-  const thumb = track && track.querySelector(':scope > .ms-lg-thumb');
+  const thumb = getEffortThumbEl(track);
   if (!track || !thumb || track.offsetParent === null) {
+    __lgSlider.raf = 0;
+    return;
+  }
+  if (__lgSlider.isBypassed()) {
+    __lgSlider.x = __lgSlider.tx; __lgSlider.y = __lgSlider.ty;
+    __lgSlider.w = __lgSlider.tw; __lgSlider.h = __lgSlider.th;
+    __lgSlider.vx = 0; __lgSlider.vy = 0; __lgSlider.vw = 0; __lgSlider.vh = 0;
+    __lgSlider.pressP = 0; __lgSlider.vPress = 0;
+    __lgSlider.gelX = 0; __lgSlider.vGelX = 0; __lgSlider.gelY = 0; __lgSlider.vGelY = 0;
+    __lgSlider.skew = 0; __lgSlider.vSkew = 0; __lgSlider.overRatio = 0;
+    __lgSlider.lastLiveClass = false;
+    track.classList?.remove?.('is-droplet-live');
+    setEffortTrackVar(track, '--seg-press-p', '0');
+    setEffortTrackVar(track, '--seg-gel', '0');
+    setEffortTrackVar(track, '--seg-skew', '0deg');
+    setEffortTrackVar(track, '--seg-chroma', '0');
+    const restW = Math.max(20, __lgSlider.w);
+    const restH = Math.max(20, __lgSlider.h);
+    __lgSlider.liveBaseW = restW;
+    __lgSlider.liveBaseH = restH;
+    __lgSlider.lastPaintW = restW;
+    __lgSlider.lastPaintH = restH;
+    if (__lgSlider.lastBorderRadius !== '') { thumb.style.borderRadius = ''; __lgSlider.lastBorderRadius = ''; }
+    thumb.style.width = `${restW.toFixed(2)}px`;
+    thumb.style.height = `${restH.toFixed(2)}px`;
+    const restTf = `translate3d(${__lgSlider.x.toFixed(2)}px, ${__lgSlider.y.toFixed(2)}px, 0) scale(1, 1)`;
+    if (__lgSlider.lastTransform !== restTf) { thumb.style.transform = restTf; __lgSlider.lastTransform = restTf; }
+    if (typeof window.__lgSyncDropletLens === 'function') window.__lgSyncDropletLens(track, { active: false });
     __lgSlider.raf = 0;
     return;
   }
@@ -464,12 +629,16 @@ function stepLiquidEffortThumb(now) {
   const rawDt = (now - __lgSlider.lastT) / 1000;
   __lgSlider.lastT = now;
   const dt = Math.min(0.032, Math.max(0.001, rawDt || 0.016));
-  const subDt = dt * 0.5;
-  // 拖拽紧跟指针时采用高刚度跟手参数；松手/点选跳档时采用 iOS 经典柔韧过冲弹簧参数
-  const k = __lgSlider.dragging ? 780 : 395;
-  const c = __lgSlider.dragging ? 42 : 22.8;
+  const subDt = dt * 0.25;
+  // v3.5.0-beta.54: 点选跳档升级为近似临界阻尼弹簧 (k=465, c=37.5, zeta=0.87)，~24 帧丝滑着陆零尾端颤动
+  const k = __lgSlider.dragging ? 780 : 465;
+  const c = __lgSlider.dragging ? 42 : 37.5;
+  const glideSpan = Math.max(28, (__lgSlider.tw || __lgSlider.w || 80) * 0.52);
+  const glideP = Math.min(0.92, Math.hypot(__lgSlider.x - __lgSlider.tx, __lgSlider.y - __lgSlider.ty) / glideSpan);
+  const tPress = (__lgSlider.pressed || __lgSlider.dragging) ? 1 : (glideP > 0.06 ? glideP : 0);
+  const noMag = __lgSlider.isNoMagnetic();
 
-  for (let s = 0; s < 2; s += 1) {
+  for (let s = 0; s < 4; s += 1) {
     __lgSlider.vx += (-k * (__lgSlider.x - __lgSlider.tx) - c * __lgSlider.vx) * subDt;
     __lgSlider.x += __lgSlider.vx * subDt;
     __lgSlider.vy += (-k * (__lgSlider.y - __lgSlider.ty) - c * __lgSlider.vy) * subDt;
@@ -478,27 +647,117 @@ function stepLiquidEffortThumb(now) {
     __lgSlider.w += __lgSlider.vw * subDt;
     __lgSlider.vh += (-k * (__lgSlider.h - __lgSlider.th) - c * __lgSlider.vh) * subDt;
     __lgSlider.h += __lgSlider.vh * subDt;
+    const kPress = tPress > __lgSlider.pressP ? 1850 : 210;
+    const cPress = tPress > __lgSlider.pressP ? 86.0 : 29.0;
+    __lgSlider.vPress += (-kPress * (__lgSlider.pressP - tPress) - cPress * __lgSlider.vPress) * subDt;
+    __lgSlider.pressP += __lgSlider.vPress * subDt;
+    const tGelX = noMag ? 0 : Math.min(0.145, Math.abs(__lgSlider.vx) * 0.000125);
+    const tGelY = noMag ? 0 : Math.min(0.095, Math.abs(__lgSlider.vy) * 0.000095);
+    __lgSlider.vGelX += (-240 * (__lgSlider.gelX - tGelX) - 31.0 * __lgSlider.vGelX) * subDt;
+    __lgSlider.gelX += __lgSlider.vGelX * subDt;
+    __lgSlider.vGelY += (-240 * (__lgSlider.gelY - tGelY) - 31.0 * __lgSlider.vGelY) * subDt;
+    __lgSlider.gelY += __lgSlider.vGelY * subDt;
+    const tSkew = noMag ? 0 : Math.max(-9.5, Math.min(9.5, -__lgSlider.vx * 0.0062 - __lgSlider.overRatio * 4.2));
+    __lgSlider.vSkew += (-340 * (__lgSlider.skew - tSkew) - 21 * __lgSlider.vSkew) * subDt;
+    __lgSlider.skew += __lgSlider.vSkew * subDt;
   }
 
-  // 速度耦合液态水滴拉伸形变（飞驰途中横向拉丝、纵向微收，拖拽按住时凸透镜浮起膨胀 4.5%）
+  // 连续 pressProgress 鼓起浮升 (无缩放过冲) + 滞后 gelSpring 体积守恒拉伸 + 越界张力形变 + 动量倾斜
   const speedX = Math.abs(__lgSlider.vx);
   const speedY = Math.abs(__lgSlider.vy);
-  const dragBoost = __lgSlider.dragging ? 1.045 : 1.0;
-  const sx = (1 + Math.min(0.115, speedX * 0.000105) - Math.min(0.045, speedY * 0.000075)) * dragBoost;
-  const sy = (1 - Math.min(0.068, speedX * 0.000065) + Math.min(0.085, speedY * 0.000090)) * dragBoost;
+  const pClamped = Math.max(0, Math.min(1.02, __lgSlider.pressP));
+  const gelXClamped = Math.max(0, Math.min(0.16, __lgSlider.gelX));
+  const gelYClamped = Math.max(0, Math.min(0.11, __lgSlider.gelY));
+  const absOver = Math.min(1, Math.abs(__lgSlider.overRatio));
+  const pressSx = 1 + 0.088 * pClamped + absOver * 0.075;
+  const pressSy = 1 + 0.165 * pClamped - absOver * 0.062;
+  const velSx = noMag ? 1 : (1 + gelXClamped - gelYClamped * 0.52);
+  const velSy = noMag ? 1 : (1 - gelXClamped * 0.56 + gelYClamped);
+  const sx = Math.max(0.82, Math.min(1.44, velSx * pressSx));
+  const sy = Math.max(0.80, Math.min(1.38, velSy * pressSy));
+  const liftY = -1.55 * pClamped;
+  const skewDeg = Math.max(-12, Math.min(12, __lgSlider.skew));
+  const segGel = Math.min(0.25, gelXClamped + gelYClamped);
 
-  thumb.style.width = `${Math.max(20, __lgSlider.w).toFixed(2)}px`;
-  thumb.style.height = `${Math.max(20, __lgSlider.h).toFixed(2)}px`;
-  thumb.style.transform = `translate3d(${__lgSlider.x.toFixed(2)}px, ${__lgSlider.y.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
+  const segChroma = Math.min(1.45, pClamped * 0.86 + Math.min(0.68, Math.max(speedX / 320, gelXClamped * 4.6)));
+  const distRem = Math.hypot(__lgSlider.x - __lgSlider.tx, __lgSlider.y - __lgSlider.ty) + Math.abs(__lgSlider.w - __lgSlider.tw) * 0.5;
+  const isLive = Boolean(distRem > 0.65 || pClamped > 0.08 || segChroma > 0.08 || segGel > 0.008 || __lgSlider.pressed || __lgSlider.dragging);
+  const liveTextLens = Boolean(__lgSlider.pressed || __lgSlider.dragging || distRem > 2.2);
+  const curW = Math.max(20, __lgSlider.w);
+  const curH = Math.max(20, __lgSlider.h);
+  const curY = __lgSlider.y + liftY;
+  if (__lgSlider.lastLiveClass !== isLive) {
+    __lgSlider.lastLiveClass = isLive;
+    track.classList?.toggle?.('is-droplet-live', isLive);
+  }
+  setEffortTrackVar(track, '--seg-press-p', qEffortPress(pClamped));
+  setEffortTrackVar(track, '--seg-gel', qEffortGel(segGel));
+  setEffortTrackVar(track, '--seg-skew', qEffortSkew(skewDeg));
+  setEffortTrackVar(track, '--seg-chroma', qEffortChroma(segChroma));
+  if (speedX > 4) setEffortTrackVar(track, '--seg-dir', __lgSlider.vx >= 0 ? '1' : '-1');
+  if (__lgSlider.liveBaseW <= 0) __lgSlider.liveBaseW = curW;
+  if (__lgSlider.liveBaseH <= 0) __lgSlider.liveBaseH = curH;
+  if (__lgSlider.lastPaintW < 0) {
+    thumb.style.width = `${__lgSlider.liveBaseW.toFixed(2)}px`;
+    __lgSlider.lastPaintW = __lgSlider.liveBaseW;
+  }
+  if (__lgSlider.lastPaintH < 0) {
+    thumb.style.height = `${__lgSlider.liveBaseH.toFixed(2)}px`;
+    __lgSlider.lastPaintH = __lgSlider.liveBaseH;
+  }
+  const ratioX = curW / __lgSlider.liveBaseW;
+  const ratioY = curH / __lgSlider.liveBaseH;
+  const effSx = sx * ratioX;
+  const effSy = sy * ratioY;
+  const tx = __lgSlider.x + (curW - __lgSlider.liveBaseW) * 0.5;
+  const ty = curY + (curH - __lgSlider.liveBaseH) * 0.5;
+  if (Math.abs(ratioX - 1) > 0.025 || Math.abs(ratioY - 1) > 0.025) {
+    const br = `${(19 / Math.max(0.2, ratioX)).toFixed(1)}px / ${(19 / Math.max(0.2, ratioY)).toFixed(1)}px`;
+    if (__lgSlider.lastBorderRadius !== br) {
+      thumb.style.borderRadius = br;
+      __lgSlider.lastBorderRadius = br;
+    }
+  } else if (__lgSlider.lastBorderRadius !== '') {
+    thumb.style.borderRadius = '';
+    __lgSlider.lastBorderRadius = '';
+  }
+  const nextTf = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${effSx.toFixed(4)}, ${effSy.toFixed(4)}) skewX(${skewDeg.toFixed(2)}deg)`;
+  if (__lgSlider.lastTransform !== nextTf) {
+    thumb.style.transform = nextTf;
+    __lgSlider.lastTransform = nextTf;
+  }
+  if (typeof window.__lgSyncDropletLens === 'function') {
+    const lensOn = Boolean(isLive && liveTextLens);
+    window.__lgSyncDropletLens(track, {
+      active: lensOn,
+      items: lensOn ? getEffortTrackPills(track) : null,
+      x: __lgSlider.x,
+      y: curY,
+      w: curW,
+      h: curH,
+      sx,
+      sy,
+      skewDeg,
+      radiusPx: 18,
+    });
+  }
 
+  const targetSkewNow = noMag ? 0 : Math.max(-9.5, Math.min(9.5, -__lgSlider.vx * 0.0062 - __lgSlider.overRatio * 4.2));
   const settled =
-    !__lgSlider.dragging &&
-    Math.abs(__lgSlider.x - __lgSlider.tx) < 0.08 &&
-    Math.abs(__lgSlider.y - __lgSlider.ty) < 0.08 &&
-    Math.abs(__lgSlider.w - __lgSlider.tw) < 0.08 &&
-    Math.abs(__lgSlider.h - __lgSlider.th) < 0.08 &&
+    Math.abs(__lgSlider.x - __lgSlider.tx) < 0.15 &&
+    Math.abs(__lgSlider.y - __lgSlider.ty) < 0.15 &&
+    Math.abs(__lgSlider.w - __lgSlider.tw) < 0.15 &&
+    Math.abs(__lgSlider.h - __lgSlider.th) < 0.15 &&
     speedX < 0.8 &&
-    speedY < 0.8;
+    speedY < 0.8 &&
+    Math.abs(__lgSlider.pressP - tPress) < 0.004 &&
+    Math.abs(__lgSlider.vPress) < 0.025 &&
+    Math.abs(__lgSlider.gelX) < 0.0025 &&
+    Math.abs(__lgSlider.vGelX) < 0.018 &&
+    Math.abs(__lgSlider.gelY) < 0.0025 &&
+    Math.abs(__lgSlider.vGelY) < 0.018 &&
+    Math.abs(__lgSlider.skew - targetSkewNow) < 0.06 &&
+    Math.abs(__lgSlider.vSkew) < 0.16;
 
   if (settled) {
     __lgSlider.x = __lgSlider.tx;
@@ -506,9 +765,32 @@ function stepLiquidEffortThumb(now) {
     __lgSlider.w = __lgSlider.tw;
     __lgSlider.h = __lgSlider.th;
     __lgSlider.vx = 0; __lgSlider.vy = 0; __lgSlider.vw = 0; __lgSlider.vh = 0;
-    thumb.style.width = `${__lgSlider.w.toFixed(2)}px`;
-    thumb.style.height = `${__lgSlider.h.toFixed(2)}px`;
-    thumb.style.transform = `translate3d(${__lgSlider.x.toFixed(2)}px, ${__lgSlider.y.toFixed(2)}px, 0) scale(1, 1)`;
+    __lgSlider.pressP = tPress; __lgSlider.vPress = 0;
+    __lgSlider.gelX = 0; __lgSlider.vGelX = 0; __lgSlider.gelY = 0; __lgSlider.vGelY = 0;
+    __lgSlider.skew = targetSkewNow; __lgSlider.vSkew = 0;
+    const stillLive = Boolean(tPress > 0.10 || __lgSlider.pressed || __lgSlider.dragging);
+    __lgSlider.lastLiveClass = stillLive;
+    track.classList?.toggle?.('is-droplet-live', stillLive);
+    setEffortTrackVar(track, '--seg-press-p', qEffortPress(tPress));
+    setEffortTrackVar(track, '--seg-gel', '0');
+    setEffortTrackVar(track, '--seg-skew', qEffortSkew(targetSkewNow));
+    if (tPress === 0 && Math.abs(targetSkewNow) < 0.01) {
+      __lgSlider.liveBaseW = __lgSlider.w;
+      __lgSlider.liveBaseH = __lgSlider.h;
+      __lgSlider.lastPaintW = __lgSlider.w;
+      __lgSlider.lastPaintH = __lgSlider.h;
+      if (__lgSlider.lastBorderRadius !== '') { thumb.style.borderRadius = ''; __lgSlider.lastBorderRadius = ''; }
+      thumb.style.width = `${__lgSlider.w.toFixed(2)}px`;
+      thumb.style.height = `${__lgSlider.h.toFixed(2)}px`;
+      __lgSlider.lastLiveClass = false;
+      track.classList?.remove?.('is-droplet-live');
+      setEffortTrackVar(track, '--seg-press-p', '0');
+      setEffortTrackVar(track, '--seg-gel', '0');
+      setEffortTrackVar(track, '--seg-skew', '0deg');
+      setEffortTrackVar(track, '--seg-chroma', '0');
+      thumb.style.transform = `translate3d(${__lgSlider.x.toFixed(2)}px, ${__lgSlider.y.toFixed(2)}px, 0) scale(1, 1)`;
+      if (typeof window.__lgSyncDropletLens === 'function') window.__lgSyncDropletLens(track, { active: false });
+    }
     __lgSlider.raf = 0;
   } else {
     __lgSlider.raf = requestAnimationFrame(stepLiquidEffortThumb);
@@ -516,6 +798,7 @@ function stepLiquidEffortThumb(now) {
 }
 
 function wakeLiquidEffortThumb() {
+  if (__lgSlider.isBypassed()) return;
   if (!__lgSlider.raf) {
     __lgSlider.lastT = performance.now();
     __lgSlider.raf = requestAnimationFrame(stepLiquidEffortThumb);
@@ -524,9 +807,10 @@ function wakeLiquidEffortThumb() {
 
 function syncLiquidEffortThumb({ immediate = false } = {}) {
   const track = document.getElementById('msEffortTrack');
-  const thumb = track && track.querySelector(':scope > .ms-lg-thumb');
+  const thumb = getEffortThumbEl(track);
   const activePill = track && track.querySelector('button.ms-effort-pill.is-selected');
   if (!track || !thumb || !activePill) return;
+  getEffortTrackPills(track, true);
   // 页面处于其他导航视图（hidden）时直接退出，由 ResizeObserver 与 setConsolePage('overview') 在重新可见时单次校准，严禁挂载递归 rAF
   if (track.offsetParent === null || activePill.offsetWidth === 0) return;
 
@@ -539,15 +823,30 @@ function syncLiquidEffortThumb({ immediate = false } = {}) {
   __lgSlider.tw = nw;
   __lgSlider.th = nh;
 
-  const reduced = Boolean(__reducedMotionQuery && __reducedMotionQuery.matches);
-  if (immediate || !track.__lgThumbReady || reduced) {
+  if (immediate || !track.__lgThumbReady || __lgSlider.isBypassed()) {
     track.__lgThumbReady = true;
     __lgSlider.x = nx; __lgSlider.y = ny; __lgSlider.w = nw; __lgSlider.h = nh;
     __lgSlider.vx = 0; __lgSlider.vy = 0; __lgSlider.vw = 0; __lgSlider.vh = 0;
+    __lgSlider.pressP = 0; __lgSlider.vPress = 0;
+    __lgSlider.gelX = 0; __lgSlider.vGelX = 0; __lgSlider.gelY = 0; __lgSlider.vGelY = 0;
+    __lgSlider.skew = 0; __lgSlider.vSkew = 0; __lgSlider.overRatio = 0;
+    __lgSlider.liveBaseW = nw; __lgSlider.liveBaseH = nh;
+    __lgSlider.lastPaintW = nw; __lgSlider.lastPaintH = nh;
+    if (__lgSlider.lastBorderRadius !== '') { thumb.style.borderRadius = ''; __lgSlider.lastBorderRadius = ''; }
+    track.classList?.remove?.('is-droplet-live');
+    track.style?.setProperty?.('--seg-press-p', '0');
+    track.style?.setProperty?.('--seg-gel', '0');
+    track.style?.setProperty?.('--seg-skew', '0deg');
     thumb.style.width = `${nw}px`;
     thumb.style.height = `${nh}px`;
-    thumb.style.transform = `translate3d(${nx}px, ${ny}px, 0) scale(1, 1)`;
+    const snapTf = `translate3d(${nx}px, ${ny}px, 0) scale(1, 1)`;
+    __lgSlider.lastTransform = snapTf;
+    thumb.style.transform = snapTf;
+    if (typeof window.__lgSyncDropletLens === 'function') window.__lgSyncDropletLens(track, { active: false });
     return;
+  }
+  if (!__lgSlider.dragging && Math.hypot(nx - __lgSlider.x, ny - __lgSlider.y) > 8) {
+    __lgSlider.vPress = Math.max(__lgSlider.vPress, 3.5);
   }
   wakeLiquidEffortThumb();
 }
@@ -555,6 +854,8 @@ function syncLiquidEffortThumb({ immediate = false } = {}) {
 (function bindLiquidEffortSliderInteractions() {
   const track = document.getElementById('msEffortTrack');
   if (!track) return;
+  const MAX_OVER_PX = 9.5;
+  const OVER_TAU_PX = 38.0;
 
   if (typeof ResizeObserver === 'function') {
     new ResizeObserver(() => {
@@ -564,106 +865,179 @@ function syncLiquidEffortThumb({ immediate = false } = {}) {
 
   track.addEventListener('pointerdown', (ev) => {
     if (ev.button !== 0) return;
-    const enabledPills = Array.from(track.querySelectorAll('button.ms-effort-pill:not(:disabled)'));
+    const allPills = getEffortTrackPills(track, true);
+    const enabledPills = allPills.filter((p) => !p.disabled);
     if (!enabledPills.length) return;
     const clickedPill = ev.target.closest('button.ms-effort-pill');
     if (clickedPill && clickedPill.disabled) return;
 
     const startClientX = ev.clientX;
     const startClientY = ev.clientY;
+    let lastClientX = ev.clientX;
+    let lastClientY = ev.clientY;
+    let lastMoveTs = performance.now();
+    let gestureVx = 0;
     let moved = false;
 
+    // v3.5.0-beta.40: 起拖时一次性快照轨道与档位胶囊盒模型，pointermove 全程 0 次 getBoundingClientRect / offsetLeft 读取
+    const snapRect = track.getBoundingClientRect();
+    const snapScaleX = track.offsetWidth > 0 ? snapRect.width / track.offsetWidth : 1;
+    const snapScaleY = track.offsetHeight > 0 ? snapRect.height / track.offsetHeight : 1;
+    const pillBoxes = enabledPills.map((p) => ({
+      el: p,
+      id: p.dataset.effortId,
+      left: p.offsetLeft,
+      top: p.offsetTop,
+      width: p.offsetWidth,
+      height: p.offsetHeight,
+    }));
+
+    if (typeof window !== 'undefined') window.__lgEffortDragging = true;
+    if (!__lgSlider.isBypassed()) {
+      __lgSlider.pressed = true;
+      __lgSlider.overRatio = 0;
+      track.classList.add('is-pressing');
+      wakeLiquidEffortThumb();
+    }
+
     const updateDragAt = (clientX, clientY) => {
-      const tr = track.getBoundingClientRect();
-      const scaleX = track.offsetWidth > 0 ? tr.width / track.offsetWidth : 1;
-      const scaleY = track.offsetHeight > 0 ? tr.height / track.offsetHeight : 1;
-      const relX = (clientX - tr.left) / (scaleX || 1);
-      const relY = (clientY - tr.top) / (scaleY || 1);
+      const relX = (clientX - snapRect.left) / (snapScaleX || 1);
+      const relY = (clientY - snapRect.top) / (snapScaleY || 1);
 
       // 1. 先按指针 Y 坐标锁定最近的可用行（兼容窄屏 <= 680px 侧边栏 2x2 双行网格，防止滑入右侧禁用格时跨行跳回上一行）
-      let bestRowTop = enabledPills[0].offsetTop;
+      let bestRowTop = pillBoxes[0].top;
       let minRowDistY = Infinity;
-      for (const p of enabledPills) {
-        const cy = p.offsetTop + p.offsetHeight * 0.5;
+      for (const b of pillBoxes) {
+        const cy = b.top + b.height * 0.5;
         const dy = Math.abs(relY - cy);
         if (dy < minRowDistY) {
           minRowDistY = dy;
-          bestRowTop = p.offsetTop;
+          bestRowTop = b.top;
         }
       }
-      const rowPills = enabledPills.filter((p) => Math.abs(p.offsetTop - bestRowTop) <= 10);
-      const candidates = rowPills.length > 0 ? rowPills : enabledPills;
+      const rowPills = pillBoxes.filter((b) => Math.abs(b.top - bestRowTop) <= 10);
+      const candidates = rowPills.length > 0 ? rowPills : pillBoxes;
 
-      // 2. 在当前行可用档位内匹配水平最近项，并按当前行的可用区间施加 0.2x 橡皮筋越界阻尼
-      let nearest = candidates[0];
+      // 2. 在当前行可用档位内匹配水平最近项，并施加指数渐近橡皮筋边界阻尼与张力形变
+      let nearestBox = candidates[0];
       let minDistX = Infinity;
       let rowMinLeft = Infinity;
       let rowMaxRight = -Infinity;
-      for (const p of candidates) {
-        const cx = p.offsetLeft + p.offsetWidth * 0.5;
+      for (const b of candidates) {
+        const cx = b.left + b.width * 0.5;
         const dx = Math.abs(relX - cx);
         if (dx < minDistX) {
           minDistX = dx;
-          nearest = p;
+          nearestBox = b;
         }
-        if (p.offsetLeft < rowMinLeft) rowMinLeft = p.offsetLeft;
-        if (p.offsetLeft + p.offsetWidth > rowMaxRight) rowMaxRight = p.offsetLeft + p.offsetWidth;
+        if (b.left < rowMinLeft) rowMinLeft = b.left;
+        if (b.left + b.width > rowMaxRight) rowMaxRight = b.left + b.width;
       }
 
-      const targetW = nearest.offsetWidth;
-      const targetH = nearest.offsetHeight;
+      const targetW = nearestBox.width;
+      const targetH = nearestBox.height;
       const rawLeft = relX - targetW * 0.5;
       const maxAllowedLeft = Math.max(rowMinLeft, rowMaxRight - targetW);
       let clampedLeft = rawLeft;
       if (rawLeft < rowMinLeft) {
-        clampedLeft = rowMinLeft - (rowMinLeft - rawLeft) * 0.2;
+        const excess = rowMinLeft - rawLeft;
+        const over = -MAX_OVER_PX * (1 - Math.exp(-excess / OVER_TAU_PX));
+        clampedLeft = rowMinLeft + over;
+        __lgSlider.overRatio = over / MAX_OVER_PX;
       } else if (rawLeft > maxAllowedLeft) {
-        clampedLeft = maxAllowedLeft + (rawLeft - maxAllowedLeft) * 0.2;
+        const excess = rawLeft - maxAllowedLeft;
+        const over = MAX_OVER_PX * (1 - Math.exp(-excess / OVER_TAU_PX));
+        clampedLeft = maxAllowedLeft + over;
+        __lgSlider.overRatio = over / MAX_OVER_PX;
+      } else {
+        __lgSlider.overRatio = 0;
       }
-      const nearestCenterY = nearest.offsetTop + targetH * 0.5;
-      const dampedTop = nearest.offsetTop + Math.max(-5, Math.min(5, (relY - nearestCenterY) * 0.14));
+      const nearestCenterY = nearestBox.top + targetH * 0.5;
+      const rawDy = relY - nearestCenterY;
+      const dampedDy = rawDy === 0
+        ? 0
+        : Math.sign(rawDy) * 4.5 * (1 - Math.exp(-Math.abs(rawDy) / 28));
+      const dampedTop = nearestBox.top + dampedDy;
 
       __lgSlider.tx = clampedLeft;
       __lgSlider.ty = dampedTop;
       __lgSlider.tw = targetW;
       __lgSlider.th = targetH;
-      wakeLiquidEffortThumb();
+      if (__lgSlider.isBypassed()) {
+        syncLiquidEffortThumb({ immediate: true });
+      } else {
+        wakeLiquidEffortThumb();
+      }
 
-      const nextId = nearest.dataset.effortId;
+      const nextId = nearestBox.id;
       if (nextId && nextId !== msSelectedEffort) {
         msSelectedEffort = nextId;
-        track.querySelectorAll('button.ms-effort-pill').forEach((b) => {
-          const isSel = b === nearest;
+        for (const b of allPills) {
+          const isSel = b === nearestBox.el;
           b.classList.toggle('is-selected', isSel);
           b.setAttribute('aria-checked', String(isSel));
-        });
+        }
         syncResolvedModelInputs();
       }
     };
 
     const onMove = (mv) => {
+      const nowTs = performance.now();
+      const dt = Math.max(0.004, (nowTs - lastMoveTs) / 1000);
+      gestureVx = gestureVx * 0.45 + ((mv.clientX - lastClientX) / dt) * 0.55;
+      lastClientX = mv.clientX;
+      lastClientY = mv.clientY;
+      lastMoveTs = nowTs;
       if (!moved && Math.hypot(mv.clientX - startClientX, mv.clientY - startClientY) > 4) {
         moved = true;
         __lgSlider.dragging = true;
         track.classList.add('is-dragging');
       }
       if (moved) {
-        updateDragAt(mv.clientX, mv.clientY);
+        if (__lgSlider.isBypassed()) {
+          __lgSlider.pendingDragFn = null;
+          updateDragAt(mv.clientX, mv.clientY);
+        } else {
+          const px = mv.clientX;
+          const py = mv.clientY;
+          __lgSlider.pendingDragFn = () => updateDragAt(px, py);
+          wakeLiquidEffortThumb();
+        }
       }
     };
 
-    const onUp = () => {
+    const onUp = (upEv) => {
       window.removeEventListener('pointermove', onMove, true);
       window.removeEventListener('pointerup', onUp, true);
       window.removeEventListener('pointercancel', onUp, true);
+      if (typeof window !== 'undefined') window.__lgEffortDragging = false;
+      if (typeof __lgSlider.pendingDragFn === 'function') {
+        const fn = __lgSlider.pendingDragFn;
+        __lgSlider.pendingDragFn = null;
+        fn();
+      }
+      __lgSlider.pressed = false;
+      __lgSlider.overRatio = 0;
+      track.classList.remove('is-pressing');
       if (moved) {
         track.__suppressNextClick = true;
         setTimeout(() => { track.__suppressNextClick = false; }, 0);
         __lgSlider.dragging = false;
         track.classList.remove('is-dragging');
+        // Emil apple-design / gestures: 释放速度前向动量投射 + 速度无缝注入着陆弹簧
+        const freshVx = (!upEv || upEv.type !== 'pointercancel') && (performance.now() - lastMoveTs) < 90 ? gestureVx : 0;
+        if (Math.abs(freshVx) > 140) {
+          updateDragAt(lastClientX + freshVx * 0.088, lastClientY);
+          if (!__lgSlider.isBypassed() && !__lgSlider.isNoMagnetic()) {
+            __lgSlider.vx += Math.max(-1400, Math.min(1400, freshVx * 0.36));
+          }
+        }
         syncLiquidEffortThumb({ immediate: false });
         const prevEl = document.getElementById('msResolvedIdPreview');
         if (prevEl && typeof window.animateSubPanel === 'function') window.animateSubPanel(prevEl);
+        if (typeof window.autoSaveModelSelection === 'function') window.autoSaveModelSelection();
+      } else if (!__lgSlider.isBypassed()) {
+        wakeLiquidEffortThumb();
       }
     };
 
@@ -821,8 +1195,8 @@ function renderModelScopeSidebar() {
   const itemsHtml = [];
   itemsHtml.push(
     `<button type="button" class="ms-scope-item${!msSelectedScopeKey ? ' is-active' : ''}" data-ms-scope-key="" role="option" aria-selected="${!msSelectedScopeKey ? 'true' : 'false'}">`
-    + `<div class="ms-scope-item-top"><span class="ms-scope-name">🌐 全局默认</span><span class="ms-scope-badge is-global">默认基线</span></div>`
-    + `<div class="ms-scope-sub"><span>所有未单独指定的群聊与私聊</span><span class="ms-scope-model">${esc(globalParts.summary)}</span></div>`
+    + `<div class="ms-scope-item-top"><span class="ms-scope-name"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"/></svg>全局默认</span><span class="ms-scope-badge is-global">默认基线</span></div>`
+    + `<div class="ms-scope-sub"><span class="ms-scope-meta">未单独指定会话</span><span class="ms-scope-model" title="${esc(globalParts.summary)}">${esc(globalParts.summary)}</span></div>`
     + `</button>`
   );
 
@@ -833,14 +1207,14 @@ function renderModelScopeSidebar() {
       const info = resolveChatTargetMetaInfo(t);
       const eff = getEffectiveModelForKey(info.key, t.override);
       const isActive = msSelectedScopeKey === info.key;
-      const typeLabel = info.kind === 'group' ? '群聊' : (info.owner ? '主人私聊' : '私聊');
-      const idLabel = info.kind === 'group' ? `群号 ${info.rawId}` : `QQ ${info.rawId}`;
-      const platPrefix = info.platform === 'wechat' ? '微信 · ' : '';
+      const typeLabel = info.kind === 'group' ? '群聊' : (info.owner ? '主人' : '私聊');
+      const platPrefix = info.platform === 'wechat' ? '微信' : '';
+      const scopeTypeText = platPrefix ? `${platPrefix}${typeLabel} · ${info.rawId}` : `${typeLabel} · ${info.rawId}`;
       itemsHtml.push(
         `<button type="button" class="ms-scope-item${isActive ? ' is-active' : ''}" data-ms-scope-key="${esc(info.key)}" role="option" aria-selected="${isActive ? 'true' : 'false'}">`
         + `<div class="ms-scope-item-top"><span class="ms-scope-name" title="${esc(info.displayName)}">${esc(info.displayName)}</span>`
         + `<span class="ms-scope-badge${eff.isCustom ? ' is-custom' : ''}">${eff.isCustom ? '独立模型' : '跟随全局'}</span></div>`
-        + `<div class="ms-scope-sub"><span>${esc(platPrefix + typeLabel)} · ${esc(idLabel)}</span><span class="ms-scope-model">${esc(eff.summary)}</span></div>`
+        + `<div class="ms-scope-sub"><span class="ms-scope-meta" title="${esc(scopeTypeText)}">${esc(scopeTypeText)}</span><span class="ms-scope-model" title="${esc(eff.summary)}">${esc(eff.summary)}</span></div>`
         + `</button>`
       );
     }
@@ -883,17 +1257,21 @@ function selectModelStudioScope(scopeKey, { animate = true } = {}) {
     if (saveBtn) saveBtn.textContent = '应用到此聊天';
   } else {
     if (scopeBadge) {
-      scopeBadge.textContent = '🌐 全局默认';
+      scopeBadge.textContent = '全局默认';
       scopeBadge.className = 'ms-chip';
       scopeBadge.hidden = false;
     }
     if (resetBtn) resetBtn.hidden = true;
-    if (saveBtn) saveBtn.textContent = '应用全局模型与思考程度';
+    if (saveBtn) saveBtn.textContent = '应用全局模型与思考强度';
   }
 
   const parts = getModelDisplayParts(activeModel, activeEffort);
   if (modelTextEl) modelTextEl.textContent = parts.cleanName || activeModel || '-';
-  if (effChipEl) effChipEl.textContent = `思考：${parts.effortTitle}`;
+  if (effChipEl) {
+    effChipEl.textContent = isExternalEngineActive()
+      ? (getEffectiveEngineMode() === 'gemini-api' ? '直连：Gemini API' : '直连：OpenAI API')
+      : `思考：${parts.effortTitle}`;
+  }
 
   const sp = splitModelAndEffort(activeModel, activeModel);
   const hasMatchedBase = Boolean(sp.baseId && msFamilies.some((f) => f.baseId === sp.baseId));
@@ -997,8 +1375,9 @@ async function refreshDshModel(force = false, opts = {}) {
   try {
     const r = await api('/api/engine/model' + (force ? '?refresh=1' : ''));
     if (r.backend) currentBackend = String(r.backend);
+    msActiveProvider = String(r.provider || '').trim();
     const isAgy = currentBackend === 'agy-cli';
-    applyBackendBranding({ backend: currentBackend });
+    applyBackendBranding(lastKnownStatus ? { ...lastKnownStatus, backend: currentBackend } : { backend: currentBackend, agy: { backend: msActiveProvider } });
 
     const spActive = splitModelAndEffort(r.model || '', r.model || '');
     const activeEffort = spActive.suffixEffort || String(r.reasoningEffort || 'medium');
@@ -1029,14 +1408,11 @@ async function refreshDshModel(force = false, opts = {}) {
     populateDshModelSelect(models, r.model);
     updateLiveModelChip(r.model || '', normalizedEff);
 
-    const parts = [];
-    parts.push(`已聚合为 ${msFamilies.length} 款独立基座大模型（底层共 ${models.length} 个档位路由）`);
-    parts.push('全局默认修改对未单独指定模型的会话生效；右侧选择具体群聊/私聊可独立设置');
-    document.getElementById('dshEffortNote').textContent = parts.join('；') + '。';
+    document.getElementById('dshEffortNote').textContent = `已聚合 ${msFamilies.length} 款基座模型 · 选择后自动保存并热同步`;
     document.getElementById('dshEffortSideEffect').textContent = '';
 
     if (!opts.keepMsg && msgEl) {
-      msgEl.textContent = force ? `✅ 已刷新模型库（${msFamilies.length} 款基座模型）` : '';
+      msgEl.textContent = force ? `已刷新模型库（${msFamilies.length} 款基座模型）` : '';
       msgEl.className = force ? 'meta ok' : 'meta';
     }
     if (isAgy && currentConsolePage === 'live' && !document.hidden && typeof ensureLiveStream === 'function') ensureLiveStream();
