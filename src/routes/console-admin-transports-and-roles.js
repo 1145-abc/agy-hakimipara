@@ -579,6 +579,46 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
     }
 
     // ── 微信独立双通道管理 API（可与 QQ 同时登录在线） ────────────────────
+    const WX_SYSTEM_CHAT_NAMES = new Set([
+      '订阅号', '订阅号消息', '折叠的群聊', '折叠置顶聊天', '服务通知',
+      '微信支付', '微信团队', '腾讯新闻', '文件传输助手', '公众号',
+      '视频号', '看一看', '微信运动', '腾讯客服', '朋友圈',
+      '新朋友', '群通知', '微信游戏',
+    ]);
+    const readWechatDiscoveredChats = () => {
+      const stateDir = String(ctx.STATE_DIR || path.join(ROOT, 'state'));
+      const mapFile = path.join(stateDir, 'wechat-id-map.json');
+      if (!fs.existsSync(mapFile)) return [];
+      try {
+        const raw = JSON.parse(fs.readFileSync(mapFile, 'utf8'));
+        const entries = raw?.entries && typeof raw.entries === 'object' ? raw.entries : {};
+        const ownerWx = typeof ctx.resolveOwnerWechatUid === 'function' ? String(ctx.resolveOwnerWechatUid() || '').trim() : '';
+        const out = [];
+        const seen = new Set();
+        for (const [scopedKey, item] of Object.entries(entries)) {
+          if (!item || typeof item !== 'object') continue;
+          const id = Number(item.id);
+          if (!Number.isSafeInteger(id) || id <= 0) continue;
+          const name = String(item.name || item.key || '').trim();
+          if (!name || WX_SYSTEM_CHAT_NAMES.has(name)) continue;
+          const isGroup = item.is_group === true || String(scopedKey).startsWith('g:');
+          const sessionKey = String(item.sessionKey || (isGroup ? `wechat:group:${id}` : `wechat:private:${id}`));
+          if (seen.has(sessionKey)) continue;
+          seen.add(sessionKey);
+          const idStr = String(id);
+          const isOwner = !isGroup && Boolean(ownerWx && ownerWx === idStr);
+          const whitelisted = typeof ctx.allowed === 'function'
+            ? Boolean(ctx.allowed(isGroup ? 'group' : 'private', idStr, cfg, 'wechat'))
+            : false;
+          out.push({ id: idStr, sessionKey, name, isGroup, whitelisted, isOwner });
+        }
+        out.sort((a, b) => Number(a.isGroup !== b.isGroup) * (a.isGroup ? -1 : 1) || a.name.localeCompare(b.name, 'zh-CN'));
+        return out;
+      } catch {
+        return [];
+      }
+    };
+
     if (req.method === 'GET' && url.pathname === '/api/wechat/status') {
       if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
         sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
@@ -613,6 +653,7 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
         status: ctx.wechatLauncher ? ctx.wechatLauncher.getStatus() : { running: false, pid: null, logCount: 0 },
         logs: ctx.wechatLauncher ? ctx.wechatLauncher.getLogs(120) : [],
         env: envInfo,
+        discoveredChats: readWechatDiscoveredChats(),
       });
       return true;
     }
@@ -624,6 +665,8 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
       }
       const body = await readBody();
       const incoming = (body && typeof body.config === 'object' && body.config) ? body.config : body;
+      const prevSelfName = String(cfg.wechat?.selfName || '');
+      const prevWatch = String(cfg.wechat?.watch || '');
       const next = ctx.normalizeWechatConfig
         ? ctx.normalizeWechatConfig(incoming, cfg.wechat ?? {})
         : { ...(cfg.wechat || {}), ...incoming };
@@ -642,12 +685,25 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
           });
         } catch {}
       }
-      log(`控制台：已更新微信双端通道配置 (enabled=${next.enabled}, autoStart=${next.autoStart}, selfName=${next.selfName})`);
+      let restarted = false;
+      const wasRunning = Boolean(ctx.wechatLauncher?.getStatus?.()?.running);
+      if (wasRunning && next.enabled === false) {
+        try { await ctx.wechatLauncher.stop(); } catch {}
+      } else if (wasRunning && next.enabled !== false && (String(next.selfName || '') !== prevSelfName || String(next.watch || '') !== prevWatch)) {
+        try {
+          await ctx.wechatLauncher.restart();
+          restarted = true;
+        } catch {}
+      }
+      log(`控制台：已更新微信双端通道配置 (enabled=${next.enabled}, autoStart=${next.autoStart}, selfName=${next.selfName}, restarted=${restarted})`);
       sendJson({
         ok: true,
+        restarted,
         config: next,
         health: ctx.wechatHealthSnapshot ? ctx.wechatHealthSnapshot() : { connected: false },
         status: ctx.wechatLauncher ? ctx.wechatLauncher.getStatus() : { running: false },
+        logs: ctx.wechatLauncher ? ctx.wechatLauncher.getLogs(120) : [],
+        discoveredChats: readWechatDiscoveredChats(),
       });
       return true;
     }
@@ -687,9 +743,11 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
           ok: true,
           action,
           ...(res && typeof res === 'object' ? res : {}),
+          config: ctx.normalizeWechatConfig ? ctx.normalizeWechatConfig(cfg.wechat ?? {}) : (cfg.wechat || {}),
           health: ctx.wechatHealthSnapshot ? ctx.wechatHealthSnapshot() : { connected: false },
           status: ctx.wechatLauncher.getStatus(),
           logs: ctx.wechatLauncher.getLogs(120),
+          discoveredChats: readWechatDiscoveredChats(),
         });
       } catch (err) {
         sendJson({ ok: false, error: err?.message ?? String(err) }, 400, { safeError: true });

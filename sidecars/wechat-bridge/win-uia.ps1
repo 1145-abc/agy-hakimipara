@@ -1118,16 +1118,26 @@ if ($Action -eq 'poll') {
   $pollWxPids = Get-WeChatPidSet
   $watchSet = New-Object System.Collections.Generic.HashSet[string]
   if ($WatchCsv) {
-    foreach ($part in ($WatchCsv -split ',')) {
+    foreach ($part in ($WatchCsv -split '[,，;\r\n]+')) {
       $p = $part.Trim()
       if ($p) { [void]$watchSet.Add($p) }
     }
+  }
+  $wxSystemChatNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+  foreach ($sysName in @(
+    '订阅号', '订阅号消息', '折叠的群聊', '折叠置顶聊天', '服务通知',
+    '微信支付', '微信团队', '腾讯新闻', '文件传输助手', '公众号',
+    '视频号', '看一看', '微信运动', '腾讯客服', '朋友圈',
+    '新朋友', '群通知', '微信游戏'
+  )) {
+    [void]$wxSystemChatNames.Add($sysName)
   }
   $items = New-Object System.Collections.ArrayList
 
   # 1. 读取已独立弹出的聊天窗口尾条
   foreach ($w in (Get-DetachedChatWindows)) {
     $title = $w.Item2
+    if ($wxSystemChatNames.Contains($title)) { continue }
     if ($watchSet.Count -gt 0 -and -not $watchSet.Contains($title)) { continue }
     try {
       $winEl = [WxWin32Native]::FromHandle($w.Item1)
@@ -1253,6 +1263,7 @@ if ($Action -eq 'poll') {
         }
 
         if (-not $cname -or -not $preview) { continue }
+        if ($wxSystemChatNames.Contains($cname)) { continue }
         if ($watchSet.Count -gt 0 -and -not $watchSet.Contains($cname)) { continue }
 
         $cleanPreview = $preview.Trim()

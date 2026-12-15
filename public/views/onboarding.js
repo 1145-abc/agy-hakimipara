@@ -2573,6 +2573,7 @@ function renderWechatDualPanel(data, { fillForm = false } = {}) {
   const health = data?.health || {};
   const st = data?.status || {};
   const logs = Array.isArray(data?.logs) ? data.logs : [];
+  const discovered = Array.isArray(data?.discoveredChats) ? data.discoveredChats : [];
 
   const connBadge = document.getElementById('wxDualConnBadge');
   if (connBadge) {
@@ -2583,7 +2584,7 @@ function renderWechatDualPanel(data, { fillForm = false } = {}) {
       connBadge.textContent = '等待微信桥连入';
       connBadge.className = 'pill y';
     } else {
-      connBadge.textContent = '未连接';
+      connBadge.textContent = '未启用';
       connBadge.className = 'pill';
     }
   }
@@ -2620,8 +2621,100 @@ function renderWechatDualPanel(data, { fillForm = false } = {}) {
     }
   }
 
+  const discBox = document.getElementById('wxDualDiscoveredBox');
+  const discList = document.getElementById('wxDualDiscoveredList');
+  const discSum = document.getElementById('wxDualDiscoveredSummary');
+  if (discBox && discList) {
+    discBox.hidden = false;
+    if (!discovered.length) {
+      if (discSum) discSum.textContent = st.running ? '尚未扫描到聊天（请确认桌面微信 3.9 已登录且未最小化托盘隐藏）' : '启动微信通道后自动扫描桌面微信左侧会话';
+      discList.innerHTML = '<div class="meta u-m-0">暂无已识别的微信群或好友，启动通道或收到一条消息后点「刷新」即可见。</div>';
+    } else {
+      const wlCount = discovered.filter((c) => c.whitelisted).length;
+      if (discSum) discSum.textContent = `共 ${discovered.length} 个会话 · 已放行 ${wlCount} 个`;
+      discList.innerHTML = discovered.map((c) => {
+        const kindTag = c.isGroup ? '群聊' : '私聊';
+        const statusCls = c.isOwner ? 'pill g' : (c.whitelisted ? 'pill b' : 'pill');
+        const statusTxt = c.isOwner ? '主人 · 已放行' : (c.whitelisted ? '已放行' : '未放行');
+        const wlBtnTxt = c.whitelisted ? '移出白名单' : '加入白名单';
+        const ownerBtn = !c.isGroup
+          ? `<button type="button" class="small" data-wx-set-owner="${esc(c.id)}" data-wx-name="${esc(c.name)}" ${c.isOwner ? 'disabled' : ''}>${c.isOwner ? '当前主人' : '设为主人'}</button>`
+          : '';
+        return `<div class="wx-discovered-row">`
+          + `<div class="wx-discovered-meta">`
+          + `<span class="wx-discovered-name" title="${esc(c.name)}">${esc(c.name)}</span>`
+          + `<span class="meta u-m-0">${kindTag} · <code>${esc(c.id)}</code></span>`
+          + `<span class="${statusCls}">${statusTxt}</span>`
+          + `</div>`
+          + `<div class="wx-discovered-actions">`
+          + `<button type="button" class="small${c.whitelisted ? '' : ' primary'}" data-wx-toggle-wl="${esc(c.id)}" data-wx-group="${c.isGroup ? '1' : '0'}" data-wx-allow="${c.whitelisted ? '1' : '0'}" ${c.isOwner ? 'disabled title="主人自动放行"' : ''}>${wlBtnTxt}</button>`
+          + ownerBtn
+          + `</div></div>`;
+      }).join('');
+
+      discList.querySelectorAll('[data-wx-toggle-wl]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const rawId = String(btn.dataset.wxToggleWl || '').trim();
+          const isGroup = btn.dataset.wxGroup === '1';
+          const isOn = btn.dataset.wxAllow === '1';
+          if (!rawId) return;
+          btn.disabled = true;
+          try {
+            const cur = await api('/api/whitelist');
+            const allow = cur?.allow || { groups: [], private: [] };
+            const groups = Array.isArray(allow.groups) ? allow.groups.map(String) : [];
+            const priv = Array.isArray(allow.private) ? allow.private.map(String) : [];
+            const scoped = `wechat:${isGroup ? 'group' : 'private'}:${rawId}`;
+            const matches = (entry) => {
+              const s = String(entry || '').trim();
+              if (s === rawId || s === scoped) return true;
+              const m = /^(qq|wechat):(?:(group|private):)?(\d+)$/i.exec(s);
+              return Boolean(m && m[1].toLowerCase() === 'wechat' && m[3] === rawId);
+            };
+            const nextGroups = isGroup
+              ? (isOn ? groups.filter((x) => !matches(x)) : (groups.some(matches) ? groups : [...groups, scoped]))
+              : groups;
+            const nextPriv = !isGroup
+              ? (isOn ? priv.filter((x) => !matches(x)) : (priv.some(matches) ? priv : [...priv, scoped]))
+              : priv;
+            const saveRes = await api('/api/whitelist', 'POST', { allow: { groups: nextGroups, private: nextPriv } });
+            if (saveRes?.ok) {
+              showConsoleToast(isOn ? `已移出微信白名单 (${rawId})` : `已加入微信白名单 (${rawId})`);
+              await loadWechatDualPanel({ fillForm: false });
+              if (typeof refresh === 'function') void refresh();
+            }
+          } finally {
+            btn.disabled = false;
+          }
+        });
+      });
+
+      discList.querySelectorAll('[data-wx-set-owner]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const uid = String(btn.dataset.wxSetOwner || '').trim();
+          const name = String(btn.dataset.wxName || '').trim();
+          if (!uid) return;
+          const ownerEl = document.getElementById('wxDualOwnerId');
+          if (ownerEl) ownerEl.value = uid;
+          btn.disabled = true;
+          try {
+            const ok = await saveWechatDualConfig({ silent: true, forceEnable: Boolean(document.getElementById('wxDualEnabled')?.checked) });
+            if (ok) {
+              showConsoleToast(`已将「${name || uid}」(${uid}) 设为主人微信 ID`);
+              await loadWechatDualPanel({ fillForm: false });
+            }
+          } finally {
+            btn.disabled = false;
+          }
+        });
+      });
+    }
+  }
+
   if (fillForm || !wxDualFormLoaded) {
     wxDualFormLoaded = true;
+    const enabledEl = document.getElementById('wxDualEnabled');
+    if (enabledEl) enabledEl.checked = cfg.enabled === true;
     const autoEl = document.getElementById('wxDualAutoStart');
     if (autoEl) autoEl.checked = cfg.autoStart === true;
     const nameEl = document.getElementById('wxDualSelfName');
@@ -2659,11 +2752,14 @@ async function loadWechatDualPanel({ fillForm = false, probeEnv = false } = {}) 
   } catch {}
 }
 
-async function saveWechatDualConfig({ silent = false } = {}) {
+async function saveWechatDualConfig({ silent = false, forceEnable = false } = {}) {
   const msgEl = document.getElementById('wxDualMsg');
   if (msgEl && !silent) { msgEl.textContent = '保存中…'; msgEl.className = 'meta'; }
+  const enabledEl = document.getElementById('wxDualEnabled');
+  const nextEnabled = forceEnable ? true : Boolean(enabledEl ? enabledEl.checked : true);
+  if (enabledEl && forceEnable) enabledEl.checked = true;
   const payload = {
-    enabled: true,
+    enabled: nextEnabled,
     autoStart: Boolean(document.getElementById('wxDualAutoStart')?.checked),
     selfName: document.getElementById('wxDualSelfName')?.value?.trim() || '微信哈基米',
     ownerWechatId: document.getElementById('wxDualOwnerId')?.value?.trim() || '',
@@ -2673,10 +2769,12 @@ async function saveWechatDualConfig({ silent = false } = {}) {
   if (r?.ok) {
     renderWechatDualPanel(r, { fillForm: true });
     if (msgEl && !silent) {
-      msgEl.textContent = '✅ 微信并发通道配置已保存（不覆盖 QQ 配置）';
+      msgEl.textContent = r.restarted
+        ? '✅ 已保存并热重启微信通道使新参数生效'
+        : (nextEnabled ? '✅ 微信并发通道配置已保存（不覆盖 QQ 配置）' : '⏹ 已保存并停用微信并发通道');
       msgEl.className = 'meta ok';
     }
-    if (!silent) showConsoleToast('已保存微信并发通道配置');
+    if (!silent) showConsoleToast(r.restarted ? '已保存并热重启微信通道' : '已保存微信并发通道配置');
     return true;
   }
   if (msgEl) {
@@ -2696,19 +2794,19 @@ async function runWechatDualAction(action, triggerBtn) {
   }
   try {
     if (action === 'start' || action === 'restart') {
-      await saveWechatDualConfig({ silent: true });
+      await saveWechatDualConfig({ silent: true, forceEnable: true });
     }
     const r = await api('/api/wechat/action', 'POST', { action });
     if (r?.ok) {
-      renderWechatDualPanel(r, { fillForm: false });
+      renderWechatDualPanel(r, { fillForm: action === 'start' || action === 'restart' });
       const textMap = {
-        start: '✅ 微信并发通道已在后台启动，可与 QQ 同时在线收发',
-        stop: '⏹ 已停止微信并发通道（QQ 不受影响）',
+        start: '✅ 微信并发通道已在后台启动，正在扫描桌面微信会话…',
+        stop: '⏹ 已停止微信并发通道进程（如需彻底停用请关闭上方总开关）',
         restart: '🔄 已重启微信并发通道',
         clear_logs: '🧹 已清空微信通道日志',
       };
       if (msgEl) { msgEl.textContent = textMap[action] || '✅ 已完成'; msgEl.className = 'meta ok'; }
-      setTimeout(() => void loadWechatDualPanel({ fillForm: false }), 1500);
+      setTimeout(() => void loadWechatDualPanel({ fillForm: false }), 1800);
     } else if (msgEl) {
       msgEl.textContent = '❌ ' + (r?.error || '操作失败');
       msgEl.className = 'meta err';
@@ -2717,6 +2815,13 @@ async function runWechatDualAction(action, triggerBtn) {
     if (triggerBtn) triggerBtn.disabled = false;
   }
 }
+
+document.getElementById('wxDualEnabled')?.addEventListener('change', () => void saveWechatDualConfig());
+document.getElementById('wxDualGotoWhitelistBtn')?.addEventListener('click', () => {
+  if (typeof window.openSessionsForWechatWhitelist === 'function') {
+    window.openSessionsForWechatWhitelist();
+  }
+});
 
 document.getElementById('wxDualSaveBtn')?.addEventListener('click', () => void saveWechatDualConfig());
 document.getElementById('wxDualStartBtn')?.addEventListener('click', function () { void runWechatDualAction('start', this); });

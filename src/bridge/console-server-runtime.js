@@ -784,6 +784,7 @@ export function startConsoleServerRuntime(deps) {
     get wechatLauncher() { return getWechatLauncher(); },
     get wechatHealth() { return wechatHealth; },
     wechatHealthSnapshot,
+    resolveOwnerWechatUid,
     resolveWechatLauncherConfig,
     normalizeWechatConfig,
     isWechatKey,

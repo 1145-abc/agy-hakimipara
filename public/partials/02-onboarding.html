@@ -151,7 +151,7 @@
             <button type="button" class="small" id="obLauncherStartBtn">▶ 后台无窗启动</button>
             <button type="button" class="small" id="obLauncherRestartBtn">重启协议端</button>
             <button type="button" class="small is-subtle-danger" id="obLauncherStopBtn">停止</button>
-            <button type="button" class="small" id="obLauncherWechatBtn">一键填入微信 3.9 本地桥</button>
+            <button type="button" class="small" id="obLauncherWechatBtn" hidden>一键填入微信 3.9 本地桥</button>
             <button type="button" class="small" id="obLauncherRefreshBtn">刷新日志</button>
             <button type="button" class="small is-subtle-danger" id="obLauncherClearLogBtn">清空日志</button>
             <span class="meta" id="obLauncherMsg" role="status"></span>
@@ -181,12 +181,19 @@
               <code class="wx-connect-url" id="wxDualWsUrl">ws://127.0.0.1:3120/onebot/v11/wechat</code>
               <div class="wx-connect-actions">
                 <button type="button" class="small primary" id="wxDualCopyWsBtn">复制接入地址</button>
-                <button type="button" class="small" data-view="sessions">去白名单勾选微信群 →</button>
+                <button type="button" class="small" id="wxDualGotoWhitelistBtn" data-view="sessions">去白名单勾选微信群 →</button>
               </div>
             </div>
-            <div class="meta wx-connect-steps">三步接入：① 登录桌面微信 3.9.x → ② 点击「一键启动微信通道」→ ③ 在白名单页勾选允许发言的会话。</div>
+            <div class="meta wx-connect-steps">三步接入：① 登录桌面微信 3.9.x → ② 点击「一键启动微信通道」→ ③ 在下方列表或白名单页勾选允许发言的会话。</div>
           </div>
           <div class="setting-list u-mt-8">
+            <label class="setting-row u-pointer">
+              <div class="setting-row-info">
+                <span class="setting-row-title">启用微信并发通道（总开关）</span>
+                <div class="setting-row-desc">开启 /wechat 反向 WebSocket 通道与后台微信托管；关闭后将停止监听并忽略新连接。</div>
+              </div>
+              <div class="setting-row-ctrl"><input type="checkbox" id="wxDualEnabled"></div>
+            </label>
             <label class="setting-row u-pointer">
               <div class="setting-row-info">
                 <span class="setting-row-title">桥接启动时自动拉起微信本地桥（与 QQ 同步上线）</span>
@@ -216,6 +223,13 @@
             <span class="meta" id="wxDualMsg" role="status"></span>
           </div>
           <div id="wxDualEnvBox" class="meta" style="margin-top:8px;line-height:1.6" hidden></div>
+          <div id="wxDualDiscoveredBox" class="wx-discovered-box u-mt-10" hidden>
+            <div class="wx-discovered-head">
+              <strong>已识别的微信会话与快速授权</strong>
+              <span class="meta u-m-0" id="wxDualDiscoveredSummary">启动微信通道后自动扫描桌面微信左侧列表</span>
+            </div>
+            <div id="wxDualDiscoveredList" class="wx-discovered-list"></div>
+          </div>
           <details class="u-mt-10">
             <summary class="u-summary-title"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4h11a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="M8.5 9h7M8.5 13h7M8.5 17h4.5"/></svg>微信通道实时日志</summary>
             <div class="console-log-wrap">

@@ -98,7 +98,7 @@ export function resolveWechatUidFromSources(rawRef, {
   }
 
   if (idMapEntries && typeof idMapEntries === 'object' && !Array.isArray(idMapEntries)) {
-    const directCandidates = [clean, `u:${clean}`];
+    const directCandidates = [clean, `p:${clean}`, `u:${clean}`];
     for (const dk of directCandidates) {
       const entry = idMapEntries[dk];
       if (entry && typeof entry === 'object' && entry.is_group !== true && !dk.startsWith('g:')) {

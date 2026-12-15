@@ -21,6 +21,19 @@ let sessSearchQuery = '';
 let sessUiKind = 'group';
 let sessKindUserTouched = false;
 
+window.openSessionsForWechatWhitelist = function openSessionsForWechatWhitelist() {
+  sessUiFilter = 'all';
+  sessFilterUserTouched = true;
+  document.querySelectorAll('#sessFilterTabs button[data-sess-filter]').forEach((b) => {
+    const on = b.dataset.sessFilter === 'all';
+    b.classList.toggle('is-active', on);
+    b.setAttribute('aria-selected', String(on));
+  });
+  document.getElementById('sessFilterTabs')?.__lgSeg?.sync?.();
+  if (typeof loadObContacts === 'function') void loadObContacts(false);
+  if (typeof renderUnifiedSessionsTable === 'function') renderUnifiedSessionsTable();
+};
+
 function rowMatchesKind(row, kind) {
   return kind === 'group' ? row.kind === 'group' : row.kind !== 'group';
 }
