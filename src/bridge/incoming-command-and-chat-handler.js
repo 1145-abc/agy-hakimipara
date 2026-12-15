@@ -543,11 +543,30 @@ export function createIncomingCommandAndChatHandler({
     };
   }
 
+  function isBuiltinAdminSlashCommand(text) {
+    const cmd = String(text || '');
+    return cmd === '/reset'
+      || cmd === '/new'
+      || cmd === '/status'
+      || cmd === '/role'
+      || cmd.startsWith('/role ')
+      || cmd === '/silent'
+      || cmd === '/quiet'
+      || cmd === '/active'
+      || cmd === '/speak'
+      || cmd === '/life'
+      || cmd === '/life on'
+      || cmd === '/life off';
+  }
+
   async function handleAdminSlashCommand({ key, kind, id, incomingChannel, plainContent, isOwner, roleState, cfg }) {
     if (!plainContent.startsWith('/')) return false;
     if (!isOwner) {
-      log(`忽略非管理员斜杠命令 ${key}`);
-      return true;
+      if (isBuiltinAdminSlashCommand(plainContent)) {
+        log(`忽略非管理员斜杠命令 ${key}`);
+        return true;
+      }
+      return false;
     }
     const state = getState();
     const api = getApi();
@@ -947,6 +966,10 @@ export function createIncomingCommandAndChatHandler({
         log(`[extensions] 消息已被扩展钩子拦截 ${key}`);
         return;
       }
+    }
+    if (plainContent.startsWith('/') && !isOwner) {
+      log(`忽略非管理员斜杠命令 ${key}`);
+      return;
     }
 
     if (ticket.recalled) return;

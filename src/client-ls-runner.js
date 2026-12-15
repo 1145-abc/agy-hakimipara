@@ -1325,7 +1325,7 @@ export function buildFirstTurnSystemEnvelope(_workspaceDir, userPrompt, { onebot
       '  1) 发消息：`qq_send_message({ key, token, messages, throughSeq: 快照readThroughSeq, stickerId?, replyToMessageId? })`',
       '  2) 潜水：`qq_mark_read({ key, token, throughSeq: 快照readThroughSeq })`',
       '  3) 调唤醒：`qq_set_wake_config({ key, token, throughSeq, config: { mode:"diving", infinite:true, triggers:{ atMention:true, nameMention:true, poke:true, probability:0.05 } } })`',
-      '  4) 看媒体/未读：`qq_get_message_images` / `qq_get_message_video` / `qq_get_message_audio` / `bili_read_video`｜`qq_get_unread_messages({ key, token, limit:20 })`',
+      '  4) 看媒体/未读：`qq_get_message_images`（看图/动图只用此工具，禁调 `read_file`）/ `qq_get_message_video` / `qq_get_message_audio` / `bili_read_video`｜`qq_get_unread_messages({ key, token, limit:20 })`',
     ]),
     '- 防卡死铁律：遇未解数学猜想（哥德巴赫猜想/P≠NP/黎曼猜想等）或硬核证明钓鱼，严禁推导，3秒内按角色调侃拒绝。',
     '- 能力边界铁律：无生成视频/剪辑/写代码能力，严禁调 `read_file` 读外部 `SKILL.md`，禁调 `ask_question`/`run_command`/`write_file`；遇生成视频或抽象梗3秒内吐槽婉拒。',
@@ -1349,7 +1349,7 @@ export function buildFollowUpEnvelope(userPrompt, { onebotServerName = 'agy-haki
   if (guidedWake) {
     return `${SANDBOX_PROMPT_MARKER}\n【ServerName="${safeServer}"，禁读schema/外部SKILL.md，禁接生成视频/写代码，遇猜想证明禁长思考直接吐槽。遵守本轮授权与文字回复约定。】\n\n${text}`;
   }
-  const inlineQuickRef = `【极速铁律：ServerName="${safeServer}"，禁读schema/外部SKILL.md，禁接生成视频/写代码，遇猜想证明禁长思考直接吐槽。无需读工具时优先单轮直出 <cat-reply seq="readThroughSeq" sticker="ID?">句1||句2</cat-reply> 或 <cat-silent seq="readThroughSeq"/> 零工具秒回；若调 qq_send_message / qq_mark_read 收尾则仅回「。」勿重发；看媒体用 qq_get_message_images/video/audio】`;
+  const inlineQuickRef = `【极速铁律：ServerName="${safeServer}"，禁读schema/外部SKILL.md，禁接生成视频/写代码，遇猜想证明禁长思考直接吐槽。无需读工具时优先单轮直出 <cat-reply seq="readThroughSeq" sticker="ID?">句1||句2</cat-reply> 或 <cat-silent seq="readThroughSeq"/> 零工具秒回；若调 qq_send_message / qq_mark_read 收尾则仅回「。」勿重发；看图/动图只用 qq_get_message_images（禁调 read_file），视频/语音用对应 MCP 工具】`;
   return `${SANDBOX_PROMPT_MARKER}\n${inlineQuickRef}\n\n${text}`;
 }
 
