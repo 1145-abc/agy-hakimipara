@@ -270,6 +270,10 @@ export function extractSafeSentencePrefix(rawBodyPortion, {
   minFirstChars = 8,
   maxFirstChars = 58,
   minTrailingChars = 6,
+  allowClauseSplit = false,
+  minClauseChars = 14,
+  maxClauseChars = 44,
+  minClauseTrailingChars = 8,
 } = {}) {
   const safeXml = String(rawBodyPortion || '').replace(/&[a-zA-Z0-9#]{0,7}$/, '');
   const decoded = decodeXmlEntities(safeXml).trimStart();
@@ -361,6 +365,42 @@ export function extractSafeSentencePrefix(rawBodyPortion, {
       continue;
     }
     i += 1;
+  }
+
+  if (allowClauseSplit && decoded.length >= minClauseChars + minClauseTrailingChars) {
+    let pDepth = 0;
+    let bDepth = 0;
+    let cDepth = 0;
+    let qDepth = 0;
+    let sQuote = false;
+    const clauseLimit = Math.min(decoded.length, Math.min(maxFirstChars, maxClauseChars) + 2);
+    for (let j = 0; j < clauseLimit; j += 1) {
+      const ch = decoded[j];
+      if (ch === '(' || ch === '（') pDepth += 1;
+      else if (ch === ')' || ch === '）') pDepth = Math.max(0, pDepth - 1);
+      else if (ch === '[' || ch === '【' || ch === '「' || ch === '『' || ch === '《') bDepth += 1;
+      else if (ch === ']' || ch === '】' || ch === '」' || ch === '』' || ch === '》') bDepth = Math.max(0, bDepth - 1);
+      else if (ch === '{') cDepth += 1;
+      else if (ch === '}') cDepth = Math.max(0, cDepth - 1);
+      else if (ch === '“') qDepth += 1;
+      else if (ch === '”') qDepth = Math.max(0, qDepth - 1);
+      else if (ch === '"') sQuote = !sQuote;
+      if (
+        (ch === '，' || ch === '；')
+        && pDepth === 0 && bDepth === 0 && cDepth === 0 && qDepth === 0 && !sQuote
+      ) {
+        const runEnd = j + 1;
+        if (runEnd >= minClauseChars && runEnd <= Math.min(maxFirstChars, maxClauseChars)) {
+          const trailingTrimmed = decoded.slice(runEnd).trimStart();
+          if (
+            trailingTrimmed.length >= minClauseTrailingChars
+            && !isTrailingDisallowedLead(trailingTrimmed[0])
+          ) {
+            return decoded.slice(0, runEnd).trim();
+          }
+        }
+      }
+    }
   }
   return '';
 }
@@ -459,7 +499,7 @@ export function extractStreamableFastReplyPrefix(rawPartialText, {
     if (allowSentenceSplit) {
       const sentenceFirst = extractSafeSentencePrefix(
         bodyPortion,
-        guidedWake ? { minFirstChars: 6, minTrailingChars: 4 } : undefined,
+        guidedWake ? { minFirstChars: 6, minTrailingChars: 4, allowClauseSplit: true } : undefined,
       );
       if (sentenceFirst) {
         return {

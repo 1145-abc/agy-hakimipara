@@ -919,6 +919,7 @@ async function main() {
     maxMediaBytes: MAX_MEDIA_BYTES,
     mediaFetchAllowPorts: MEDIA_FETCH_ALLOW_PORTS,
     getStickerEntries: () => stickerEntries,
+    getBotForKey: (k) => getBotForKey(k),
     setStickerEntries: (list) => { stickerEntries = Array.isArray(list) ? list : []; },
     isStickerStoreWritable: () => stickerStoreWritable,
     getBot: () => bot,
@@ -1329,7 +1330,7 @@ async function main() {
       if (!isAgyBackend || !dshReady || cfg.socialV2?.fastPath?.debouncePrewarm === false) return;
       void (async () => {
         try {
-          const sid = state.sessions[targetKey] || await ensureSession(targetKey);
+          const sid = await ensureSession(targetKey);
           if (sid && typeof api.prewarmSessionForUpcomingTurn === 'function') {
             api.prewarmSessionForUpcomingTurn(sid, { reason: 'debounce_prewarm' });
           }

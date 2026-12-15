@@ -163,6 +163,27 @@ export function createMuxAndNoticeRuntime({
     }
     return true;
   }
+  function rollTurnAutoVoicePlan(targetKey) {
+    if (!canSessionAutoVoice(targetKey)) {
+      return { reserved: false, preRoll: undefined };
+    }
+    const cfg = getCfg();
+    const sc = cfg?.socialV2?.smartChime;
+    const pt = parsePlatformKey(targetKey);
+    const prob = pt?.kind === 'private' ? (Number(sc?.privateAutoVoiceProb) || 0) : (Number(sc?.groupAutoVoiceProb) || 0);
+    if (!(prob > 0)) return { reserved: false, preRoll: undefined };
+    const roll = Number(autoVoiceRng());
+    const safeRoll = Number.isFinite(roll) ? roll : 1;
+    return { reserved: safeRoll < prob, preRoll: safeRoll };
+  }
+  function isTurnAutoVoiceReserved(sessionId, targetKey) {
+    if (!canSessionAutoVoice(targetKey)) return false;
+    const live = wakeTimings.get(sessionId);
+    if (live && typeof live.autoVoiceReserved === 'boolean') {
+      return live.autoVoiceReserved;
+    }
+    return true;
+  }
   function clearPendingRoamCover(targetKey) {
     const map = biliRuntime?.pendingRoamCovers;
     if (!(map instanceof Map) || !targetKey) return;
@@ -449,7 +470,8 @@ export function createMuxAndNoticeRuntime({
               pendingSendToolCalls.delete(frame.sessionId);
               const timing = frame.event.data?.wakeTiming;
               const receipt = currentMode === 'reserved2' ? beginTextReceipt(socialV2.conversations.get(key)) : null;
-              wakeTimings.set(frame.sessionId, { timing, receipt, guidedWake: frame.event.data?.guidedWake === true, priority: frame.event.data?.priority, clock: frame.event.data?.[TURN_CLOCK], turn: frame.event.data?.turn, backend: String(frame.event.data?.backend || '') });
+              const voicePlan = currentMode === 'reserved2' && key ? rollTurnAutoVoicePlan(key) : { reserved: false, preRoll: undefined };
+              wakeTimings.set(frame.sessionId, { timing, receipt, guidedWake: frame.event.data?.guidedWake === true, priority: frame.event.data?.priority, clock: frame.event.data?.[TURN_CLOCK], turn: frame.event.data?.turn, backend: String(frame.event.data?.backend || ''), autoVoiceReserved: voicePlan.reserved, autoVoicePreRoll: voicePlan.preRoll });
               const startedAt = Number(frame.event.time);
               v2TurnStartAt.set(frame.sessionId, timing && startedAt >= timing.enqueuedAt ? startedAt : Date.now());
               turnLeaseNoted.delete(frame.sessionId);
@@ -514,7 +536,7 @@ export function createMuxAndNoticeRuntime({
               && (frame.event.data?.turn == null || wakeTimings.get(frame.sessionId).turn === frame.event.data.turn)
               && (cfg.socialV2?.fastPath?.enabled !== false || ['openai-compat', 'gemini-api'].includes(String(frame.event.data?.backend || wakeTimings.get(frame.sessionId)?.backend || '')))
               && cfg.socialV2?.fastPath?.streamFirstBubble !== false
-              && !canSessionAutoVoice(key)
+              && !isTurnAutoVoiceReserved(frame.sessionId, key)
               && cfg.socialV2?.send?.burstEnabled !== false
               && (social.silentTurns.get(frame.sessionId) ?? []).length === 0
               && !sendToolSucceededSessions.has(frame.sessionId)
@@ -548,6 +570,7 @@ export function createMuxAndNoticeRuntime({
                   actualReplyIdResolved: false,
                   actualReplyId: null,
                   firstSentAt: 0,
+                  lastDispatchAt: 0,
                   lastSentAt: 0,
                   lastSentText: '',
                   chain: Promise.resolve(),
@@ -645,6 +668,9 @@ export function createMuxAndNoticeRuntime({
                           }
                         }
                       }
+                      if (stStream.splitMode === 'sentence') {
+                        cleanMsg = String(cleanMsg || '').replace(/[，；]+$/u, '');
+                      }
                       cleanMsg = String(cleanMsg || '').trim();
                       if (!cleanMsg) {
                         stStream.streamedRawCount = rawIdx + 1;
@@ -688,13 +714,15 @@ export function createMuxAndNoticeRuntime({
                           } catch {}
                         }
                       }
-                      if (stStream.sentCount > 0 && stStream.lastSentAt > 0) {
+                      const prevAnchorAt = stStream.lastDispatchAt || stStream.lastSentAt;
+                      if (stStream.sentCount > 0 && prevAnchorAt > 0) {
                         const pairGap = computeGapsV2([stStream.lastSentText, cleanMsg], 'auto', undefined, undefined, { ...sendCfgStream, adaptiveShortGap: sendCfgStream.adaptiveShortGap !== false })[0] || 0;
-                        const remMs = pairGap - (Date.now() - stStream.lastSentAt);
+                        const remMs = pairGap - (Date.now() - prevAnchorAt);
                         if (remMs > 15) await new Promise((r) => setTimeout(r, remMs));
                       }
                       if (liveTurn?.clock) liveTurn.clock.readyAt ??= Date.now();
                       const stampLive = Date.now();
+                      stStream.lastDispatchAt = stampLive;
                       stFastLive.sendTimes.push(stampLive);
                       if (stFastLive.sendTimes.length > 500) stFastLive.sendTimes = stFastLive.sendTimes.slice(-500);
                       try {
@@ -744,7 +772,7 @@ export function createMuxAndNoticeRuntime({
               const streamSt = fastStreamStates.get(frame.sessionId) || null;
               const endedTurnId = String(frame.event?.data?.turnId || streamSt?.turnId || activeTurnIds.get(frame.sessionId) || '');
               activeTurnIds.delete(frame.sessionId);
-              const { timing: wakeTiming, receipt, clock, priority, backend: startedTurnBackend } = wakeTimings.get(frame.sessionId) || {};
+              const { timing: wakeTiming, receipt, clock, priority, backend: startedTurnBackend, autoVoicePreRoll } = wakeTimings.get(frame.sessionId) || {};
               wakeTimings.delete(frame.sessionId);
               fastStreamStates.delete(frame.sessionId);
               if (streamSt?.chain) {
@@ -1073,6 +1101,7 @@ export function createMuxAndNoticeRuntime({
                               if (bubbles.length > 0) {
                                 let autoVoiceHandled = false;
                                 if (alreadyStreamedCnt === 0 && canSessionAutoVoice(key)) {
+                                  const preRolledVal = autoVoicePreRoll;
                                   const autoVoiceCheck = shouldConvertReplyToAutoVoice({
                                     kind: parsedTarget?.kind || 'group',
                                     messages: bubbles,
@@ -1080,7 +1109,7 @@ export function createMuxAndNoticeRuntime({
                                     ttsEnabled: true,
                                     hasAt: false,
                                     hasReply: Boolean(actualReplyId),
-                                    rng: autoVoiceRng,
+                                    rng: typeof preRolledVal === 'number' ? () => preRolledVal : autoVoiceRng,
                                   });
                                   if (autoVoiceCheck.convert) {
                                     if (clock) clock.readyAt ??= Date.now();
@@ -1111,10 +1140,11 @@ export function createMuxAndNoticeRuntime({
                                     try { await sendFastSticker(false); } catch {}
                                   }
                                 } else {
-                                  if (alreadyStreamedCnt > 0 && streamSt?.lastSentAt > 0) {
+                                  const tailAnchorAt = streamSt?.lastDispatchAt || streamSt?.lastSentAt || 0;
+                                  if (alreadyStreamedCnt > 0 && tailAnchorAt > 0) {
                                     const adaptiveFastSendCfg = { ...sendCfg, adaptiveShortGap: sendCfg.adaptiveShortGap !== false };
                                     const leadGap = computeGapsV2([streamSt.lastSentText, bubbles[0]], 'auto', undefined, undefined, adaptiveFastSendCfg)[0] || 0;
-                                    const remGap = leadGap - (Date.now() - streamSt.lastSentAt);
+                                    const remGap = leadGap - (Date.now() - tailAnchorAt);
                                     if (remGap > 15) await new Promise((r) => setTimeout(r, remGap));
                                   }
                                   const delays = computeGapsV2(bubbles, 'auto', undefined, undefined, { ...sendCfg, adaptiveShortGap: sendCfg.adaptiveShortGap !== false });

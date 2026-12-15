@@ -104,6 +104,7 @@ export function createWakePromptAndScheduler(deps) {
     getCurrentMode,
     getSelfUserId,
     getStickerEntries,
+    getBotForKey = null,
     canonicalV2Key,
     allowed,
     isOwnerQqSessionKey,
@@ -1004,7 +1005,7 @@ export function createWakePromptAndScheduler(deps) {
     const loreLine = loreSkipped ? '' : rawLoreLine;
     // 将固定不变的静态角色设定与行为契约严格置顶、易变秒级时间与未读状态后置，最大化免 CLI 云端 Prefix Cache 命中率
     const staticPrefixBlock = roleLine + identityLine + initialPromptLine + antiAiLine + chineseThinkingLine + proactiveLine + preSleepLine;
-    const dynamicTurnBlock = effectiveTokenLine + stickerLine + collectStickerHintLine + kaomojiLine + imageGenLine + refImageLine + ttsLine + reminderLine + musicLine + biliLine + effLazyToolHintLine + effReplyLine + effCompanionLine + effScheduleLine + effGroupStyleLine + statusLine + effWakeLine + effSharedMemLine + effSqliteMemLine + loreLine + episodeLine + effAffectionGuideLine + memoryLine + effCrossGroupLine + carryoverLine + participationLine + ownerProactiveGuideLine + timeSenseLine;
+    const dynamicTurnBlock = effectiveTokenLine + effAffectionGuideLine + ownerProactiveGuideLine + effSharedMemLine + memoryLine + effGroupStyleLine + effCrossGroupLine + effScheduleLine + effCompanionLine + effWakeLine + imageGenLine + refImageLine + ttsLine + reminderLine + musicLine + biliLine + effLazyToolHintLine + loreLine + effSqliteMemLine + episodeLine + stickerLine + kaomojiLine + carryoverLine + collectStickerHintLine + effReplyLine + participationLine + statusLine + timeSenseLine;
     const base = staticPrefixBlock + dynamicTurnBlock;
     const effBase = useDiet ? (roleLine + initialPromptLine + effPreSleepLine + dynamicTurnBlock) : base;
     const triggeredSeq = wakeReasonSeq(reason);
@@ -1744,6 +1745,23 @@ export function createWakePromptAndScheduler(deps) {
     };
   }
 
+  function maybeNotifyPrivateTypingV2(key, st) {
+    if (cfg.socialV2?.send?.typingStatus === false || !/^qq:private:\d+$/.test(key)) return;
+    if (cfg.socialV2?.enabled === false || socialV2.paused || getCurrentMode() !== 'reserved2'
+      || (typeof isSessionAllowedInCurrentMode === 'function' && !isSessionAllowedInCurrentMode(key))) return;
+    const nowMs = Date.now();
+    if (!st._lastTypingStatusAt || (nowMs - st._lastTypingStatusAt) >= 4000) {
+      st._lastTypingStatusAt = nowMs;
+      const privUid = key.slice('qq:private:'.length);
+      try {
+        const targetBot = typeof getBotForKey === 'function' ? getBotForKey(key) : null;
+        if (targetBot && typeof targetBot.setInputStatus === 'function') {
+          void Promise.resolve(targetBot.setInputStatus(privUid, 1)).catch(() => {});
+        }
+      } catch {}
+    }
+  }
+
   async function prepareDuringMerge(key, st, reason, timer, ticket) {
     // 扩展有权跳过唤醒，此时等正式钩子放行后再检索。未知扩展实现也保守处理。
     if (extensionManager && (!extensionManager.hasHook || await extensionManager.hasHook('onBeforeWake'))) return;
@@ -1752,22 +1770,10 @@ export function createWakePromptAndScheduler(deps) {
       || !isSessionAllowedInCurrentMode(key) || isGroupMutedNow(key) || isConversationBusyV2(key, st, true)
       || !st.unread?.length || wakeRateLimitV2(key, reason, st, Date.now()).waitMs) return;
     const last = latestIncomingV2(st);
-    if (!last || looksLikeUnfinished(last.tail || last.plain || last.text)) return;
+    if (!last) return;
     if (typeof prewarmWakeInputs === 'function') prewarmWakeInputs(key, reason, st, ticket);
     try { prebuildWakePromptBundleV2(key, reason, st); } catch {}
-    if (cfg.socialV2?.send?.typingStatus !== false && /^qq:private:\d+$/.test(key)) {
-      const nowMs = Date.now();
-      if (!st._lastTypingStatusAt || (nowMs - st._lastTypingStatusAt) >= 4000) {
-        st._lastTypingStatusAt = nowMs;
-        const privUid = key.slice('qq:private:'.length);
-        try {
-          const targetBot = typeof getBotForKey === 'function' ? getBotForKey(key) : null;
-          if (targetBot && typeof targetBot.setInputStatus === 'function') {
-            void Promise.resolve(targetBot.setInputStatus(privUid, 1)).catch(() => {});
-          }
-        } catch {}
-      }
-    }
+    maybeNotifyPrivateTypingV2(key, st);
   }
 
   function canShortenDirectAtV2(key, st, direct) {
@@ -1835,6 +1841,9 @@ export function createWakePromptAndScheduler(deps) {
       st.pendingWakeTimer = setTimeout(fire, cleanDelay);
     }
     st.pendingWakeTimer.unref?.();
+    if (/^private(?:[:@]|$)/.test(String(fallbackReason || ''))) {
+      maybeNotifyPrivateTypingV2(key, st);
+    }
     if (typeof prewarmWakeInputs === 'function' && cfg.socialV2?.fastPath?.enabled !== false
       && cfg.socialV2?.fastPath?.debouncePrewarm !== false
       && cleanDelay >= 45 && /^(?:private|atMention|nameMention|direct)(?:[:@]|$)/.test(fallbackReason)) {

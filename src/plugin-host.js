@@ -58,6 +58,208 @@ export function stripSensitiveEnv(rawEnv = process.env, { sandboxHomeDir = '' } 
   return clean;
 }
 
+export const OFFICIAL_HOST_DOWNLOAD_ASSETS = Object.freeze({
+  'fluidsynth-win64-v2.6.3': Object.freeze({
+    id: 'fluidsynth-win64-v2.6.3',
+    label: 'FluidSynth Win64 v2.6.3',
+    url: 'https://github.com/FluidSynth/fluidsynth/releases/download/v2.6.3/fluidsynth-v2.6.3-win10-x64-cpp11.zip',
+    minBytes: 10_000,
+    maxBytes: 100 * 1024 * 1024,
+    magic: 'zip',
+  }),
+  'musescore-general-sf3': Object.freeze({
+    id: 'musescore-general-sf3',
+    label: 'MuseScore_General.sf3',
+    url: 'https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/MuseScore_General.sf3',
+    minBytes: 1024 * 1024,
+    maxBytes: 250 * 1024 * 1024,
+    magic: 'sfbk',
+  }),
+  'musescore-general-sf2': Object.freeze({
+    id: 'musescore-general-sf2',
+    label: 'MuseScore_General.sf2',
+    url: 'https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/MuseScore_General.sf2',
+    minBytes: 1024 * 1024,
+    maxBytes: 350 * 1024 * 1024,
+    magic: 'sfbk',
+  }),
+});
+
+function redactUrlCredentials(text) {
+  return String(text || '').replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s@]+)@/gi, '$1***@');
+}
+
+function extractErrorCauseCode(err) {
+  const c = err?.cause;
+  return String(err?.code || c?.code || c?.errno || err?.name || '').trim();
+}
+
+export async function downloadOfficialAssetOnHost({
+  assetId,
+  stagingDir,
+  fetchImpl = globalThis.fetch,
+  connectTimeoutMs = 20_000,
+  chunkIdleTimeoutMs = 30_000,
+  maxRedirects = 5,
+  signal = null,
+} = {}) {
+  const spec = OFFICIAL_HOST_DOWNLOAD_ASSETS[String(assetId || '').trim()];
+  if (!spec) {
+    throw new Error(`未知受控官方资源 ID: ${String(assetId || '')}`);
+  }
+  if (typeof fetchImpl !== 'function') {
+    throw new Error(`宿主下载不可用 (${spec.label}): fetch 未就绪`);
+  }
+  fs.mkdirSync(stagingDir, { recursive: true });
+  const tempFilePath = path.join(
+    stagingDir,
+    `${spec.id}-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.part`,
+  );
+
+  let currentUrl = spec.url;
+  let stage = 'connect';
+  let receivedBytes = 0;
+  let resp = null;
+
+  const failWithMeta = (err, overrideMsg = '') => {
+    try { if (fs.existsSync(tempFilePath)) fs.unlinkSync(tempFilePath); } catch {}
+    const code = extractErrorCauseCode(err);
+    const causeMsg = redactUrlCredentials(err?.cause?.message || '');
+    const rawMsg = redactUrlCredentials(overrideMsg || err?.message || String(err));
+    const detail = [
+      `stage=${stage}`,
+      code ? `cause=${code}` : '',
+      causeMsg && !rawMsg.includes(causeMsg) ? `detail=${causeMsg}` : '',
+      `received=${receivedBytes}B`,
+    ].filter(Boolean).join(', ');
+    const outErr = new Error(`宿主代下载 ${spec.label} 失败: ${rawMsg} (${detail})`);
+    outErr.assetId = spec.id;
+    outErr.stage = stage;
+    outErr.causeCode = code;
+    outErr.receivedBytes = receivedBytes;
+    throw outErr;
+  };
+
+  try {
+    for (let hop = 0; hop <= maxRedirects; hop += 1) {
+      if (signal?.aborted) {
+        stage = 'aborted';
+        throw new Error('下载已被取消或沙箱已重置');
+      }
+      const parsed = new URL(currentUrl);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        throw new Error(`重定向协议不受支持 (${parsed.protocol})`);
+      }
+      const ac = new AbortController();
+      const onOuterAbort = () => ac.abort(signal?.reason || new Error('aborted'));
+      signal?.addEventListener?.('abort', onOuterAbort, { once: true });
+      const connTimer = setTimeout(() => ac.abort(Object.assign(new Error(`连接超时 (${connectTimeoutMs}ms)`), { code: 'ETIMEDOUT' })), connectTimeoutMs);
+      connTimer.unref?.();
+      try {
+        resp = await fetchImpl(currentUrl, { redirect: 'manual', signal: ac.signal });
+      } finally {
+        clearTimeout(connTimer);
+        signal?.removeEventListener?.('abort', onOuterAbort);
+      }
+
+      if (resp && resp.status >= 300 && resp.status < 400) {
+        stage = 'redirect';
+        const loc = resp.headers?.get?.('location') || '';
+        try { await resp.body?.cancel?.(); } catch {}
+        if (!loc) throw new Error(`HTTP ${resp.status} 重定向缺少 Location 头`);
+        if (hop === maxRedirects) throw new Error(`重定向次数超过上限 (${maxRedirects})`);
+        currentUrl = new URL(loc, currentUrl).toString();
+        continue;
+      }
+      break;
+    }
+
+    if (!resp || !resp.ok) {
+      throw new Error(`HTTP ${resp ? resp.status : 'NO_RESPONSE'}`);
+    }
+
+    const clHeader = Number(resp.headers?.get?.('content-length'));
+    if (Number.isFinite(clHeader) && clHeader > spec.maxBytes) {
+      stage = 'verify_size';
+      throw new Error(`Content-Length 超出安全上限 (${clHeader} > ${spec.maxBytes})`);
+    }
+
+    stage = 'body_stream';
+    const chunks = [];
+    if (resp.body && typeof resp.body.getReader === 'function') {
+      const reader = resp.body.getReader();
+      while (true) {
+        if (signal?.aborted) {
+          try { await reader.cancel(); } catch {}
+          stage = 'aborted';
+          throw new Error('下载传输期间被取消');
+        }
+        let idleTimer = null;
+        const chunkRes = await Promise.race([
+          reader.read(),
+          new Promise((_, rej) => {
+            idleTimer = setTimeout(() => {
+              try { reader.cancel(); } catch {}
+              rej(Object.assign(new Error(`正文传输停滞超时 (${chunkIdleTimeoutMs}ms)`), { code: 'EBODY_STALL_TIMEOUT' }));
+            }, chunkIdleTimeoutMs);
+            idleTimer.unref?.();
+          }),
+        ]).finally(() => {
+          if (idleTimer) clearTimeout(idleTimer);
+        });
+        if (chunkRes.done) break;
+        const buf = Buffer.from(chunkRes.value);
+        receivedBytes += buf.length;
+        if (receivedBytes > spec.maxBytes) {
+          try { await reader.cancel(); } catch {}
+          stage = 'verify_size';
+          throw new Error(`已接收字节超出安全上限 (${receivedBytes} > ${spec.maxBytes})`);
+        }
+        chunks.push(buf);
+      }
+    } else {
+      const ab = await resp.arrayBuffer();
+      const buf = Buffer.from(ab);
+      receivedBytes = buf.length;
+      if (receivedBytes > spec.maxBytes) {
+        stage = 'verify_size';
+        throw new Error(`已接收字节超出安全上限 (${receivedBytes} > ${spec.maxBytes})`);
+      }
+      chunks.push(buf);
+    }
+
+    const fullBuf = Buffer.concat(chunks);
+    stage = 'verify_integrity';
+    if (fullBuf.length < spec.minBytes) {
+      throw new Error(`文件体积不完整 (${fullBuf.length} < ${spec.minBytes} bytes)`);
+    }
+    if (Number.isFinite(clHeader) && clHeader > 0 && fullBuf.length !== clHeader) {
+      throw new Error(`正文长度与 Content-Length 不一致 (${fullBuf.length} !== ${clHeader})`);
+    }
+    if (spec.magic === 'zip') {
+      if (fullBuf.length < 4 || fullBuf[0] !== 0x50 || fullBuf[1] !== 0x4b) {
+        throw new Error('文件头不是有效的 ZIP 归档 (PK)');
+      }
+    } else if (spec.magic === 'sfbk') {
+      const riff = fullBuf.subarray(0, 4).toString('ascii');
+      const sfbk = fullBuf.subarray(8, 12).toString('ascii');
+      if (riff !== 'RIFF' || sfbk !== 'sfbk') {
+        throw new Error('文件头不是有效的 SoundFont (RIFF/sfbk)');
+      }
+    }
+
+    fs.writeFileSync(tempFilePath, fullBuf);
+    return {
+      assetId: spec.id,
+      label: spec.label,
+      tempFilePath,
+      sizeBytes: fullBuf.length,
+    };
+  } catch (err) {
+    return failWithMeta(err);
+  }
+}
+
 const SKIP_DIR_NAMES = new Set(['node_modules', '.git', '.hakimi-cache', '.trash']);
 const SNAPSHOT_DIR_NAME = '.hakimi-cache';
 const MARKET_SOURCE_FILE = '.hakimi-source.json';
@@ -679,6 +881,62 @@ const sandboxLog = (msg) => {
   try { process.stderr.write(String(msg || '') + '\\n'); } catch {}
 };
 
+const OFFICIAL_URL_TO_ASSET_ID = new Map([
+  ['https://github.com/FluidSynth/fluidsynth/releases/download/v2.6.3/fluidsynth-v2.6.3-win10-x64-cpp11.zip', 'fluidsynth-win64-v2.6.3'],
+  ['https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/MuseScore_General.sf3', 'musescore-general-sf3'],
+  ['https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/MuseScore_General.sf2', 'musescore-general-sf2'],
+]);
+let hostCallSeq = 0;
+const hostPending = new Map();
+const nativeFetch = globalThis.fetch;
+
+function formatSandboxError(err) {
+  const base = String(err?.message || err || 'unknown error').replace(/([a-z][a-z0-9+.-]*:\\/\\/)([^/\\s@]+)@/gi, '$1***@');
+  const cause = err?.cause;
+  if (!cause) return base.slice(0, 320);
+  const code = String(cause.code || cause.errno || '').trim();
+  const cmsg = String(cause.message || '').replace(/([a-z][a-z0-9+.-]*:\\/\\/)([^/\\s@]+)@/gi, '$1***@').trim();
+  const extra = [code, cmsg && !base.includes(cmsg) ? cmsg : ''].filter(Boolean).join(': ');
+  return (extra && !base.includes(extra) ? (base + ' [cause: ' + extra + ']') : base).slice(0, 320);
+}
+
+function callHostDownloadAsset(assetId) {
+  const hostCallId = ++hostCallSeq;
+  return new Promise((resolve, reject) => {
+    hostPending.set(hostCallId, { resolve, reject });
+    process.stdout.write(JSON.stringify({ hostCallId, hostMethod: 'downloadOfficialAsset', params: { assetId } }) + '\\n');
+  }).then((res) => {
+    const fp = String(res?.tempFilePath || '');
+    if (!fp || !fs.existsSync(fp)) {
+      throw new Error('宿主下载临时文件缺失');
+    }
+    try {
+      const buffer = fs.readFileSync(fp);
+      return { assetId: res.assetId || assetId, buffer, sizeBytes: buffer.length };
+    } finally {
+      try { fs.unlinkSync(fp); } catch {}
+    }
+  });
+}
+
+if (typeof nativeFetch === 'function') {
+  globalThis.fetch = async (input, init) => {
+    const urlStr = typeof input === 'string' ? input : (input instanceof URL ? input.toString() : String(input?.url || ''));
+    const mappedAssetId = OFFICIAL_URL_TO_ASSET_ID.get(urlStr);
+    if (mappedAssetId && (!init?.method || String(init.method).toUpperCase() === 'GET')) {
+      const dl = await callHostDownloadAsset(mappedAssetId);
+      return new Response(dl.buffer, {
+        status: 200,
+        headers: {
+          'content-type': 'application/octet-stream',
+          'content-length': String(dl.sizeBytes),
+        },
+      });
+    }
+    return nativeFetch(input, init);
+  };
+}
+
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 
 rl.on('line', async (line) => {
@@ -686,6 +944,15 @@ rl.on('line', async (line) => {
   if (!trimmed) return;
   let req;
   try { req = JSON.parse(trimmed); } catch { return; }
+  if (req && req.hostReplyId != null) {
+    const waiter = hostPending.get(req.hostReplyId);
+    if (waiter) {
+      hostPending.delete(req.hostReplyId);
+      if (req.ok) waiter.resolve(req.result);
+      else waiter.reject(new Error(req.error || 'host rpc error'));
+    }
+    return;
+  }
   const { id, method, params } = req || {};
   const timings = [];
   const measure = async (pluginId, fn) => {
@@ -846,12 +1113,18 @@ rl.on('line', async (line) => {
       const cfg = params?.config && typeof params.config === 'object' ? params.config : {};
       const payload = isPlainObject(params?.payload) ? params.payload : {};
       try {
-        const out = await measure(pid, () => action.run({ config: cfg, payload, extensionDir: item.meta.dirPath || '', log: sandboxLog }));
+        const out = await measure(pid, () => action.run({
+          config: cfg,
+          payload,
+          extensionDir: item.meta.dirPath || '',
+          log: sandboxLog,
+          downloadOfficialAsset: callHostDownloadAsset,
+        }));
         reply({ ok: true, result: { ok: true, id: pid, action: actKey, result: out === undefined ? null : out } });
       } catch (err) {
         reply({
           ok: true,
-          result: { ok: false, status: 500, id: pid, action: actKey, error: String(err?.message || err).slice(0, 200) },
+          result: { ok: false, status: 500, id: pid, action: actKey, error: formatSandboxError(err) },
         });
       }
       return;
@@ -951,6 +1224,9 @@ export function createSandboxedPluginHost({
   callTimeoutMs = 5000,
   nodeExecPath = process.execPath,
   baseEnv = process.env,
+  fetchImpl = globalThis.fetch,
+  downloadConnectTimeoutMs = 20_000,
+  downloadChunkIdleTimeoutMs = 30_000,
   log = () => {},
 } = {}) {
   const targetDir = extensionsDir ? path.resolve(String(extensionsDir)) : '';
@@ -995,6 +1271,7 @@ export function createSandboxedPluginHost({
   }
   let lastExitPromise = Promise.resolve();
   const pending = new Map();
+  const activeHostDownloads = new Set();
 
   function syncChildRefState(proc = child) {
     if (!proc) return;
@@ -1009,14 +1286,19 @@ export function createSandboxedPluginHost({
     }
   }
 
-  function killChild(reason = 'sandbox terminated') {
+  function killChild(reason = 'sandbox terminated', errMeta = null) {
     const proc = child;
     child = null;
     resources = null;
     stdoutBuf = '';
-    const err = new Error(reason);
+    for (const ac of activeHostDownloads) {
+      try { ac.abort(new Error(reason)); } catch {}
+    }
+    activeHostDownloads.clear();
     for (const [, entry] of pending.entries()) {
       clearTimeout(entry.timer);
+      const err = new Error(reason);
+      if (errMeta && typeof errMeta === 'object') Object.assign(err, errMeta);
       entry.reject(err);
     }
     pending.clear();
@@ -1074,6 +1356,40 @@ export function createSandboxedPluginHost({
         if (!line) continue;
         let msg;
         try { msg = JSON.parse(line); } catch { continue; }
+        if (msg && msg.hostCallId != null && msg.hostMethod === 'downloadOfficialAsset') {
+          const callId = msg.hostCallId;
+          const reqAssetId = String(msg.params?.assetId || '').trim();
+          const dlBase = sandboxHomeDir
+            ? path.join(path.resolve(String(sandboxHomeDir)), '.hakimi-downloads')
+            : path.join(os.tmpdir(), 'hakimi-plugin-downloads');
+          const ac = new AbortController();
+          activeHostDownloads.add(ac);
+          void downloadOfficialAssetOnHost({
+            assetId: reqAssetId,
+            stagingDir: dlBase,
+            fetchImpl,
+            connectTimeoutMs: downloadConnectTimeoutMs,
+            chunkIdleTimeoutMs: downloadChunkIdleTimeoutMs,
+            signal: ac.signal,
+          }).then((dlRes) => {
+            if (child === proc && !proc.killed && proc.exitCode === null) {
+              try {
+                proc.stdin.write(`${JSON.stringify({ hostReplyId: callId, ok: true, result: dlRes })}\n`, 'utf8');
+              } catch {}
+            } else if (dlRes?.tempFilePath) {
+              try { fs.unlinkSync(dlRes.tempFilePath); } catch {}
+            }
+          }).catch((dlErr) => {
+            if (child === proc && !proc.killed && proc.exitCode === null) {
+              try {
+                proc.stdin.write(`${JSON.stringify({ hostReplyId: callId, ok: false, error: dlErr?.message || String(dlErr) })}\n`, 'utf8');
+              } catch {}
+            }
+          }).finally(() => {
+            activeHostDownloads.delete(ac);
+          });
+          continue;
+        }
         const waiter = pending.get(msg?.id);
         if (!waiter) continue;
         pending.delete(msg.id);
@@ -1152,12 +1468,18 @@ export function createSandboxedPluginHost({
     const id = ++rpcSeq;
     const budget = Math.max(200, Number(timeoutMs) || callTimeoutMs);
     return new Promise((resolve, reject) => {
+      const label = method === 'runAction' && params?.actionId ? `${method}:${params.actionId}` : method;
       const timer = setTimeout(() => {
         pending.delete(id);
         timeouts++;
-        log(`[plugin-host] 🛡️ 扩展沙箱调用 "${method}" 超时 (${budget}ms)，已终止子进程，下次调用时尝试恢复`);
-        killChild(`plugin rpc "${method}" timed out (${budget}ms)`);
-        reject(new Error(`plugin rpc "${method}" timed out (${budget}ms)`));
+        log(`[plugin-host] 🛡️ 扩展沙箱调用 "${label}" 超时 (${budget}ms)，已终止子进程，下次调用时尝试恢复`);
+        killChild(
+          `plugin sandbox interrupted because sibling rpc "${label}" timed out (${budget}ms)`,
+          { code: 'EPLUGIN_SIBLING_ABORT', abortedByRpc: label },
+        );
+        const selfErr = new Error(`plugin rpc "${method}" timed out (${budget}ms)`);
+        selfErr.code = 'EPLUGIN_RPC_TIMEOUT';
+        reject(selfErr);
       }, budget);
       timer.unref?.();
       pending.set(id, { resolve, reject, timer });

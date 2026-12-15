@@ -322,13 +322,18 @@ export function createIncomingCommandAndChatHandler({
       const msgKey = String(messageId ?? '');
       if (replyPromiseById.has(msgKey)) return replyPromiseById.get(msgKey);
       const p = (async () => {
-        let info = bounded
-          ? await readBefore('intakeQuoteMs', start + QUOTE_BUDGET_MS, () => ticket.quotes.has(msgKey) && current(), commits,
-            scope => resolveReplyInfo(kind, id, messageId, event.self_id, incomingChannel, { ...scope, resolveAtName }))
-          : await resolveReplyInfo(kind, id, messageId, event.self_id, incomingChannel);
-        if (bounded && !ticket.quotes.has(msgKey)) return null;
-        if (!info && current()) {
-          info = lookupLocalRecentReplyInfo(msgKey);
+        let info = current() ? lookupLocalRecentReplyInfo(msgKey) : null;
+        const hasCompleteLocalHit = Boolean(info && info.text && info.userId != null);
+        if (!hasCompleteLocalHit) {
+          const remoteInfo = bounded
+            ? await readBefore('intakeQuoteMs', start + QUOTE_BUDGET_MS, () => ticket.quotes.has(msgKey) && current(), commits,
+              scope => resolveReplyInfo(kind, id, messageId, event.self_id, incomingChannel, { ...scope, resolveAtName }))
+            : await resolveReplyInfo(kind, id, messageId, event.self_id, incomingChannel);
+          if (bounded && !ticket.quotes.has(msgKey)) return null;
+          if (remoteInfo) info = remoteInfo;
+          else if (!info && current()) info = lookupLocalRecentReplyInfo(msgKey);
+        } else if (bounded && !ticket.quotes.has(msgKey)) {
+          return null;
         }
         if (info && typeof info === 'object') {
           if (bounded) ticket.resolvedQuotes.add(msgKey);

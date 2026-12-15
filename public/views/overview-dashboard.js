@@ -3,6 +3,11 @@
  *
  * 从 `public/views/router.js` 拆出并注册至 `window.HakimiViews`。
  */
+function formatObsMs(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n <= 0) return '—';
+  return n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 1 : 2)}s` : `${Math.round(n)}ms`;
+}
 function formatObsUptime(sec) {
   const s = Math.max(0, Math.floor(Number(sec) || 0));
   const h = Math.floor(s / 3600);
@@ -17,6 +22,7 @@ function renderObservabilityCard(obs) {
   const upEl = document.getElementById('obsUptimeText');
   if (upEl) upEl.textContent = formatObsUptime(obs.uptimeSec);
   const t = obs.turns || {};
+  const lat = obs.latency || {};
   const mem = obs.memory || {};
 
   const statMemEl = document.getElementById('ovStatMem');
