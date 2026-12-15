@@ -4698,3 +4698,94 @@ button.ms-scope-item.is-active:hover:not(:disabled) {
   font-weight: 600;
   margin-right: 4px;
 }
+
+/* === Issue #62 Stage 5: Shared Secondary-Panel & Capsule Box-Model Structure === */
+:is(#bgSettingsPopover .bg-tone-tabs, #bgSettingsPopover .bg-fit-tabs, .lg-tuner-presets) {
+  padding: 3px;
+  border-radius: 999px;
+}
+.sess-meter,
+.ncm-progress-bar {
+  height: 7px;
+  border-radius: 999px;
+  overflow: hidden;
+}
+.sess-meter-fill {
+  position: relative;
+  height: 100%;
+}
+#section-observability button.ov-ch-row {
+  padding: 4px 7px;
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 1.3;
+}
+:is(button.text-button, .text-button) {
+  min-height: 0;
+  border-radius: 6px;
+}
+#section-sqlite-memory.mem-shell > .mem-topbar {
+  padding: 2px 2px 12px;
+}
+.mem-shell .mem-split {
+  overflow: clip;
+}
+.mem-detail-pane .mem-sub-section:not(.mem-public-section):not(.mem-dm-section) {
+  padding: 4px 0;
+}
+.mem-detail-pane .mem-sub-section:is(.mem-public-section, .mem-dm-section) {
+  padding: 14px 16px;
+  border-radius: 14px;
+}
+.wake-slider-bar > .wake-slider-item {
+  padding: 2px 4px;
+}
+@media (min-width: 1101px) {
+  .wake-slider-bar > .wake-slider-item + .wake-slider-item:not(.wake-slider-footer) {
+    padding-left: 16px;
+  }
+}
+section.card .v2-hub {
+  padding: 6px 0 4px;
+  margin: 12px 0 4px;
+}
+:is(#v2WakeMonitorPanel.wake-monitor-panel, .wake-monitor-panel:has(> .wake-monitor-list)) {
+  padding: 4px 0;
+  margin: 14px 0;
+}
+:is(.lg-media-capsule, .lg-seg-pills, .lg-tag-seg) {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+}
+#section-live .live-decision-box .live-decision-item {
+  padding: 4px 2px;
+}
+#liveConnBadge.live-conn-badge {
+  padding: 2px 6px 2px 2px;
+  font-weight: 500;
+}
+.live-inject-bar.lg-imessage-composer > .live-inject-capsule {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 8px 6px 10px;
+  border-radius: 20px;
+}
+.slang-batch-bar {
+  display: flex;
+  margin-top: 8px;
+  padding: 6px 12px;
+  border-radius: 12px;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.lg-settings-rows > .row + .row {
+  padding-top: 8px;
+  margin-top: 8px;
+}
