@@ -313,32 +313,28 @@
           </div>
           <div class="meta" id="cgStatusMsg" role="status"></div>
           <div class="u-mt-10" id="cgEditPanel">
-            <div class="setting-list">
-              <label class="setting-row u-pointer">
+            <div class="setting-list cg-switch-row-grid">
+              <label class="setting-row u-pointer" title="超长、超轮或冷场后自动切换干净窗口，无损携带人设、记忆与近期对话。">
                 <div class="setting-row-info">
                   <span class="setting-row-title">启用自动换新窗口</span>
-                  <div class="setting-row-desc">超长、超轮或冷场后自动切换干净窗口，无损携带人设、记忆与近期对话。</div>
                 </div>
                 <div class="setting-row-ctrl"><input type="checkbox" id="cgEnabled" checked></div>
               </label>
-              <label class="setting-row u-pointer">
+              <label class="setting-row u-pointer" title="开启后，私聊（包括独立压缩）和微信聊天均不自动换新。">
                 <div class="setting-row-info">
                   <span class="setting-row-title">仅对 QQ 群聊自动换新</span>
-                  <div class="setting-row-desc">开启后，私聊（包括独立压缩）和微信聊天均不自动换新。</div>
                 </div>
                 <div class="setting-row-ctrl"><input type="checkbox" id="cgQQGroupsOnly"></div>
               </label>
-              <label class="setting-row u-pointer">
+              <label class="setting-row u-pointer" title="QQ 群 10 分钟内继续聊，上一轮缓存命中率达到 75% 时，最多延长 10 轮。Token 上限和冷场换新始终优先。">
                 <div class="setting-row-info">
                   <span class="setting-row-title">群聊缓存命中时延后换新</span>
-                  <div class="setting-row-desc">QQ 群 10 分钟内继续聊，上一轮缓存命中率达到 75% 时，最多延长 10 轮。Token 上限和冷场换新始终优先。</div>
                 </div>
                 <div class="setting-row-ctrl"><input type="checkbox" id="cgWarmGroup"></div>
               </label>
-              <label class="setting-row u-pointer">
+              <label class="setting-row u-pointer" title="连续两次超 5 万 Token 且缓存零命中、空闲满 5 分钟后提前换新（需开启冷场换新）。">
                 <div class="setting-row-info">
                   <span class="setting-row-title">QQ 群连续零命中后提前换新</span>
-                  <div class="setting-row-desc">连续两次超 5 万 Token 且缓存零命中、空闲满 5 分钟后提前换新（需开启冷场换新）。</div>
                 </div>
                 <div class="setting-row-ctrl"><input type="checkbox" id="cgColdGroup"></div>
               </label>

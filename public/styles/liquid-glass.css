@@ -6852,3 +6852,54 @@ html[data-optics-preset="crystal"][data-theme="dark"]:not([data-theme-variant^="
   margin: 0;
   flex-shrink: 0;
 }
+#cgStatusMsg:not(.err) {
+  display: none !important;
+}
+#section-context-guard .cg-switch-row-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0;
+}
+#section-context-guard .cg-switch-row-grid > .setting-row {
+  padding: 9px 13px;
+  min-height: 0;
+  border-top: 0 !important;
+  border-bottom: 0 !important;
+  border-left: 0.5px solid var(--border-subtle);
+  gap: 8px;
+}
+#section-context-guard .cg-switch-row-grid > .setting-row:first-child {
+  border-left: 0;
+}
+#section-context-guard .cg-switch-row-grid .setting-row-info {
+  min-width: 0;
+}
+#section-context-guard .cg-switch-row-grid .setting-row-title {
+  display: block;
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 1180px) {
+  #section-context-guard .cg-switch-row-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #section-context-guard .cg-switch-row-grid > .setting-row:nth-child(2n + 1) {
+    border-left: 0;
+  }
+  #section-context-guard .cg-switch-row-grid > .setting-row:nth-child(n + 3) {
+    border-top: 0.5px solid var(--border-subtle) !important;
+  }
+}
+@media (max-width: 640px) {
+  #section-context-guard .cg-switch-row-grid {
+    grid-template-columns: 1fr;
+  }
+  #section-context-guard .cg-switch-row-grid > .setting-row {
+    border-left: 0;
+  }
+  #section-context-guard .cg-switch-row-grid > .setting-row + .setting-row {
+    border-top: 0.5px solid var(--border-subtle) !important;
+  }
+}
