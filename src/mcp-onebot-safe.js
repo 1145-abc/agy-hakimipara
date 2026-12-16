@@ -1305,12 +1305,19 @@ if (cfg.socialV2?.tools?.getImages !== false) {
           });
         }
         if (textParts.length) {
+          const validImageCount = images.filter((img) => img?.data && img?.mimeType).length;
           const zoomNote = (Number(data?.totalImages) > 1 && !data?.selectedIndex)
             ? `\n（注：本条共 ${data.totalImages} 张图，已按内联防落盘预算紧凑压缩；若某张图中文字细节看不清，可单独调 qq_get_message_images 传 imageIndex=1..${data.totalImages} 放大重看该张）`
             : '';
           let headerText = `消息 ${messageId} 的媒体内容（${images.length}${Number(data?.totalImages) > images.length ? '/' + data.totalImages : ''} 项）：\n${textParts.join('\n')}${zoomNote}`;
           if (data?.selfReferenceImage?.data) {
-            headerText += '\n\n【本人设定对照】最后一张是你本人的形象设定图（本会话仅附带一次，零重复消耗），若群友发的图与你高度相似请直接自然认出。';
+            const idxHint = validImageCount > 0
+              ? `（若宿主落盘为 media_*，前 ${validImageCount} 张 media_0${validImageCount > 1 ? `..media_${validImageCount - 1}` : ''} 为消息图，最后一张 media_${validImageCount} 是你本人对照图）`
+              : '';
+            headerText += `\n\n【本人设定对照】最后一张是你本人的形象设定图（本会话仅附带一次，零重复消耗）${idxHint}，若群友发的图与你高度相似请直接自然认出。`;
+          }
+          if (validImageCount > 0) {
+            headerText += '\n\n【读图必检】若本工具返回末尾出现 `[Resource offloaded to file:///.../media_*]`，说明客户端已将图片落盘、你此刻尚未看到任何画面像素——必须先对消息图片的 `media_*` 路径调用 `read_file` 真正看图后再回复；严禁跳过看图或凭群友历史记忆/共同梗盲猜画面！';
           }
           if (Array.isArray(data?.latestUnread) && data.latestUnread.length > 0) {
             const unreadLines = data.latestUnread

@@ -49,6 +49,9 @@
   var MCP_THUMB_CONCURRENCY = 3;
   var slideshowTimer = 0;
   var currentSlideIdx = 0;
+  var activeSlideshowRunner = null;
+  var currentSlideObjectUrl = '';
+  var degradedVideoPreview = false;
   var prismPollTimer = 0;
   var lastRenderedSig = '';
 
@@ -232,8 +235,12 @@
     }
   }
 
-  function teardownDynamicMediaOnly() {
+  function teardownDynamicMediaOnly(options) {
+    var clearImg = Boolean(options && options.clearImg);
     stopSlideshowTimer();
+    activeSlideshowRunner = null;
+    currentSlideObjectUrl = '';
+    degradedVideoPreview = false;
     revokeStageObjectUrls();
     delete root.dataset.prismPassthrough;
     delete root.dataset.wpWebInteractive;
@@ -247,12 +254,33 @@
       els.video.hidden = true;
     }
     if (els.web) {
+      els.web.onload = null;
       els.web.removeAttribute('srcdoc');
       els.web.hidden = true;
     }
     if (els.img) {
+      if (clearImg) els.img.removeAttribute('src');
       els.img.hidden = false;
     }
+  }
+
+  function revokeOrphanObjectUrl(res) {
+    var u = res && res.objectUrl;
+    if (!u || typeof u !== 'string' || u.indexOf('blob:') !== 0) return;
+    var idx = activeObjectUrls.indexOf(u);
+    if (idx >= 0) activeObjectUrls.splice(idx, 1);
+    try { URL.revokeObjectURL(u); } catch (e) {}
+  }
+
+  function applyLiveWebControls(wp) {
+    var web = document.getElementById('customBgWebFrame');
+    if (!web || web.hidden || !web.contentWindow) return;
+    var muted = wp.muted !== false;
+    var vol = Number.isFinite(Number(wp.volume)) ? Math.max(0, Math.min(1, Number(wp.volume))) : 0.4;
+    var paused = Boolean(document.hidden && wp.pauseOnHidden !== false);
+    try {
+      web.contentWindow.postMessage({ type: 'hakimi-wp-control', muted: muted, volume: vol, paused: paused }, '*');
+    } catch (e) {}
   }
 
   function updatePopoverPreviewForWallpaper(activeItem, wp) {
@@ -364,12 +392,18 @@
       wp.mode,
       activeItem.id,
       mediaKind,
-      wp.slideIntervalSec || 30,
-      wp.interactiveWeb ? '1' : '0',
     ].join('|');
 
     if (nextSig === lastRenderedSig) {
-      applyLiveVideoControls(wp);
+      if (mediaKind === 'web') {
+        if (wp.interactiveWeb === true) root.dataset.wpWebInteractive = '1';
+        else delete root.dataset.wpWebInteractive;
+        applyLiveWebControls(wp);
+      } else if (mediaKind === 'video') {
+        applyLiveVideoControls(wp);
+      } else if (mediaKind === 'slideshow' && activeSlideshowRunner) {
+        activeSlideshowRunner.reschedule(wp);
+      }
       return;
     }
 
@@ -393,6 +427,10 @@
       }
       els.img.hidden = true;
       els.video.hidden = true;
+      els.web.onload = function () {
+        if (myGen !== stageRenderGen) return;
+        applyLiveWebControls((currentStatus && currentStatus.wallpaper) || wp);
+      };
       els.web.srcdoc = bundleRes.html;
       els.web.hidden = false;
       if (wp.interactiveWeb === true) root.dataset.wpWebInteractive = '1';
@@ -403,12 +441,20 @@
 
     if (mediaKind === 'video') {
       var vidRes = await resolveMediaSrcForEnv(activeItem.id, 'primary');
-      if (myGen !== stageRenderGen) return;
+      if (myGen !== stageRenderGen) {
+        revokeOrphanObjectUrl(vidRes);
+        return;
+      }
       if (!vidRes || !vidRes.ok) {
         if (vidRes && vidRes.meta && vidRes.meta.tooLargeForMcp && activeItem.hasPreview) {
           var fallbackImg = await resolveMediaSrcForEnv(activeItem.id, 'preview');
-          if (myGen !== stageRenderGen) return;
+          if (myGen !== stageRenderGen) {
+            revokeOrphanObjectUrl(fallbackImg);
+            return;
+          }
           if (fallbackImg && fallbackImg.ok) {
+            degradedVideoPreview = true;
+            if (quickMuteBtn) quickMuteBtn.hidden = true;
             els.img.src = fallbackImg.url || fallbackImg.objectUrl;
             els.img.hidden = false;
             els.video.hidden = true;
@@ -436,28 +482,46 @@
       async function showSlide(idx) {
         try {
           var slRes = await resolveMediaSrcForEnv(activeItem.id, 'slide', idx);
-          if (myGen !== stageRenderGen || !slRes || !slRes.ok) return;
+          if (myGen !== stageRenderGen || !slRes || !slRes.ok) {
+            revokeOrphanObjectUrl(slRes);
+            return;
+          }
+          var prevSlideObj = currentSlideObjectUrl;
+          currentSlideObjectUrl = (slRes.objectUrl && slRes.objectUrl.indexOf('blob:') === 0) ? slRes.objectUrl : '';
           els.video.hidden = true;
           els.web.hidden = true;
           els.img.hidden = false;
           els.img.src = slRes.url || slRes.objectUrl;
           root.dataset.hasCustomBg = '1';
+          if (prevSlideObj && prevSlideObj !== currentSlideObjectUrl) {
+            revokeOrphanObjectUrl({ objectUrl: prevSlideObj });
+          }
         } catch (e) {}
       }
+      function armSlideshowInterval(curWp) {
+        stopSlideshowTimer();
+        if (totalSlides <= 1) return;
+        var intervalSec = Math.max(5, Number(curWp && curWp.slideIntervalSec) || Number(activeItem.slideIntervalSec) || 30);
+        slideshowTimer = setInterval(function () {
+          var latestWp = (currentStatus && currentStatus.wallpaper) || curWp || {};
+          if (document.hidden && latestWp.pauseOnHidden !== false) return;
+          currentSlideIdx = (currentSlideIdx + 1) % totalSlides;
+          void showSlide(currentSlideIdx);
+        }, intervalSec * 1000);
+      }
+      activeSlideshowRunner = { reschedule: armSlideshowInterval };
       await showSlide(0);
       if (myGen !== stageRenderGen || totalSlides <= 1) return;
-      var intervalSec = Math.max(5, Number(wp.slideIntervalSec) || Number(activeItem.slideIntervalSec) || 30);
-      slideshowTimer = setInterval(function () {
-        if (document.hidden && wp.pauseOnHidden !== false) return;
-        currentSlideIdx = (currentSlideIdx + 1) % totalSlides;
-        void showSlide(currentSlideIdx);
-      }, intervalSec * 1000);
+      armSlideshowInterval(wp);
       return;
     }
 
     // image 或静态纹理型 scene
     var imgRes = await resolveMediaSrcForEnv(activeItem.id, 'primary');
-    if (myGen !== stageRenderGen || !imgRes || !imgRes.ok) return;
+    if (myGen !== stageRenderGen || !imgRes || !imgRes.ok) {
+      revokeOrphanObjectUrl(imgRes);
+      return;
+    }
     els.video.hidden = true;
     els.web.hidden = true;
     els.img.hidden = false;
@@ -530,7 +594,8 @@
             : (wp.mode === 'prism_sync' ? '宿主 Prism 壁纸透出中' : '动态壁纸');
         }
         if (quickMuteBtn) {
-          var showAudio = statusObj.resolvedMediaKind === 'video';
+          var showAudio = (statusObj.resolvedMediaKind === 'video' && !degradedVideoPreview)
+            || statusObj.resolvedMediaKind === 'web';
           quickMuteBtn.hidden = !showAudio;
           quickMuteBtn.textContent = wp.muted !== false ? '静音中' : '有声';
         }
@@ -541,6 +606,7 @@
     if (volumeRange) {
       var pct = Math.round((Number.isFinite(Number(wp.volume)) ? Number(wp.volume) : 0.4) * 100);
       volumeRange.value = String(pct);
+      if (typeof setLgSliderPct === 'function') setLgSliderPct(volumeRange);
       if (volumeVal) volumeVal.textContent = pct + '%';
     }
     if (pauseHiddenChk) pauseHiddenChk.checked = wp.pauseOnHidden !== false;
@@ -855,6 +921,8 @@
       }
     }
     modal.hidden = false;
+    if (typeof upgradeLgGlassSliders === 'function') upgradeLgGlassSliders(modal);
+    if (volumeRange && typeof setLgSliderPct === 'function') setLgSliderPct(volumeRange);
     if (kindTabs && kindTabs.__lgSeg && typeof kindTabs.__lgSeg.sync === 'function') {
       requestAnimationFrame(function () { kindTabs.__lgSeg.sync({ immediate: true }); });
     }
@@ -893,10 +961,19 @@
     prismSyncBtn.addEventListener('click', function () {
       var curMode = currentStatus && currentStatus.wallpaper && currentStatus.wallpaper.mode;
       var nextMode = curMode === 'prism_sync' ? 'none' : 'prism_sync';
+      if (nextMode === 'none') {
+        stageRenderGen += 1;
+        teardownDynamicMediaOnly({ clearImg: true });
+        delete root.dataset.hasCustomBg;
+      }
       void applyWallpaperPatch(
         { mode: nextMode },
         nextMode === 'prism_sync' ? '✨ 已开启跟随 agy-wallpaper-prism 当前壁纸' : '已取消跟随 Prism 壁纸'
-      );
+      ).then(function () {
+        if (nextMode === 'none' && typeof window.__catRestoreStaticCustomBg === 'function') {
+          void window.__catRestoreStaticCustomBg();
+        }
+      });
     });
   }
   if (modalPrismSyncBtn) {
@@ -917,9 +994,14 @@
   }
   if (clearActiveBtn) {
     clearActiveBtn.addEventListener('click', function () {
-      teardownDynamicMediaOnly();
+      stageRenderGen += 1;
+      teardownDynamicMediaOnly({ clearImg: true });
       delete root.dataset.hasCustomBg;
-      void applyWallpaperPatch({ mode: 'none', itemId: '' }, '已停用动态壁纸');
+      void applyWallpaperPatch({ mode: 'none', itemId: '' }, '已停用动态壁纸').then(function () {
+        if (typeof window.__catRestoreStaticCustomBg === 'function') {
+          void window.__catRestoreStaticCustomBg();
+        }
+      });
     });
   }
   if (rescanBtn) {
@@ -970,9 +1052,19 @@
   if (volumeRange) {
     volumeRange.addEventListener('input', function () {
       var pct = Math.max(0, Math.min(100, Number(volumeRange.value) || 0));
+      if (typeof setLgSliderPct === 'function') setLgSliderPct(volumeRange);
       if (volumeVal) volumeVal.textContent = pct + '%';
+      var vol = pct / 100;
       var vid = document.getElementById('customBgVideo');
-      if (vid) vid.volume = pct / 100;
+      if (vid) {
+        vid.volume = vol;
+        if (pct > 0 && vid.muted) {
+          vid.muted = false;
+          if (modalMuteChk) modalMuteChk.checked = false;
+        }
+      }
+      var curWp = (currentStatus && currentStatus.wallpaper) || {};
+      applyLiveWebControls({ ...curWp, volume: vol, muted: pct > 0 ? false : (curWp.muted !== false) });
     });
     volumeRange.addEventListener('change', function () {
       var pct = Math.max(0, Math.min(100, Number(volumeRange.value) || 0));
@@ -999,6 +1091,7 @@
     var wp = currentStatus && currentStatus.wallpaper;
     if (wp && (wp.mode === 'item' || wp.mode === 'prism_sync')) {
       applyLiveVideoControls(wp);
+      applyLiveWebControls(wp);
     }
   });
 

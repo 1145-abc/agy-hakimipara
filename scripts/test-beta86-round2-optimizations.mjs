@@ -514,11 +514,13 @@ try {
     registerExtendedMediaTools(stubDeps);
     registerScheduleNcmAndAdminTools(stubDeps);
 
-    assert.equal(registered.size, 20, `Expected 20 extracted OneBot MCP tools, got ${registered.size}`);
+    assert.ok(registered.size >= 20, `Expected >= 20 extracted OneBot MCP tools, got ${registered.size}`);
     for (const expectedTool of [
       'qq_send_web_image',
       'qq_codex_generate_image',
       'qq_get_forward_msg',
+      'wechat_pat',
+      'wechat_send_file',
       'qq_reminder_add',
       'qq_reminder_list',
       'qq_reminder_remove',

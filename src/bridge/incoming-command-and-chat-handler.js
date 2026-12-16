@@ -1476,6 +1476,12 @@ export function createIncomingCommandAndChatHandler({
             directive,
             quotedTarget,
             targetMessageRefs,
+            hasMedia: targetHasMedia,
+            mediaFetched: false,
+            mediaOffloaded: false,
+            mediaReadInTurn: false,
+            turnActive: false,
+            deferredSave: null,
             at: Date.now(),
           });
           if (fcTrigger.mode === 'auto') {
