@@ -156,13 +156,6 @@
             </div>
             <input type="range" id="v2ConcurrencySlider" class="lg-slider" min="0" max="16" step="1" value="2">
           </div>
-          <div class="wake-slider-footer">
-            <div class="meta u-flex-1-min240" id="v2ConcurrencyRiskNote" style="line-height:1.5">默认 2 路并发最稳：多群或群聊+私聊超出时自动排队依次回复，不会丢消息。</div>
-            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-              <span class="meta" id="v2SliderMsg" role="status">拖动即自动保存 · 热生效</span>
-              <button type="button" class="small" id="v2ApplyWakeSlidersBtn" title="滑块拖动后已自动保存并同步到默认群聊；点击此按钮可将曾单独调过概率/上限的群也统一重置为当前全局值">重置单群微调并同步全群</button>
-            </div>
-          </div>
         </div>
 
         <div id="v2WakeMonitorPanel" class="wake-monitor-panel">
@@ -171,7 +164,11 @@
               <strong style="font-size:13px">各群唤醒状态</strong>
               <span class="meta u-ml-8" id="v2WakeMonitorSummary">点击刷新查看各群实际生效状态</span>
             </div>
-            <button type="button" class="small" id="v2WakeMonitorRefresh">刷新监控</button>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span class="meta" id="v2SliderMsg" role="status"></span>
+              <button type="button" class="small" id="v2ApplyWakeSlidersBtn" title="滑块拖动后已自动保存并同步到默认群聊；点击此按钮可将曾单独调过概率/上限的群也统一重置为当前全局值">重置单群微调并同步全群</button>
+              <button type="button" class="small" id="v2WakeMonitorRefresh">刷新监控</button>
+            </div>
           </div>
           <div id="v2WakeMonitorList" class="wake-monitor-list">
             <div class="meta">加载各群唤醒状态中…</div>
