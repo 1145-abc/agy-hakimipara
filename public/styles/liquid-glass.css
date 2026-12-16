@@ -6965,12 +6965,20 @@ html[data-optics-preset="crystal"][data-theme="dark"]:not([data-theme-variant^="
 [data-theme="dark"] #section-social-v2 #v2SpeedPills.v2-main-tabs button.v2-speed-pill.is-active {
   color: #9ec5ff !important;
 }
-.v2-addons-tabs {
-  display: inline-flex;
-  width: fit-content;
+#v2AddonsSubTabs.v2-addons-tabs {
+  display: inline-flex !important;
+  flex-wrap: nowrap !important;
+  align-items: center;
+  width: fit-content !important;
   max-width: 100%;
   padding: 3.5px;
   gap: 3px;
   margin: 0 0 2px;
 }
-.v2-addons-tabs[hidden] { display: none !important; }
+#v2AddonsSubTabs.v2-addons-tabs > .v2-main-tab {
+  flex: 0 0 auto !important;
+  white-space: nowrap !important;
+  padding: 5.5px 14px;
+  min-height: 30px;
+}
+#v2AddonsSubTabs.v2-addons-tabs[hidden] { display: none !important; }
