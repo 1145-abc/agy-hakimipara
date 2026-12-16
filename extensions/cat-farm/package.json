@@ -1,0 +1,26 @@
+{
+  "name": "hakimi-cat-farm",
+  "version": "1.0.0",
+  "author": "LSK",
+  "description": "AGY哈基米控制台扩展插件 · 猫猫农场（测试中）：仅限QQ主人私聊的0-Token省额度户外猫猫花园，支持4×5逐格开垦、免斜杠自然语言、定时/条件主动巡园、双向已读日志与高清PNG拍照直发。",
+  "homepage": "https://github.com/userchang/hakimi-cat-farm",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/userchang/hakimi-cat-farm.git"
+  },
+  "type": "module",
+  "main": "index.mjs",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "install:hakimi": "node scripts/install-to-hakimi.mjs",
+    "enable:embed": "node scripts/enable-console-embed.mjs",
+    "preview": "node scripts/preview-poster.mjs"
+  },
+  "dependencies": {
+    "@resvg/resvg-js": "^2.6.2"
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,567 @@
+/**
+ * AGY哈基米控制台扩展主入口 · 猫猫农场 (index.mjs)
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  canTriggerAiPatrol,
+  evaluateScheduledPatrolSlot,
+  harvestCrops,
+  recordAiPatrolWake,
+  runScheduledPatrol,
+  updatePatrolSchedule,
+  waterTiles,
+} from './src/engine/actions.mjs';
+import { calculateBasketSummary, calculateFarmRating } from './src/engine/scoring.mjs';
+import { getFarmTodoSummary, simulateFarmTo } from './src/engine/simulation.mjs';
+import { countUnlockedTiles, sanitizeFarmName } from './src/engine/state.mjs';
+import { isAllowedLocalOneBotUrl, sendFarmPhotoToOwnerQq, testOneBotHttp } from './src/delivery/onebot-photo.mjs';
+import { appendFarmLog } from './src/engine/logs.mjs';
+import { renderFarmPosterPng } from './src/render/png-renderer.mjs';
+import { createFarmStorage } from './src/storage.mjs';
+import { createFarmCommandHandler, isOwnerQqPrivate, resolveEffectiveConfig } from './src/commands/router.mjs';
+import { parseNaturalFarmCommand } from './src/commands/natural-language.mjs';
+import { buildCatCaption } from './src/commands/persona.mjs';
+import { createFarmUiController } from './src/web/ui-controller.mjs';
+import { createFarmUiServer } from './src/web/ui-server.mjs';
+import { getFarmUiAssetsMap } from './src/web/ui-assets.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now(), fetchImpl = globalThis.fetch } = {}) {
+  const storage = createFarmStorage({ dataDir: storageDir });
+  const router = createFarmCommandHandler({ storage, nowFn });
+  let latestConfig = {};
+  const controller = createFarmUiController({
+    storage,
+    getConfig: () => latestConfig,
+    nowFn,
+  });
+  const uiServer = createFarmUiServer({
+    storage,
+    getConfig: () => latestConfig,
+    nowFn,
+  });
+
+  return {
+    id: 'cat-farm',
+    name: '猫猫农场（测试中）',
+    version: '1.0.0',
+    description: '仅限QQ主人私聊的0-Token省额度户外猫猫花园：2×2逐格开垦至4×5，品质驱动成长，支持免斜杠自然语言、定时/条件主动巡园、行为标签双向已读日志、系统心情联动与高清实拍海报。',
+    module: 'daily',
+    capsuleId: 'cat-farm',
+    capsuleLabel: '猫猫农场（测试中）',
+    author: 'LSK',
+    homepage: 'https://github.com/userchang/hakimi-cat-farm',
+    capabilities: ['filesystem', 'network', 'onebot'],
+    settings: [
+      {
+        key: 'farmName',
+        label: '自定义农场名称',
+        type: 'text',
+        default: '哈基米的向阳小菜园',
+        description: '显示在农场拍照海报顶部招牌（1–24 字，也可发 /农场 改名 实时修改）',
+      },
+      {
+        key: 'autoCareMode',
+        label: '宠物主动提醒模式',
+        type: 'select',
+        default: 'off',
+        description: '控制菜园有待收/偏干等事项时是否允许猫猫在时段内限频主动提醒主人',
+        options: [
+          { label: '关闭 · 纯手动打理 (0 Token · 默认)', value: 'off' },
+          { label: '开启 · 宠物主动提醒主人 (限频省额度)', value: 'ai-patrol' },
+        ],
+      },
+      {
+        key: 'aiPatrolMaxPerDay',
+        label: '宠物主动提醒每日上限',
+        type: 'number',
+        default: 1,
+        min: 1,
+        max: 3,
+        step: 1,
+        description: '仅在「开启 · 宠物主动提醒主人」时生效：每日最多主动提醒次数（1–3 次）',
+      },
+      {
+        key: 'aiPatrolHours',
+        label: '宠物主动提醒允许时段',
+        type: 'text',
+        default: '09:00-22:00',
+        description: '仅在「开启 · 宠物主动提醒主人」时生效：允许主动提醒的本地时间窗口',
+      },
+      {
+        key: 'patrolTimes',
+        label: '定时巡园时刻（24小时制）',
+        type: 'text',
+        default: '09:00,18:00',
+        description: '开启主动提醒/巡园后生效，多个时间用英文逗号分隔，例如 09:00,18:00',
+      },
+      {
+        key: 'patrolCondition',
+        label: '定时巡园触发条件',
+        type: 'select',
+        default: 'on_need',
+        description: '到达定时巡园时刻时如何决定是否动手照料与汇报',
+        options: [
+          { label: '仅在有熟果或偏干打蔫时巡园（推荐）', value: 'on_need' },
+          { label: '到点必巡园并汇报状态', value: 'always' },
+          { label: '仅地块偏干/打蔫时触发', value: 'dry_only' },
+          { label: '仅成熟果蔬待收时触发', value: 'ready_only' },
+        ],
+      },
+      {
+        key: 'patrolActions',
+        label: '巡园默认顺手照料动作',
+        type: 'text',
+        default: 'water',
+        description: '逗号分隔可选 water(浇水)、harvest(收获)、compost(堆肥)，例如 water,harvest',
+      },
+      {
+        key: 'patrolReportMode',
+        label: '巡园结果汇报方式',
+        type: 'select',
+        default: 'photo_text',
+        description: '决定巡园完成后的 QQ 私聊汇报方式',
+        options: [
+          { label: '直发实拍图 + 战报 (0 Token)', value: 'photo_text' },
+          { label: '实拍图 + 唤醒角色卡亲口汇报', value: 'persona_wake' },
+        ],
+      },
+      {
+        key: 'onebotHttpUrl',
+        label: '本机 OneBot 正向 HTTP 地址',
+        type: 'text',
+        default: 'http://127.0.0.1:3000',
+        placeholder: 'http://127.0.0.1:3000',
+        description: '仅限本机回环地址，用于向主人 QQ 私聊直接发送农场 PNG 拍照海报',
+      },
+      {
+        key: 'onebotAccessToken',
+        label: 'OneBot Access Token（可选）',
+        type: 'password',
+        secret: true,
+        default: '',
+        description: '如 OneBot HTTP 开启了鉴权 Token 请填写（留空则无鉴权）',
+      },
+      {
+        key: 'webUiPort',
+        label: '互动农场 UI 本机端口',
+        type: 'number',
+        default: 3188,
+        min: 0,
+        max: 65535,
+        step: 1,
+        description: '仅监听 127.0.0.1（0 表示系统自动分配，被占用时自动顺延）',
+      },
+      {
+        key: 'ownerQqForWebPhoto',
+        label: '互动 UI 发图目标 QQ（可选）',
+        type: 'text',
+        default: '',
+        placeholder: '你的个人大号 QQ 号',
+        description: '在可互动网页界面点击「拍照发到我 QQ」时使用（QQ 私聊发 /农场 无需填写）',
+      },
+    ],
+
+    commands: {
+      '/农场': (ctx) => router.handleCommand(ctx),
+      '/farm': (ctx) => router.handleCommand(ctx),
+      '/种菜': (ctx) => router.handleCommand(ctx),
+    },
+
+    hooks: {
+      onConfigChange: async ({ config }) => {
+        latestConfig = config && typeof config === 'object' ? { ...config } : {};
+        if (!config) return;
+        const nowMs = nowFn();
+        const { state } = storage.loadOwnerFarm({ farmNameFallback: config.farmName, nowMs });
+        if (config.farmName) state.farmName = sanitizeFarmName(config.farmName, state.farmName);
+        if (config.autoCareMode && state.autoCare) {
+          state.autoCare.modeOverride = '';
+        }
+        updatePatrolSchedule(state, {
+          patrolTimes: config.patrolTimes,
+          patrolCondition: config.patrolCondition,
+          patrolActions: config.patrolActions,
+          patrolReportMode: config.patrolReportMode,
+        });
+        storage.saveOwnerFarm(state);
+      },
+
+      onMessage: async (ctx = {}) => {
+        const auth = isOwnerQqPrivate(ctx);
+        if (!auth || auth.isConsoleTest) return {};
+        const cfg = ctx.config && typeof ctx.config === 'object' ? ctx.config : latestConfig;
+        const nowMs = nowFn();
+        const { state, photosDir } = storage.loadOwnerFarm({ farmNameFallback: cfg?.farmName, nowMs });
+        const nlCmd = parseNaturalFarmCommand(ctx.text, state.farmName);
+        if (!nlCmd) return {};
+
+        if (nlCmd.type === 'command') {
+          const res = await router.handleCommand({ ...ctx, config: cfg, args: nlCmd.args });
+          if (res?.handled) {
+            return { block: true, reply: res.reply || '' };
+          }
+          return {};
+        }
+
+        if (nlCmd.type === 'patrol_inspect') {
+          const effConfig = resolveEffectiveConfig(cfg, state);
+          simulateFarmTo(state, nowMs, effConfig);
+          const pRes = runScheduledPatrol(state, effConfig, nowMs, {
+            force: true,
+            inspectOnly: !nlCmd.doCare,
+          });
+          storage.saveOwnerFarm(state);
+          const targetQq = String(ctx.userId || '').trim();
+          const rendered = renderFarmPosterPng(state, effConfig, nowMs, { saveToDir: photosDir });
+          let sentPhoto = false;
+          if (/^\d+$/.test(targetQq) && isAllowedLocalOneBotUrl(cfg?.onebotHttpUrl)) {
+            const sr = await sendFarmPhotoToOwnerQq({
+              onebotHttpUrl: cfg.onebotHttpUrl,
+              accessToken: cfg.onebotAccessToken || '',
+              userId: targetQq,
+              pngBuffer: rendered.pngBuffer,
+              caption: pRes.reportText,
+              timeoutMs: 1400,
+              fetchImpl,
+            });
+            sentPhoto = Boolean(sr?.sent);
+          }
+          return {
+            block: true,
+            reply: sentPhoto ? '' : pRes.reportText,
+          };
+        }
+        return {};
+      },
+
+      onBeforeWake: async ({ sessionKey, reason, config }) => {
+        const reasonStr = String(reason || '');
+        if (!reasonStr.startsWith('cat-farm:')) {
+          return { skip: false };
+        }
+        // 仅允许 QQ 主人私聊且已开启限频 AI 巡园时放行
+        if (/^wechat:/i.test(String(sessionKey || '')) || !/^(?:qq:)?private:\d+$/i.test(String(sessionKey || ''))) {
+          return { skip: true };
+        }
+        const nowMs = nowFn();
+        const { state } = storage.loadOwnerFarm({ farmNameFallback: config?.farmName, nowMs });
+        const effConfig = resolveEffectiveConfig(config, state);
+        if (reasonStr === 'cat-farm:patrol-report') {
+          return { skip: effConfig.autoCareMode !== 'ai-patrol' };
+        }
+        simulateFarmTo(state, nowMs, effConfig);
+        const gate = canTriggerAiPatrol(state, effConfig, nowMs);
+        if (!gate.allowed) {
+          storage.saveOwnerFarm(state);
+          return { skip: true };
+        }
+        recordAiPatrolWake(state, nowMs);
+        appendFarmLog(state, {
+          actor: 'cat',
+          source: 'ai-patrol',
+          action: 'wake',
+          summary: `猫猫主动提醒主人打理农场（${gate.todo?.readyTiles?.length ? `待收 ${gate.todo.readyTiles.length} 处` : `偏干 ${gate.todo?.dryTiles?.length || 0} 格`}）`,
+          nowMs,
+        });
+        storage.saveOwnerFarm(state);
+        return { skip: false };
+      },
+    },
+
+    setupGuide: async ({ config }) => {
+      latestConfig = config && typeof config === 'object' ? { ...config } : {};
+      const nowMs = nowFn();
+      const { state, savePath, photosDir } = storage.loadOwnerFarm({ farmNameFallback: config?.farmName, nowMs });
+      const effConfig = resolveEffectiveConfig(config, state);
+      const simRes = simulateFarmTo(state, nowMs, effConfig);
+      if (simRes.simulatedHours > 0) storage.saveOwnerFarm(state);
+
+      let uiInfo = { ok: false, url: '', port: 0, error: '' };
+      try {
+        uiInfo = await uiServer.ensureStarted({ preferredPort: config?.webUiPort ?? 3188 });
+      } catch (err) {
+        uiInfo = { ok: false, url: '', port: 0, error: String(err?.message || err) };
+      }
+
+      const { rating } = calculateFarmRating(state);
+      const unlocked = countUnlockedTiles(state);
+      const basket = calculateBasketSummary(state.basket);
+      const todo = getFarmTodoSummary(state, effConfig.daylightMode, nowMs);
+      const latestPhoto = path.join(photosDir, 'latest.png');
+      const hasPhoto = fs.existsSync(latestPhoto);
+      const httpValid = isAllowedLocalOneBotUrl(config?.onebotHttpUrl);
+
+      return {
+        title: `🐾 ${state.farmName} · 状态仪表盘`,
+        summary: `Lv.${state.level} | 已开垦 ${unlocked}/20 格 | 菜园评级 ${rating} | 猫币 ${state.coins} | 果篮 ${basket.totalCount}件(约${basket.totalValue}币) | 自动打理：${effConfig.autoCareMode}`,
+        notice: '本插件仅限 QQ 主人私聊生效，群聊与微信通道 100% 静默屏蔽。默认 0 Token，绝不主动唤醒大模型。',
+        embedUrl: uiInfo.ok ? uiInfo.embedUrl : '',
+        embedTitle: `🐾 ${state.farmName} · 互动农场工作台`,
+        embedHeight: 780,
+        checks: [
+          {
+            id: 'interactive-ui',
+            label: uiInfo.ok ? `可互动农场 UI 服务已就绪（127.0.0.1:${uiInfo.port}）` : '可互动农场 UI 启动失败',
+            status: uiInfo.ok ? 'ok' : 'warn',
+            detail: uiInfo.ok
+              ? '点下方「打开猫猫农场可互动 UI 界面 ↗」即可在全屏/浏览器中直接点地块开垦、种菜、浇水、互动猫猫与看实拍海报（0 Token）'
+              : (uiInfo.error || '请检查端口设置'),
+            actionId: 'openWebUi',
+            actionLabel: '获取/刷新 UI 链接',
+          },
+          {
+            id: 'farm-health',
+            label: todo.hasPendingCare ? `待打理提醒：偏干 ${todo.dryTiles.length} 格 / 可收 ${todo.readyTiles.length} 处` : '农场状态健康，无需紧急照料',
+            status: todo.hasPendingCare ? 'warn' : 'ok',
+            detail: `当前光照 ${todo.daylight.light} (${todo.daylight.label}) · 落叶 ${todo.totalLeaves} 份 · 存档路径：${savePath}`,
+            actionId: todo.readyTiles.length > 0 ? 'quickHarvest' : 'quickWater',
+            actionLabel: todo.readyTiles.length > 0 ? '一键收获' : '智能补水',
+          },
+          {
+            id: 'onebot-http',
+            label: httpValid ? 'OneBot 正向 HTTP 发图通道已配置' : '尚未配置本机 OneBot 正向 HTTP 地址',
+            status: httpValid ? 'ok' : 'missing',
+            detail: httpValid
+              ? `当前地址：${config.onebotHttpUrl}（发 /农场 时直发高清 PNG 到主人 QQ 私聊）`
+              : '请在设置中填写本机 OneBot 正向 HTTP 地址（如 http://127.0.0.1:3000）并点击测试',
+            actionId: 'testOneBotHttp',
+            actionLabel: '测试发图连通性',
+          },
+          {
+            id: 'latest-poster',
+            label: hasPhoto ? '已生成最新农场实拍 PNG 海报' : '尚未生成农场实拍图',
+            status: hasPhoto ? 'ok' : 'info',
+            detail: hasPhoto ? `图片路径：${latestPhoto}` : '点击右侧按钮立刻本地生成第一张高清 PNG 实拍海报',
+            actionId: 'takePhotoPreview',
+            actionLabel: '立即拍一张照',
+          },
+        ],
+        steps: [
+          {
+            title: '打开可视化可互动「猫猫农场」工作台（推荐）',
+            detail: '支持直接点击 4×4 田块开垦、播种、浇水、移栽、逛货摊、撸猫以及预览/发送 PNG 海报（全流程 0 Token）：',
+            url: uiInfo.ok ? uiInfo.url : '',
+            urlLabel: '🌿 打开猫猫农场可互动 UI 界面',
+          },
+          {
+            title: '在 QQ 私聊发送指令指挥猫猫',
+            detail: '仅主人 QQ 私聊可用，0 Token 秒回高清农场照片：',
+            command: '/农场',
+          },
+          {
+            title: '自定义农场招牌与逐格开垦',
+            detail: '升级农场仅解锁格数上限，须正交相邻一格一格开垦至 4×5（20格）：',
+            command: '/农场 改名 向阳草莓园',
+          },
+        ],
+        links: uiInfo.ok ? [{ label: '🌿 猫猫农场可互动 UI', url: uiInfo.url, license: 'MIT' }] : [],
+      };
+    },
+
+    actions: {
+      uiState: {
+        label: '读取互动农场状态（控制台原生内嵌）',
+        hidden: true,
+        run: async ({ config }) => {
+          latestConfig = config && typeof config === 'object' ? { ...config } : {};
+          return controller.getStatePayload(latestConfig);
+        },
+      },
+      uiAction: {
+        label: '执行互动农场操作（控制台原生内嵌）',
+        hidden: true,
+        run: async ({ config, payload }) => {
+          latestConfig = config && typeof config === 'object' ? { ...config } : {};
+          return controller.runAction(payload || {}, latestConfig, { source: 'console' });
+        },
+      },
+      catLogSummary: {
+        label: '读取猫猫与主人共同农场日志摘要',
+        hidden: true,
+        run: async ({ config, payload }) => {
+          latestConfig = config && typeof config === 'object' ? { ...config } : {};
+          return controller.getCatLogSummary(latestConfig, { limit: payload?.limit || 8 });
+        },
+      },
+      runScheduledPatrol: {
+        label: '检查并执行定时/条件巡园汇报',
+        hidden: true,
+        timeoutMs: 10_000,
+        run: async ({ config, payload }) => {
+          latestConfig = config && typeof config === 'object' ? { ...config } : {};
+          const nowMs = nowFn();
+          const { state, photosDir } = storage.loadOwnerFarm({ farmNameFallback: latestConfig?.farmName, nowMs });
+          const effConfig = resolveEffectiveConfig(latestConfig, state);
+          simulateFarmTo(state, nowMs, effConfig);
+          const force = payload?.force === true;
+          const slot = evaluateScheduledPatrolSlot(state, effConfig, nowMs);
+          if (!force && !slot.due) {
+            return { ok: true, ran: false, didReport: false, reason: slot.reason || 'not_due' };
+          }
+          const pRes = runScheduledPatrol(state, effConfig, nowMs, { force, slotKey: slot.slotKey || '' });
+          if (pRes.changed) {
+            storage.saveOwnerFarm(state);
+          }
+          if (!pRes.didReport) {
+            return { ok: true, ran: false, didReport: false, reason: pRes.reason || 'skipped' };
+          }
+          const targetQq = String(payload?.ownerQq || latestConfig?.ownerQqForWebPhoto || '').trim();
+          let photoSent = false;
+          if (/^\d+$/.test(targetQq) && isAllowedLocalOneBotUrl(latestConfig?.onebotHttpUrl)) {
+            const rendered = renderFarmPosterPng(state, effConfig, nowMs, { saveToDir: photosDir });
+            const caption = buildCatCaption(state, pRes.reportText, effConfig, nowMs);
+            const sr = await sendFarmPhotoToOwnerQq({
+              onebotHttpUrl: latestConfig.onebotHttpUrl,
+              accessToken: latestConfig.onebotAccessToken || '',
+              userId: targetQq,
+              pngBuffer: rendered.pngBuffer,
+              caption,
+              timeoutMs: 1600,
+              fetchImpl,
+            });
+            photoSent = Boolean(sr?.sent);
+          }
+          return {
+            ok: true,
+            ran: true,
+            didReport: true,
+            photoSent,
+            reportText: pRes.reportText,
+            patrolReportMode: pRes.reportMode || 'photo_text',
+          };
+        },
+      },
+      uiPoster: {
+        label: '生成互动农场实拍图（控制台原生内嵌）',
+        hidden: true,
+        timeoutMs: 10_000,
+        run: async ({ config }) => {
+          latestConfig = config && typeof config === 'object' ? { ...config } : {};
+          const res = controller.getPosterPng(latestConfig);
+          return {
+            ok: true,
+            dataUrl: res.dataUrl,
+            width: res.width,
+            height: res.height,
+            sizeBytes: res.sizeBytes,
+          };
+        },
+      },
+      uiAssets: {
+        label: '读取互动农场 2.5D 贴图资源（控制台原生内嵌）',
+        hidden: true,
+        timeoutMs: 10_000,
+        run: async () => ({
+          ok: true,
+          assets: getFarmUiAssetsMap(),
+        }),
+      },
+      uiSendPhoto: {
+        label: '互动农场发送实拍图到 QQ（控制台原生内嵌）',
+        hidden: true,
+        timeoutMs: 10_000,
+        run: async ({ config, payload }) => {
+          latestConfig = config && typeof config === 'object' ? { ...config } : {};
+          return controller.sendPhotoToQq(payload?.ownerQq, latestConfig);
+        },
+      },
+      openWebUi: {
+        label: '打开/刷新互动农场 UI 地址',
+        description: '启动本地 127.0.0.1 Token 鉴权交互网页，并返回专属访问 URL',
+        run: async ({ config }) => {
+          latestConfig = config && typeof config === 'object' ? { ...config } : {};
+          const uiInfo = await uiServer.ensureStarted({ preferredPort: config?.webUiPort ?? 3188 });
+          return {
+            ok: true,
+            message: `可互动农场 UI 已运行：${uiInfo.url}`,
+            url: uiInfo.url,
+            port: uiInfo.port,
+          };
+        },
+      },
+      takePhotoPreview: {
+        label: '立即拍照生成 PNG 海报',
+        description: '惰性推进进度并在本地生成最新 960×760 农场实拍图',
+        run: async ({ config }) => {
+          const nowMs = nowFn();
+          const { state, photosDir } = storage.loadOwnerFarm({ farmNameFallback: config?.farmName, nowMs });
+          const effConfig = resolveEffectiveConfig(config, state);
+          simulateFarmTo(state, nowMs, effConfig);
+          storage.saveOwnerFarm(state);
+          const rendered = renderFarmPosterPng(state, effConfig, nowMs, { saveToDir: photosDir });
+          return {
+            ok: true,
+            message: `拍照成功！已生成 ${rendered.width}×${rendered.height} PNG (${(rendered.pngBuffer.length / 1024).toFixed(1)} KB)`,
+            savedPath: rendered.savedPath,
+          };
+        },
+      },
+      quickWater: {
+        label: '一键智能补水',
+        description: '仅给偏干地块补水至黄金湿度（0 Token）',
+        run: async ({ config }) => {
+          const nowMs = nowFn();
+          const { state } = storage.loadOwnerFarm({ farmNameFallback: config?.farmName, nowMs });
+          simulateFarmTo(state, nowMs, resolveEffectiveConfig(config, state));
+          const res = waterTiles(state, '');
+          if (res.changed) storage.saveOwnerFarm(state);
+          return { ok: true, message: res.message };
+        },
+      },
+      quickHarvest: {
+        label: '一键采收全部熟果',
+        description: '采收所有已成熟多轮果实存入果篮（0 Token）',
+        run: async ({ config }) => {
+          const nowMs = nowFn();
+          const { state } = storage.loadOwnerFarm({ farmNameFallback: config?.farmName, nowMs });
+          simulateFarmTo(state, nowMs, resolveEffectiveConfig(config, state));
+          const res = harvestCrops(state, '');
+          if (res.changed) storage.saveOwnerFarm(state);
+          return { ok: res.ok, message: res.message };
+        },
+      },
+      testOneBotHttp: {
+        label: '测试本机 OneBot 发图连通性',
+        description: '校验 onebotHttpUrl 回环接口与 Access Token',
+        timeoutMs: 6000,
+        run: async ({ config }) => {
+          const info = await testOneBotHttp({
+            onebotHttpUrl: config?.onebotHttpUrl,
+            accessToken: config?.onebotAccessToken || '',
+            fetchImpl,
+          });
+          return {
+            ok: true,
+            message: `OneBot HTTP 连通正常：${info.nickname} (${info.userId || 'OK'})`,
+            ...info,
+          };
+        },
+      },
+      exportSave: {
+        label: '查看当前农场存档路径与摘要',
+        run: async ({ config }) => {
+          const nowMs = nowFn();
+          const { state, savePath } = storage.loadOwnerFarm({ farmNameFallback: config?.farmName, nowMs });
+          const { rating } = calculateFarmRating(state);
+          return {
+            ok: true,
+            savePath,
+            farmName: state.farmName,
+            level: state.level,
+            unlockedTiles: countUnlockedTiles(state),
+            coins: state.coins,
+            rating,
+          };
+        },
+      },
+    },
+  };
+}
+
+export default createCatFarmExtension();
+export { isOwnerQqPrivate, __dirname as EXTENSION_ROOT_HINT };
