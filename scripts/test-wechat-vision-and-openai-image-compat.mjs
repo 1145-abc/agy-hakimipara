@@ -138,6 +138,42 @@ test('OpenAI-compat image studio: default gpt-image-2.6-flare, omit response_for
     assert.equal(probed.ok, true);
     assert.equal(probed.endpoint, `${OPENAI_V1}/models`);
     assert.ok(probed.models.some((m) => m.id === 'gpt-image-2.6-flare' && m.isImage));
+
+    // Relay that returns 404 on /v1/images/edits (when autoSelfRef attaches cat-avatar) degrades to /v1/images/generations
+    const relayCalls = [];
+    const relayRes = await generateImageViaOpenAiCompat({
+      baseUrl: '',
+      authToken: mockStudioCred,
+      model: 'gpt-image-2.6-flare',
+      prompt: '画一张自拍',
+      referenceImages: [{ buffer: SAMPLE_PNG, mimeType: 'image/png' }],
+      outputDir: tmpDir,
+      fetchImpl: async (u, init = {}) => {
+        relayCalls.push({ url: String(u), body: typeof init.body === 'string' ? JSON.parse(init.body) : 'formdata' });
+        if (String(u).endsWith('/images/edits')) {
+          return makeJsonResponse({ error: { message: 'Not Found' } }, 404);
+        }
+        return makeJsonResponse({ data: [{ b64_json: SAMPLE_PNG.toString('base64') }] }, 200);
+      },
+    });
+    assert.equal(fs.existsSync(relayRes.outputPath), true);
+    assert.equal(relayCalls.length, 2);
+    assert.equal(relayCalls[0].url, `${OPENAI_V1}/images/edits`);
+    assert.equal(relayCalls[1].url, `${OPENAI_V1}/images/generations`);
+    assert.equal('response_format' in relayCalls[1].body, false);
+
+    // Verify isLocalProxyUnreachableError distinguishes dead local proxy port (ECONNREFUSED) from transient tunnel blips (502/ECONNRESET/timeout)
+    const { isLocalProxyUnreachableError } = await import('../src/system-proxy.js');
+    assert.equal(isLocalProxyUnreachableError(Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED', isProxyConnectError: true })), true);
+    assert.equal(isLocalProxyUnreachableError(Object.assign(new Error('代理 CONNECT 握手失败 (HTTP 502)'), { isProxyConnectError: true })), false);
+    assert.equal(isLocalProxyUnreachableError(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET', isProxyConnectError: true })), false);
+    assert.equal(isLocalProxyUnreachableError(Object.assign(new Error('连接代理超时(8000ms)'), { isProxyConnectError: true })), false);
+
+    // Verify wake-prompt, social-v2-core & MCP extended-agent-tools all honor empty apiBaseUrl + 172s MCP budget
+    const wakeSrc = fs.readFileSync(path.join(ROOT, 'src', 'bridge', 'wake-prompt-and-scheduler.js'), 'utf8');
+    assert.match(wakeSrc, /hasOpenAiStudio\s*=\s*studioCfg\.provider\s*===\s*'openai-compat'\s*&&\s*Boolean\(studioCfg\.apiKey\)/);
+    const extToolsSrc = fs.readFileSync(path.join(ROOT, 'src', 'onebot-mcp', 'extended-agent-tools.js'), 'utf8');
+    assert.match(extToolsSrc, /timeoutMs:\s*172000/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 });
   }

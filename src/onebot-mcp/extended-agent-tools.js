@@ -96,7 +96,7 @@ if (cfg.socialV2?.tools?.sendGeneratedImage !== false) {
           method: 'POST',
           body: JSON.stringify(body),
           headers: { 'x-agent-token': token },
-          timeoutMs: 150000,
+          timeoutMs: 172000,
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {

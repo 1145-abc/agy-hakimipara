@@ -171,7 +171,12 @@ export function createSocialV2CoreRoutes(ctx) {
         sendSelfImage: 'qq_send_self_image',
         sendGeneratedImage: 'qq_send_generated_image',
         sendWebImage: 'qq_send_web_image',
-        ...(resolveCodexBinary() ? { codexGenerateImage: 'qq_codex_generate_image' } : {}),
+        ...((() => {
+          const stCfg = ctx.refImageStore?.getStudioConfig?.({ maskSecret: false });
+          const hasExtImg = (stCfg?.provider === 'openai-compat' && Boolean(stCfg.apiKey))
+            || (stCfg?.provider === 'comfyui' && Boolean(stCfg.comfyuiBaseUrl));
+          return (hasExtImg || resolveCodexBinary()) ? { codexGenerateImage: 'qq_codex_generate_image' } : {};
+        })()),
         sendVoice: 'qq_send_voice / qq_list_voices',
         reminders: 'qq_reminder_add / qq_reminder_list / qq_reminder_remove',
         music: 'music_listen / music_search / qq_share_music'

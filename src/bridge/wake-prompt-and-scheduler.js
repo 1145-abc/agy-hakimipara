@@ -668,7 +668,7 @@ export function createWakePromptAndScheduler(deps) {
         })
       : { needsBili: true, needsImageGen: true, needsMusic: true, needsReminder: true, needsVoice: true, compactLazyHint: '' };
     const isAgyNativeStudio = studioCfg.provider === 'agy-native';
-    const hasOpenAiStudio = studioCfg.provider === 'openai-compat' && Boolean(studioCfg.apiBaseUrl && studioCfg.apiKey);
+    const hasOpenAiStudio = studioCfg.provider === 'openai-compat' && Boolean(studioCfg.apiKey);
     const hasComfyUiStudio = studioCfg.provider === 'comfyui' && Boolean(studioCfg.comfyuiBaseUrl);
     // 纯文字、原生及已配置 API 的回合都无需同步遍历本机 PATH。
     const hasCodexOrApi = intentSniff.needsImageGen && v2ToolEnabled('codexGenerateImage')

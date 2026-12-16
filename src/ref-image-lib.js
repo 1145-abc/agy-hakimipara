@@ -445,16 +445,10 @@ export async function generateImageViaOpenAiCompat({
   const startedAt = Date.now();
   const totalBudgetMs = Math.max(5000, Number(timeoutMs) || 160_000);
 
-  const sendOnce = async (attemptIdx) => {
+  const sendOnce = async (_attemptIdx, { forceGenerationsOnly = false } = {}) => {
     const elapsed = Date.now() - startedAt;
     const remMs = Math.max(4000, totalBudgetMs - elapsed);
-    const proxyOpts = fetchImpl === proxyAwareFetch
-      ? { fallbackDirect: attemptIdx > 0 }
-      : undefined;
-    const doCall = (targetUrl, init) => (
-      proxyOpts ? fetchImpl(targetUrl, init, proxyOpts) : fetchImpl(targetUrl, init)
-    );
-    if (refs.length > 0) {
+    if (refs.length > 0 && !forceGenerationsOnly) {
       const fd = new FormData();
       fd.append('model', cleanModel);
       fd.append('prompt', cleanPrompt.slice(0, 3000));
@@ -465,14 +459,14 @@ export async function generateImageViaOpenAiCompat({
         const ext = MIME_TO_EXT[mime] || '.png';
         fd.append('image', new Blob([refs[i].buffer], { type: mime }), `ref_${i + 1}${ext}`);
       }
-      return doCall(`${endpointRoot}/images/edits`, {
+      return fetchImpl(`${endpointRoot}/images/edits`, {
         method: 'POST',
         headers: { authorization: `Bearer ${cleanKey}` },
         body: fd,
         signal: AbortSignal.timeout(remMs),
       });
     }
-    return doCall(`${endpointRoot}/images/generations`, {
+    return fetchImpl(`${endpointRoot}/images/generations`, {
       method: 'POST',
       headers: {
         authorization: `Bearer ${cleanKey}`,
@@ -501,6 +495,17 @@ export async function generateImageViaOpenAiCompat({
     }
     await new Promise((r) => setTimeout(r, 350));
     res = await sendOnce(1);
+  }
+
+  // 部分第三方 OpenAI 兼容生图网关（如 gpt-image-2.6-flare 中转）仅实现 /v1/images/generations，
+  // 当自动附带本人主设参考图走到 /v1/images/edits 返回 404/405/501 时，自动无感降级为纯文生图重试一次。
+  if (
+    refs.length > 0
+    && (res.status === 404 || res.status === 405 || res.status === 501)
+    && (Date.now() - startedAt + 4500) < totalBudgetMs
+  ) {
+    try { await res.body?.cancel?.(); } catch {}
+    res = await sendOnce(1, { forceGenerationsOnly: true });
   }
 
   const rawBuf = await readResponseBytesLimited(res, 32 * 1024 * 1024, '生图接口响应');
