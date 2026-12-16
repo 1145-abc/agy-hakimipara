@@ -156,7 +156,7 @@
       </table>
       <div class="meta u-mt-10">发言模式工具：qq_get_prompt / qq_get_unread_messages / qq_get_recent_messages / qq_social_state / qq_send_burst / qq_send_message / qq_wait_for_messages / qq_set_wake_config / qq_mark_read / qq_memory_* / qq_slang_query / qq_slang_submit 等。</div>
     </section>
-    <div class="page-jump-nav v2-main-tabs span-all" id="accessJumpNav" data-page="access" role="tablist" aria-label="访问与安全快速定位">
+    <div class="page-jump-nav v2-main-tabs span-all" id="accessJumpNav" data-page="access" role="tablist" aria-label="访问与安全快速定位" hidden>
       <button type="button" class="v2-main-tab is-active" data-jump-target="section-remote-task" role="tab" aria-selected="true"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/></svg>远程派活 (/agy)</button>
       <button type="button" class="v2-main-tab" data-jump-target="section-join-requests" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M16 11h6"/></svg>入群与好友审批</button>
       <button type="button" class="v2-main-tab" data-jump-target="section-bot-permissions" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.8-3.4 8-8 9-4.6-1-8-4.2-8-9V6z"/><path d="m9 12 2 2 4-4"/></svg>22 项动作权限</button>
@@ -164,7 +164,7 @@
       <button type="button" class="v2-main-tab" data-jump-target="section-token" data-dev-only="1" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 3-9.6 9.6M15.5 8.5l2.5 2.5M18.5 5.5 21 8"/></svg>控制台令牌</button>
       <button type="button" class="v2-main-tab" data-jump-target="section-generic-channel" data-dev-only="1" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v5M15 3v5"/><path d="M6 8h12v3.5a6 6 0 0 1-12 0Z"/><path d="M12 17.5V21"/></svg>通用桥接</button>
     </div>
-    <section id="section-remote-task" data-page="access" class="card span-all">
+    <section id="section-remote-task" data-page="sessions" class="card span-all">
       <div class="card-head-unified">
         <div>
           <h2>反重力远程派活（/agy · #agy）</h2>
@@ -220,7 +220,7 @@
         <div id="rtTaskList" class="meta lg-inset-box u-mt-10">当前处于物理关闭状态。</div>
       </div>
     </section>
-    <section id="section-join-requests" data-page="access" class="card span-all">
+    <section id="section-join-requests" data-page="sessions" class="card span-all">
       <div class="card-head-unified">
         <div>
           <h2>入群与好友申请审批</h2>
@@ -328,7 +328,7 @@
         <div id="jrListContainer" class="tool-log-table u-mt-10">当前处于物理关闭状态。</div>
       </div>
     </section>
-<section id="section-bot-permissions" data-page="access" class="card span-all">
+<section id="section-bot-permissions" data-page="sessions" class="card span-all">
       <div class="card-head-unified">
         <div>
           <h2>22 项细粒度动作权限表与防刷屏</h2>
@@ -560,7 +560,7 @@
         </div>
       </div>
     </section>
-<section id="section-security" data-page="access" class="card span-all">
+<section id="section-security" data-page="sessions" class="card span-all">
       <div class="card-head-unified">
         <div>
           <h2>拦截与钩子策略</h2>
@@ -608,7 +608,7 @@
         <span class="meta" id="stateDirMsg"></span>
       </div>
     </section>
-<section id="section-token" data-page="access" class="card span-all" data-dev-only="1">
+<section id="section-token" data-page="sessions" class="card span-all" data-dev-only="1">
       <div class="card-head-unified">
         <div>
           <h2>开发者：本机控制台访问令牌</h2>
@@ -624,7 +624,7 @@
       </div>
       <div class="meta u-mt-6" id="consoleTokenMsg"></div>
     </section>
-<section id="section-generic-channel" data-page="access" class="card span-all" data-dev-only="1">
+<section id="section-generic-channel" data-page="sessions" class="card span-all" data-dev-only="1">
       <div class="card-head-unified">
         <div>
           <h2>开发者：通用桥接接口（Webhook / WebSocket）</h2>

@@ -1522,7 +1522,13 @@ var PAGE_SUBTAB_GROUPS = {
     defaultTab: 'section-sessions',
     tabs: {
       'section-sessions': ['section-whitelist-hub', 'section-sessions'],
+      'section-remote-task': ['section-remote-task'],
+      'section-join-requests': ['section-join-requests'],
+      'section-bot-permissions': ['section-bot-permissions'],
+      'section-security': ['section-security'],
       'section-sessions-v2-tools': ['section-sessions-v2-tools'],
+      'section-token': ['section-token'],
+      'section-generic-channel': ['section-generic-channel'],
     },
   },
   bilibili: {

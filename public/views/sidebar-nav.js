@@ -41,7 +41,7 @@
   var state = {
     mode: logic.normalizeSidebarMode(readStorage(STORAGE_MODE_KEY) || document.documentElement.dataset.sidebarMode),
     orderByModule: readJsonStorage(STORAGE_ORDER_KEY, {}),
-    expandedByModule: readJsonStorage(STORAGE_EXPANDED_KEY, {}),
+    expandedByModule: Object.assign({ channels: true }, readJsonStorage(STORAGE_EXPANDED_KEY, {})),
     activeDrawerModule: logic.normalizeModuleId(readStorage(STORAGE_DRAWER_MOD_KEY) || 'daily'),
     hiddenPluginsCollapsed: readStorage(STORAGE_HIDDEN_COLLAPSED_KEY) !== '0',
     activeView: '',

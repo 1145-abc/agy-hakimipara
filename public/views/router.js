@@ -1237,7 +1237,9 @@ function normalizeConsolePage(page) {
 
 const __bootLoadedPages = new Set();
 function ensurePageBootLoaded(page) {
-  page = normalizeConsolePage(page);
+  const rawPage = normalizeConsolePage(page);
+  if (rawPage === 'access' && !target) target = 'section-remote-task';
+  page = rawPage === 'access' ? 'sessions' : rawPage;
   if (!window.__allViewsBootstrapped || __bootLoadedPages.has(page)) return;
   __bootLoadedPages.add(page);
   if (page === 'overview') {
@@ -1258,6 +1260,9 @@ function ensurePageBootLoaded(page) {
     if (typeof refreshNcmAdmin === 'function') void refreshNcmAdmin({ fillForm: true });
   } else if (page === 'sessions') {
     if (typeof refreshSessions === 'function') void refreshSessions();
+    if (typeof loadSecurity === 'function') void loadSecurity();
+    if (typeof loadRemoteTaskPanel === 'function') void loadRemoteTaskPanel({ fillForm: true });
+    if (typeof loadJoinRequestsPanel === 'function') void loadJoinRequestsPanel({ fillForm: true });
   } else if (page === 'social-v2') {
     if (typeof loadV2Config === 'function') void loadV2Config();
     if (typeof refreshV2Activity === 'function') void refreshV2Activity();
@@ -1396,7 +1401,9 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     clearTimeout(__pageSwitchHydrateTimer);
     __pageSwitchHydrateTimer = 0;
   }
-  page = normalizeConsolePage(page);
+  const rawPage = normalizeConsolePage(page);
+  if (rawPage === 'access' && !target) target = 'section-remote-task';
+  page = rawPage === 'access' ? 'sessions' : rawPage;
   const prevPage = typeof currentConsolePage === 'string' ? currentConsolePage : '';
   const navMotion = resolvePrimaryNavDirection(prevPage, page);
   const isInteractiveSwitch = Boolean(window.__allViewsBootstrapped && navMotion.changed);
@@ -1466,8 +1473,8 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   } else if (typeof window.syncActivePageSubTabs === 'function') {
     window.syncActivePageSubTabs(page);
   }
-  if (target && (page === 'access' || page === 'operations' || page === 'onboarding')) {
-    const jumpId = page === 'access' ? 'accessJumpNav' : (page === 'operations' ? 'opsJumpNav' : 'obJumpNav');
+  if (target && (page === 'sessions' || page === 'access' || page === 'operations' || page === 'onboarding')) {
+    const jumpId = page === 'sessions' ? 'sessionsJumpNav' : (page === 'access' ? 'accessJumpNav' : (page === 'operations' ? 'opsJumpNav' : 'obJumpNav'));
     const jumpNavEl = document.getElementById(jumpId);
     if (jumpNavEl) {
       jumpNavEl.querySelectorAll('[data-jump-target]').forEach((b) => {
@@ -1478,31 +1485,10 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     }
   }
   syncLiquidBottomDock(page);
-  const sessTopBar = document.getElementById('sessionsTopSwitch');
-  if (sessTopBar) {
-    const showSessTop = page === 'sessions' || page === 'access';
-    sessTopBar.hidden = !showSessTop;
-    if (showSessTop) {
-      sessTopBar.querySelectorAll('[data-view]').forEach((b) => {
-        const on = b.dataset.view === page;
-        b.classList.toggle('is-active', on);
-        b.setAttribute('aria-selected', String(on));
-      });
-      if (!sessTopBar.__lgSeg && typeof window.mountLiquidSegmented === 'function') {
-        window.mountLiquidSegmented(sessTopBar, {
-          itemSelector: '[data-view]',
-          activeClass: 'is-active',
-          onPick: (btn) => { if (btn && btn.dataset?.view) setConsolePage(btn.dataset.view, { focus: true }); },
-        });
-      }
-      sessTopBar.__lgSeg?.sync?.({ immediate: false });
-    }
-  }
-  const primaryNavPage = page === 'access' ? 'sessions' : page;
   let activePrimaryNavBtn = null;
   const primaryNavRoot = document.getElementById('mainNav');
   (primaryNavRoot && typeof primaryNavRoot.querySelectorAll === 'function' ? primaryNavRoot.querySelectorAll('[data-view]') : []).forEach(button => {
-    const selected = button.dataset.view === primaryNavPage;
+    const selected = button.dataset.view === page;
     button.classList.toggle('active', selected);
     if (selected) {
       button.setAttribute('aria-current', 'page');
@@ -1530,7 +1516,7 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     }
   }
   if (typeof window.onConsolePageChangedForSidebar === 'function') {
-    window.onConsolePageChangedForSidebar(primaryNavPage);
+    window.onConsolePageChangedForSidebar(page);
   }
   const bc = document.getElementById('breadcrumbPage');
   const pageTitleText = isExtPage
