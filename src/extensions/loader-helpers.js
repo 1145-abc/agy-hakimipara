@@ -821,3 +821,57 @@ export async function reloadExtensionsInProcess({
   }
   return nextMap;
 }
+
+export function snapshotExtensionDirEntries(extDir) {
+  const snap = new Map();
+  let entries = [];
+  try {
+    entries = fs.readdirSync(extDir, { withFileTypes: true });
+  } catch {
+    return snap;
+  }
+  for (const entry of entries) {
+    const fn = entry.name;
+    if (!fn || fn.startsWith('_') || fn.startsWith('.') || /\.example\./i.test(fn)) continue;
+    if (entry.isDirectory()) {
+      if (SKIP_DIR_NAMES.has(fn)) continue;
+      snap.set(fn, `d:${computeDirStamp(path.join(extDir, fn))}`);
+    } else if (entry.isFile()) {
+      try {
+        const st = fs.statSync(path.join(extDir, fn));
+        snap.set(fn, `f:${Math.round(st.mtimeMs)}_${st.size}`);
+      } catch {}
+    }
+  }
+  return snap;
+}
+
+export function createDirPollFallbackWatcher(extDir, baselineSnapshot, onEvent, intervalMs = 35) {
+  let prev = baselineSnapshot instanceof Map ? baselineSnapshot : snapshotExtensionDirEntries(extDir);
+  let closed = false;
+  const pollOnce = () => {
+    if (closed) return;
+    const next = snapshotExtensionDirEntries(extDir);
+    for (const [fn, stamp] of next.entries()) {
+      if (!prev.has(fn)) onEvent('rename', fn);
+      else if (prev.get(fn) !== stamp) onEvent('change', fn);
+    }
+    for (const fn of prev.keys()) {
+      if (!next.has(fn)) onEvent('rename', fn);
+    }
+    prev = next;
+  };
+  pollOnce();
+  const timer = setInterval(pollOnce, Math.max(20, Number(intervalMs) || 35));
+  timer.unref?.();
+  return {
+    close() {
+      if (closed) return;
+      closed = true;
+      clearInterval(timer);
+    },
+    unref() {
+      timer.unref?.();
+    },
+  };
+}

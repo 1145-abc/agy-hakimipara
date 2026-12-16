@@ -1,5 +1,14 @@
 # Changelog
 
+## v4.1.2 (2026-12-16)
+
+### 正式版全量合入：人格集市与角色共创、外部微信 4.x 双桥闭环、OpenAI 生图与代理防撞墙加固、海豹跑团与短局桌游
+- **OpenAI 兼容生图加固与代理瞬断防回退直连（`src/ref-image-lib.js` / `src/system-proxy.js` / `src/bridge/wake-prompt-and-scheduler.js` / `src/onebot-mcp/extended-agent-tools.js`）**：默认生图模型升级为 `gpt-image-2.6-flare`，`gpt-image-*` 自动省略不兼容的 `response_format` 参数，Base URL 留空默认回退 `https://api.openai.com/v1` 并打通唤醒提示词与 `/api/socialV2/prompt` 工具暴露，生图与 MCP 长轮询超时放宽至 `160s` / `172s`，主设参考图 `/v1/images/edits` 遇 `404/405/501` 自动降级 `/v1/images/generations`；新增 `isLocalProxyUnreachableError`，仅在本地代理端口拒绝连接（`ECONNREFUSED`）时回退直连，根除代理节点瞬断误走直连导致的 `fetch failed`。
+- **外部微信 4.x 全链路兼容与端到端识图（`src/whale-wechat-adapter.js` / `src/whale-bridge-launcher.js` / `src/bridge/lifecycle-and-whale-wiring.js`）**：自适应兼容 `Webrige`（`wechatauto 1.3.0.2` 顶层扁平模块布局与 `/api/wechat/send-permission` 二次发言范围校验）与 `whale_girl`（`1.2.10`），将微信入站图片/表情包归一化暂存至 `guard-hook.mjs` 白名单目录 `STATE_DIR/media-cache/img_*`，打通 `/api/vision`、纯图片 Webhook 与 `openai-compat`/`gemini-api` 多模态直传识图，并将控制台微信接入向导默认置顶 4.x 外部桥。
+- **插件分离部署安全边界、macOS 沙盒热监听回退、Antigravity 2.41+ 归档防泄与架构瘦身（`#69` / `#70`）**：修复插件代码目录与用户数据目录分离部署下默认 `cat-avatar.png` 参考图被 `guard-hook.mjs` 拦截的问题，同时保持子代理 `send_message` 护栏零放宽（`#69`）；修复 macOS Seatbelt / 无 `FSEvents` 会话下目录级 `fs.watch` 报 `EMFILE` 导致免 CLI 日志唤醒与扩展分宿主热监听退化的问题（自动无损切换单文件 `kqueue` + 目录差量快照探测，`src/client-ls/transcript-and-trajectory.js` / `src/extensions-loader.js` / `src/plugin-host.js`）；修复 Antigravity 2.41+ 归档会话泄漏、离线视觉缓存盲拒写入、动态壁纸引擎与主题按钮令牌（`#70`）；修复重载插件不重启 `bridge.js` 与合并转发内嵌视频可见性，并将四大核心模块（`wake-prompt` / `mux-notice` / `extensions-loader` / `bridge.js`）模块化拆分压降至 CI 上限以下。
+- **人格集市（`agy-soul`）与多模态角色共创工坊**：兼容 `agy-soul-cards` 人格集市、YAML Frontmatter + `{{char}}`/`{{user}}` 宏引擎、角色×伙伴隔离羁绊手账、角色卡多模态共创写卡/改卡（SHA-256 乐观锁）、桌宠头像与生图本人主设同步及零服务器 Discussions 热度引擎。
+- **海豹核心（SealDice）六维跑团引擎与短局群聊桌游**：内置零依赖 0-Token 跑团骰娘（JSON/YAML 牌堆、55+ 词条 `.find` 规则速查词典、跨群卡/自动 DB/`&武器宏`、D&D 5e 法术位与短长休、FATE/无限/DX3/暗影狂奔骰池、`.team` 小队面板与 `.log` 染色剧本导出）及入座分流短局桌游状态机（50 道海龟汤、120 组谁是卧底、数字炸弹）。
+
 ## v4.1.1-beta.4 (2026-12-15)
 
 ### 海豹核心（SealDice）六维全量对标与进阶跑团引擎补齐

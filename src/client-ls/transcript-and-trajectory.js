@@ -274,13 +274,59 @@ export function createTranscriptFileWatcher(conversationId, homeDir = os.homedir
     }
   };
 
+  let darwinDirWatchUnavailable = false;
+  let probeTimer = null;
+  const stopFallbackProbe = () => {
+    if (probeTimer) {
+      clearInterval(probeTimer);
+      probeTimer = null;
+    }
+  };
+  const logDirs = resolveGeminiRootDirs(homeDir).flatMap((geminiRoot) =>
+    DAEMON_PRODUCT_DIRS.map((prod) => path.join(geminiRoot, prod, 'brain', cid, '.system_generated', 'logs')));
+  const transcriptName = name => /^(?:transcript_full|transcript)\.jsonl$/i.test(name);
+
+  const probeNewTranscriptFiles = () => {
+    if (closed || !cid) {
+      stopFallbackProbe();
+      return false;
+    }
+    let newlyAttached = false;
+    for (const dir of logDirs) {
+      if (!fs.existsSync(dir)) continue;
+      for (const name of ['transcript_full.jsonl', 'transcript.jsonl']) {
+        const fp = path.join(dir, name);
+        if (!watched.has(fp) && watchTarget(fp, null, false)) {
+          newlyAttached = true;
+        }
+      }
+    }
+    if (newlyAttached) {
+      notifyChange();
+    }
+    return newlyAttached;
+  };
+
+  const ensureFallbackProbe = () => {
+    if (closed || !darwinDirWatchUnavailable || !wakeResolver || probeTimer) return;
+    if (probeNewTranscriptFiles()) return;
+    probeTimer = setInterval(() => {
+      if (closed || !wakeResolver) {
+        stopFallbackProbe();
+        return;
+      }
+      probeNewTranscriptFiles();
+    }, 20);
+    probeTimer.unref?.();
+  };
+
   const drop = (target, w) => {
     if (watched.get(target) !== w) return;
     watched.delete(target);
     try { w.close(); } catch {}
   };
-  const watchTarget = (target, filter = null) => {
-    if (closed || watched.has(target)) return watched.has(target);
+  const watchTarget = (target, filter = null, isDir = false) => {
+    if (closed || (isDir && darwinDirWatchUnavailable) || watched.has(target)) return watched.has(target);
     if (!fs.existsSync(target)) return false;
     try {
       const w = fs.watch(target, { persistent: false }, (eventType, filename) => {
@@ -290,8 +336,15 @@ export function createTranscriptFileWatcher(conversationId, homeDir = os.homedir
         if (filter || eventType === 'rename') tryAttachWatchers();
         notifyChange();
       });
-      w.on('error', () => {
+      w.on('error', (err) => {
         if (closed || watched.get(target) !== w) return;
+        if (process.platform === 'darwin' && isDir && err?.code === 'EMFILE') {
+          // macOS 沙盒 / 无 FSEvents 会话下目录级 fs.watch 会触发 libuv EMFILE，单文件 kqueue 监听仍正常可用
+          darwinDirWatchUnavailable = true;
+          drop(target, w);
+          ensureFallbackProbe();
+          return;
+        }
         errors++;
         // On Windows the OS can invalidate a directory handle. Clear the entry so
         // the next bounded attach pass can watch the new directory at the same path.
@@ -303,30 +356,32 @@ export function createTranscriptFileWatcher(conversationId, homeDir = os.homedir
       w.unref?.();
       watched.set(target, w);
       return true;
-    } catch {
+    } catch (err) {
+      if (process.platform === 'darwin' && isDir && err?.code === 'EMFILE') {
+        darwinDirWatchUnavailable = true;
+        ensureFallbackProbe();
+        return false;
+      }
       errors++;
       return false;
     }
   };
 
-  const logDirs = resolveGeminiRootDirs(homeDir).flatMap((geminiRoot) =>
-    DAEMON_PRODUCT_DIRS.map((prod) => path.join(geminiRoot, prod, 'brain', cid, '.system_generated', 'logs')));
-  const transcriptName = name => /^(?:transcript_full|transcript)\.jsonl$/i.test(name);
   let nextAttachAt = 0;
   const tryAttachWatchers = (fromTimer = false) => {
     if (closed || !cid || (fromTimer && Date.now() < nextAttachAt)) return;
     nextAttachAt = Date.now() + 500;
     for (const dir of logDirs) {
-      if (watchTarget(dir, transcriptName) || fs.existsSync(dir)) {
-        for (const name of ['transcript_full.jsonl', 'transcript.jsonl']) watchTarget(path.join(dir, name));
+      if (watchTarget(dir, transcriptName, true) || fs.existsSync(dir)) {
+        for (const name of ['transcript_full.jsonl', 'transcript.jsonl']) watchTarget(path.join(dir, name), null, false);
         continue;
       }
       // During the first reply the log directory may not exist yet. Watch only
       // this conversation's own parent and only its expected next component.
       // Do not monitor the brain directory or another conversation.
       const generated = path.dirname(dir);
-      if (!watchTarget(generated, name => /^logs$/i.test(name))) {
-        watchTarget(path.dirname(generated), name => /^\.system_generated$/i.test(name));
+      if (!watchTarget(generated, name => /^logs$/i.test(name), true)) {
+        watchTarget(path.dirname(generated), name => /^\.system_generated$/i.test(name), true);
       }
     }
   };
@@ -348,6 +403,7 @@ export function createTranscriptFileWatcher(conversationId, homeDir = os.homedir
       return new Promise((resolve) => {
         let timer = null;
         const done = (reason) => {
+          stopFallbackProbe();
           if (timer) {
             clearTimeout(timer);
             timer = null;
@@ -357,12 +413,14 @@ export function createTranscriptFileWatcher(conversationId, homeDir = os.homedir
         };
         const onFsWake = (reason) => done(reason || 'fs_event');
         wakeResolver = onFsWake;
+        ensureFallbackProbe();
         timer = setTimeout(() => done('timeout'), ms);
       });
     },
     close() {
       if (closed) return;
       closed = true;
+      stopFallbackProbe();
       if (wakeResolver) {
         const fn = wakeResolver;
         wakeResolver = null;

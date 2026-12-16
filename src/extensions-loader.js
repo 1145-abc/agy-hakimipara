@@ -21,10 +21,12 @@ import {
   EXT_ID_RE,
   MARKET_SOURCE_FILE,
   coerceSettingValue,
+  createDirPollFallbackWatcher,
   isPlainObject,
   reloadExtensionsInProcess,
   reloadExtensionsSandboxed,
   sanitizeSetupGuide,
+  snapshotExtensionDirEntries,
   withTimeout,
 } from './extensions/loader-helpers.js';
 
@@ -457,33 +459,60 @@ export function createExtensionManager({
     watchRetryTimer.unref?.();
   }
 
+  let darwinFsEventsUnavailable = false;
+  const onWatchedFsEvent = (_eventType, fileName) => {
+    const fn = String(fileName || '');
+    if (pausedEntries.some((entry) => matchesWatchEntry(entry, fn))) return;
+    if (fn && watchCooldownUntil.size > 0) {
+      const nowMs = Date.now();
+      for (const [entry, untilMs] of watchCooldownUntil) {
+        if (untilMs <= nowMs) watchCooldownUntil.delete(entry);
+        else if (matchesWatchEntry(entry, fn)) return;
+      }
+    }
+    if (fn && (fn.startsWith('_') || fn.startsWith('.') || /\.example\./i.test(fn))) return;
+    watchedChanges.set(fn ? hostForEntry(fn) : '*', fn);
+    if (!pausedEntries.length) scheduleWatchReload();
+  };
+
   function attachWatcher({ isRecovery = false } = {}) {
     if (watcher || closed || !watchDesired) return Boolean(watcher);
     ensureDirAndTemplate();
+    const canFallbackDarwinPoll = process.platform === 'darwin' && watchImpl === fs.watch;
+    if (canFallbackDarwinPoll && darwinFsEventsUnavailable) {
+      watcher = createDirPollFallbackWatcher(extDir, snapshotExtensionDirEntries(extDir), onWatchedFsEvent);
+      watchRetryCount = 0;
+      return true;
+    }
+    const baselineSnap = canFallbackDarwinPoll ? snapshotExtensionDirEntries(extDir) : null;
     try {
-      const handle = watchImpl(extDir, (_eventType, fileName) => {
-        const fn = String(fileName || '');
-        if (pausedEntries.some((entry) => matchesWatchEntry(entry, fn))) return;
-        if (fn && watchCooldownUntil.size > 0) {
-          const nowMs = Date.now();
-          for (const [entry, untilMs] of watchCooldownUntil) {
-            if (untilMs <= nowMs) watchCooldownUntil.delete(entry);
-            else if (matchesWatchEntry(entry, fn)) return;
-          }
-        }
-        if (fn && (fn.startsWith('_') || fn.startsWith('.') || /\.example\./i.test(fn))) return;
-        watchedChanges.set(fn ? hostForEntry(fn) : '*', fn);
-        if (!pausedEntries.length) scheduleWatchReload();
-      });
+      const handle = watchImpl(extDir, onWatchedFsEvent);
       watcher = handle;
       watchRetryCount = 0;
       handle.on?.('error', (err) => {
-        if (watcher === handle) scheduleWatcherRecovery(err);
+        if (watcher !== handle) return;
+        if (canFallbackDarwinPoll && err?.code === 'EMFILE') {
+          darwinFsEventsUnavailable = true;
+          try { handle.close?.(); } catch {}
+          if (!closed && watchDesired) {
+            watcher = createDirPollFallbackWatcher(extDir, baselineSnap, onWatchedFsEvent);
+          } else {
+            watcher = null;
+          }
+          return;
+        }
+        scheduleWatcherRecovery(err);
       });
       handle.unref?.();
       if (isRecovery) log('[extensions] ✨ 扩展目录热监听已自愈恢复');
       return true;
     } catch (err) {
+      if (canFallbackDarwinPoll && err?.code === 'EMFILE') {
+        darwinFsEventsUnavailable = true;
+        watcher = createDirPollFallbackWatcher(extDir, baselineSnap, onWatchedFsEvent);
+        watchRetryCount = 0;
+        return true;
+      }
       scheduleWatcherRecovery(err);
       return false;
     }
