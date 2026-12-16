@@ -6982,3 +6982,10 @@ html[data-optics-preset="crystal"][data-theme="dark"]:not([data-theme-variant^="
   min-height: 30px;
 }
 #v2AddonsSubTabs.v2-addons-tabs[hidden] { display: none !important; }
+#section-social-v2 > .v2-head-bar,
+#section-social-v2 > .v2-head-bar + .meta {
+  display: none !important;
+}
+html[data-lg-has-bottom-dock="1"] #section-social-v2.is-addons-only {
+  display: none !important;
+}
