@@ -6909,6 +6909,15 @@ html[data-optics-preset="crystal"][data-theme="dark"]:not([data-theme-variant^="
 #v2SmartChimeSlidersCard .sc-slider-cell {
   gap: 5px;
 }
+#v2ReplySpeedBar.v2-speed-bar {
+  width: 100%;
+  flex-basis: 100%;
+  box-sizing: border-box;
+  justify-content: space-between;
+}
+#v2ReplySpeedBar .v2-speed-right {
+  margin-left: auto;
+}
 .v2-speed-right {
   display: inline-flex;
   align-items: center;
