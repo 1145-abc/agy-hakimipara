@@ -6825,3 +6825,30 @@ html[data-optics-preset="crystal"][data-theme="dark"]:not([data-theme-variant^="
   flex-shrink: 0;
   white-space: nowrap;
 }
+#v2SilenceJudgePanel.sj-single-row-panel {
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+#v2SilenceJudgePanel.sj-single-row-panel > .wake-monitor-head {
+  margin: 0 !important;
+  padding: 0 !important;
+  border-bottom: 0 !important;
+}
+.sj-inline-slider {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px;
+}
+.sj-inline-slider > label,
+.sj-inline-slider > strong {
+  white-space: nowrap;
+  font-size: 12px;
+}
+.sj-inline-slider > input[type="range"],
+.sj-inline-slider > .lg-lens-slider {
+  width: 118px;
+  min-width: 96px;
+  margin: 0;
+  flex-shrink: 0;
+}

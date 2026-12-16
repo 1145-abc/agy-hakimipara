@@ -419,28 +419,24 @@
           </div>
         </div>
 
-        <div id="v2SilenceJudgePanel" class="wake-monitor-panel">
+        <div id="v2SilenceJudgePanel" class="wake-monitor-panel sj-single-row-panel">
           <div class="wake-monitor-head">
             <div>
               <strong style="font-size:13px">水话过滤（0 Token 预审）</strong>
               <span class="meta u-ml-8" id="sjStatsSummary">统计读取中…</span>
             </div>
-            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+              <div class="sj-inline-slider" title="本地对普通群消息含金量打分（0~1），低于门槛跳过唤醒；私聊、@、引用与拍一拍直放不拦。越往右拦得越多越省钱。">
+                <label class="u-m-0-bold" for="sjThresholdSlider">严格度</label>
+                <input type="range" id="sjThresholdSlider" class="lg-slider" min="15" max="85" step="5" value="45">
+                <strong class="u-accent" id="sjThresholdVal">0.45</strong>
+              </div>
               <select id="sjModeSelect" style="width:auto;min-width:190px;padding:5px 10px">
                 <option value="shadow">仅试跑统计（先观察，不实际拦截）</option>
                 <option value="active">开启水话拦截（省流推荐）</option>
                 <option value="off">关闭</option>
               </select>
               <button type="button" class="small is-subtle-danger" id="sjResetStatsBtn">清空统计</button>
-            </div>
-          </div>
-          <div class="wake-slider-bar cg-compact-sliders" style="margin:6px 0 0">
-            <div class="wake-slider-item" title="本地对普通群消息含金量打分（0~1），低于门槛跳过唤醒；私聊、@、引用与拍一拍直放不拦。越往右拦得越多越省钱。">
-              <div class="wake-slider-head">
-                <label class="u-m-0-bold" for="sjThresholdSlider">过滤严格度</label>
-                <strong class="u-accent" id="sjThresholdVal">0.45</strong>
-              </div>
-              <input type="range" id="sjThresholdSlider" class="lg-slider" min="15" max="85" step="5" value="45">
             </div>
           </div>
         </div>
