@@ -636,7 +636,8 @@ function syncWakeSliderLabels() {
   if (probSlider && probLabel) {
     setLgSliderPct(probSlider);
     const pct = Math.max(0, Math.min(30, Math.round(Number(probSlider.value) || 0)));
-    probLabel.textContent = pct === 0 ? '0%（仅点名唤醒）' : `${pct}%（约每 ${Math.max(1, Math.round(100 / pct))} 句接 1 次）`;
+    probLabel.textContent = `${pct}%`;
+    probLabel.title = pct === 0 ? '0%（仅点名唤醒）' : `${pct}%（约每 ${Math.max(1, Math.round(100 / pct))} 句接 1 次）`;
   }
   const hourSlider = document.getElementById('v2HourLimitSlider');
   const hourLabel = document.getElementById('v2HourLimitSliderVal');
@@ -644,14 +645,16 @@ function syncWakeSliderLabels() {
     setLgSliderPct(hourSlider);
     const lim = Math.max(5, Math.min(60, Math.round(Number(hourSlider.value) || 12)));
     const directFloor = Math.max(lim * 3, 60);
-    hourLabel.textContent = `${lim} 次/时（@ 独立保底 ${directFloor} 次）`;
+    hourLabel.textContent = `${lim} 次/时`;
+    hourLabel.title = `${lim} 次/时（@ 独立保底 ${directFloor} 次）`;
   }
   const stickerSlider = document.getElementById('v2StickerProbSlider');
   const stickerLabel = document.getElementById('v2StickerProbSliderVal');
   if (stickerSlider && stickerLabel) {
     setLgSliderPct(stickerSlider);
     const pct = Math.max(0, Math.min(100, Math.round(Number(stickerSlider.value) ?? 100)));
-    stickerLabel.textContent = pct === 0
+    stickerLabel.textContent = `${pct}%`;
+    stickerLabel.title = pct === 0
       ? '0%（已硬性禁发表情包）'
       : (pct >= 100 ? '100%（不限，按语境自主发）' : `${pct}%（最多 ${pct}% 回复回合允许配表情）`);
   }
@@ -669,28 +672,32 @@ function syncWakeSliderLabels() {
       el.style.color = '';
     };
     if (conc === 0) {
-      concLabel.textContent = '0（∞ 无限制 · 高风险）';
+      concLabel.textContent = '0（∞ 不限）';
+      concLabel.title = '0（∞ 无限制 · 高风险）';
       setConcTone(concLabel, 'apple-fg-red');
       if (concNote) {
         concNote.textContent = '🚨 无限制并发（0）：所有群聊与私聊消息立即并行唤醒，极易触发上游 API 429 限流/熔断与高额度消耗！';
         setConcTone(concNote, 'apple-fg-red');
       }
     } else if (conc <= 2) {
-      concLabel.textContent = `${conc} 路并发（推荐默认，超限自动排队）`;
+      concLabel.textContent = `${conc} 路并发`;
+      concLabel.title = `${conc} 路并发（推荐默认，超限自动排队）`;
       setConcTone(concLabel, 'apple-fg-blue');
       if (concNote) {
         concNote.textContent = `默认 ${conc} 路并发最稳：多群或群聊+私聊超出时自动排队依次回复，不会丢消息。`;
         setConcTone(concNote, '');
       }
     } else if (conc <= 6) {
-      concLabel.textContent = `${conc} 路并发（⚠️ 注意限流风险）`;
+      concLabel.textContent = `${conc} 路并发`;
+      concLabel.title = `${conc} 路并发（注意限流风险）`;
       setConcTone(concLabel, 'apple-fg-amber');
       if (concNote) {
         concNote.textContent = `⚠️ 风险提示：并发调高至 ${conc} 路会加快多群响应，但会提高瞬时 Token 消耗与触发上游 429 限流的概率，建议按实际活跃群数适度设置。`;
         setConcTone(concNote, 'apple-fg-amber');
       }
     } else {
-      concLabel.textContent = `${conc} 路并发（🚨 高风险）`;
+      concLabel.textContent = `${conc} 路并发`;
+      concLabel.title = `${conc} 路并发（高风险）`;
       setConcTone(concLabel, 'apple-fg-red');
       if (concNote) {
         concNote.textContent = `🚨 高并发风险警告：同时并发 ${conc} 个会话极易触发上游 API 429 限流/熔断保护并快速消耗周额度，仅建议临时测试或高配额度下使用！`;

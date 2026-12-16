@@ -127,32 +127,32 @@
           </div>
         </div>
       </div>
-        <div class="wake-slider-bar">
-          <div class="wake-slider-item">
+        <div class="wake-slider-bar cg-compact-sliders">
+          <div class="wake-slider-item" title="未 @ 或叫名字时，按概率随机参与群聊">
             <div class="wake-slider-head">
               <label class="u-m-0-bold" for="v2ProbSlider">群聊随机接话概率</label>
-              <strong class="u-accent" id="v2ProbSliderVal">5%（约每 20 句接 1 次）</strong>
+              <strong class="u-accent" id="v2ProbSliderVal">5%</strong>
             </div>
             <input type="range" id="v2ProbSlider" class="lg-slider" min="0" max="30" step="1" value="5">
           </div>
-          <div class="wake-slider-item">
+          <div class="wake-slider-item" title="常规每小时唤醒上限（@ 独立保底不低于 60 次）">
             <div class="wake-slider-head">
               <label class="u-m-0-bold" for="v2HourLimitSlider">每小时唤醒上限</label>
-              <strong class="u-accent" id="v2HourLimitSliderVal">12 次/时（@ 独立保底 60 次）</strong>
+              <strong class="u-accent" id="v2HourLimitSliderVal">12 次/时</strong>
             </div>
             <input type="range" id="v2HourLimitSlider" class="lg-slider" min="5" max="60" step="1" value="12">
           </div>
-          <div class="wake-slider-item">
+          <div class="wake-slider-item" title="控制回复回合允许发送表情包的概率">
             <div class="wake-slider-head">
               <label class="u-m-0-bold" for="v2StickerProbSlider">表情包发送频率</label>
-              <strong class="u-accent" id="v2StickerProbSliderVal">100%（不限，按语境自主发）</strong>
+              <strong class="u-accent" id="v2StickerProbSliderVal">100%</strong>
             </div>
             <input type="range" id="v2StickerProbSlider" class="lg-slider" min="0" max="100" step="5" value="100">
           </div>
-          <div class="wake-slider-item">
+          <div class="wake-slider-item" title="推荐 2 路并发，多群超限时自动排队依次回复">
             <div class="wake-slider-head">
               <label class="u-m-0-bold" for="v2ConcurrencySlider">多群全局并发上限</label>
-              <strong class="u-accent" id="v2ConcurrencySliderVal">2 路并发（推荐默认，超限自动排队）</strong>
+              <strong class="u-accent" id="v2ConcurrencySliderVal">2 路并发</strong>
             </div>
             <input type="range" id="v2ConcurrencySlider" class="lg-slider" min="0" max="16" step="1" value="2">
           </div>
@@ -437,15 +437,14 @@
               <button type="button" class="small is-subtle-danger" id="sjResetStatsBtn">清空统计</button>
             </div>
           </div>
-          <div class="wake-slider-bar" style="margin:6px 0 0">
-            <div class="wake-slider-item">
+          <div class="wake-slider-bar cg-compact-sliders" style="margin:6px 0 0">
+            <div class="wake-slider-item" title="本地对普通群消息含金量打分（0~1），低于门槛跳过唤醒；私聊、@、引用与拍一拍直放不拦。越往右拦得越多越省钱。">
               <div class="wake-slider-head">
-                <label class="u-m-0-bold" for="sjThresholdSlider">过滤严格度（越往右拦得越多越省钱）</label>
+                <label class="u-m-0-bold" for="sjThresholdSlider">过滤严格度</label>
                 <strong class="u-accent" id="sjThresholdVal">0.45</strong>
               </div>
               <input type="range" id="sjThresholdSlider" class="lg-slider" min="15" max="85" step="5" value="45">
             </div>
-            <div class="meta" style="flex:1.4;min-width:220px">本地对普通群消息含金量打分（0~1），低于门槛跳过唤醒；私聊、@、引用与拍一拍直放不拦。</div>
           </div>
         </div>
 
