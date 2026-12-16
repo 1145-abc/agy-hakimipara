@@ -514,7 +514,7 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
   wechat_send_file: '向微信 4.x 会话发送 cat-workspace/ 或生图目录下的本地文件/图片（支持 caption 与 throughSeq）。',
   qq_get_message_video: '提取消息短视频（默认返回受控 mp4 filePath 供 read_file 原生观看，或 mode="grid" 看九宫格）。',
   qq_get_message_audio: '提取消息语音转写及受控音频 filePath（供 read_file 原生收听）。',
-  qq_get_forward_msg: '读取合并转发聊天记录及其中包含的图片。',
+  qq_get_forward_msg: '读取合并转发聊天记录及其中包含的图片与短视频（视频返回受控 mp4 filePath 供 read_file 原生观看）。',
   qq_list_stickers: '搜索或按分组查看可用表情包列表（返回 id 与备注）。',
   qq_get_sticker_image: '查看指定收藏表情的原图画面。',
   qq_send_sticker: '单独发送一张表情包（stickerId 来自可用表情列表）。',

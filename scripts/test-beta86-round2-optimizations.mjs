@@ -514,7 +514,7 @@ try {
     registerExtendedMediaTools(stubDeps);
     registerScheduleNcmAndAdminTools(stubDeps);
 
-    assert.equal(registered.size, 18, `Expected 18 extracted OneBot MCP tools, got ${registered.size}`);
+    assert.equal(registered.size, 20, `Expected 20 extracted OneBot MCP tools, got ${registered.size}`);
     for (const expectedTool of [
       'qq_send_web_image',
       'qq_codex_generate_image',

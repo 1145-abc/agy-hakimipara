@@ -35,9 +35,12 @@ const CANONICAL_BRIDGE_MODULES = [
   'group-member-reply-resolver.js',
   'audit-and-tool-log.js',
   'social-v2-snapshot-and-notices.js',
+  'wake-scheduler-runtime.js',
   'wake-prompt-and-scheduler.js',
   'incoming-command-and-chat-handler.js',
+  'mux-pending-and-notices.js',
   'mux-and-notice-runtime.js',
+  'lifecycle-and-whale-wiring.js',
 ];
 
 export function readBridgeSourceTree(rootDir = process.cwd()) {

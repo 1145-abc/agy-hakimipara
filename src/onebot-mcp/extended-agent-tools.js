@@ -166,7 +166,7 @@ if (cfg.socialV2?.sticker?.enabled !== false && cfg.socialV2?.tools?.setStickerR
 if (cfg.socialV2?.tools?.getForwardMsg !== false) {
   server.tool(
     'qq_get_forward_msg',
-    '查看当前会话中出现的合并转发消息/聊天记录内容（只读）。当消息文本里出现 `[转发消息 id=...]`，或 `qq_get_unread_messages` / `qq_get_recent_messages` / `qq_get_message_detail` 返回的某条消息带 `forwardIds` / `hasForward: true` 时调用。只能查看当前会话确实收到过的转发消息 id，不能任意读取。返回内容会包含每条消息的 text、media（图片/表情元数据）与 nestedForwardIds；如果合并转发里有图片，工具会直接把最多 5 张图片以图像内容返回给视觉模型；如果里面有嵌套合并转发，会附带嵌套转发 id 和前几条预览，必要时可继续用本工具查看嵌套 id。',
+    '查看当前会话中出现的合并转发消息/聊天记录内容（只读）。当消息文本里出现 `[转发消息 id=...]`，或 `qq_get_unread_messages` / `qq_get_recent_messages` / `qq_get_message_detail` 返回的某条消息带 `forwardIds` / `hasForward: true` 时调用。只能查看当前会话确实收到过的转发消息 id，不能任意读取。返回内容会包含每条消息的 text、media（图片/表情/视频/语音元数据）与 nestedForwardIds：如果合并转发里有图片，会直接把最多 5 张图片以图像内容返回给视觉模型；如果合并转发里有视频，会自动拉取压缩到受控缓存目录并返回 `filePath`（拿到后请立即调用内置 `read_file(Path=filePath)` 原生观看连续画面与声音，或按节点 `mediaMessageId` 调 `qq_get_message_video`）；如果有嵌套合并转发，会附带嵌套 id 与预览。',
     {
       key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
@@ -180,8 +180,9 @@ if (cfg.socialV2?.tools?.getForwardMsg !== false) {
           timeoutMs: 120000
         });
         const content = [{ type: 'text', text: serializeModelData(data) }];
-        // 收集所有层级的图片/表情元数据（含嵌套预览），最多返回 5 张。
+        // 收集所有层级的图片/表情与短视频元数据（含嵌套预览），图片最多 5 张、视频最多 2 段。
         const images = [];
+        const videos = [];
         const seen = new Set();
         const collectMedia = (msgs) => {
           if (!Array.isArray(msgs)) return;
@@ -189,10 +190,17 @@ if (cfg.socialV2?.tools?.getForwardMsg !== false) {
             if (!m || typeof m !== 'object') continue;
             for (const media of Array.isArray(m.media) ? m.media : []) {
               if (!media || typeof media !== 'object') continue;
-              const keyId = media.url || media.file || media.faceId || '';
-              if (!keyId || seen.has(keyId)) continue;
-              seen.add(keyId);
-              images.push(media);
+              if (media.kind === 'audio') continue;
+              const rawRef = media.url || media.file || media.fileId || media.faceId || '';
+              if (!rawRef) continue;
+              const dedupKey = `${media.kind || 'image'}:${rawRef}`;
+              if (seen.has(dedupKey)) continue;
+              seen.add(dedupKey);
+              if (media.kind === 'video') {
+                videos.push(media);
+              } else {
+                images.push(media);
+              }
             }
           }
         };
@@ -201,16 +209,34 @@ if (cfg.socialV2?.tools?.getForwardMsg !== false) {
           for (const np of data.nestedPreviews) collectMedia(np?.messages);
         }
         const MAX_IMAGES = 5;
+        const MAX_VIDEOS = 2;
+        const pickedImages = images.slice(0, MAX_IMAGES);
+        const pickedVideos = videos.slice(0, MAX_VIDEOS);
         const imageTexts = [];
-        if (images.length) {
+        const videoTexts = [];
+        const fetchForwardMediaBatch = (batch) => agentApi('/api/socialV2/forward-media', {
+          method: 'POST',
+          body: JSON.stringify({ key, media: batch }),
+          headers: { 'x-agent-token': token },
+          timeoutMs: 180000,
+        });
+
+        if (pickedImages.length || pickedVideos.length) {
           try {
-            const mediaRes = await agentApi('/api/socialV2/forward-media', {
-              method: 'POST',
-              body: JSON.stringify({ key, media: images.slice(0, MAX_IMAGES) }),
-              headers: { 'x-agent-token': token },
-              timeoutMs: 180000
-            });
-            const mediaImages = Array.isArray(mediaRes?.images) ? mediaRes.images : [];
+            let mediaImages = [];
+            let mediaVideos = [];
+            if (pickedImages.length + pickedVideos.length <= 5) {
+              const mediaRes = await fetchForwardMediaBatch([...pickedImages, ...pickedVideos]);
+              mediaImages = Array.isArray(mediaRes?.images) ? mediaRes.images : [];
+              mediaVideos = Array.isArray(mediaRes?.videos) ? mediaRes.videos : [];
+            } else {
+              const [imgRes, vidRes] = await Promise.all([
+                pickedImages.length ? fetchForwardMediaBatch(pickedImages) : Promise.resolve(null),
+                pickedVideos.length ? fetchForwardMediaBatch(pickedVideos) : Promise.resolve(null),
+              ]);
+              mediaImages = Array.isArray(imgRes?.images) ? imgRes.images : [];
+              mediaVideos = Array.isArray(vidRes?.videos) ? vidRes.videos : [];
+            }
             for (const img of mediaImages) {
               if (img?.data && img?.mimeType) {
                 content.push({ type: 'image', mimeType: img.mimeType, data: img.data });
@@ -219,12 +245,31 @@ if (cfg.socialV2?.tools?.getForwardMsg !== false) {
                 imageTexts.push(`[转发内图片${img.index != null ? ' ' + img.index : ''}（${img.text || '获取失败'}）]`);
               }
             }
+            for (const v of mediaVideos) {
+              const sumTag = v?.summary ? ` (${v.summary})` : '';
+              if (v?.ok && v.mode === 'grid' && v.data && v.mimeType) {
+                content.push({ type: 'image', mimeType: v.mimeType, data: v.data });
+                videoTexts.push(`[转发内视频${v.index != null ? ' ' + v.index : ''}${sumTag} 九宫格画面 (${Math.round((v.bytes || 0) / 1024)}KB)]`);
+              } else if (v?.ok && v.filePath) {
+                videoTexts.push(`[转发内视频${v.index != null ? ' ' + v.index : ''}${sumTag} 已就绪 (${v.mimeType}, ${Math.round((v.bytes || 0) / 1024)}KB)] 请立即调用 read_file(Path=${JSON.stringify(v.filePath)}) 原生观看视频画面与声音！`);
+              } else {
+                videoTexts.push(`[转发内视频${v.index != null ? ' ' + v.index : ''}${sumTag}（获取失败：${v?.error || '未知原因'}）]`);
+              }
+            }
           } catch (error) {
-            imageTexts.push(`[转发内图片（批量获取失败：${error?.message ?? error}）]`);
+            if (pickedImages.length) imageTexts.push(`[转发内图片（批量获取失败：${error?.message ?? error}）]`);
+            if (pickedVideos.length) videoTexts.push(`[转发内视频（获取失败：${error?.message ?? error}）]`);
           }
         }
+        const headerBlocks = [];
+        if (videoTexts.length) {
+          headerBlocks.push(`合并转发 ${id} 的视频内容（${videoTexts.length} 项）：\n${videoTexts.join('\n')}`);
+        }
         if (imageTexts.length) {
-          content.unshift({ type: 'text', text: `合并转发 ${id} 的图片内容（${imageTexts.length} 项）：\n${imageTexts.join('\n')}` });
+          headerBlocks.push(`合并转发 ${id} 的图片内容（${imageTexts.length} 项）：\n${imageTexts.join('\n')}`);
+        }
+        if (headerBlocks.length) {
+          content.unshift({ type: 'text', text: headerBlocks.join('\n\n') });
         }
         return { content };
       } catch (error) {

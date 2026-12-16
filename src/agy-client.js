@@ -1006,6 +1006,12 @@ export class AgyApiClient {
       this._modelsCache = null;
       this._modelsFetchedAt = 0;
       this._reviewBackendSlots();
+      if (
+        (m === 'openai-compat' && this.externalApi?.openaiApiKey)
+        || (m === 'gemini-api' && this.externalApi?.geminiApiKey)
+      ) {
+        this.prewarmExternalConnection();
+      }
     }
     return this.backendMode;
   }
@@ -1017,6 +1023,12 @@ export class AgyApiClient {
     this._modelsCache = null;
     this._modelsFetchedAt = 0;
     this._reviewBackendSlots();
+    if (
+      (this.backendMode === 'openai-compat' && this.externalApi?.openaiApiKey)
+      || (this.backendMode === 'gemini-api' && this.externalApi?.geminiApiKey)
+    ) {
+      this.prewarmExternalConnection();
+    }
     return this.getExternalApiConfig({ maskSecret: true });
   }
 
@@ -1240,6 +1252,10 @@ export class AgyApiClient {
     }
     this._circuitKind = 'rate_limit';
     this._circuitReason = String(errText || '').slice(0, 180);
+    const fallbackProvider = this.getFallbackExternalBackend();
+    if (fallbackProvider) {
+      prewarmExternalChatEndpoint(this.externalApi, fallbackProvider);
+    }
     this.log(
       `[circuit-breaker] ⚡ Antigravity 配额耗尽/429 冷却 ${Math.round(dur / 1000)}s，期间自动由备用外部 API 接管: ${this._circuitReason}`,
     );

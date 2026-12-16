@@ -130,6 +130,16 @@ export function isProbablySafeImageFileRef(file) {
   return /^[\w.+=@-]+$/.test(s);
 }
 
+export function isSafeOneBotAvRpcRef(file) {
+  const s = String(file ?? '').trim();
+  if (!s || s.length > 512) return false;
+  if (/[\u0000-\u001f\u007f]/.test(s)) return false;
+  if (s.includes('\\') || s.includes('..')) return false;
+  if (/^[a-zA-Z]:/.test(s)) return false;
+  if (/^(file|https?|base64|data):/i.test(s)) return false;
+  return /^\/?[\w.{}+=@-]+$/.test(s);
+}
+
 export function emojiCdnCandidates(emojiId) {
   const id = String(emojiId ?? '').trim();
   if (!/^[0-9a-f]{16,64}$/i.test(id)) return [];
@@ -366,20 +376,29 @@ export function createMediaPipeline(ctx) {
       } catch {}
     }
 
-    const fileRef = String(media?.file || media?.fileId || '').trim();
-    if (bot && fileRef && isProbablySafeImageFileRef(fileRef)) {
+    const rawFile = String(media?.file ?? '').trim();
+    const rawFileId = String(media?.fileId ?? '').trim();
+    const safeFile = isSafeOneBotAvRpcRef(rawFile) ? rawFile : '';
+    const safeFileId = isSafeOneBotAvRpcRef(rawFileId) ? rawFileId : '';
+    const rpcCandidates = [...new Set([safeFile, safeFileId].filter(Boolean))];
+    if (bot && rpcCandidates.length) {
       if (media?.kind === 'audio') {
         try {
-          const rec = await bot.call('get_record', { file: fileRef, out_format: 'mp3' }, { timeoutMs: 12000 });
+          const rec = await bot.call('get_record', { file: rpcCandidates[0], out_format: 'mp3' }, { timeoutMs: 12000 });
           const res = await tryFileOrBase64FromObj(rec);
           if (res) return res;
         } catch {}
       }
-      try {
-        const gf = await bot.call('get_file', { file: fileRef, ...(media?.fileId ? { file_id: String(media.fileId) } : {}) }, { timeoutMs: 15000 });
-        const res = await tryFileOrBase64FromObj(gf);
-        if (res) return res;
-      } catch {}
+      for (const candidate of rpcCandidates) {
+        try {
+          const gf = await bot.call('get_file', {
+            file: candidate,
+            ...(safeFileId ? { file_id: safeFileId } : {}),
+          }, { timeoutMs: 15000 });
+          const res = await tryFileOrBase64FromObj(gf);
+          if (res) return res;
+        } catch {}
+      }
     }
 
     const numMid = Number(messageId);
@@ -613,12 +632,22 @@ export function createMediaPipeline(ctx) {
         }
       } catch {}
     }
-    const byRef = getMessageMediaStore().get(key);
-    if (byRef) {
-      const hit = byRef.get(refStr);
-      if (Array.isArray(hit)) return hit;
-      for (const [storedRef, media] of byRef) {
-        if (String(storedRef) === refStr && Array.isArray(media)) return media;
+    const store = getMessageMediaStore();
+    const keyStr = String(key ?? '').trim();
+    const candidates = [keyStr];
+    if (keyStr.startsWith('qq:')) {
+      candidates.push(keyStr.slice(3));
+    } else if (keyStr && !keyStr.startsWith('wechat:')) {
+      candidates.push(`qq:${keyStr}`);
+    }
+    for (const candKey of candidates) {
+      const byRef = store.get(candKey);
+      if (byRef) {
+        const hit = byRef.get(refStr);
+        if (Array.isArray(hit)) return hit;
+        for (const [storedRef, media] of byRef) {
+          if (String(storedRef) === refStr && Array.isArray(media)) return media;
+        }
       }
     }
     return [];

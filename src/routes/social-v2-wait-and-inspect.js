@@ -550,10 +550,36 @@ export function createWaitAndInspectRoutes(ctx) {
             }
           }
         };
+        const registerForwardedAvNodes = (fwdId, msgs) => {
+          if (!Array.isArray(msgs) || !ctx.messageMediaStore) return;
+          const storeKeys = [...new Set([key, target.key, ctx.canonicalV2Key?.(key)].filter(Boolean))];
+          for (const m of msgs) {
+            if (!m || typeof m !== 'object' || !Array.isArray(m.media)) continue;
+            if (!m.media.some((it) => it && (it.kind === 'video' || it.kind === 'audio'))) continue;
+            const syntheticRef = m.messageId ? String(m.messageId) : `fwd_${fwdId}_${m.index}`;
+            m.mediaMessageId = syntheticRef;
+            for (const sk of storeKeys) {
+              let byRef = ctx.messageMediaStore.get(sk);
+              if (!byRef) {
+                byRef = new Map();
+                ctx.messageMediaStore.set(sk, byRef);
+              }
+              byRef.set(syntheticRef, m.media);
+              if (m.messageId && String(m.messageId) !== syntheticRef) {
+                byRef.set(String(m.messageId), m.media);
+              }
+              const maxPerKey = Number(ctx.MAX_MEDIA_STORE_PER_KEY) > 0 ? Number(ctx.MAX_MEDIA_STORE_PER_KEY) : 500;
+              while (byRef.size > maxPerKey) {
+                byRef.delete(byRef.keys().next().value);
+              }
+            }
+          }
+        };
         // 把本层出现的嵌套 forward id 登记为“本会话已见过”，AI 后续可直接再次读取。
         for (const m of formatted.messages || []) {
           for (const fid of m.nestedForwardIds || []) remember(fid);
         }
+        registerForwardedAvNodes(id, formatted.messages || []);
         // 抓取嵌套转发的前几条作为预览，让 AI 不需要二次调用也能先看到内容。
         const nestedPreviews = [];
         const nestedIds = [];
@@ -573,14 +599,15 @@ export function createWaitAndInspectRoutes(ctx) {
             for (const nm of nfmt.messages || []) {
               for (const nfid of nm.nestedForwardIds || []) remember(nfid);
             }
+            registerForwardedAvNodes(fid, nfmt.messages || []);
+            ctx.rememberForwardMedia(key, nfmt.messages || []);
             nestedPreviews.push({ id: fid, ...nfmt });
           } catch (error) {
             ctx.log(`嵌套转发预览失败 ${key} ${fid}:`, error?.message ?? error);
             nestedPreviews.push({ id: fid, error: '嵌套转发读取失败' });
           }
         }
-        // 把本层出现的媒体登记为「本会话确实见过」，供 qq_get_forward_media 取图。
-        // 与 seenForwardIds 是同一套思路：只允许取回本会话见过的转发内容。
+        // 把本层出现的媒体登记为「本会话确实见过」，供 forward-media 取图/取视频。
         ctx.rememberForwardMedia(key, formatted.messages || []);
         sendJson({ ok: true, key, id, ...formatted, nestedPreviews });
       } catch (error) {
@@ -593,6 +620,7 @@ export function createWaitAndInspectRoutes(ctx) {
       const body = await readBody();
       const key = String(body.key ?? '').trim();
       const requestedMedia = Array.isArray(body.media) ? body.media : [];
+      const videoMode = String(body.videoMode ?? 'native').trim().toLowerCase();
       if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return true; }
       if (req.headers['x-agent-token'] && !ctx.agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return true; }
       if (req.headers['x-agent-token'] && !ctx.v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return true; }
@@ -600,17 +628,8 @@ export function createWaitAndInspectRoutes(ctx) {
       if (ctx.currentMode !== 'reserved2') { sendJson({ ok: false, error: '转发媒体读取仅 reserved2 模式可用' }, 403); return true; }
       if (body.media != null && !Array.isArray(body.media)) { sendJson({ ok: false, error: 'media 必须是数组' }, 400); return true; }
       if (requestedMedia.length > ctx.MAX_MEDIA_COUNT) { sendJson({ ok: false, error: `media 数量超限（最多 ${ctx.MAX_MEDIA_COUNT} 项）` }, 400); return true; }
-      // ── 只允许取回「本会话确实见过的」转发媒体 ────────────────────────────
-      //
-      // 原来这里直接把请求体的 media 交给 fetchMediaData()，而它会按 item.url /
-      // item.file 真的去下载。于是模型（或被注入的群友文本）可以**凭空编一个 URL**
-      // 让桥接去抓 —— 转发媒体的读取本该只覆盖"这条转发里确实有的图"，
-      // 而不是"调用方说它有什么"。
-      //
-      // 与 qq_get_forward_msg 的 seenForwardIds 校验是同一套边界：那个校验保证
-      // "只能读本会话见过的 forward id"，这个保证"只能取本会话见过的媒体"。
-      // 登记发生在 qq_get_forward_msg 成功返回时（rememberForwardMedia）。
-      const refs = ctx.forwardMediaRefs.get(ctx.canonicalV2Key(key));
+      const canonKey = ctx.canonicalV2Key(key);
+      const refs = ctx.forwardMediaRefs.get(canonKey);
       const media = [];
       for (const requested of requestedMedia) {
         const ref = ctx.forwardMediaKey(requested);
@@ -621,10 +640,60 @@ export function createWaitAndInspectRoutes(ctx) {
         }
         media.push({ ...record.media });
       }
-      if (!media.length) { sendJson({ ok: true, key, media: [], images: [] }); return true; }
+      if (!media.length) { sendJson({ ok: true, key, media: [], images: [], videos: [] }); return true; }
       try {
-        const images = await ctx.fetchMediaData(media, { maxTotalModelBytes: DEFAULT_INLINE_MCP_TOTAL_BYTES });
-        sendJson({ ok: true, key, media, images });
+        const visualMedia = media.filter((m) => m.kind !== 'video' && m.kind !== 'audio');
+        const videoMedia = media.filter((m) => m.kind === 'video').slice(0, 2);
+        const images = visualMedia.length
+          ? await ctx.fetchMediaData(visualMedia, { sessionKey: canonKey || key, maxTotalModelBytes: DEFAULT_INLINE_MCP_TOTAL_BYTES })
+          : [];
+        const videos = [];
+        if (videoMedia.length) {
+          const cacheDir = path.join(ctx.STATE_DIR, 'media-cache');
+          for (let i = 0; i < videoMedia.length; i += 1) {
+            const item = videoMedia[i];
+            try {
+              const fetched = await ctx.fetchOneBotAvBuffer(item, { sessionKey: canonKey || key });
+              if (!fetched?.buffer) {
+                videos.push({
+                  index: i + 1,
+                  ok: false,
+                  error: fetched?.error || '未能从 OneBot 获取转发视频文件',
+                  ...(item.summary ? { summary: item.summary } : {}),
+                });
+                continue;
+              }
+              if (videoMode === 'grid') {
+                const grid = await extractVideoStoryboardGrid({ buffer: fetched.buffer });
+                videos.push(grid.ok
+                  ? { index: i + 1, ok: true, mode: 'grid', mimeType: grid.mimeType, data: grid.data, bytes: grid.bytes, ...(item.summary ? { summary: item.summary } : {}) }
+                  : { index: i + 1, ok: false, error: grid.error, ...(item.summary ? { summary: item.summary } : {}) });
+              } else {
+                const prep = await prepareNativeVideoFile({ buffer: fetched.buffer, cacheDir });
+                if (prep.ok) {
+                  videos.push({
+                    index: i + 1,
+                    ok: true,
+                    mode: 'native',
+                    filePath: prep.filePath,
+                    mimeType: prep.mimeType,
+                    bytes: prep.bytes,
+                    transcoded: prep.transcoded,
+                    ...(item.summary ? { summary: item.summary } : {}),
+                  });
+                } else {
+                  const grid = await extractVideoStoryboardGrid({ buffer: fetched.buffer });
+                  videos.push(grid.ok
+                    ? { index: i + 1, ok: true, mode: 'grid', mimeType: grid.mimeType, data: grid.data, bytes: grid.bytes, ...(item.summary ? { summary: item.summary } : {}) }
+                    : { index: i + 1, ok: false, error: prep.error || grid.error, ...(item.summary ? { summary: item.summary } : {}) });
+                }
+              }
+            } catch (err) {
+              videos.push({ index: i + 1, ok: false, error: err?.message ?? String(err), ...(item.summary ? { summary: item.summary } : {}) });
+            }
+          }
+        }
+        sendJson({ ok: true, key, media, images, ...(videos.length ? { videos } : {}) });
       } catch (error) {
         ctx.log(`转发媒体读取失败 ${key}:`, error?.message ?? error);
         sendJson({ ok: false, error: `转发媒体读取失败：${error?.message ?? error}` }, 500);

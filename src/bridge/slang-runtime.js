@@ -140,9 +140,10 @@ export function createSlangRuntime({
     return createdId;
   }
 
-  function waitLearnerTurn(sessionId, timeoutMs = 120000) {
+  function waitLearnerTurn(sessionId, timeoutMs = 120000, opts = undefined) {
     let cancelFn = () => {};
     const waiterId = ++nextLearnerWaiterId;
+    const onDelta = typeof opts?.onDelta === 'function' ? opts.onDelta : null;
     const promise = new Promise((resolve, reject) => {
       const removeWaiter = (targetId) => {
         const arr = learnerWaiters.get(sessionId) ?? [];
@@ -154,7 +155,7 @@ export function createSlangRuntime({
         removeWaiter(waiterId);
         reject(new Error(`等待学习会话 turn 超时(${timeoutMs}ms)`));
       }, timeoutMs);
-      const waiter = { waiterId, resolve, reject, timer };
+      const waiter = { waiterId, resolve, reject, timer, onDelta, _accumText: '' };
       const arr = learnerWaiters.get(sessionId) ?? [];
       arr.push(waiter);
       learnerWaiters.set(sessionId, arr);

@@ -6,7 +6,7 @@ import { TURN_CLOCK } from '../turn-performance.js';
 import { beginTextReceipt } from '../runtime-metrics.js';
 import { createTurnCollector } from '../turn-collector.js';
 import { resolveEffectiveContextGuard } from '../agy-client.js';
-import { mdToPlain, truncateText } from '../md-to-plain.js';
+import { truncateText } from '../md-to-plain.js';
 import { sanitizeUntrustedText } from '../qq-model-view.js';
 import { parsePlatformKey, isPrivateSessionKey } from '../platform-key.js';
 import {
@@ -20,7 +20,7 @@ import {
   notifyInterceptedReply,
 } from '../v2-hybrid-speedup.js';
 import { stripHiddenProactiveTags } from '../owner-proactive.js';
-import { SLANG_STATUS, slangScopeVisible } from '../slang-learner.js';
+import { createMuxPendingAndNoticeHelpers } from './mux-pending-and-notices.js';
 import { evaluateStickerTurnGate } from '../sticker-lib.js';
 import {
   DEFAULT_KAOMOJI_CONFIG,
@@ -186,162 +186,81 @@ export function createMuxAndNoticeRuntime({
     }
     return true;
   }
-  function clearPendingRoamCover(targetKey) {
-    const map = biliRuntime?.pendingRoamCovers;
-    if (!(map instanceof Map) || !targetKey) return;
-    map.delete(targetKey);
-    const canon = typeof canonicalV2Key === 'function' ? canonicalV2Key(targetKey) : '';
-    if (canon) map.delete(canon);
-    const parsed = parsePlatformKey(targetKey);
-    if (parsed && (!parsed.platform || parsed.platform === 'qq')) {
-      map.delete(parsed.bareKey);
-      map.delete(`qq:${parsed.bareKey}`);
-    }
-  }
-  async function cancelPendingEntry(entry) {
-    if (!entry) return;
-    const api = getApi();
-    try {
-      if (entry.kind === 'approval') {
-        await withTimeout(api.respond({
-          clientId: entry.clientId,
-          eventId: entry.eventId,
-          outcome: { kind: 'result', value: 'rejected' },
-        }), 5000, '取消挂起回执');
-        log(`已取消挂起审批（拒绝回执）: ${entry.eventId ?? entry.rpcId}`);
-      } else if (entry.kind === 'question') {
-        await withTimeout(api.respond({
-          clientId: entry.clientId,
-          eventId: entry.eventId,
-          outcome: { kind: 'result', value: { answers: [] } },
-        }), 5000, '取消挂起回执');
-        log(`已取消挂起提问（空答案回执）: ${entry.eventId ?? entry.rpcId}`);
-      }
-    } catch (error) {
-      log('取消挂起请求回执失败:', error?.message ?? error);
-    }
-  }
-
-  async function handlePendingAnswer(p, answerText, key, isOwner = false) {
-    const api = getApi();
-    if (p.kind === 'question') {
-      if (!isOwner) return false;
-      const answers = [];
-      for (const q of p.questions) {
-        const opts = q.options ?? [];
-        const hit = opts.find((o) => o.label.trim().toLowerCase() === answerText.trim().toLowerCase());
-        if (hit) answers.push({ id: q.id, selected: [hit.label] });
-        else answers.push({ id: q.id, selected: [], custom: answerText });
-      }
-      try {
-        const receipt = await api.respond({
-          clientId: p.clientId,
-          eventId: p.eventId,
-          outcome: { kind: 'result', value: { answers } },
-        });
-        log(`已回答提问 (${key}):`, receipt);
-        if (pending.get(key) === p) pending.delete(key);
-      } catch (error) {
-        log('回答问题失败（保留挂起以便重试）:', error.message);
-        await sendToQQ(key, '⚠️ 回答提交失败，请再回复一次。');
-      }
-      return;
-    }
-    if (p.kind === 'approval') {
-      if (!isOwner) {
-        await sendToQQ(key, '审批仅管理员可操作');
-        return;
-      }
-      const t = answerText.trim().toLowerCase();
-      let outcome = null;
-      for (const w of APPROVE_WORDS) if (t === w) outcome = 'allowed-once';
-      for (const w of REJECT_WORDS) if (t === w) outcome = 'rejected';
-      if (!outcome) {
-        await sendToQQ(key, '请回复「通过」或「拒绝」来决定这个审批');
-        return;
-      }
-      try {
-        const receipt = await api.respond({
-          clientId: p.clientId,
-          eventId: p.eventId,
-          outcome: { kind: 'result', value: outcome },
-        });
-        log(`已处理审批 (${key}): ${outcome}`, receipt);
-        await sendToQQ(key, outcome === 'allowed-once' ? '✅ 已通过审批' : '❌ 已拒绝审批');
-        if (pending.get(key) === p) pending.delete(key);
-      } catch (error) {
-        log('处理审批失败（保留挂起以便重试）:', error.message);
-        await sendToQQ(key, '⚠️ 审批回执提交失败，请再回复一次「通过」或「拒绝」。');
-      }
-      return;
-    }
-  }
-
-  function handleRecallNotice(event) {
-    const type = event?.notice_type;
-    if (type !== 'group_recall' && type !== 'friend_recall') return false;
-    const channel = event?._channel === 'wechat' ? 'wechat' : 'qq';
-    const groupId = event?.group_id ?? event?.groupId ?? null;
-    const key = groupId != null ? convKey('group', String(groupId), channel) : convKey('private', String(event?.user_id ?? ''), channel);
-    const canonical = canonicalV2Key(key);
-    const messageId = event?.message_id != null ? String(event.message_id) : '';
-    if (!canonical || !messageId) return false;
-    const st = getSocialV2().conversations.get(canonical);
-    if (!st) return false;
-
-    const originals = [...(st.recentMessages || []), ...(st.unread || [])]
-      .filter((m) => m && String(m.messageId ?? '') === messageId);
-    if (!originals.length) return false;
-
-    const placeholder = (m) => ({
-      ...m,
-      text: '[该消息已被撤回]',
-      plain: '[该消息已被撤回]',
-      tail: '',
-      media: [],
-      hasMedia: false,
-      forwardIds: [],
-      hasForward: false,
-      recalled: true,
-    });
-    for (const field of ['recentMessages', 'unread']) {
-      st[field] = (st[field] || []).map((m) => (String(m?.messageId ?? '') === messageId ? placeholder(m) : m));
-    }
-    for (const cached of replyInfoCache.keys()) {
-      if (String(cached).startsWith(`${canonical}:`)) replyInfoCache.delete(cached);
-    }
-    const media = messageMediaStore.get(canonical);
-    if (media) {
-      media.delete(messageId);
-      for (const m of originals) if (m.seq != null) media.delete(String(m.seq));
-    }
-    for (const m of originals) {
-      for (const fid of m.forwardIds || []) seenForwardIds.get(canonical)?.delete(String(fid));
-    }
-    saveSocialV2State({ key: canonical });
-    log(`已处理撤回：${canonical} messageId=${messageId}`);
-    return true;
-  }
-
-  async function registerPending(key, entry) {
-    const existing = pending.get(key);
-    if (existing) {
-      clearTimeout(existing.timer);
-      pending.delete(key);
-      log(`新挂起请求覆盖旧请求 (${key})`);
-      cancelPendingEntry(existing).catch(() => {});
-    }
-    const timer = setTimeout(() => {
-      if (pending.get(key) === entry) {
-        pending.delete(key);
-        log(`挂起请求超时 (${key})`);
-        cancelPendingEntry(entry).catch(() => {});
-        sendToQQ(key, '⏰ 等待回答超时，已取消该请求');
-      }
-    }, getCfg().questionTimeoutMs);
-    entry.timer = timer;
-    pending.set(key, entry);
-  }
+  const {
+    clearPendingRoamCover,
+    cancelPendingEntry,
+    handlePendingAnswer,
+    handleRecallNotice,
+    registerPending,
+    queryConfirmedSlangForLookup,
+    handleInlineHostLookup,
+    handleLearnerSessionEvent,
+    handleTurnPostWakeSettlement,
+    handleLegacyOrFallbackTurnEnd,
+    handleMuxControlRequestFrame,
+  } = createMuxPendingAndNoticeHelpers({
+    APPROVE_WORDS,
+    REJECT_WORDS,
+    SILENT_MARKER,
+    getCfg,
+    getApi,
+    getCurrentMode,
+    getSocialV2,
+    getSlangEntries,
+    reverse,
+    pending,
+    learnerSessions,
+    learnerCollectors,
+    learnerWaiters,
+    biliRuntime,
+    replyInfoCache,
+    messageMediaStore,
+    seenForwardIds,
+    markReadCalledKeys,
+    wakeConfigUpdatedKeys,
+    wakeConfigMissCount,
+    pendingWakeKeys,
+    activeTurnReadOnlyLeases,
+    hostLookupUsedKeys,
+    sqliteMemory,
+    withTimeout,
+    convKey,
+    canonicalV2Key,
+    saveSocialV2State,
+    getSocialV2State,
+    sendToQQ,
+    sendBurstToQQ,
+    planSocialTimeline,
+    lastSendSucceeded,
+    isCurrentSession,
+    v2SessionAllowed,
+    shouldBlockSilentReply,
+    shouldAuditKey,
+    hasKnownTokenFragment,
+    redactSensitiveText,
+    readThroughSeqV2,
+    acknowledgeMessagesV2,
+    ensureWakeableV2,
+    recordSentMessagesV2,
+    armPendingWakeLease,
+    disarmPendingWakeLease,
+    deliverPrompt,
+    buildWakeReminderPromptV2,
+    defaultWakeConfigV2,
+    replayPendingWakeReasonsV2,
+    onOwnerProactiveTurnEndedV2,
+    isSilentMarker,
+    isSocialEnabled,
+    socialState,
+    isTimerWakeReason,
+    reportTurnFailure,
+    cleanupOrphanLearnerSession,
+    resetThinkingGuardWakeConfig,
+    isInternalSummaryOutput,
+    interceptOwnerCooldowns,
+    appendActivity,
+    log,
+  });
 
   function trackTurnEvent(sessionId, event) {
     if (event?.type === 'turn/start') markTurnStarted(sessionId, event.data?.turn, event.seq);
@@ -434,34 +353,7 @@ export function createMuxAndNoticeRuntime({
             }
             const key = reverse.get(frame.sessionId);
             if (!key) {
-              if (learnerSessions.has(frame.sessionId)) {
-                let learnerCollector = learnerCollectors.get(frame.sessionId) ?? null;
-                if (!learnerCollector && frame.event.type === 'turn/start') {
-                  learnerCollector = createTurnCollector();
-                  learnerCollectors.set(frame.sessionId, learnerCollector);
-                }
-                const learnerEnded = learnerCollector ? learnerCollector.push(frame.event) : null;
-                if (learnerEnded) {
-                  learnerCollectors.delete(frame.sessionId);
-                  const waiters = learnerWaiters.get(frame.sessionId) ?? [];
-                  const waiter = waiters.shift();
-                  if (waiters.length === 0) learnerWaiters.delete(frame.sessionId);
-                  if (waiter) {
-                    clearTimeout(waiter.timer);
-                    if (learnerEnded.reason.kind === 'completed') {
-                      if (learnerEnded.text.trim()) {
-                        waiter.resolve(learnerEnded.text);
-                      } else {
-                        waiter.reject(new Error('学习会话已完成但返回空文本'));
-                      }
-                    } else {
-                      const errDetail = learnerEnded.reason?.error?.message || learnerEnded.reason.kind;
-                      waiter.reject(new Error(`学习会话 turn 未正常完成：${errDetail}`));
-                    }
-                  }
-                  cleanupOrphanLearnerSession(frame);
-                }
-              }
+              handleLearnerSessionEvent(frame);
               return;
             }
             if (!isCurrentSession(key, frame.sessionId)) return;
@@ -867,30 +759,7 @@ export function createMuxAndNoticeRuntime({
                         key,
                         readThroughSeq: readThroughSeqV2(stFast),
                         sqliteMemory,
-                        querySlangFn: (q, sc) => {
-                          const entries = Array.isArray(getSlangEntries?.()) ? getSlangEntries() : [];
-                          const kw = String(q || '').trim().toLowerCase();
-                          const scoreHit = (e) => {
-                            if (!kw) return 1;
-                            const c = String(e.content || e.term || '').toLowerCase();
-                            const m = String(e.meaning || '').toLowerCase();
-                            const u = String(e.usage || '').toLowerCase();
-                            const ex = String(e.example || '').toLowerCase();
-                            if (c === kw) return 5;
-                            if (c.startsWith(kw)) return 4;
-                            if (c.includes(kw)) return 3;
-                            if (c.length >= 2 && kw.includes(c)) return 2;
-                            if (m.includes(kw) || u.includes(kw) || ex.includes(kw)) return 1;
-                            return 0;
-                          };
-                          return entries
-                            .filter((e) => e && (!e.status || e.status === SLANG_STATUS.CONFIRMED) && (e.content || e.term) && e.meaning && slangScopeVisible(e.scope, sc))
-                            .map((e, idx) => ({ e, idx, score: scoreHit(e) }))
-                            .filter((x) => x.score > 0)
-                            .sort((a, b) => b.score - a.score || (Number(b.e.count) || 0) - (Number(a.e.count) || 0) || b.idx - a.idx)
-                            .slice(0, 6)
-                            .map((x) => x.e);
-                        },
+                        querySlangFn: queryConfirmedSlangForLookup,
                         sanitize: sanitizeUntrustedText,
                       });
                       const prevLease = activeTurnReadOnlyLeases.get(canonFastKey);
@@ -1450,375 +1319,35 @@ export function createMuxAndNoticeRuntime({
               }
               const hadExplicitMarkRead = markReadCalledKeys.has(key);
               const hadExplicitWakeConfig = wakeConfigUpdatedKeys.has(key);
-              if (key) {
-                const canonDoneKey = canonicalV2Key(key) || key;
-                activeTurnReadOnlyLeases.delete(canonDoneKey);
-                hostLookupUsedKeys.delete(canonDoneKey);
-                if (currentMode === 'reserved2' && ended.reason?.kind === 'completed' && cfg.socialV2?.fastPath?.emptyPromiseGuard !== false) {
-                  const lastSelf = sendToolSucceeded && !fastEnvelopeHandled && turnNonSendTools === 0 && !emptyPromiseRetriedKeys.has(canonDoneKey)
-                    ? getSocialV2State(key)?.recentMessages?.at(-1)
-                    : null;
-                  const epSent = lastSelf?.isSelf && Number(lastSelf.ts) >= prevTurnStartAt
-                    ? detectEmptyToolPromise(lastSelf.plain || lastSelf.text || '', { nonSendToolCount: 0 })
-                    : { matched: false };
-                  if (epSent.matched) {
-                    emptyPromiseRetriedKeys.add(canonDoneKey); pendingWakeKeys.add(key); armPendingWakeLease(key);
-                    log(`[reserved2] 🛡️ 检测到已发消息含未兑现承诺 (${key}, 命中="${epSent.matchedPhrase}")，自动触发单次补救续写`);
-                    void deliverPrompt(key, buildEmptyPromiseNudgePrompt({ matchedPhrase: epSent.matchedPhrase, mode: 'v2-after-send', key, readThroughSeq: readThroughSeqV2(getSocialV2State(key)) }), { silent: true, promptPreview: `[empty-promise-followup] ${epSent.matchedPhrase}` }).catch(() => { emptyPromiseRetriedKeys.delete(canonDoneKey); pendingWakeKeys.delete(key); disarmPendingWakeLease(key); });
-                    return;
-                  }
-                  emptyPromiseRetriedKeys.delete(canonDoneKey);
-                }
-              }
-              if (pendingWakeKeys.has(key)) {
-                pendingWakeKeys.delete(key);
-                disarmPendingWakeLease(key);
-                if (isPrivateSessionKey(key)) {
-                  const ownerActuallyReplied = sendToolSucceeded && (Number(socialV2.conversations.get(key)?.lastAiReplyAt) || 0) >= prevTurnStartAt;
-                  onOwnerProactiveTurnEndedV2(key, ownerActuallyReplied);
-                  wakeConfigUpdatedKeys.delete(key);
-                  markReadCalledKeys.delete(key);
-                  wakeConfigMissCount.delete(key);
-                  replayPendingWakeReasonsV2(key);
-                } else if (fastSilentPreBlocked || hadExplicitWakeConfig || hadExplicitMarkRead) {
-                  ensureWakeableV2(getSocialV2State(key), { key });
-                  wakeConfigUpdatedKeys.delete(key);
-                  markReadCalledKeys.delete(key);
-                  wakeConfigMissCount.delete(key);
-                  replayPendingWakeReasonsV2(key);
-                } else if (sendToolSucceeded && cfg.socialV2?.wake?.preSleepWaitEnabled !== true) {
-                  const stAuto = getSocialV2State(key);
-                  acknowledgeMessagesV2(stAuto, readThroughSeqV2(stAuto));
-                  ensureWakeableV2(stAuto, { key });
-                  wakeConfigMissCount.delete(key);
-                  saveSocialV2State({ key });
-                  log(`[reserved2] ${key} 本轮已发送消息，省流模式自动确认已读收尾（免除追问提醒）`);
-                  replayPendingWakeReasonsV2(key);
-                } else {
-                  const currentMiss = (wakeConfigMissCount.get(key) ?? 0) + 1;
-                  const maxReminders = Number(cfg.socialV2?.wake?.maxWakeConfigReminders) || 1;
-                  if (currentMiss < maxReminders) {
-                    wakeConfigMissCount.set(key, currentMiss);
-                    pendingWakeKeys.add(key);
-                    armPendingWakeLease(key);
-                    deliverPrompt(key, buildWakeReminderPromptV2(key)).then((result) => {
-                      if (result && result.ok === false) {
-                        pendingWakeKeys.delete(key);
-                        disarmPendingWakeLease(key);
-                      }
-                    }).catch((error) => {
-                      pendingWakeKeys.delete(key);
-                      disarmPendingWakeLease(key);
-                      log(`[reserved2] ${key} 唤醒提醒投递失败: ${error?.message ?? error}`);
-                    });
-                    log(`[reserved2] ${key} 未设置唤醒条件，发送提醒 (${currentMiss}/${maxReminders})`);
-                  } else {
-                    const st = getSocialV2State(key);
-                    acknowledgeMessagesV2(st, readThroughSeqV2(st));
-                    st.wakeConfig = defaultWakeConfigV2(key);
-                    wakeConfigMissCount.delete(key);
-                    saveSocialV2State({ key });
-                    log(`[reserved2] ${key} 未显式收尾，已自动标读并重置为默认潜水唤醒配置`);
-                    replayPendingWakeReasonsV2(key);
-                  }
-                }
-              } else {
-                replayPendingWakeReasonsV2(key);
-              }
-              if (ended.reason.kind === 'completed' && ended.text.trim()) {
-                const plain = mdToPlain(ended.text);
-                if (!plain.trim()) {
-                  log(`agent 回复为空（仅格式/空白）(${key})`);
-                  if (isFarewell) {
-                    const st = socialState(key);
-                    if (st.phase === 'exiting') {
-                      st.phase = 'idle';
-                      st.activeDeadlineAt = 0;
-                      st.activeExitAt = 0;
-                      log(`社交模式：${key} 空退场回合，回到观望`);
-                    }
-                  }
-                  return;
-                }
-                if (isSilentMarker(plain)) {
-                  log(`社交模式：AI 选择静默（${SILENT_MARKER}）(${key})`);
-                  if (isFarewell) {
-                    const st = socialState(key);
-                    if (st.phase === 'exiting') {
-                      st.phase = 'idle';
-                      st.activeDeadlineAt = 0;
-                      st.activeExitAt = 0;
-                      log(`社交模式：${key} 退场选择静默，回到观望`);
-                    }
-                  }
-                  return;
-                }
-                if (sendToolSucceeded) {
-                  log(`工具已发送消息，跳过自动转发 (${key})`);
-                  if (isFarewell) {
-                    const st = socialState(key);
-                    if (st.phase === 'exiting') {
-                      st.phase = 'idle';
-                      st.activeDeadlineAt = 0;
-                      st.activeExitAt = 0;
-                      log(`社交模式：${key} 工具发送后退场完成，回到观望`);
-                    }
-                  }
-                  return;
-                }
-                if (fastEnvelopeHandled || fastEnvelopeMatched) {
-                  return;
-                }
-                if (!isSocialEnabled() && currentMode === 'reserved2') {
-                  const cleanedPrivate = plain.replace(/^\[abuse\|gpt\]\s*/i, '').trim();
-                  const pst = isPrivateSessionKey(key) ? getSocialV2State(key) : null;
-                  const looksInternal = isInternalSummaryOutput(cleanedPrivate);
-                  const canForwardPrivateFallback = Boolean(
-                    isPrivateSessionKey(key)
-                    && !hadExplicitMarkRead
-                    && !hadExplicitWakeConfig
-                    && !isTimerWakeReason(pst?.lastWakeReason)
-                    && (Array.isArray(pst?.unread) && pst.unread.length > 0)
-                    && cleanedPrivate
-                    && !looksInternal,
-                  );
-                  if (!canForwardPrivateFallback) {
-                    const hasSensitiveInternal = shouldAuditKey(key) && (hasKnownTokenFragment(plain) || SENSITIVE_RE.test(plain));
-                    if (hasSensitiveInternal) {
-                      log(`[reserved2] AI 内部输出（不自动转发，已脱敏）(${key})`);
-                      appendActivity(`${key} [reserved2] AI 内部输出（不自动转发，已脱敏）`);
-                    } else {
-                      log(`[reserved2] AI 内部输出（不自动转发）(${key}): ${plain.slice(0, 80)}`);
-                      appendActivity(`${key} [reserved2] AI 内部输出：${plain.slice(0, 80)}${plain.length > 80 ? '…' : ''}`);
-                    }
-                    return;
-                  }
-                  if (shouldBlockSilentReply(key)) {
-                    log(`静默模式，拦截在途回复 (${key})`);
-                    appendActivity(`${key} 静默模式，拦截在途回复`);
-                    return;
-                  }
-                  const hasKnownToken = hasKnownTokenFragment(cleanedPrivate);
-                  const replyGuardCheck = evaluateReplyGuard(cleanedPrivate, { shouldAudit: shouldAuditKey(key), hasKnownTokenFragment });
-                  if (!replyGuardCheck.allowed || (shouldAuditKey(key) && (SENSITIVE_RE.test(cleanedPrivate) || hasKnownToken))) {
-                    const blockReason = replyGuardCheck.reason || `疑似包含敏感信息${hasKnownToken ? '（含会话令牌）' : ''}`;
-                    const safePrev = sanitizeInterceptPreview(cleanedPrivate, { redactSensitiveText, hasKnownTokenFragment });
-                    log(`⚠️ 回复被安全策略拦截 (${key})，${blockReason}`);
-                    appendActivity(`${key} agent 回复被拦截（${blockReason}）${safePrev ? `｜摘要：${safePrev}` : ''}`);
-                    await notifyInterceptedReply({
-                      key,
-                      rawText: cleanedPrivate,
-                      reason: blockReason,
-                      cfg,
-                      sendToQQ,
-                      redactSensitiveText,
-                      hasKnownTokenFragment,
-                      cooldownMap: interceptOwnerCooldowns,
-                      sendSessionNotice: true,
-                      log,
-                    });
-                    return;
-                  }
-                  const snapSeq = readThroughSeqV2(pst);
-                  log(`[reserved2] 私聊未调发送工具，自动兜底转发文本回复 (${key}) ${cleanedPrivate.length} 字`);
-                  appendActivity(`${key} [reserved2] 私聊兜底回复：${cleanedPrivate.slice(0, 80)}${cleanedPrivate.length > 80 ? '…' : ''}`);
-                  await sendToQQ(key, cleanedPrivate, { ai: true });
-                  if (lastSendSucceeded(key)) {
-                    acknowledgeMessagesV2(pst, snapSeq);
-                    recordSentMessagesV2(key, [cleanedPrivate]);
-                    saveSocialV2State({ key });
-                  }
-                  return;
-                }
-                if (shouldBlockSilentReply(key)) {
-                  log(`静默模式，拦截在途回复 (${key})`);
-                  appendActivity(`${key} 静默模式，拦截在途回复`);
-                  if (isFarewell) {
-                    const st = socialState(key);
-                    if (st.phase === 'exiting') {
-                      st.phase = 'idle';
-                      st.activeDeadlineAt = 0;
-                      st.activeExitAt = 0;
-                      log(`社交模式：${key} 静默模式下退场回合被拦截，回到观望`);
-                    }
-                  }
-                  return;
-                }
-                const hasKnownToken = hasKnownTokenFragment(plain);
-                const replyGuardCheck = evaluateReplyGuard(plain, { shouldAudit: shouldAuditKey(key), hasKnownTokenFragment });
-                if (!replyGuardCheck.allowed || (shouldAuditKey(key) && (SENSITIVE_RE.test(plain) || hasKnownToken))) {
-                  const blockReason = replyGuardCheck.reason || `疑似包含敏感信息${hasKnownToken ? '（含会话令牌）' : ''}`;
-                  const safePrev = sanitizeInterceptPreview(plain, { redactSensitiveText, hasKnownTokenFragment });
-                  log(`⚠️ 回复被安全策略拦截 (${key})，${blockReason}`);
-                  appendActivity(`${key} agent 回复被拦截（${blockReason}）${safePrev ? `｜摘要：${safePrev}` : ''}`);
-                  await notifyInterceptedReply({
-                    key,
-                    rawText: plain,
-                    reason: blockReason,
-                    cfg,
-                    sendToQQ,
-                    redactSensitiveText,
-                    hasKnownTokenFragment,
-                    cooldownMap: interceptOwnerCooldowns,
-                    sendSessionNotice: true,
-                    log,
-                  });
-                  if (isFarewell) {
-                    const st = socialState(key);
-                    if (st.phase === 'exiting') {
-                      st.phase = 'idle';
-                      st.activeDeadlineAt = 0;
-                      st.activeExitAt = 0;
-                      log(`社交模式：${key} 退场发言被拦截，回到观望`);
-                    }
-                  }
-                  return;
-                }
-                if (isSocialEnabled()) {
-                  const timeline = planSocialTimeline(plain, cfg.social);
-                  const messages = timeline.main;
-                  log(`agent 回复 (${key}) ${plain.length} 字 → ${messages.length} 条`);
-                  appendActivity(`${key} agent 回复：${messages[0].slice(0, 80)}${messages.length > 1 ? '（分' + messages.length + '条）' : ''}${messages[0].length > 80 ? '…' : ''}`);
-                  if (messages.length > 1) {
-                    await sendBurstToQQ(key, messages, cfg.social);
-                  } else {
-                    await sendToQQ(key, messages[0], { ai: true });
-                  }
-                  const st = socialState(key);
-                  if (isFarewell) {
-                    st.phase = 'idle';
-                    st.activeDeadlineAt = 0;
-                    st.activeExitAt = 0;
-                    log(`社交模式：${key} 退场发言完成，进入观望`);
-                  } else if (st.phase === 'exiting') {
-                    log(`社交模式：${key} 退场期间旧回复完成，保持退场状态`);
-                  } else if (lastSendSucceeded(key)) {
-                    st.lastActiveMessageAt = Date.now();
-                    st.lastAiReplyAt = Date.now();
-                    log(`社交模式：发言完成，刷新活跃时间 (${key})`);
-                  } else {
-                    log(`社交模式：${key} 本轮发言未送达（QQ 发送失败），不刷新活跃时间`);
-                  }
-                } else {
-                  log(`agent 回复 (${key}) ${plain.length} 字`);
-                  appendActivity(`${key} agent 回复：${plain.slice(0, 80)}${plain.length > 80 ? '…' : ''}`);
-                  await sendToQQ(key, plain, { ai: true });
-                }
-              } else if (ended.reason.kind === 'error') {
-                clearPendingRoamCover(key);
-                const isThinkingGuard = Boolean(ended.reason?.thinkingGuardTripped || ended.reason?.error?.thinkingGuardTripped)
-                  || /单步思考超过防卡死上限/.test(String(ended.reason?.message || ended.reason?.error?.message || ''));
-                if (isThinkingGuard) {
-                  log(`🛡️ 触发防长思考熔断 (${key})：${ended.reason?.message || ended.reason?.error?.message || ''}`);
-                  appendActivity(`${key} 🛡️ 防长思考熔断：思考过长已中止，自动脱身`);
-                  if (currentMode === 'reserved2') {
-                    resetThinkingGuardWakeConfig(key);
-                    if (!sendToolSucceeded && !shouldBlockSilentReply(key) && !socialV2.paused) {
-                      const bailoutMsg = '差点被这道难题把 CPU 想冒烟了…这种硬核证明还是交给人类科学家吧，本猫不推了！';
-                      await sendToQQ(key, bailoutMsg, { ai: true }).catch(() => {});
-                      recordSentMessagesV2(key, [bailoutMsg]);
-                    }
-                  } else if (!sendToolSucceeded && !shouldBlockSilentReply(key)) {
-                    await sendToQQ(key, '差点把脑子想冒烟了，这道硬核证明本猫不硬推啦～', { ai: true }).catch(() => {});
-                  }
-                } else {
-                  await reportTurnFailure(key, 'error', ended.reason.error);
-                }
-                if (isFarewell) {
-                  const st = socialState(key);
-                  if (st.phase === 'exiting') {
-                    st.phase = 'idle';
-                    st.activeDeadlineAt = 0;
-                    st.activeExitAt = 0;
-                    log(`社交模式：${key} 退场发言出错，回到观望`);
-                  }
-                }
-              } else if (ended.reason.kind === 'aborted') {
-                await reportTurnFailure(key, 'aborted');
-                if (isFarewell) {
-                  const st = socialState(key);
-                  if (st.phase === 'exiting') {
-                    st.phase = 'idle';
-                    st.activeDeadlineAt = 0;
-                    st.activeExitAt = 0;
-                    log(`社交模式：${key} 退场发言中止，回到观望`);
-                  }
-                }
-              } else if (!ended.text.trim()) {
-                log(`回合完成但无文本 (${key})`);
-                if (isFarewell) {
-                  const st = socialState(key);
-                  if (st.phase === 'exiting') {
-                    st.phase = 'idle';
-                    st.activeDeadlineAt = 0;
-                    st.activeExitAt = 0;
-                    log(`社交模式：${key} 退场回合无文本，回到观望`);
-                  }
-                }
-              }
+              const postWake = handleTurnPostWakeSettlement({
+                key,
+                ended,
+                prevTurnStartAt,
+                fastEnvelopeHandled,
+                fastSilentPreBlocked,
+                sendToolSucceeded,
+                turnNonSendTools,
+                emptyPromiseRetriedKeys,
+                hadExplicitMarkRead,
+                hadExplicitWakeConfig,
+              });
+              if (postWake?.nudgedFollowup) return;
+              await handleLegacyOrFallbackTurnEnd({
+                key,
+                ended,
+                isFarewell,
+                sendToolSucceeded,
+                fastEnvelopeHandled,
+                fastEnvelopeMatched,
+                hadExplicitMarkRead,
+                hadExplicitWakeConfig,
+              });
               } finally {
                 if (!keepPendingRoamCover && key) clearPendingRoamCover(key);
               }
             }
-          } else if ((frame.type === 'question/requested' || frame.type === 'approval/requested') && learnerSessions.has(frame.sessionId)) {
-            try {
-              if (frame.type === 'question/requested') {
-                await api.respond({
-                  clientId: frame.clientId,
-                  eventId: frame.eventId,
-                  outcome: { kind: 'result', value: { answers: frame.questions.map((q) => ({ id: q.id, selected: [], custom: '' })) } },
-                });
-              } else {
-                await api.respond({
-                  clientId: frame.clientId,
-                  eventId: frame.eventId,
-                  outcome: { kind: 'result', value: 'rejected' },
-                });
-              }
-              log('黑话学习会话自动跳过提问/审批');
-            } catch (error) {
-              log('自动响应学习会话提问/审批失败:', error?.message ?? error);
-            }
-          } else if (frame.type === 'question/requested') {
-            const key = reverse.get(frame.sessionId);
-            if (!key) return;
-            if (!isCurrentSession(key, frame.sessionId)) { await cancelPendingEntry({ ...frame, kind: 'question' }); return; }
-            const lines = frame.questions.map((q, i) => {
-              const qText = String(q.question ?? '');
-              const sensitive = shouldAuditKey(key) && SENSITIVE_RE.test(qText);
-              if (sensitive) log(`⚠️ 提问文本含敏感信息，已隐藏 (${key})`);
-              const safeQuestion = sensitive ? '（含敏感信息，已隐藏）' : qText;
-              let s = `${i + 1}. ${safeQuestion}`;
-              if (q.options?.length) {
-                const opts = q.options.map((o) => {
-                  const label = String(o.label ?? '');
-                  const optSensitive = shouldAuditKey(key) && SENSITIVE_RE.test(label);
-                  if (optSensitive) log(`⚠️ 提问选项含敏感信息，已隐藏 (${key})`);
-                  return `「${optSensitive ? '（含敏感信息，已隐藏）' : label}」`;
-                });
-                s += '\n   ' + opts.join(' ');
-              }
-              return s;
-            });
-            await sendToQQ(key, '❓ agent 需要你回答：\n' + lines.join('\n') + '\n（直接回复选项文字或输入你的回答）');
-            await registerPending(key, { kind: 'question', rpcId: envelope.rpcId, sessionId: frame.sessionId, clientId: frame.clientId, eventId: frame.eventId, questions: frame.questions });
-          } else if (frame.type === 'approval/requested') {
-            const key = reverse.get(frame.sessionId);
-            if (!key) return;
-            if (!isCurrentSession(key, frame.sessionId)) { await cancelPendingEntry({ ...frame, kind: 'approval' }); return; }
-            const rawReason = frame.reason ?? '';
-            const sensitiveReason = shouldAuditKey(key) && SENSITIVE_RE.test(rawReason);
-            if (sensitiveReason) log(`⚠️ 审批理由含敏感信息，已隐藏 (${key})`);
-            const safeReason = sensitiveReason ? '（含敏感信息，已隐藏）' : rawReason;
-            const reason = safeReason ? `\n理由：${safeReason}` : '';
-            const rawToolName = frame.toolName ?? '';
-            const sensitiveTool = shouldAuditKey(key) && SENSITIVE_RE.test(rawToolName);
-            if (sensitiveTool) log(`⚠️ 审批工具名含敏感信息，已隐藏 (${key})`);
-            const safeToolName = sensitiveTool ? '（含敏感信息，已隐藏）' : rawToolName;
-            await sendToQQ(key, `🔐 agent 请求审批：${safeToolName}${reason}\n回复「通过」或「拒绝」`);
-            await registerPending(key, { kind: 'approval', rpcId: envelope.rpcId, sessionId: frame.sessionId, clientId: frame.clientId, eventId: frame.eventId, toolName: frame.toolName });
-          } else if (frame.type === 'stream/error') {
-            log('事件流错误:', frame.error);
+          } else {
+            await handleMuxControlRequestFrame(envelope, frame);
           }
   }
 
@@ -1892,67 +1421,7 @@ export function createMuxAndNoticeRuntime({
     }
   }
 
-  function queryConfirmedSlangForLookup(q, sc) {
-    const entries = Array.isArray(getSlangEntries?.()) ? getSlangEntries() : [];
-    const kw = String(q || '').trim().toLowerCase();
-    const scoreHit = (e) => {
-      if (!kw) return 1;
-      const c = String(e.content || e.term || '').toLowerCase();
-      const m = String(e.meaning || '').toLowerCase();
-      const u = String(e.usage || '').toLowerCase();
-      const ex = String(e.example || '').toLowerCase();
-      if (c === kw) return 5;
-      if (c.startsWith(kw)) return 4;
-      if (c.includes(kw)) return 3;
-      if (c.length >= 2 && kw.includes(c)) return 2;
-      if (m.includes(kw) || u.includes(kw) || ex.includes(kw)) return 1;
-      return 0;
-    };
-    return entries
-      .filter((e) => e && (!e.status || e.status === SLANG_STATUS.CONFIRMED) && (e.content || e.term) && e.meaning && slangScopeVisible(e.scope, sc))
-      .map((e, idx) => ({ e, idx, score: scoreHit(e) }))
-      .filter((x) => x.score > 0)
-      .sort((a, b) => b.score - a.score || (Number(b.e.count) || 0) - (Number(a.e.count) || 0) || b.idx - a.idx)
-      .slice(0, 6)
-      .map((x) => x.e);
-  }
 
-  function handleInlineHostLookup({ sessionKey, lookupEnv } = {}) {
-    const cfg = getCfg();
-    const socialV2 = getSocialV2();
-    const key = String(sessionKey || '').trim();
-    if (!key || !lookupEnv || lookupEnv.kind !== 'lookup') return { handled: false };
-    if (cfg.socialV2?.fastPath?.inlineExternalLookup === false) return { handled: false };
-    if (getCurrentMode() !== 'reserved2' || socialV2?.paused || !v2SessionAllowed(key)) {
-      return { handled: false };
-    }
-    const canonFastKey = canonicalV2Key(key) || key;
-    if (hostLookupUsedKeys.has(canonFastKey)) {
-      return { handled: false, quotaExhausted: true };
-    }
-    hostLookupUsedKeys.add(canonFastKey);
-    const stFast = getSocialV2State(key);
-    const lkp = executeHostLookup({
-      lookupEnv,
-      key,
-      readThroughSeq: readThroughSeqV2(stFast),
-      sqliteMemory,
-      querySlangFn: queryConfirmedSlangForLookup,
-      sanitize: sanitizeUntrustedText,
-    });
-    const prevLease = activeTurnReadOnlyLeases.get(canonFastKey);
-    if (prevLease) {
-      activeTurnReadOnlyLeases.set(canonFastKey, { ...prevLease, expiresAt: Date.now() + 90_000 });
-    }
-    log(`[reserved2] ⚡ 同栈原位代查 <lookup type="${lkp.lookupType}" query="${lkp.query}"/> (${key}, 命中 ${lkp.hitCount} 条)，0 拆建热续写二跳`);
-    return {
-      handled: true,
-      lookupType: lkp.lookupType,
-      query: lkp.query,
-      hitCount: lkp.hitCount,
-      continuationPrompt: lkp.continuationPrompt,
-    };
-  }
 
   return {
     cancelPendingEntry,

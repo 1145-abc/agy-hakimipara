@@ -36,10 +36,19 @@ export async function executeClientLsTurnMethod(session, job) {
     const turnEffort = session.effort ?? this.defaultEffort;
     // client-ls 会话在服务端强绑定创建时的模型；若目标模型与已绑模型不一致，自动归档旧会话并新建会话，
     // 防止 Claude 等模型额度耗尽后切到 Gemini 仍续聊旧 Claude conversationId。
-    if (session.conversationId && session.conversationModel && session.conversationModel !== turnModel) {
+    if (
+      session.conversationId
+      && (
+        String(session.conversationId).startsWith('ext-')
+        || (session.conversationModel && session.conversationModel !== turnModel)
+      )
+    ) {
       const oldConvId = session.conversationId;
-      const prevBoundModel = session.conversationModel;
-      if (!this._hasCustomSpawn) {
+      const prevBoundModel = session.conversationModel || 'external';
+      const isExtOld = String(oldConvId).startsWith('ext-');
+      if (isExtOld) {
+        this._externalConvStore.delete(oldConvId);
+      } else if (!this._hasCustomSpawn) {
         void archiveClientConversationQuietly(oldConvId, {
           fetchImpl: this._fetch,
           homeDir: this._homeDir,
@@ -50,10 +59,12 @@ export async function executeClientLsTurnMethod(session, job) {
       session.convTurns = 0;
       session.lastPromptTokens = 0;
       session.rotationCount = (Number(session.rotationCount) || 0) + 1;
-      session.lastRotationReason = `切换模型 ${prevBoundModel} -> ${turnModel}`;
+      session.lastRotationReason = isExtOld
+        ? `外部备用会话切回 Client-LS (${turnModel})`
+        : `切换模型 ${prevBoundModel} -> ${turnModel}`;
       session.updatedAt = Date.now();
       this._saveState();
-      this.log(`[agy-client] 检测到会话 ${this._resolveSessionKey(sessionId) || sessionId} 模型变更 (${prevBoundModel} -> ${turnModel})，已自动归档旧会话并准备新建会话`);
+      this.log(`[agy-client] 检测到会话 ${this._resolveSessionKey(sessionId) || sessionId} ${session.lastRotationReason}，已清理旧会话并准备新建会话`);
     }
     const startedAt = Date.now();
     const hadExistingConv = Boolean(session.conversationId);
@@ -345,8 +356,8 @@ export async function executeClientLsTurnMethod(session, job) {
       finishInputSample(session, job, hadExistingConv);
       session.convTurns = (Number(session.convTurns) || 0) + 1;
       session.lastTurnEndedAt = Date.now();
+      const needSeedFlush = Boolean(this.stateFile && !this._stateFileSeeded);
       this._saveState();
-      if (this.stateFile && !this._stateFileSeeded) await this.flushStateAsync();
       if ((result?.response && !emittedAnyAssistantText) || (normFinalUsage && !emittedAnyUsage)) {
         this._emitSessionEvent(sessionId, 'assistant/message', {
           turn: turnNumber,
@@ -359,6 +370,9 @@ export async function executeClientLsTurnMethod(session, job) {
             content: (result?.response && !emittedAnyAssistantText) ? [{ type: 'text', text: result.response }] : [],
           },
         });
+      }
+      if (needSeedFlush) {
+        await this.flushStateAsync();
       }
 
       this._emitLive({
@@ -804,8 +818,8 @@ export async function executeExternalApiTurnMethod(session, job, provider = 'ope
       finishInputSample(session, job, hadExistingConv);
       session.convTurns = (Number(session.convTurns) || 0) + 1;
       session.lastTurnEndedAt = Date.now();
+      const needSeedFlush = Boolean(this.stateFile && !this._stateFileSeeded);
       this._saveState();
-      if (this.stateFile && !this._stateFileSeeded) await this.flushStateAsync();
 
       if ((result?.response && !emittedAnyAssistantText) || (normFinalUsage && !emittedAnyUsage)) {
         this._emitSessionEvent(sessionId, 'assistant/message', {
@@ -819,6 +833,9 @@ export async function executeExternalApiTurnMethod(session, job, provider = 'ope
             content: (result?.response && !emittedAnyAssistantText) ? [{ type: 'text', text: result.response }] : [],
           },
         });
+      }
+      if (needSeedFlush) {
+        await this.flushStateAsync();
       }
 
       this._emitLive({

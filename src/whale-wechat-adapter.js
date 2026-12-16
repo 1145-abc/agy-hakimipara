@@ -70,6 +70,7 @@ export const WHALE_PROTOCOL_EXACT_PATHS = new Set([
   '/webhook/wechat',
   '/api/bridge/heartbeat',
   '/api/wechat/contacts/sync',
+  '/api/wechat/send-permission',
   '/api/vision',
   '/api/stickers/gate',
   '/api/stickers/pending',
@@ -118,6 +119,7 @@ export const DEFAULT_WHALE_WEBHOOK_CONFIG = Object.freeze({
   dedicatedPort: 0,
   dockerBindAll: false,
   replyTimeoutMs: 120_000,
+  streamFirstBubble: false,
   stickerStagingDir: '',
   managedLauncher: DEFAULT_WHALE_MANAGED_LAUNCHER_CONFIG,
 });
@@ -163,6 +165,7 @@ export function normalizeWhaleWebhookConfig(raw = {}, existing = DEFAULT_WHALE_W
     dedicatedPort,
     dockerBindAll: pickBool('dockerBindAll', false),
     replyTimeoutMs,
+    streamFirstBubble: pickBool('streamFirstBubble', false),
     stickerStagingDir,
     managedLauncher: normalizeWhaleManagedLauncherConfig(
       src.managedLauncher !== undefined ? src.managedLauncher : prev.managedLauncher,
@@ -892,14 +895,24 @@ export function createWhaleWeChatAdapter({
     if (st.size > 50 * 1024 * 1024) {
       throw new Error('待发送微信文件超过 50MB 安全上限');
     }
-    const baseName = customFileName || path.basename(resolvedSrc);
-    if (!sendAsFile && st.size <= MAX_STICKER_STAGE_BYTES && /\.(?:png|jpe?g|gif|webp)$/i.test(baseName)) {
+    const srcExt = path.extname(resolvedSrc);
+    const baseName = (customFileName && !path.extname(customFileName) && srcExt)
+      ? `${customFileName}${srcExt}`
+      : (customFileName || path.basename(resolvedSrc));
+    if (
+      !sendAsFile
+      && st.size <= MAX_STICKER_STAGE_BYTES
+      && (/\.(?:png|jpe?g|gif|webp)$/i.test(baseName) || !path.extname(baseName))
+    ) {
       const buf = fs.readFileSync(resolvedSrc);
-      if (detectImageFormatFromBytes(buf)) {
+      const detectedFmt = detectImageFormatFromBytes(buf);
+      if (detectedFmt) {
+        const ext = detectedFmt.ext || '.png';
+        const imgFileName = path.extname(baseName) ? baseName : `${baseName}${ext}`;
         const job = enqueueStickerOrImageBuffer({
           target: rec,
           buffer: buf,
-          hintId: baseName,
+          hintId: imgFileName,
           initialStatus: 'pending',
         });
         const baseImgRes = {
@@ -908,7 +921,7 @@ export function createWhaleWeChatAdapter({
           transport: 'sticker_outbox',
           jobId: job.id,
           actionId: job.id,
-          fileName: baseName,
+          fileName: imgFileName,
           bytes: st.size,
         };
         if (waitMs > 0) {
@@ -1365,9 +1378,33 @@ export function createWhaleWeChatAdapter({
     return null;
   }
 
-  async function runSingleLearnerPrompt(api, turnSessionId, promptText, timeoutMs, previewText = '') {
+  async function runSingleLearnerPrompt(api, turnSessionId, promptText, timeoutMs, previewText = '', opts = {}) {
     learnerCollectors.delete(turnSessionId);
-    const waitP = waitLearnerTurn(turnSessionId, timeoutMs);
+    const onFirstBubble = typeof opts?.onFirstBubble === 'function' ? opts.onFirstBubble : null;
+    let earlyResolved = false;
+    let resolveEarly = null;
+    const earlyPromise = onFirstBubble
+      ? new Promise((resolve) => { resolveEarly = resolve; })
+      : null;
+    const waitOpts = onFirstBubble
+      ? {
+          onDelta: ({ fullText }) => {
+            if (earlyResolved || !fullText) return;
+            const delimIdx = fullText.indexOf('||');
+            if (delimIdx <= 0) return;
+            const firstRaw = fullText.slice(0, delimIdx).trim();
+            if (!firstRaw) return;
+            const acceptedBubble = onFirstBubble(firstRaw);
+            if (acceptedBubble) {
+              earlyResolved = true;
+              resolveEarly?.(acceptedBubble);
+            }
+          },
+        }
+      : undefined;
+    const waitP = waitOpts
+      ? waitLearnerTurn(turnSessionId, timeoutMs, waitOpts)
+      : waitLearnerTurn(turnSessionId, timeoutMs);
     let needStop = true;
     try {
       const accepted = await api.sessions.prompt({
@@ -1381,6 +1418,22 @@ export function createWhaleWeChatAdapter({
         waitP.catch(() => {});
         needStop = false;
         return { ok: false, error: accepted?.result?.error?.message || '推理请求被拒绝' };
+      }
+      if (earlyPromise) {
+        const winner = await Promise.race([
+          waitP.then((raw) => ({ kind: 'full', raw })),
+          earlyPromise.then((firstBubble) => ({ kind: 'early', firstBubble })),
+        ]);
+        if (winner.kind === 'early') {
+          needStop = false;
+          return {
+            ok: true,
+            earlyFirstBubble: winner.firstBubble,
+            fullTurnPromise: waitP.then((r) => String(r || '')),
+          };
+        }
+        needStop = false;
+        return { ok: true, rawReply: String(winner.raw || '') };
       }
       const rawReply = await waitP;
       needStop = false;
@@ -1569,11 +1622,15 @@ export function createWhaleWeChatAdapter({
     const executeTurn = async () => {
       const api = getApi();
       const turnSessionId = `whale-wx:${sessionKey}`;
+      try {
+        api?.prewarmSessionForUpcomingTurn?.(turnSessionId, { reason: 'whale_webhook_inbound' });
+      } catch {}
       const prevChain = genericChannelLocks.get(turnSessionId) || Promise.resolve();
       let releaseLock;
       const nextChain = new Promise((r) => { releaseLock = r; });
       const chainEntry = prevChain.then(() => nextChain);
       genericChannelLocks.set(turnSessionId, chainEntry);
+      let lockHeldByAsyncTail = false;
       await prevChain;
 
       try {
@@ -1661,15 +1718,25 @@ export function createWhaleWeChatAdapter({
             + '严禁许下“稍等我去查/马上帮你画”等无法当场完成的空头承诺；若判断无需接话请只输出 [SILENT]。',
         ].join('');
 
+        // 前缀缓存友好排序：稳定角色卡/语法约定/长期共享记忆固定在头部，每分钟跳变的陪伴时钟/最近上下文放尾部
         const fullPrompt = [
           roleSection,
+          actionSyntaxNote,
+          sharedBlock ? sharedBlock.trim() : '',
           [compLine, schedLine].filter(Boolean).join('\n'),
           sqliteBlock,
-          sharedBlock ? sharedBlock.trim() : '',
           historyLines ? `【近期对话上下文】\n${historyLines}` : '',
           `【${sceneTitle}】\n${isOwnerSpeaker ? '[主人] ' : ''}${sanitizeUntrustedText(senderName)}${quoteNote}：${sanitizeUntrustedText(effectiveText)}`,
-          actionSyntaxNote,
         ].filter(Boolean).join('\n\n');
+
+        const enableStreamFirstBubble = Boolean(wCfg.streamFirstBubble === true || body.stream_async === true);
+        const isTextSensitive = (txt) => {
+          if (!txt) return false;
+          const tokPrefixLeak = Boolean(
+            wCfg.inboundToken && wCfg.inboundToken.length >= 12 && txt.includes(wCfg.inboundToken.slice(0, 12)),
+          );
+          return SENSITIVE_RE.test(txt) || hasKnownTokenFragment(txt) || tokPrefixLeak;
+        };
 
         const firstRun = await runSingleLearnerPrompt(
           api,
@@ -1677,9 +1744,92 @@ export function createWhaleWeChatAdapter({
           fullPrompt,
           wCfg.replyTimeoutMs || 120_000,
           `[微信4.x] ${senderName}：${effectiveText.slice(0, 60)}`,
+          enableStreamFirstBubble
+            ? {
+                onFirstBubble: (candidateRaw) => {
+                  if (detectEmptyToolPromise(candidateRaw, { nonSendToolCount: 0, alreadyRetried: false }).matched) {
+                    return '';
+                  }
+                  const candParsed = parseWhaleModelReply(candidateRaw);
+                  if (candParsed.silent || candParsed.bubbles.length === 0) return '';
+                  const firstText = redactKnownTokensOnly(candParsed.bubbles[0] || '').trim();
+                  if (!firstText || isTextSensitive(firstText)) return '';
+                  return firstText;
+                },
+              }
+            : undefined,
         );
         if (!firstRun.ok) {
           return { status: 500, payload: { ok: false, error: firstRun.error } };
+        }
+        if (firstRun.earlyFirstBubble && firstRun.fullTurnPromise) {
+          const earlyBubble = firstRun.earlyFirstBubble;
+          lockHeldByAsyncTail = true;
+          if (msgId) rememberMsgId(msgId);
+          runtimeState.totalReplied += 1;
+          void firstRun.fullTurnPromise
+            .then(async (completedRaw) => {
+              const fullParsed = parseWhaleModelReply(String(completedRaw || ''));
+              const allSafe = fullParsed.bubbles.map((b) => redactKnownTokensOnly(b).trim()).filter(Boolean);
+              const tailBubbles = [];
+              for (let i = 0; i < allSafe.length; i += 1) {
+                if (i === 0 && allSafe[i] === earlyBubble) continue;
+                if (!isTextSensitive(allSafe[i])) tailBubbles.push(allSafe[i]);
+              }
+              for (const tb of tailBubbles) {
+                try { enqueueAsyncTextMessage({ target: activeChatRecord, text: tb }); } catch {}
+              }
+              let tailSticker = false;
+              if (fullParsed.stickerRef && typeof resolveStickerBufferFn === 'function') {
+                try {
+                  const stkData = await resolveStickerBufferFn(fullParsed.stickerRef, sessionKey);
+                  if (stkData?.buffer) {
+                    enqueueStickerOrImageBuffer({
+                      target: activeChatRecord,
+                      buffer: stkData.buffer,
+                      hintId: stkData.id || fullParsed.stickerRef,
+                      initialStatus: 'pending',
+                    });
+                    tailSticker = true;
+                  }
+                } catch {}
+              }
+              if (fullParsed.pat) {
+                try {
+                  enqueuePatAction(activeChatRecord);
+                  runtimeState.totalPatsSent += 1;
+                } catch {}
+              }
+              if (sqliteMemory && cfg.socialV2?.memoryV2?.enabled !== false) {
+                try {
+                  sqliteMemory.noteRoleBondTurn?.({ roleName: activeRoleName, scope: sessionKey, userId: String(senderNumId), ownerInterop, peerName: userLabel });
+                  sqliteMemory.applyRoleBondTagsForSession?.(sessionKey, String(completedRaw || ''), { roleName: activeRoleName, userId: String(senderNumId), peerName: userLabel, ownerInterop });
+                } catch {}
+              }
+              const summaryParts = [[earlyBubble, ...tailBubbles].join('\n'), tailSticker ? `[表情包:${fullParsed.stickerRef}]` : '', fullParsed.pat ? '[拍一拍]' : ''].filter(Boolean).join(' ');
+              recordConversationHistory({ sessionKey, isGroup, groupNumId, senderNumId: 'self', senderName: cfg.wechat?.selfName || '我', text: summaryParts, isOwner: false, isDirectToBot: false, isSelf: true });
+              if (isOwnerPrivate && typeof onOwnerCrossChannelBubble === 'function') {
+                try { onOwnerCrossChannelBubble(sessionKey, 'out', summaryParts); } catch {}
+              }
+              appendActivity(`[微信4.x·流式首泡] ${chatTitle} · ${senderName} -> ${summaryParts.slice(0, 50)}`);
+            })
+            .catch(() => {})
+            .finally(() => {
+              releaseLock?.();
+              if (genericChannelLocks.get(turnSessionId) === chainEntry) genericChannelLocks.delete(turnSessionId);
+            });
+          return {
+            status: 200,
+            payload: {
+              ok: true,
+              action: 'reply',
+              reply: earlyBubble,
+              bubbles: [earlyBubble],
+              streamedFirstBubble: true,
+              sessionKey,
+              role: activeRoleName,
+            },
+          };
         }
         let rawReply = firstRun.rawReply;
 
@@ -1827,9 +1977,11 @@ export function createWhaleWeChatAdapter({
           },
         };
       } finally {
-        releaseLock();
-        if (genericChannelLocks.get(turnSessionId) === chainEntry) {
-          genericChannelLocks.delete(turnSessionId);
+        if (!lockHeldByAsyncTail) {
+          releaseLock();
+          if (genericChannelLocks.get(turnSessionId) === chainEntry) {
+            genericChannelLocks.delete(turnSessionId);
+          }
         }
       }
     };
@@ -2117,6 +2269,172 @@ export function createWhaleWeChatAdapter({
       const body = await readBody({ maxBytes: 9_000_000 });
       const outcome = await handleVisionRequest(body);
       sendJson(outcome.payload, outcome.status || 200, { safeError: true });
+      return true;
+    }
+
+    // 6b. POST/GET /api/wechat/send-permission（新版 whale_girl sender_mixin 发送前向内核二次确认发言范围）
+    if ((req.method === 'POST' || req.method === 'GET') && pathname === '/api/wechat/send-permission') {
+      const auth = verifyAuth(req, urlObj, { allowRecentLoopbackSession: true, isLoopback });
+      if (!auth.ok) {
+        sendJson({ ok: false, allowed: false, allow: false, permitted: false, canSend: false, error: auth.error }, auth.status || 401);
+        return true;
+      }
+      const body = req.method === 'POST' ? await readBody().catch(() => ({})) : {};
+      const pickFirst = (...vals) => {
+        for (const v of vals) {
+          if (v !== undefined && v !== null && String(v).trim() !== '') return String(v).trim();
+        }
+        return '';
+      };
+      const sp = urlObj?.searchParams;
+      const rawId = pickFirst(
+        body?.chat_id, body?.chatId, body?.wxid, body?.chatUsername, body?.chat_username,
+        body?.username, body?.target_id, body?.targetId, body?.target, body?.to, body?.peer,
+        sp?.get?.('chat_id'), sp?.get?.('chatId'), sp?.get?.('wxid'), sp?.get?.('chatUsername'), sp?.get?.('target'),
+      );
+      const rawName = pickFirst(
+        body?.chat, body?.chat_title, body?.chatTitle, body?.name, body?.title,
+        body?.who, body?.remark, body?.nickname,
+        sp?.get?.('chat'), sp?.get?.('chat_title'), sp?.get?.('name'), sp?.get?.('who'),
+      );
+      const rawType = pickFirst(body?.chat_type, body?.chatType, body?.type, sp?.get?.('chat_type'), sp?.get?.('chatType')).toLowerCase();
+      let hintIsGroup = null;
+      if (body?.is_group === true || body?.isGroup === true || rawType === 'group') {
+        hintIsGroup = true;
+      } else if (body?.is_group === false || body?.isGroup === false || ['private', 'dm', 'friend', 'single'].includes(rawType)) {
+        hintIsGroup = false;
+      } else if (/@chatroom$/i.test(rawId)) {
+        hintIsGroup = true;
+      }
+
+      const stripGroupCountSuffix = (s) => String(s || '').trim().replace(/\s*[\(（]\d+[\)）]\s*$/, '').trim();
+      idStore._reloadIfChanged(false);
+      let rec = null;
+      if (rawId) {
+        const bare = rawId.replace(/^[gp]:/, '');
+        if (hintIsGroup === true) rec = idStore.byScopedKey.get(`g:${bare}`) || null;
+        else if (hintIsGroup === false) rec = idStore.byScopedKey.get(`p:${bare}`) || null;
+        if (!rec) rec = idStore.findByWxid(rawId) || idStore.getBySessionKey(rawId);
+        if (!rec && /^\d+$/.test(rawId)) rec = idStore.getByNumericId(Number(rawId));
+      }
+      if (!rec && (rawId || rawName)) {
+        const needles = new Set(
+          [rawId, rawName, stripGroupCountSuffix(rawId), stripGroupCountSuffix(rawName)]
+            .map((s) => String(s || '').trim().toLowerCase())
+            .filter(Boolean),
+        );
+        let fallbackRec = null;
+        for (const cand of idStore.byScopedKey.values()) {
+          const hay = [
+            cand.wxid, cand.key, cand.wechatId, cand.name, cand.remark,
+            stripGroupCountSuffix(cand.name), stripGroupCountSuffix(cand.remark),
+          ]
+            .map((s) => String(s || '').trim().toLowerCase())
+            .filter(Boolean);
+          if (hay.some((h) => needles.has(h))) {
+            if (hintIsGroup === null || Boolean(cand.is_group) === hintIsGroup) {
+              rec = cand;
+              break;
+            }
+            if (!fallbackRec) fallbackRec = cand;
+          }
+        }
+        if (!rec && fallbackRec) rec = fallbackRec;
+      }
+      if (!rec && (rawId || rawName)) {
+        const needleSet = new Set([rawId, rawName].map((s) => String(s || '').trim().toLowerCase()).filter(Boolean));
+        const matchOutboxSession = (iter, getFields) => {
+          for (const item of iter) {
+            const fields = getFields(item).map((s) => String(s || '').trim().toLowerCase()).filter(Boolean);
+            if (fields.some((f) => needleSet.has(f)) && item?.sessionKey) {
+              return idStore.getBySessionKey(item.sessionKey);
+            }
+          }
+          return null;
+        };
+        rec = matchOutboxSession(textOutboxQueue.values(), (it) => [it.wxid, it.name])
+          || matchOutboxSession(stickerJobs.values(), (it) => [it.chatUsername, it.chat])
+          || matchOutboxSession(careOutboxQueue.values(), (it) => [it.wxid, it.name])
+          || matchOutboxSession(bridgeActionQueue.values(), (it) => [it.chatUsername, it.chat]);
+      }
+
+      const cfg = getCfg() || {};
+      const socialV2 = getSocialV2();
+      const rs = readRoleState() || {};
+      const modeNow = getCurrentMode();
+      const effectiveIsGroup = rec ? Boolean(rec.is_group) : Boolean(hintIsGroup);
+      const rawOwnerCfg = String(cfg.wechat?.ownerWechatId || '').trim().toLowerCase();
+      const ownerMatchCandidates = [
+        rec?.id != null ? String(rec.id) : '',
+        rawId,
+        rawName,
+        rec?.wxid,
+        rec?.key,
+        rec?.wechatId,
+        rec?.name,
+        rec?.remark,
+      ]
+        .map((s) => String(s || '').trim())
+        .filter(Boolean);
+      const isOwnerTarget = !effectiveIsGroup && Boolean(
+        ownerMatchCandidates.some((c) => isOwnerUser(c, 'wechat'))
+        || (rawOwnerCfg && ownerMatchCandidates.some((c) => c.toLowerCase() === rawOwnerCfg)),
+      );
+
+      let allowSend = false;
+      let reason = 'not_in_whitelist';
+      let scope = wCfg.bypassWhitelist === true ? 'all' : 'whitelist';
+
+      if (!wCfg.enabled) {
+        allowSend = false;
+        reason = 'adapter_disabled';
+      } else if (socialV2?.paused) {
+        allowSend = false;
+        reason = 'paused';
+      } else if (rs.mode === 'silent' && !isOwnerTarget) {
+        allowSend = false;
+        reason = 'silent_mode';
+      } else if (modeNow === 'closed-agent' && !isOwnerTarget) {
+        allowSend = false;
+        reason = 'closed_agent_mode';
+      } else if (!rawId && !rawName) {
+        allowSend = true;
+        reason = wCfg.bypassWhitelist === true ? 'bypass_whitelist' : 'global_ready';
+      } else if (isOwnerTarget) {
+        allowSend = true;
+        reason = 'owner_private';
+        scope = 'owner';
+      } else if (wCfg.bypassWhitelist === true) {
+        allowSend = true;
+        reason = 'bypass_whitelist';
+        scope = 'all';
+      } else if (rec) {
+        allowSend = Boolean(allowed(effectiveIsGroup ? 'group' : 'private', String(rec.id), cfg, 'wechat'));
+        reason = allowSend ? 'whitelisted' : 'not_in_whitelist';
+      } else {
+        allowSend = Boolean(allowed(effectiveIsGroup ? 'group' : 'private', rawId || rawName, cfg, 'wechat'));
+        reason = allowSend ? 'allow_all_when_empty' : 'not_in_whitelist';
+      }
+
+      sendJson({
+        ok: true,
+        allowed: allowSend,
+        allow: allowSend,
+        permitted: allowSend,
+        canSend: allowSend,
+        can_send: allowSend,
+        confirmed: allowSend,
+        decision: allowSend ? 'allow' : 'deny',
+        action: allowSend ? 'allow' : 'block',
+        status: allowSend ? 'allowed' : 'blocked',
+        scope,
+        reason,
+        isOwner: isOwnerTarget,
+        isGroup: effectiveIsGroup,
+        chatId: rec?.wxid || rawId || '',
+        chat: rec?.name || rawName || rawId || '',
+        sessionKey: rec?.sessionKey || '',
+      }, 200);
       return true;
     }
 

@@ -202,12 +202,55 @@ export function createStickerLibraryRuntime({
     return out;
   }
 
+  const MAX_LOCAL_STICKER_CACHE_ENTRIES = 24;
+  const MAX_LOCAL_STICKER_CACHE_BYTES = 16 * 1024 * 1024;
+  const MAX_LOCAL_STICKER_CACHE_ITEM_BYTES = 4 * 1024 * 1024;
+  const localStickerBufferCache = new Map();
+  let localStickerCacheBytes = 0;
+
+  function evictLocalStickerCacheKey(cacheKey) {
+    const prev = localStickerBufferCache.get(cacheKey);
+    if (!prev) return;
+    localStickerBufferCache.delete(cacheKey);
+    localStickerCacheBytes = Math.max(0, localStickerCacheBytes - prev.buffer.length);
+  }
+
+  function putLocalStickerCache(cacheKey, record) {
+    evictLocalStickerCacheKey(cacheKey);
+    if (record.buffer.length <= 0 || record.buffer.length > MAX_LOCAL_STICKER_CACHE_ITEM_BYTES) {
+      return;
+    }
+    while (
+      localStickerBufferCache.size >= MAX_LOCAL_STICKER_CACHE_ENTRIES
+      || (localStickerBufferCache.size > 0 && localStickerCacheBytes + record.buffer.length > MAX_LOCAL_STICKER_CACHE_BYTES)
+    ) {
+      const oldestKey = localStickerBufferCache.keys().next().value;
+      if (!oldestKey) break;
+      evictLocalStickerCacheKey(oldestKey);
+    }
+    localStickerBufferCache.set(cacheKey, record);
+    localStickerCacheBytes += record.buffer.length;
+  }
+
   async function readStickerImageBuffer(entry) {
     const url = String(entry?.url || '').trim();
     if (!url) throw new Error(`表情 ${entry?.id || ''} 没有可发送的图片地址`);
     if (url.startsWith('local://')) {
       const rel = url.slice('local://'.length).replace(/^\/+/, '');
       if (!rel || rel.includes('\0')) throw new Error('无效的本地表情路径');
+      const cacheKey = `${path.resolve(userStickersDir)}|${path.resolve(builtinStickersDir)}|${rel}`;
+      const cached = localStickerBufferCache.get(cacheKey);
+      if (cached) {
+        try {
+          const st = fs.statSync(cached.resolved);
+          if (st.isFile() && st.size === cached.size && st.mtimeMs === cached.mtimeMs) {
+            localStickerBufferCache.delete(cacheKey);
+            localStickerBufferCache.set(cacheKey, cached);
+            return { buffer: cached.buffer, fromCache: true };
+          }
+        } catch {}
+        evictLocalStickerCacheKey(cacheKey);
+      }
       const candidateRoots = [...new Set([userStickersDir, builtinStickersDir].map((d) => path.resolve(d)))];
       let resolved = '';
       for (const rootDir of candidateRoots) {
@@ -226,7 +269,14 @@ export function createStickerLibraryRuntime({
       const stat = fs.statSync(resolved);
       if (!stat.isFile()) throw new Error(`无效的本地表情文件：${rel}`);
       if (stat.size > maxMediaBytes) throw new Error(`本地表情过大（超过 ${Math.round(maxMediaBytes / 1024 / 1024)}MB）`);
-      return { buffer: fs.readFileSync(resolved) };
+      const buffer = fs.readFileSync(resolved);
+      putLocalStickerCache(cacheKey, {
+        resolved,
+        size: stat.size,
+        mtimeMs: stat.mtimeMs,
+        buffer,
+      });
+      return { buffer };
     }
     return safeFetchBuffer(url, maxMediaBytes, { allowPorts: mediaFetchAllowPorts });
   }

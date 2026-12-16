@@ -176,29 +176,53 @@ export function inspectExternalBridgeDir(rawDir) {
     return null;
   }
 
+  const hasBridgeModulesInDir = (dir) => Boolean(
+    dir
+    && fs.existsSync(path.join(dir, 'engine.py'))
+    && (
+      fs.existsSync(path.join(dir, '__main__.py'))
+      || fs.existsSync(path.join(dir, 'app.py'))
+    ),
+  );
+  const hasBridgeAtRoot = (dir) => Boolean(
+    hasBridgeModulesInDir(path.join(dir, 'bridge'))
+    || (
+      hasBridgeModulesInDir(dir)
+      && (
+        fs.existsSync(path.join(dir, 'bridge_log.py'))
+        || fs.existsSync(path.join(dir, 'config.py'))
+      )
+    ),
+  );
+
   // 若用户直接填到了 .../bridge 子目录或 .../runtime/python 子目录，自动向上归一到软件根目录
-  if (path.basename(root).toLowerCase() === 'bridge' && fs.existsSync(path.join(root, '__main__.py'))) {
+  if (path.basename(root).toLowerCase() === 'bridge' && hasBridgeModulesInDir(root)) {
     root = path.dirname(root);
   } else if (
     path.basename(root).toLowerCase() === 'python'
-    && (fs.existsSync(path.join(path.dirname(root), 'bridge', '__main__.py'))
-      || fs.existsSync(path.join(path.dirname(path.dirname(root)), 'bridge', '__main__.py')))
+    && (hasBridgeAtRoot(path.dirname(root)) || hasBridgeAtRoot(path.dirname(path.dirname(root))))
   ) {
-    root = fs.existsSync(path.join(path.dirname(root), 'bridge', '__main__.py'))
+    root = hasBridgeAtRoot(path.dirname(root))
       ? path.dirname(root)
       : path.dirname(path.dirname(root));
   }
 
   let bridgeParentDir = '';
-  if (fs.existsSync(path.join(root, 'bridge', '__main__.py')) && fs.existsSync(path.join(root, 'bridge', 'engine.py'))) {
+  let bridgePkgDir = '';
+  if (hasBridgeModulesInDir(path.join(root, 'bridge'))) {
     bridgeParentDir = root;
-  } else if (
-    fs.existsSync(path.join(root, 'transport-source', 'bridge', '__main__.py'))
-    && fs.existsSync(path.join(root, 'transport-source', 'bridge', 'engine.py'))
-  ) {
+    bridgePkgDir = path.join(root, 'bridge');
+  } else if (hasBridgeModulesInDir(path.join(root, 'transport-source', 'bridge'))) {
     bridgeParentDir = path.join(root, 'transport-source');
+    bridgePkgDir = path.join(root, 'transport-source', 'bridge');
+  } else if (
+    hasBridgeModulesInDir(root)
+    && (fs.existsSync(path.join(root, 'bridge_log.py')) || fs.existsSync(path.join(root, 'config.py')))
+  ) {
+    bridgeParentDir = root;
+    bridgePkgDir = root;
   }
-  if (!bridgeParentDir) return null;
+  if (!bridgeParentDir || !bridgePkgDir) return null;
 
   const isWebrige = Boolean(
     fs.existsSync(path.join(root, 'Webrige.exe'))
@@ -233,9 +257,9 @@ export function inspectExternalBridgeDir(rawDir) {
     ? 'webrige'
     : (isWhaleGirl && !isWebrige ? 'whale_girl' : (pythonExe.includes(`${path.sep}runtime${path.sep}`) ? 'whale_girl' : 'webrige'));
   const wechatautoVersion = probeWechatAutoDriverVersion(root, pythonExe);
-  const hasBgSender = fs.existsSync(path.join(bridgeParentDir, 'bridge', 'bg_sender.py'));
-  const hasStickerMixin = fs.existsSync(path.join(bridgeParentDir, 'bridge', 'sticker_mixin.py'));
-  const hasVoiceMixin = fs.existsSync(path.join(bridgeParentDir, 'bridge', 'voice_mixin.py'));
+  const hasBgSender = fs.existsSync(path.join(bridgePkgDir, 'bg_sender.py'));
+  const hasStickerMixin = fs.existsSync(path.join(bridgePkgDir, 'sticker_mixin.py'));
+  const hasVoiceMixin = fs.existsSync(path.join(bridgePkgDir, 'voice_mixin.py'));
 
   return {
     ok: true,
@@ -243,7 +267,7 @@ export function inspectExternalBridgeDir(rawDir) {
     label: flavor === 'webrige' ? 'Webrige' : 'whale_girl',
     installRoot: root,
     bridgeParentDir,
-    bridgePkgDir: path.join(bridgeParentDir, 'bridge'),
+    bridgePkgDir,
     pythonExe,
     wechatautoVersion: wechatautoVersion || '',
     driverVersion: wechatautoVersion || '',
@@ -398,6 +422,10 @@ export function buildHakimiBridgeBootstrapPy() {
   return `#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """AGY Hakimi Clean-Room Managed Bootstrap for External WeChat 4.x Bridge."""
+import builtins
+import importlib
+import inspect
+import io
 import json
 import os
 import sys
@@ -405,9 +433,114 @@ import threading
 import time
 import urllib.request
 
+def _detect_top_level_layout(bridge_pkg, bridge_parent):
+    if os.path.isfile(os.path.join(bridge_pkg, "bridge_log.py")):
+        return True
+    if os.path.normcase(os.path.abspath(bridge_pkg)) == os.path.normcase(os.path.abspath(bridge_parent)):
+        return True
+    if not os.path.isfile(os.path.join(bridge_pkg, "__init__.py")):
+        return True
+    for fname in ("app.py", "engine.py"):
+        fpath = os.path.join(bridge_pkg, fname)
+        if os.path.isfile(fpath):
+            try:
+                with open(fpath, "r", encoding="utf-8", errors="ignore") as fh:
+                    head = fh.read(4096)
+                if ("import engine as G" in head or "import bridge_log" in head) and "import bridge." not in head:
+                    return True
+            except Exception:
+                pass
+    return False
+
+def _call_configure_compat(fn, managed_root, cfg_path, managed_cfg, prefer_path=False):
+    if not callable(fn):
+        return
+    params = []
+    try:
+        params = list(inspect.signature(fn).parameters.values())
+    except Exception:
+        params = []
+    second_name = params[1].name.lower() if len(params) >= 2 else (params[0].name.lower() if len(params) == 1 else "")
+    wants_path = bool(prefer_path or ("path" in second_name) or ("file" in second_name))
+    candidates = (cfg_path, managed_cfg) if wants_path else (managed_cfg, cfg_path)
+    last_err = None
+    for arg in candidates:
+        try:
+            if len(params) == 1:
+                return fn(arg)
+            return fn(managed_root, arg)
+        except (TypeError, ValueError, OSError, AttributeError) as exc:
+            last_err = exc
+    if last_err is not None:
+        raise last_err
+
+def _call_reload_config_compat(bengine, cfg_path, managed_cfg):
+    fn = getattr(bengine, "reload_config", None)
+    if not callable(fn):
+        return
+    sig_params = {}
+    try:
+        sig_params = inspect.signature(fn).parameters
+    except Exception:
+        sig_params = {}
+
+    def _invoke():
+        if "config" in sig_params:
+            p_path = sig_params.get("path")
+            if p_path is not None and p_path.kind == inspect.Parameter.POSITIONAL_ONLY:
+                return fn(cfg_path, config=managed_cfg)
+            if p_path is not None:
+                return fn(path=cfg_path, config=managed_cfg)
+            return fn(config=managed_cfg)
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values())
+        if has_varkw and "path" in sig_params:
+            return fn(cfg_path, config=managed_cfg)
+        if len(sig_params) == 1:
+            only_p = next(iter(sig_params.values()))
+            if "path" in only_p.name.lower() or "file" in only_p.name.lower():
+                return fn(cfg_path)
+        return fn(managed_cfg)
+
+    # 仅在引导期抑制因安装目录默认快照与托管配置不一致而误触发的 os._exit(7) 自重启退出；
+    # 若快照字段残留旧值触发了 exit(7) 提前 return，自动同步快照字典并重跑一次使其完整应用托管配置。
+    orig_os_exit = os._exit
+    exit7_triggered = {"hit": False}
+
+    def _guarded_os_exit(code=0):
+        if code == 7:
+            exit7_triggered["hit"] = True
+            return
+        orig_os_exit(code)
+
+    os._exit = _guarded_os_exit
+    try:
+        try:
+            _invoke()
+        except SystemExit as se:
+            if getattr(se, "code", None) != 7:
+                raise
+            exit7_triggered["hit"] = True
+        if exit7_triggered["hit"] and isinstance(managed_cfg, dict):
+            for attr_name, attr_val in list(vars(bengine).items()):
+                if isinstance(attr_val, dict) and ("SNAPSHOT" in attr_name.upper() or "CFG" in attr_name.upper() or "CONFIG" in attr_name.upper()):
+                    try:
+                        setattr(bengine, attr_name, dict(managed_cfg))
+                    except Exception:
+                        pass
+            exit7_triggered["hit"] = False
+            try:
+                _invoke()
+            except SystemExit as se2:
+                if getattr(se2, "code", None) != 7:
+                    raise
+    finally:
+        os._exit = orig_os_exit
+
 def _bootstrap():
+    import pathlib as _pathlib
     install_root = os.environ.get("HAKIMI_INSTALL_ROOT", "").strip()
     bridge_parent = os.environ.get("HAKIMI_BRIDGE_PARENT", "").strip() or install_root
+    bridge_pkg = os.environ.get("HAKIMI_BRIDGE_PKG", "").strip() or os.path.join(bridge_parent, "bridge")
     managed_root = os.environ.get("HAKIMI_MANAGED_ROOT", "").strip()
     bot_url = os.environ.get("WHALE_BOT_URL", "").strip()
     bot_token = os.environ.get("WHALE_BOT_TOKEN", "").strip()
@@ -417,8 +550,13 @@ def _bootstrap():
         sys.stderr.write("[hakimi-boot] missing HAKIMI_BRIDGE_PARENT or HAKIMI_MANAGED_ROOT\\n")
         sys.exit(2)
 
-    for p in (os.path.join(bridge_parent, "bridge"), bridge_parent, install_root):
-        if p and os.path.isdir(p) and p not in sys.path:
+    if not os.path.isdir(bridge_pkg) and os.path.isfile(os.path.join(bridge_parent, "engine.py")):
+        bridge_pkg = bridge_parent
+
+    for p in (install_root, bridge_parent, bridge_pkg):
+        if p and os.path.isdir(p):
+            while p in sys.path:
+                sys.path.remove(p)
             sys.path.insert(0, p)
     examples_dir = os.path.join(install_root, "examples")
     if os.path.isdir(examples_dir) and examples_dir not in sys.path:
@@ -426,6 +564,9 @@ def _bootstrap():
     vendor_dir = os.path.join(install_root, "vendor")
     if os.path.isdir(vendor_dir) and vendor_dir not in sys.path:
         sys.path.insert(0, vendor_dir)
+        if bridge_pkg in sys.path:
+            sys.path.remove(bridge_pkg)
+            sys.path.insert(0, bridge_pkg)
 
     data_dir = os.path.join(managed_root, "data")
     os.makedirs(data_dir, exist_ok=True)
@@ -433,20 +574,94 @@ def _bootstrap():
     with open(cfg_path, "r", encoding="utf-8") as f:
         managed_cfg = json.load(f)
 
-    import bridge.config as bcfg
-    import bridge.log as blog
-    import bridge.engine as bengine
-    import bridge.app as bapp
+    use_top_level = _detect_top_level_layout(bridge_pkg, bridge_parent)
 
-    bcfg.ROOT = managed_root
+    _orig_builtin_open = builtins.open
+    _orig_io_open = io.open
+    _orig_path_open = _pathlib.Path.open
+    _install_cfg_paths = set()
+    for _rc in (install_root, bridge_parent, bridge_pkg):
+        if _rc:
+            for _cand in (os.path.join(_rc, "data", "config.json"), os.path.join(_rc, "config.json")):
+                _install_cfg_paths.add(os.path.normcase(os.path.abspath(_cand)))
+                _install_cfg_paths.add(os.path.normcase(os.path.realpath(_cand)))
+
+    def _is_install_cfg_read(target, mode):
+        if not isinstance(mode, str) or "r" not in mode or any(c in mode for c in ("+", "w", "a", "x")):
+            return False
+        try:
+            fspath = os.fspath(target)
+            if isinstance(fspath, str):
+                norm_abs = os.path.normcase(os.path.abspath(fspath))
+                norm_real = os.path.normcase(os.path.realpath(fspath))
+                return norm_abs in _install_cfg_paths or norm_real in _install_cfg_paths
+        except Exception:
+            pass
+        return False
+
+    def _redirect_install_cfg_open(file, mode="r", *args, **kwargs):
+        if _is_install_cfg_read(file, mode):
+            return _orig_io_open(cfg_path, mode, *args, **kwargs)
+        return _orig_io_open(file, mode, *args, **kwargs)
+
+    def _redirect_path_open(self_path, mode="r", *args, **kwargs):
+        if _is_install_cfg_read(self_path, mode):
+            return _orig_io_open(cfg_path, mode, *args, **kwargs)
+        return _orig_path_open(self_path, mode, *args, **kwargs)
+
+    # 先导入并初始化 config 与 log/bridge_log，再在只读配置重定向保护（覆盖 open / io.open / Path.open 与软链 realpath）下导入 engine 与 app：
+    # 确保 import engine 首次读取的快照 100% 来自托管配置，彻底避免 reload_config 误触发 os._exit(7)。
+    builtins.open = _redirect_install_cfg_open
+    io.open = _redirect_install_cfg_open
+    _pathlib.Path.open = _redirect_path_open
+    try:
+        if use_top_level:
+            bcfg = importlib.import_module("config")
+            log_mod_name = "bridge_log" if os.path.isfile(os.path.join(bridge_pkg, "bridge_log.py")) else "log"
+            blog = importlib.import_module(log_mod_name)
+            sys.modules.setdefault("bridge.config", bcfg)
+            sys.modules.setdefault("bridge.log", blog)
+            sys.modules.setdefault("bridge_log", blog)
+        else:
+            bcfg = importlib.import_module("bridge.config")
+            try:
+                blog = importlib.import_module("bridge.log")
+            except ModuleNotFoundError:
+                blog = importlib.import_module("bridge.bridge_log") if os.path.isfile(os.path.join(bridge_pkg, "bridge_log.py")) else importlib.import_module("bridge_log")
+            sys.modules.setdefault("config", bcfg)
+            sys.modules.setdefault("bridge_log", blog)
+
+        bcfg.ROOT = managed_root
+        if hasattr(bcfg, "CONFIG_PATH"):
+            bcfg.CONFIG_PATH = cfg_path
+        if hasattr(bcfg, "DATA_DIR"):
+            bcfg.DATA_DIR = data_dir
+        _call_configure_compat(getattr(bcfg, "configure", None), managed_root, cfg_path, managed_cfg, prefer_path=use_top_level)
+        if hasattr(blog, "configure"):
+            blog.configure(os.path.join(data_dir, "bridge.log"))
+
+        if use_top_level:
+            bengine = importlib.import_module("engine")
+            bapp = importlib.import_module("app")
+            sys.modules.setdefault("bridge.engine", bengine)
+            sys.modules.setdefault("bridge.app", bapp)
+        else:
+            bengine = importlib.import_module("bridge.engine")
+            bapp = importlib.import_module("bridge.app")
+            sys.modules.setdefault("engine", bengine)
+            sys.modules.setdefault("app", bapp)
+    finally:
+        builtins.open = _orig_builtin_open
+        io.open = _orig_io_open
+        _pathlib.Path.open = _orig_path_open
+
     bengine.ROOT = managed_root
     bengine.CONFIG_PATH = cfg_path
-    bcfg.configure(managed_root, managed_cfg)
-    blog.configure(os.path.join(data_dir, "bridge.log"))
-    if hasattr(bengine, "G"):
-        setattr(bengine.G, "WEBRIGE_UIA_ONLY", not bg_send_on)
-    if hasattr(bengine, "reload_config"):
-        bengine.reload_config(managed_cfg)
+    target_g = getattr(bengine, "G", None) or bengine
+    setattr(target_g, "WEBRIGE_UIA_ONLY", not bg_send_on)
+    if target_g is not bengine and hasattr(bengine, "WEBRIGE_UIA_ONLY"):
+        setattr(bengine, "WEBRIGE_UIA_ONLY", not bg_send_on)
+    _call_reload_config_compat(bengine, cfg_path, managed_cfg)
 
     base_api = bot_url.split("/webhook/wechat")[0].rstrip("/") if "/webhook/wechat" in bot_url else ""
     if base_api:
@@ -481,10 +696,11 @@ def _http_json(url, token, payload=None):
 def _aux_action_poller(base_api, token, bengine):
     due_url = base_api + "/api/wechat/whale/bridge-actions/due"
     ack_url = base_api + "/api/wechat/whale/bridge-actions/ack"
+    active_until = time.monotonic() + 30.0
     while True:
-        time.sleep(2.2)
+        time.sleep(0.35 if time.monotonic() < active_until else 2.0)
         try:
-            g = getattr(bengine, "G", None)
+            g = getattr(bengine, "G", None) or bengine
             rt = getattr(g, "RUNTIME", None) if g is not None else None
             if rt is None:
                 continue
@@ -492,6 +708,7 @@ def _aux_action_poller(base_api, token, bengine):
             items = res.get("items") if isinstance(res, dict) else None
             if not items:
                 continue
+            active_until = time.monotonic() + 30.0
             ui_lock = getattr(g, "UI_LOCK", None)
             for item in items:
                 act_id = str(item.get("id") or "").strip()
@@ -765,9 +982,12 @@ export function createWhaleBridgeLauncher({
           WHALE_BOT_URL: botUrl,
           WHALE_BOT_TOKEN: String(wCfg.inboundToken),
           WHALE_DATA_HOME: managedDataDir,
+          WHALE_ROOT: managedRoot,
+          WHALE_CONFIG_PATH: managedConfigFile,
           WHALE_CONTROL_STDIN: '1',
           HAKIMI_INSTALL_ROOT: chosen.installRoot,
           HAKIMI_BRIDGE_PARENT: chosen.bridgeParentDir,
+          HAKIMI_BRIDGE_PKG: chosen.bridgePkgDir,
           HAKIMI_MANAGED_ROOT: managedRoot,
           HAKIMI_BG_SEND: mCfg.backgroundSend !== false ? '1' : '0',
         },
