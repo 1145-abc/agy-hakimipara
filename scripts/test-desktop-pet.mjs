@@ -153,14 +153,6 @@ test('desktop-pet: pet-host.json 握手清单、双源回退本地缓存、HTTP 
   assert.equal(snap0.sessionKey, DESKTOP_PET_SESSION_KEY);
   assert.deepEqual(snap0.interop.channels, ['desktop:pet', 'qq:private:10001', 'wechat:private:600002']);
 
-  await assert.rejects(() => runtime.resolveAboutmeGeminiAsset('bad_file.svg'), /非法的桌宠资源文件名/);
-  const a1 = await runtime.resolveAboutmeGeminiAsset('pet.json');
-  assert.equal(a1.cached, false);
-  assert.equal(fetchCount, 2);
-  const a2 = await runtime.resolveAboutmeGeminiAsset('pet.json');
-  assert.equal(a2.cached, true);
-  assert.equal(fetchCount, 2);
-
   let openedPopupUrl = '';
   const handler = createDesktopPetRoutes({
     desktopPetRuntime: runtime,
@@ -832,12 +824,13 @@ test('floating-hagemi-pet: 主包零立绘精简校验、CrossPet 立绘按需�
     assert.equal(floatSt.payload.artInstalled, true);
     assert.match(floatSt.payload.panelUrl, /127\.0\.0\.1:\d+/);
 
-    // 6. 一键卸载立绘包：释放磁盘空间并自动回退内置轻量矢量外观 gemini-rig
+    // 6. 一键卸载立绘包：释放磁盘空间，保留默认外观配置
     const unRes = await callJson('POST', '/api/pet/art-pack/uninstall', {});
     assert.equal(unRes.code, 200);
     assert.equal(unRes.payload.ok, true);
     assert.equal(unRes.payload.wasInstalled, true);
-    assert.equal(unRes.payload.status.config.skin, 'gemini-rig');
+    assert.equal(unRes.payload.artPack.installed, false);
+    assert.equal(unRes.payload.status.config.skin, 'crosspet-hagemi');
     assert.equal((await callJson('GET', '/api/pet/crosspet-art?name=compact.webp')).code, 404);
   } finally {
     globalThis.__qqCatStopFloatingPetSidecar?.();

@@ -95,7 +95,7 @@ export function buildOwnerRecentCrossChannelDialog({
   return { lines, block };
 }
 
-export const PET_SKINS = Object.freeze(['crosspet-hagemi', 'gemini-rig', 'aboutme-gemini', 'custom-avatar']);
+export const PET_SKINS = Object.freeze(['crosspet-hagemi', 'custom-avatar']);
 
 export const PET_EMOTIONS = Object.freeze(['confident', 'curious', 'shocked', 'sleepy']);
 
@@ -108,13 +108,6 @@ export const PET_WORK_STATUSES = Object.freeze([
   'dragging',
   'dizzy',
   'focus',
-]);
-
-const ABOUTME_REPO_SLUG = 'hunmer/aboutme-pets';
-
-export const ABOUTME_GEMINI_CDN_BASES = Object.freeze([
-  `https://cdn.jsdelivr.net/gh/${ABOUTME_REPO_SLUG}@main/pets/gemini/`,
-  `https://raw.githubusercontent.com/${ABOUTME_REPO_SLUG}/main/pets/gemini/`,
 ]);
 
 export const DEFAULT_DESKTOP_PET_CONFIG = Object.freeze({
@@ -452,59 +445,6 @@ export function createDesktopPetRuntime({
     });
   }
 
-  async function resolveAboutmeGeminiAsset(fileName) {
-    const safeName = String(fileName || '').trim();
-    if (!/^[a-z0-9_-]+\.(?:json|webp|png)$/i.test(safeName)) {
-      throw new Error('非法的桌宠资源文件名');
-    }
-    const cacheDir = path.join(stateDir, 'pet-assets', 'gemini');
-    fs.mkdirSync(cacheDir, { recursive: true });
-    const localFile = path.join(cacheDir, safeName);
-    const ext = path.extname(safeName).toLowerCase();
-    const mimeType = ext === '.json'
-      ? 'application/json; charset=utf-8'
-      : (ext === '.webp' ? 'image/webp' : 'image/png');
-
-    if (fs.existsSync(localFile)) {
-      const st = fs.statSync(localFile);
-      if (st.size > 16) {
-        return { buffer: fs.readFileSync(localFile), mimeType, cached: true };
-      }
-    }
-
-    if (typeof fetchImpl !== 'function') {
-      throw new Error('当前运行时未提供 fetch 实现');
-    }
-
-    let lastErr = null;
-    for (const base of ABOUTME_GEMINI_CDN_BASES) {
-      const url = `${base}${safeName}`;
-      try {
-        const res = await fetchImpl(url, { signal: AbortSignal.timeout(10_000) });
-        if (!res?.ok) {
-          lastErr = new Error(`HTTP ${res?.status || 'err'}`);
-          continue;
-        }
-        const ab = await res.arrayBuffer();
-        const buf = Buffer.from(ab);
-        if (buf.length < 16 || buf.length > 15 * 1024 * 1024) {
-          lastErr = new Error('资源体积异常');
-          continue;
-        }
-        if (ext === '.json') {
-          JSON.parse(buf.toString('utf8'));
-        }
-        const tmp = `${localFile}.tmp.${process.pid}`;
-        fs.writeFileSync(tmp, buf);
-        fs.renameSync(tmp, localFile);
-        return { buffer: buf, mimeType, cached: false, sourceUrl: url };
-      } catch (err) {
-        lastErr = err;
-      }
-    }
-    throw new Error(`拉取 Aboutme-Pets Gemini 资源失败 (${safeName}): ${lastErr?.message ?? lastErr}`);
-  }
-
   function bindServerPort(port, getLaunchUrl = null) {
     boundPort = Number(port) || 0;
     getLaunchUrlFn = getLaunchUrl;
@@ -568,7 +508,6 @@ export function createDesktopPetRuntime({
     setWorkStatus,
     pushBubble,
     attachSseClient,
-    resolveAboutmeGeminiAsset,
     bindServerPort,
     notifyCrossChannelOwnerMessage,
     syncManifest,

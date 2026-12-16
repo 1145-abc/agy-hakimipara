@@ -2,7 +2,7 @@
  * GEMINI 桌宠交互舞台引擎 (public/views/pet-stage.js)
  *
  * - 12fps 角色骨骼/序列帧步进 与 60fps 拖拽悬垂惯性倾角物理 完全解耦
- * - 支持三套外观：内置离线 Q 版紫发猫耳娘 (gemini-rig)、Aboutme-Pets 原版 WebP 序列帧 (aboutme-gemini)、自设参考图 (custom-avatar)
+ * - 支持两套外观：CrossPet 47 姿态立绘 (crosspet-hagemi)、自设参考图 (custom-avatar)
  * - SSE (/api/pet/events) 实时同步 workStatus、连续三态作息、四档情绪标签与 QQ/微信双向气泡镜像
  */
 (function () {
@@ -35,8 +35,6 @@
   const chatSendBtn = document.getElementById('petChatSendBtn');
 
   const crossPetImg = document.getElementById('petCrossPetImg');
-  const rigSvg = document.getElementById('petRigSvg');
-  const spriteCanvas = document.getElementById('petSpriteCanvas');
   const customAvatarImg = document.getElementById('petCustomAvatar');
 
   if (isEmbed) {
@@ -94,11 +92,9 @@
   }
 
   // ── 状态数据 ──
-  const SKINS = ['crosspet-hagemi', 'gemini-rig', 'aboutme-gemini', 'custom-avatar'];
+  const SKINS = ['crosspet-hagemi', 'custom-avatar'];
   const SKIN_LABELS = {
     'crosspet-hagemi': 'CrossPet猫娘',
-    'gemini-rig': 'Q版猫耳娘',
-    'aboutme-gemini': 'Aboutme原版',
     'custom-avatar': '自设头像',
   };
   const STATUS_LABELS = {
@@ -154,39 +150,6 @@
       voiceAudioEl.play?.().catch(() => {});
     }
   });
-
-  // ── Aboutme-Pets WebP 序列帧加载器 ──
-  let aboutmeMeta = null;
-  let aboutmeSheets = new Map();
-  let aboutmeLoading = false;
-  let aboutmeFailed = false;
-
-  async function ensureAboutmeAssetsLoaded() {
-    if (aboutmeMeta || aboutmeLoading) return;
-    aboutmeLoading = true;
-    try {
-      const u = attachAuthParams(new URL('/api/pet/aboutme/pet.json', window.location.origin));
-      const res = await fetch(u.toString());
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const meta = await res.json();
-      aboutmeMeta = meta;
-      aboutmeFailed = false;
-    } catch {
-      aboutmeFailed = true;
-    } finally {
-      aboutmeLoading = false;
-      syncSkinVisibility();
-    }
-  }
-
-  function loadSheetImage(fileName) {
-    if (aboutmeSheets.has(fileName)) return aboutmeSheets.get(fileName);
-    const img = new Image();
-    const u = attachAuthParams(new URL(`/api/pet/aboutme/${encodeURIComponent(fileName)}`, window.location.origin));
-    img.src = u.toString();
-    aboutmeSheets.set(fileName, img);
-    return img;
-  }
 
   let currentCrossPetPose = '';
   let crossPetMissing = false;
@@ -244,15 +207,11 @@
   }
 
   function syncSkinVisibility() {
-    let activeSkin = SKINS.includes(petState.skin) ? petState.skin : 'crosspet-hagemi';
-    if (activeSkin === 'aboutme-gemini' && aboutmeFailed) activeSkin = 'crosspet-hagemi';
-    if (activeSkin === 'crosspet-hagemi' && crossPetMissing) activeSkin = 'gemini-rig';
+    const activeSkin = SKINS.includes(petState.skin) ? petState.skin : 'crosspet-hagemi';
     if (crossPetImg) {
       crossPetImg.hidden = activeSkin !== 'crosspet-hagemi';
       if (!crossPetImg.hidden) syncCrossPetPose();
     }
-    if (rigSvg) rigSvg.style.display = activeSkin === 'gemini-rig' ? 'block' : 'none';
-    if (spriteCanvas) spriteCanvas.hidden = activeSkin !== 'aboutme-gemini';
     if (customAvatarImg) {
       if (activeSkin === 'custom-avatar') {
         const u = attachAuthParams(new URL('/api/pet/avatar', window.location.origin));
@@ -260,7 +219,7 @@
           customAvatarImg.src = u.toString();
           customAvatarImg.dataset.loadedSrc = '1';
           customAvatarImg.onerror = () => {
-            petState.skin = crossPetMissing ? 'gemini-rig' : 'crosspet-hagemi';
+            petState.skin = 'crosspet-hagemi';
             syncSkinVisibility();
           };
         }
@@ -311,9 +270,6 @@
         : '🔒 桌宠独立记忆模式';
     }
 
-    if (petState.skin === 'aboutme-gemini') {
-      void ensureAboutmeAssetsLoaded();
-    }
     syncSkinVisibility();
     syncRigExpression();
   }
@@ -488,41 +444,10 @@
     if (mouthClosed) mouthClosed.style.display = openMouthNow ? 'none' : 'block';
     if (mouthOpen) mouthOpen.style.display = openMouthNow ? 'block' : 'none';
 
-    // 2. CrossPet 猫娘姿态轮换与 Aboutme-Pets WebP 序列帧绘制
+    // 2. CrossPet 猫娘姿态轮换
     if (petState.skin === 'crosspet-hagemi') {
       syncCrossPetPose();
     }
-    if (petState.skin === 'aboutme-gemini' && aboutmeMeta && spriteCanvas && !spriteCanvas.hidden) {
-      drawAboutmeFrame(animTick);
-    }
-  }
-
-  function drawAboutmeFrame(tick) {
-    const ctx = spriteCanvas.getContext('2d');
-    if (!ctx || !aboutmeMeta) return;
-    const states = aboutmeMeta.states || aboutmeMeta.animations || {};
-    const desired = phys.dragging
-      ? (states.drag || states.idle)
-      : (petState.workStatus === 'speaking'
-        ? (states.talk || states.speak || states.idle)
-        : (petState.emotion === 'sleepy' ? (states.sleep || states.idle) : states.idle));
-    const stateDef = desired || Object.values(states)[0];
-    if (!stateDef) return;
-    const sheetFile = stateDef.file || stateDef.src || aboutmeMeta.sprite || 'idle.webp';
-    const img = loadSheetImage(sheetFile);
-    if (!img || !img.complete || !img.naturalWidth) return;
-
-    const cols = Number(stateDef.cols || stateDef.columns || stateDef.frames || 1) || 1;
-    const rows = Number(stateDef.rows || 1) || 1;
-    const total = Number(stateDef.frameCount || stateDef.frames || (cols * rows)) || 1;
-    const idx = tick % Math.max(1, total);
-    const fw = Number(stateDef.frameWidth) || Math.floor(img.naturalWidth / cols);
-    const fh = Number(stateDef.frameHeight) || Math.floor(img.naturalHeight / rows);
-    const sx = (idx % cols) * fw;
-    const sy = Math.floor(idx / cols) * fh;
-
-    ctx.clearRect(0, 0, spriteCanvas.width, spriteCanvas.height);
-    ctx.drawImage(img, sx, sy, fw, fh, 0, 0, spriteCanvas.width, spriteCanvas.height);
   }
 
   function tick60Fps(now) {

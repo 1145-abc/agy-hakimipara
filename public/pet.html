@@ -142,17 +142,13 @@
       width: 185px; height: 195px; position: relative;
       display: flex; align-items: center; justify-content: center;
     }
-    #petCrossPetImg, #petRigSvg, #petSpriteCanvas {
-      filter: drop-shadow(0 10px 16px rgba(15, 23, 42, 0.18));
-    }
-    .pet-actor.is-dragging :is(#petCrossPetImg, #petRigSvg, #petSpriteCanvas) {
-      filter: none;
-    }
     #petCrossPetImg {
+      filter: drop-shadow(0 10px 16px rgba(15, 23, 42, 0.18));
       width: 186px; height: 186px; object-fit: contain; pointer-events: none;
     }
-    #petRigSvg { width: 100%; height: 100%; overflow: visible; }
-    #petSpriteCanvas { width: 180px; height: 180px; image-rendering: auto; }
+    .pet-actor.is-dragging #petCrossPetImg {
+      filter: none;
+    }
     #petCustomAvatar {
       width: 146px; height: 146px; border-radius: 36px; object-fit: cover;
       border: 0;
@@ -235,7 +231,7 @@
         <button type="button" class="pet-btn" id="petFocusBtn" title="开启后暂停自动主动搭话打扰"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/></svg>专注</button>
         <button type="button" class="pet-btn" id="petVoiceBtn" title="桌宠回复同步语音播报"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.8a9 9 0 0 1 0 12.4"/></svg>语音</button>
         <button type="button" class="pet-btn" id="petCompactBtn" title="演示压缩上下文坐行李箱姿态"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="7" width="14" height="13" rx="2.4"/><path d="M9 7V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V7M5 12h14"/></svg>行李箱</button>
-        <button type="button" class="pet-btn" id="petSkinBtn" title="切换 CrossPet猫娘 / Q版猫耳娘 / Aboutme原版 / 自设头像"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 1.8 4.6L18.5 9.4l-4.7 1.8L12 15.8l-1.8-4.6L5.5 9.4l4.7-1.8Z"/><path d="M18.5 16.5v4M16.5 18.5h4"/></svg>换装</button>
+        <button type="button" class="pet-btn" id="petSkinBtn" title="切换 CrossPet猫娘 / 自设头像"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 1.8 4.6L18.5 9.4l-4.7 1.8L12 15.8l-1.8-4.6L5.5 9.4l4.7-1.8Z"/><path d="M18.5 16.5v4M16.5 18.5h4"/></svg>换装</button>
         <button type="button" class="pet-btn" id="petPopBtn" title="唤起桌面透明置顶悬浮桌宠（或独立小窗）" hidden><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2.4"/><path d="M3 8.5h18"/></svg>飘到桌面</button>
       </div>
     </header>
@@ -253,92 +249,6 @@
 
         <div class="pet-rig-wrap">
           <img id="petCrossPetImg" alt="CrossPet 哈基米猫娘" hidden>
-          <!-- 内置 100% 离线 Q 版猫耳娘 Gemini 矢量骨骼 -->
-          <svg id="petRigSvg" viewBox="0 0 200 210" xmlns="http://www.w3.org/2000/svg" aria-label="Gemini 猫耳娘">
-            <defs>
-              <linearGradient id="gHair" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stop-color="#a78bfa"/>
-                <stop offset="55%" stop-color="#7c3aed"/>
-                <stop offset="100%" stop-color="#4c1d95"/>
-              </linearGradient>
-              <linearGradient id="gDress" x1="0%" y1="0%" x2="0%" y2="100%">
-                <stop offset="0%" stop-color="#3b82f6"/>
-                <stop offset="100%" stop-color="#1e3a8a"/>
-              </linearGradient>
-              <linearGradient id="gStar" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stop-color="#38bdf8"/>
-                <stop offset="50%" stop-color="#60a5fa"/>
-                <stop offset="100%" stop-color="#f472b6"/>
-              </linearGradient>
-            </defs>
-            <!-- 摇摆猫尾 -->
-            <g id="rigTail" transform="translate(132,158)">
-              <path d="M0,0 C28,-6 36,-34 18,-46 C8,-52 2,-42 12,-35 C20,-29 14,-12 -4,-8 Z" fill="url(#gHair)"/>
-            </g>
-            <!-- 后发 -->
-            <path d="M52,72 C36,105 38,152 54,172 C66,162 72,146 74,132 L126,132 C128,146 134,162 146,172 C162,152 164,105 148,72 Z" fill="url(#gHair)"/>
-            <!-- 身体与连衣裙 -->
-            <g id="rigBody">
-              <path d="M68,124 C63,148 58,176 56,192 L144,192 C142,176 137,148 132,124 Z" fill="url(#gDress)"/>
-              <path d="M88,124 L100,145 L112,124 Z" fill="#f8fafc"/>
-              <circle cx="100" cy="144" r="5" fill="url(#gStar)"/>
-              <!-- 双手猫爪 -->
-              <ellipse id="rigHandL" cx="65" cy="152" rx="9" ry="7" fill="#ffe4e6"/>
-              <ellipse id="rigHandR" cx="135" cy="152" rx="9" ry="7" fill="#ffe4e6"/>
-            </g>
-            <!-- 头部 + 猫耳（支持跟随指针微倾） -->
-            <g id="rigHead" transform="translate(0,0)">
-              <!-- 左猫耳 -->
-              <g id="rigEarL">
-                <path d="M56,64 L42,22 L82,46 Z" fill="url(#gHair)"/>
-                <path d="M58,58 L48,30 L76,47 Z" fill="#fda4af" opacity="0.82"/>
-              </g>
-              <!-- 右猫耳 -->
-              <g id="rigEarR">
-                <path d="M144,64 L158,22 L118,46 Z" fill="url(#gHair)"/>
-                <path d="M142,58 L152,30 L124,47 Z" fill="#fda4af" opacity="0.82"/>
-              </g>
-              <!-- 脸庞 -->
-              <ellipse cx="100" cy="88" rx="44" ry="40" fill="#fff1f2"/>
-              <!-- 腮红 -->
-              <ellipse id="rigBlushL" cx="69" cy="99" rx="8.5" ry="4.5" fill="#fb7185" opacity="0.42"/>
-              <ellipse id="rigBlushR" cx="131" cy="99" rx="8.5" ry="4.5" fill="#fb7185" opacity="0.42"/>
-
-              <!-- 睁眼组 -->
-              <g id="rigEyesOpen">
-                <ellipse cx="78" cy="89" rx="9.5" ry="11" fill="#1e293b"/>
-                <ellipse cx="122" cy="89" rx="9.5" ry="11" fill="#1e293b"/>
-                <ellipse id="rigPupilL" cx="78" cy="90" rx="6.8" ry="8" fill="#2563eb"/>
-                <ellipse id="rigPupilR" cx="122" cy="90" rx="6.8" ry="8" fill="#2563eb"/>
-                <circle cx="75" cy="85" r="3.2" fill="#ffffff"/>
-                <circle cx="119" cy="85" r="3.2" fill="#ffffff"/>
-                <circle cx="81" cy="94" r="1.6" fill="#ffffff" opacity="0.85"/>
-                <circle cx="125" cy="94" r="1.6" fill="#ffffff" opacity="0.85"/>
-              </g>
-              <!-- 眨眼/熟睡闭合线 -->
-              <g id="rigEyesClosed" style="display:none">
-                <path d="M68,90 Q78,97 88,90" fill="none" stroke="#1e293b" stroke-width="3" stroke-linecap="round"/>
-                <path d="M112,90 Q122,97 132,90" fill="none" stroke="#1e293b" stroke-width="3" stroke-linecap="round"/>
-              </g>
-              <!-- 开心弯弯眼 -->
-              <g id="rigEyesHappy" style="display:none">
-                <path d="M68,91 Q78,81 88,91" fill="none" stroke="#1e293b" stroke-width="3.2" stroke-linecap="round"/>
-                <path d="M112,91 Q122,81 132,91" fill="none" stroke="#1e293b" stroke-width="3.2" stroke-linecap="round"/>
-              </g>
-
-              <!-- 嘴巴（支持 12fps 说话口型切换） -->
-              <path id="rigMouthClosed" d="M92,108 Q96,113 100,109 Q104,113 108,108" fill="none" stroke="#9f1239" stroke-width="2.6" stroke-linecap="round"/>
-              <ellipse id="rigMouthOpen" cx="100" cy="110" rx="6.5" ry="5.5" fill="#fb7185" style="display:none"/>
-
-              <!-- 刘海与侧发 -->
-              <path d="M54,78 C56,44 144,44 146,78 C134,62 124,68 116,78 C108,62 92,62 84,78 C76,68 66,62 54,78 Z" fill="url(#gHair)"/>
-              <!-- 呆毛 -->
-              <path id="rigAhoge" d="M100,44 C96,24 114,18 118,28 C110,27 104,33 103,44 Z" fill="url(#gHair)"/>
-              <!-- Gemini 四芒星发卡 -->
-              <path d="M131,58 Q134,66 142,69 Q134,72 131,80 Q128,72 120,69 Q128,66 131,58 Z" fill="url(#gStar)"/>
-            </g>
-          </svg>
-          <canvas id="petSpriteCanvas" width="256" height="256" hidden></canvas>
           <img id="petCustomAvatar" alt="猫猫自设桌宠" hidden>
         </div>
         <div class="pet-shadow"></div>

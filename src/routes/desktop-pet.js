@@ -382,11 +382,7 @@ export function createDesktopPetRoutes(ctx) {
         }
         const removed = uninstallCrossPetArtPack({ stateDir: ctx.STATE_DIR });
         const artAfter = inspectCrossPetArtPack(ctx.STATE_DIR, { strictStateOnly: strictArt });
-        if (!artAfter.installed && petRuntime.readConfig().skin === 'crosspet-hagemi') {
-          petRuntime.updateConfig({ skin: 'gemini-rig' });
-        } else {
-          petRuntime.syncManifest?.();
-        }
+        petRuntime.syncManifest?.();
         ctx.appendActivity?.(`[desktop:pet] 已卸载本地 CrossPet 立绘包，释放 ${Math.round((removed.freedBytes || 0) / 1024)}KB`);
         sendJson({
           ...removed,
@@ -1019,21 +1015,6 @@ export function createDesktopPetRoutes(ctx) {
         await sendImageFile({ req, res, path: avatarPath, mimeType: ct, cacheControl: 'no-cache' });
       } catch (err) {
         sendJson({ ok: false, error: '读取头像失败' }, err.code === 'ENOENT' ? 404 : 500);
-      }
-      return true;
-    }
-
-    if (req.method === 'GET' && url.pathname.startsWith('/api/pet/aboutme/')) {
-      const fileName = decodeURIComponent(url.pathname.slice('/api/pet/aboutme/'.length));
-      try {
-        const asset = await petRuntime.resolveAboutmeGeminiAsset(fileName);
-        res.writeHead(200, {
-          'content-type': asset.mimeType,
-          'cache-control': 'public, max-age=86400',
-        });
-        res.end(asset.buffer);
-      } catch (err) {
-        sendJson({ ok: false, error: err?.message ?? String(err) }, 404);
       }
       return true;
     }
