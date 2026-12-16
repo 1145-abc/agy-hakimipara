@@ -444,8 +444,20 @@ export function createMemoryV2Routes(ctx) {
       let deepConsolidated = 0;
       if (base?.ok && canUseLlm && typeof sqliteMemory.listProfiles === 'function') {
         const autoSummaryRe = /^(?:私聊好友|私聊常联系好友|私聊认识的好友|高频互动活跃群友|熟识群友|群里冒泡群友|群聊成员)(?:（群内常称[^）]*）)?（累计 \d+ 条发言/;
+        const isPrioritySummary = (p) => {
+          const isPriv = p?.groupId === 'private' || p?.groupId === 'wechat:private';
+          const sum = String((isPriv ? p?.dmSummary : p?.summary) || '').trim();
+          return !sum || autoSummaryRe.test(sum);
+        };
         const candidates = sqliteMemory.listProfiles({ limit: 40 })
-          .filter((p) => (Number(p?.msgCount) || 0) >= 5 && (!String(p?.summary || '').trim() || autoSummaryRe.test(String(p.summary).trim())))
+          .filter((p) => {
+            if ((Number(p?.msgCount) || 0) < 5) return false;
+            const isPriv = p?.groupId === 'private' || p?.groupId === 'wechat:private';
+            const src = String((isPriv ? p?.dmSummarySource : p?.summarySource) || '');
+            if (src === 'manual') return false;
+            return isPrioritySummary(p) || (Number(p?.lastSeenAt) || 0) > (Number(p?.updatedAt) || 0) || src !== 'llm';
+          })
+          .sort((a, b) => Number(isPrioritySummary(b)) - Number(isPrioritySummary(a)))
           .slice(0, 3);
         for (const p of candidates) {
           try {

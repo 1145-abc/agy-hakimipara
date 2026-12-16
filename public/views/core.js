@@ -185,6 +185,38 @@ function patchHtmlIfChanged(el, nextHtml) {
 }
 window.patchHtmlIfChanged = patchHtmlIfChanged;
 
+/**
+ * 卡片删除 / 归档 / 状态刷新时保持局部滚动容器与页面视口停留在原位，杜绝列表弹回顶部或整列位移。
+ */
+function withPreservedScroll(targets, mutateFn) {
+  const list = Array.isArray(targets) ? targets : (targets ? [targets] : []);
+  const snapshots = [];
+  for (const item of list) {
+    const el = typeof item === 'string' ? document.getElementById(item) : item;
+    if (el) {
+      snapshots.push({ el, top: Number(el.scrollTop) || 0, left: Number(el.scrollLeft) || 0 });
+    }
+  }
+  const hasWinScroll = typeof window !== 'undefined' && typeof window.scrollTo === 'function';
+  const prevWinX = hasWinScroll ? (Number(window.scrollX ?? window.pageXOffset) || 0) : 0;
+  const prevWinY = hasWinScroll ? (Number(window.scrollY ?? window.pageYOffset) || 0) : 0;
+  const result = typeof mutateFn === 'function' ? mutateFn() : undefined;
+  for (const snap of snapshots) {
+    if (!snap.el || snap.el.isConnected === false) continue;
+    if (snap.top > 0) snap.el.scrollTop = snap.top;
+    if (snap.left > 0) snap.el.scrollLeft = snap.left;
+  }
+  if (hasWinScroll) {
+    const curX = Number(window.scrollX ?? window.pageXOffset) || 0;
+    const curY = Number(window.scrollY ?? window.pageYOffset) || 0;
+    if (Math.abs(curY - prevWinY) > 1 || Math.abs(curX - prevWinX) > 1) {
+      try { window.scrollTo(prevWinX, prevWinY); } catch {}
+    }
+  }
+  return result;
+}
+window.withPreservedScroll = withPreservedScroll;
+
 const __APPLE_EMPTY_ICONS = {
   tray: '<svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13h4.5l1.5 2.5h4L15.5 13H20"/><path d="M5.4 6h13.2a1.5 1.5 0 0 1 1.46 1.15L21.5 13v5a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2v-5l1.44-5.85A1.5 1.5 0 0 1 5.4 6Z"/></svg>',
   clock: '<svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v4.8l3.2 1.9"/></svg>',

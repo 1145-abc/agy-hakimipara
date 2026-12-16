@@ -128,6 +128,7 @@ function renderFactRowHtml(f, { allowArchive = true } = {}) {
 
 function bindFactRowActions(root, onReload) {
   if (!root) return;
+  const invokeReload = (info) => onReload?.(info);
   root.querySelectorAll('[data-fact-noinject]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const fid = Number(btn.dataset.factNoinject);
@@ -137,12 +138,12 @@ function bindFactRowActions(root, onReload) {
         const r = await api('/api/memory-v2/fact-update', 'POST', { id: fid, noInject: nextNoInject });
         if (r?.ok) {
           showConsoleToast(nextNoInject ? '📌 已设为永久记忆卡（0 自动注入且永不清理）' : '📤 已恢复自动按需注入');
-          onReload?.();
+          invokeReload({ action: 'noinject', id: fid, noInject: nextNoInject, rowEl: btn.closest?.('.mem-fact-item'), response: r });
         } else {
           showConsoleToast('⚠️ 操作失败');
         }
       } finally {
-        btn.disabled = false;
+        if (btn.isConnected) btn.disabled = false;
       }
     });
   });
@@ -155,8 +156,7 @@ function bindFactRowActions(root, onReload) {
   root.querySelectorAll('[data-fact-save]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const fid = Number(btn.dataset.factSave);
-      const r = await api('/api/memory-v2/fact-update', 'POST', {
-        id: fid,
+      const patch = {
         category: root.querySelector(`[data-fedit-cat="${fid}"]`)?.value,
         kind: root.querySelector(`[data-fedit-kind="${fid}"]`)?.value || 'fact',
         importance: Number(root.querySelector(`[data-fedit-imp="${fid}"]`)?.value) || 3,
@@ -164,10 +164,11 @@ function bindFactRowActions(root, onReload) {
         eventDate: root.querySelector(`[data-fedit-date="${fid}"]`)?.value?.trim() || '',
         content: root.querySelector(`[data-fedit-content="${fid}"]`)?.value?.trim() || '',
         noInject: Boolean(root.querySelector(`[data-fedit-noinject="${fid}"]`)?.checked),
-      });
+      };
+      const r = await api('/api/memory-v2/fact-update', 'POST', { id: fid, ...patch });
       if (r?.ok) {
         showConsoleToast('✅ 已更新记忆条目');
-        onReload?.();
+        invokeReload({ action: 'update', id: fid, patch, rowEl: btn.closest?.('.mem-fact-item'), response: r });
       } else {
         showConsoleToast('⚠️ 更新失败：请检查内容长度 (4~500 字)');
       }
@@ -175,40 +176,74 @@ function bindFactRowActions(root, onReload) {
   });
   root.querySelectorAll('[data-fact-archive]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      await api('/api/memory-v2/fact-archive', 'POST', { id: Number(btn.dataset.factArchive) });
-      showConsoleToast('📦 已归档，可在「关系与归档 / 历史归档」中恢复');
-      onReload?.();
+      if (btn.disabled) return;
+      const fid = Number(btn.dataset.factArchive);
+      btn.disabled = true;
+      try {
+        const r = await api('/api/memory-v2/fact-archive', 'POST', { id: fid });
+        if (r?.ok === false) {
+          showConsoleToast('⚠️ 归档失败');
+          return;
+        }
+        showConsoleToast('📦 已归档，可在「关系与归档 / 历史归档」中恢复');
+        invokeReload({ action: 'archive', id: fid, rowEl: btn.closest?.('.mem-fact-item'), response: r });
+      } finally {
+        if (btn.isConnected) btn.disabled = false;
+      }
     });
   });
   root.querySelectorAll('[data-fact-undo-supersede]').forEach((btn) => {
     btn.addEventListener('click', async () => {
+      const fid = Number(btn.dataset.factUndoSupersede);
       btn.disabled = true;
       try {
-        const r = await api('/api/memory-v2/fact-undo-supersede', 'POST', { id: Number(btn.dataset.factUndoSupersede) });
+        const r = await api('/api/memory-v2/fact-undo-supersede', 'POST', { id: fid });
         if (r?.ok) {
           const succTip = r.archivedSuccessorId ? `，并归档新条目 #${r.archivedSuccessorId}` : '';
-          showConsoleToast(`⏪ 已撤销取代：恢复旧记忆 #${r.restoredId || btn.dataset.factUndoSupersede}${succTip}`);
-          onReload?.();
+          showConsoleToast(`⏪ 已撤销取代：恢复旧记忆 #${r.restoredId || fid}${succTip}`);
+          invokeReload({ action: 'undo-supersede', id: fid, rowEl: btn.closest?.('.mem-fact-item'), response: r });
         } else {
           showConsoleToast('⚠️ 撤销取代失败：' + (r?.reason || '未知原因'));
         }
       } finally {
-        btn.disabled = false;
+        if (btn.isConnected) btn.disabled = false;
       }
     });
   });
   root.querySelectorAll('[data-fact-restore]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      await api('/api/memory-v2/fact-restore', 'POST', { id: Number(btn.dataset.factRestore) });
-      showConsoleToast('↺ 已恢复记忆条目');
-      onReload?.();
+      if (btn.disabled) return;
+      const fid = Number(btn.dataset.factRestore);
+      btn.disabled = true;
+      try {
+        const r = await api('/api/memory-v2/fact-restore', 'POST', { id: fid });
+        if (r?.ok === false) {
+          showConsoleToast('⚠️ 恢复失败');
+          return;
+        }
+        showConsoleToast('↺ 已恢复记忆条目');
+        invokeReload({ action: 'restore', id: fid, rowEl: btn.closest?.('.mem-fact-item'), response: r });
+      } finally {
+        if (btn.isConnected) btn.disabled = false;
+      }
     });
   });
   root.querySelectorAll('[data-mem-del-fact]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      await api('/api/memory-v2/fact-delete', 'POST', { id: Number(btn.dataset.memDelFact) });
-      showConsoleToast('🗑 已永久删除');
-      onReload?.();
+      if (btn.disabled) return;
+      const fid = Number(btn.dataset.memDelFact);
+      btn.disabled = true;
+      try {
+        const r = await api('/api/memory-v2/fact-delete', 'POST', { id: fid });
+        if (r?.ok === false) {
+          showConsoleToast('⚠️ 删除失败');
+          return;
+        }
+        showConsoleToast('🗑 已永久删除');
+        invokeReload({ action: 'delete', id: fid, rowEl: btn.closest?.('.mem-fact-item'), response: r });
+      } finally {
+        if (btn.isConnected) btn.disabled = false;
+      }
     });
   });
 }
@@ -267,7 +302,7 @@ function renderArchivedFactRowHtml(f) {
   const undoBtn = supId > 0
     ? `<button type="button" class="small primary" data-fact-undo-supersede="${f.id}" title="恢复此旧记忆，并自动归档取代它的新记忆 #${supId}">⏪ 撤销取代</button>`
     : '';
-  return `<div class="mem-fact-item"><div class="mem-fact-main"><div style="flex:1;min-width:0"><div><span class="mem-cat-pill">${esc(f.category || '其他')}</span>${supBadge}${esc(f.content)}</div><div class="meta">#${f.id} 已归档${keyMeta} · 更新于 ${formatMemTime(f.updated_at)}</div></div><div class="row" style="gap:4px;flex-shrink:0">${undoBtn}<button type="button" class="small" data-fact-restore="${f.id}">↺ 恢复</button><button type="button" class="small is-subtle-danger" data-mem-del-fact="${f.id}">彻底删除</button></div></div></div>`;
+  return `<div class="mem-fact-item" data-fact-id="${f.id}"><div class="mem-fact-main"><div style="flex:1;min-width:0"><div><span class="mem-cat-pill">${esc(f.category || '其他')}</span>${supBadge}${esc(f.content)}</div><div class="meta">#${f.id} 已归档${keyMeta} · 更新于 ${formatMemTime(f.updated_at)}</div></div><div class="row" style="gap:4px;flex-shrink:0">${undoBtn}<button type="button" class="small" data-fact-restore="${f.id}">↺ 恢复</button><button type="button" class="small is-subtle-danger" data-mem-del-fact="${f.id}">彻底删除</button></div></div></div>`;
 }
 
 function renderJokeRowsHtml(jokes = []) {
@@ -321,9 +356,11 @@ async function persistDraftJokesAndRefresh(prof, nextJokes, toastText, nextArchi
     }
   }
   const listEl = document.getElementById('memJokesList');
-  if (listEl) listEl.innerHTML = renderJokeRowsHtml(cleanJokes);
   const archListEl = document.getElementById('memArchivedJokesList');
-  if (archListEl && hasArchivedPatch) archListEl.innerHTML = renderArchivedJokeRowsHtml(cleanArchived);
+  withPreservedScroll([listEl, archListEl], () => {
+    if (listEl) listEl.innerHTML = renderJokeRowsHtml(cleanJokes);
+    if (archListEl && hasArchivedPatch) archListEl.innerHTML = renderArchivedJokeRowsHtml(cleanArchived);
+  });
   const archSecTitle = document.getElementById('memArchJokeSecTitle');
   if (archSecTitle && hasArchivedPatch) archSecTitle.textContent = `🤣 已归档共同梗（${cleanArchived.length} 个）`;
   const archTabBtn = document.querySelector('#memDetailPane [data-mem-inner="archive"]');
@@ -390,7 +427,7 @@ async function loadMemGroupTab() {
 }
 
 let episodeReq = 0;
-async function loadEpisodes(scope, offset = 0, query = '') {
+async function loadEpisodes(scope, offset = 0, query = '', { keepPosition = false } = {}) {
   const seq = ++episodeReq;
   const pane = document.getElementById('groupEpisodes');
   if (!pane) return;
@@ -398,8 +435,10 @@ async function loadEpisodes(scope, offset = 0, query = '') {
   if (pane.hidden) return;
   const el = id => document.getElementById('episode' + id);
   const rows = el('Rows'), stats = el('Stats');
-  rows.replaceChildren();
-  stats.textContent = '正在整理本群记录…';
+  if (!keepPosition) {
+    rows.replaceChildren();
+    stats.textContent = '正在整理本群记录…';
+  }
   el('Query').value = query;
   el('Search').onclick = () => loadEpisodes(scope, 0, el('Query').value);
   el('Query').onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) el('Search').click(); };
@@ -418,7 +457,10 @@ async function loadEpisodes(scope, offset = 0, query = '') {
     el('Next').disabled = !r.more;
     el('Prev').onclick = () => loadEpisodes(scope, Math.max(0,offset-20), query);
     el('Next').onclick = () => loadEpisodes(scope, offset+20, query);
-    if (!r.items.length) rows.textContent = '没有符合条件的回忆';
+    const frag = document.createDocumentFragment();
+    if (!r.items.length) {
+      frag.append(document.createTextNode('没有符合条件的回忆'));
+    }
     for (const ep of r.items) {
       const card = document.createElement('article');
       card.className = 'mem-fact-item';
@@ -441,7 +483,7 @@ async function loadEpisodes(scope, offset = 0, query = '') {
               if (!ret.ok) throw Error(ret.error);
               if (action === 'source') {
                 detail.textContent = ret.items.map(x=>'#'+x.id+' '+new Date(x.at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})+' '+x.who+' · '+x.text).join('\n') || '原文已裁剪或含敏感内容';
-              } else await loadEpisodes(scope,offset,query);
+              } else await loadEpisodes(scope,offset,query,{ keepPosition: true });
             } catch(e) { detail.textContent = e.message; }
             finally { button.disabled=false; }
           };
@@ -454,9 +496,12 @@ async function loadEpisodes(scope, offset = 0, query = '') {
         };
         actions.append(button);
       }
-      rows.append(card);
+      frag.append(card);
     }
-    if (typeof animateMemPane === 'function') animateMemPane(rows,false);
+    withPreservedScroll(rows, () => {
+      rows.replaceChildren(frag);
+    });
+    if (!keepPosition && typeof animateMemPane === 'function') animateMemPane(rows,false);
   } catch(e) { if (seq === episodeReq) stats.textContent = e.message; }
 }
 
@@ -509,25 +554,55 @@ function renderMemFactsList() {
   if (memUiState.factsCat) {
     facts = facts.filter((f) => (f.category || '其他') === memUiState.factsCat);
   }
-  factList.innerHTML = facts.length
-    ? facts.map((f) => renderFactRowHtml(f)).join('')
-    : '<div class="mem-empty-hint">该作用域暂无匹配事实条目，可在上方写入或取消筛选查看。</div>';
-  bindFactRowActions(factList, () => {
+  const onGroupFactAction = (info) => {
+    const detNow = memUiState.groupDetail;
+    const fid = Number(info?.id) || 0;
+    if (detNow && fid > 0 && info?.action) {
+      const curFacts = Array.isArray(detNow.facts) ? detNow.facts : [];
+      const curArch = Array.isArray(detNow.archivedFacts) ? detNow.archivedFacts : [];
+      if (info.action === 'archive') {
+        const hit = curFacts.find((x) => Number(x.id) === fid);
+        detNow.facts = curFacts.filter((x) => Number(x.id) !== fid);
+        if (hit) detNow.archivedFacts = [{ ...hit, archived: 1, updated_at: Date.now() }, ...curArch.filter((x) => Number(x.id) !== fid)];
+        renderMemFactsList();
+        void refreshSqliteMemoryOverview({ skipDetailRender: true });
+        return;
+      }
+      if (info.action === 'restore') {
+        const hit = curArch.find((x) => Number(x.id) === fid);
+        detNow.archivedFacts = curArch.filter((x) => Number(x.id) !== fid);
+        if (hit) detNow.facts = [{ ...hit, archived: 0, superseded_by: 0, updated_at: Date.now() }, ...curFacts.filter((x) => Number(x.id) !== fid)];
+        renderMemFactsList();
+        void refreshSqliteMemoryOverview({ skipDetailRender: true });
+        return;
+      }
+      if (info.action === 'delete') {
+        detNow.facts = curFacts.filter((x) => Number(x.id) !== fid);
+        detNow.archivedFacts = curArch.filter((x) => Number(x.id) !== fid);
+        renderMemFactsList();
+        void refreshSqliteMemoryOverview({ skipDetailRender: true });
+        return;
+      }
+    }
     void loadMemGroupTab();
-    void refreshSqliteMemoryOverview();
-  });
+    void refreshSqliteMemoryOverview({ skipDetailRender: true });
+  };
+  withPreservedScroll([factList, archList], () => {
+    factList.innerHTML = facts.length
+      ? facts.map((f) => renderFactRowHtml(f)).join('')
+      : '<div class="mem-empty-hint">该作用域暂无匹配事实条目，可在上方写入或取消筛选查看。</div>';
+    bindFactRowActions(factList, onGroupFactAction);
+    if (typeof window.scanAuroraSelects === 'function') window.scanAuroraSelects(factList);
 
-  if (archList) {
-    const arch = Array.isArray(det?.archivedFacts) ? det.archivedFacts : [];
-    if (archCnt) archCnt.textContent = `${arch.length} 条`;
-    archList.innerHTML = arch.length
-      ? arch.map((f) => renderArchivedFactRowHtml(f)).join('')
-      : '<div class="meta">该作用域暂无历史归档记录。</div>';
-    bindFactRowActions(archList, () => {
-      void loadMemGroupTab();
-      void refreshSqliteMemoryOverview();
-    });
-  }
+    if (archList) {
+      const arch = Array.isArray(det?.archivedFacts) ? det.archivedFacts : [];
+      if (archCnt) archCnt.textContent = `${arch.length} 条`;
+      archList.innerHTML = arch.length
+        ? arch.map((f) => renderArchivedFactRowHtml(f)).join('')
+        : '<div class="meta">该作用域暂无历史归档记录。</div>';
+      bindFactRowActions(archList, onGroupFactAction);
+    }
+  });
 }
 
 async function loadMemConflictsTab() {
@@ -544,32 +619,34 @@ async function loadMemConflictsTab() {
       listEl.innerHTML = '<div class="mem-empty-hint">✅ 当前暂无待裁决的记忆冲突。</div>';
       return;
     }
-    listEl.innerHTML = items.map((c) => {
-      const L = c.leftFact;
-      const R = c.rightFact;
-      return `<div class="mem-conflict-card">
-        <div class="mem-card-head">
-          <div><b>[${esc(c.scope)}]</b> ${esc(c.reason)} ${c.factKey ? `<span class="mem-cat-pill">键:${esc(c.factKey)}</span>` : ''}</div>
-          <span class="meta">发现于 ${formatMemTime(c.createdAt)}</span>
-        </div>
-        <div class="mem-conflict-grid">
-          <div class="mem-conflict-side">
-            <div class="meta">左侧条目 #${L?.id || '?'} · ★${L?.importance || 3} · 印证×${L?.hits || 1}</div>
-            <div style="margin-top:4px">${esc(L?.content || '（已删除）')}</div>
+    withPreservedScroll(listEl, () => {
+      listEl.innerHTML = items.map((c) => {
+        const L = c.leftFact;
+        const R = c.rightFact;
+        return `<div class="mem-conflict-card">
+          <div class="mem-card-head">
+            <div><b>[${esc(c.scope)}]</b> ${esc(c.reason)} ${c.factKey ? `<span class="mem-cat-pill">键:${esc(c.factKey)}</span>` : ''}</div>
+            <span class="meta">发现于 ${formatMemTime(c.createdAt)}</span>
           </div>
-          <div class="mem-conflict-side">
-            <div class="meta">右侧条目 #${R?.id || '?'} · ★${R?.importance || 3} · 印证×${R?.hits || 1}</div>
-            <div style="margin-top:4px">${esc(R?.content || '（已删除）')}</div>
+          <div class="mem-conflict-grid">
+            <div class="mem-conflict-side">
+              <div class="meta">左侧条目 #${L?.id || '?'} · ★${L?.importance || 3} · 印证×${L?.hits || 1}</div>
+              <div style="margin-top:4px">${esc(L?.content || '（已删除）')}</div>
+            </div>
+            <div class="mem-conflict-side">
+              <div class="meta">右侧条目 #${R?.id || '?'} · ★${R?.importance || 3} · 印证×${R?.hits || 1}</div>
+              <div style="margin-top:4px">${esc(R?.content || '（已删除）')}</div>
+            </div>
           </div>
-        </div>
-        <div class="row" style="justify-content:flex-end;gap:8px;flex-wrap:wrap">
-          <button type="button" class="small" data-conf-id="${c.id}" data-conf-res="keep_left">保留左侧</button>
-          <button type="button" class="small" data-conf-id="${c.id}" data-conf-res="keep_right">保留右侧</button>
-          <button type="button" class="small primary" data-conf-id="${c.id}" data-conf-res="keep_both">两者并存</button>
-          <button type="button" class="small is-subtle-danger" data-conf-id="${c.id}" data-conf-res="archive_both">全部归档</button>
-        </div>
-      </div>`;
-    }).join('');
+          <div class="row" style="justify-content:flex-end;gap:8px;flex-wrap:wrap">
+            <button type="button" class="small" data-conf-id="${c.id}" data-conf-res="keep_left">保留左侧</button>
+            <button type="button" class="small" data-conf-id="${c.id}" data-conf-res="keep_right">保留右侧</button>
+            <button type="button" class="small primary" data-conf-id="${c.id}" data-conf-res="keep_both">两者并存</button>
+            <button type="button" class="small is-subtle-danger" data-conf-id="${c.id}" data-conf-res="archive_both">全部归档</button>
+          </div>
+        </div>`;
+      }).join('');
+    });
     listEl.querySelectorAll('[data-conf-id]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const res = await api('/api/memory-v2/conflict-resolve', 'POST', {
@@ -1129,23 +1206,25 @@ async function loadMemDlqTab() {
       listEl.innerHTML = `<div class="mem-empty-hint">当前筛选状态（${esc(status)}）下没有死信记录，记忆提炼链路健康无积压。</div>`;
       return;
     }
-    listEl.innerHTML = items.map((it) => {
-      const cTime = it.createdAt ? new Date(it.createdAt).toLocaleString('zh-CN', { hour12: false }) : '--';
-      const evCount = Array.isArray(it.payload?.events) ? it.payload.events.length : 0;
-      const pillCls = it.status === 'replayed' ? 'g' : (it.status === 'pending' ? 'b' : 'r');
-      const canReplay = it.status === 'pending' || it.status === 'failed';
-      const canDiscard = it.status === 'pending' || it.status === 'failed';
-      return `<div style="padding:10px 12px;border-radius:10px;border:1px solid rgba(148,163,184,0.2);background:rgba(148,163,184,0.06);margin-bottom:8px">`
-        + `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">`
-        + `<div><strong>#${Number(it.id) || 0}</strong> <code>${esc(it.taskType || '')}</code> · 作用域 <code>${esc(it.scope || 'global')}</code>${evCount ? ` · 含 ${evCount} 条事件上下文` : ''} <span class="pill ${pillCls}">${esc(it.status)}</span></div>`
-        + `<div class="row" style="gap:6px;align-items:center">`
-        + `<span class="meta">重试 ${Number(it.retryCount) || 0}/${Number(it.maxRetries) || 3} · ${esc(cTime)}</span>`
-        + (canReplay ? `<button type="button" class="small primary" data-dlq-replay="${Number(it.id)}">▶ 重放</button>` : '')
-        + (canDiscard ? `<button type="button" class="small" data-dlq-discard="${Number(it.id)}">丢弃</button>` : '')
-        + `</div></div>`
-        + (it.errorMessage ? `<div class="meta err" style="margin-top:5px">失败原因：${esc(it.errorMessage)}</div>` : '')
-        + `</div>`;
-    }).join('');
+    withPreservedScroll(listEl, () => {
+      listEl.innerHTML = items.map((it) => {
+        const cTime = it.createdAt ? new Date(it.createdAt).toLocaleString('zh-CN', { hour12: false }) : '--';
+        const evCount = Array.isArray(it.payload?.events) ? it.payload.events.length : 0;
+        const pillCls = it.status === 'replayed' ? 'g' : (it.status === 'pending' ? 'b' : 'r');
+        const canReplay = it.status === 'pending' || it.status === 'failed';
+        const canDiscard = it.status === 'pending' || it.status === 'failed';
+        return `<div style="padding:10px 12px;border-radius:10px;border:1px solid rgba(148,163,184,0.2);background:rgba(148,163,184,0.06);margin-bottom:8px">`
+          + `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">`
+          + `<div><strong>#${Number(it.id) || 0}</strong> <code>${esc(it.taskType || '')}</code> · 作用域 <code>${esc(it.scope || 'global')}</code>${evCount ? ` · 含 ${evCount} 条事件上下文` : ''} <span class="pill ${pillCls}">${esc(it.status)}</span></div>`
+          + `<div class="row" style="gap:6px;align-items:center">`
+          + `<span class="meta">重试 ${Number(it.retryCount) || 0}/${Number(it.maxRetries) || 3} · ${esc(cTime)}</span>`
+          + (canReplay ? `<button type="button" class="small primary" data-dlq-replay="${Number(it.id)}">▶ 重放</button>` : '')
+          + (canDiscard ? `<button type="button" class="small" data-dlq-discard="${Number(it.id)}">丢弃</button>` : '')
+          + `</div></div>`
+          + (it.errorMessage ? `<div class="meta err" style="margin-top:5px">失败原因：${esc(it.errorMessage)}</div>` : '')
+          + `</div>`;
+      }).join('');
+    });
 
     listEl.querySelectorAll('[data-dlq-replay]').forEach((btn) => {
       btn.addEventListener('click', async () => {
@@ -1242,21 +1321,23 @@ function renderMemIdentityLinksPanel(data = memIdentityLinksCache) {
     listEl.innerHTML = '<div class="mem-empty-hint">暂无自定义跨平台好友绑定。填写好友的 QQ 号与微信会话 ID（或微信备注）即可合并其好感度、人物画像与长期记忆。</div>';
     return;
   }
-  listEl.innerHTML = links.map((item) => {
-    const res = resolvedMap.get(item.id);
-    const resolvedUid = res?.wechat || res?.wechatUid || '';
-    const wxInfo = resolvedUid && resolvedUid !== item.wechat
-      ? `${esc(item.wechat)} (已解析 ${esc(resolvedUid)})`
-      : (resolvedUid ? esc(item.wechat) : `${esc(item.wechat)} (待首次微信会话自动解析)`);
-    const titleLabel = item.label ? `<b>${esc(item.label)}</b> · ` : '';
-    return `<div class="row" data-id-link-row="${esc(item.id)}" style="justify-content:space-between;align-items:center;padding:8px 10px;border-radius:10px;background:var(--surface-2,rgba(128,128,128,0.08));gap:10px;flex-wrap:wrap;font-size:12px">`
-      + `<div style="min-width:200px;flex:1">${titleLabel}QQ <code>${esc(item.qq)}</code> &lt;-&gt; 微信 <code>${wxInfo}</code></div>`
-      + `<div class="row" style="gap:6px;flex:0 0 auto">`
-      + `<button type="button" class="small" data-id-link-edit="${esc(item.id)}">填入编辑</button>`
-      + `<button type="button" class="small is-subtle-danger" data-id-link-del="${esc(item.id)}">解除绑定</button>`
-      + `</div>`
-      + `</div>`;
-  }).join('');
+  withPreservedScroll(listEl, () => {
+    listEl.innerHTML = links.map((item) => {
+      const res = resolvedMap.get(item.id);
+      const resolvedUid = res?.wechat || res?.wechatUid || '';
+      const wxInfo = resolvedUid && resolvedUid !== item.wechat
+        ? `${esc(item.wechat)} (已解析 ${esc(resolvedUid)})`
+        : (resolvedUid ? esc(item.wechat) : `${esc(item.wechat)} (待首次微信会话自动解析)`);
+      const titleLabel = item.label ? `<b>${esc(item.label)}</b> · ` : '';
+      return `<div class="row" data-id-link-row="${esc(item.id)}" style="justify-content:space-between;align-items:center;padding:8px 10px;border-radius:10px;background:var(--surface-2,rgba(128,128,128,0.08));gap:10px;flex-wrap:wrap;font-size:12px">`
+        + `<div style="min-width:200px;flex:1">${titleLabel}QQ <code>${esc(item.qq)}</code> &lt;-&gt; 微信 <code>${wxInfo}</code></div>`
+        + `<div class="row" style="gap:6px;flex:0 0 auto">`
+        + `<button type="button" class="small" data-id-link-edit="${esc(item.id)}">填入编辑</button>`
+        + `<button type="button" class="small is-subtle-danger" data-id-link-del="${esc(item.id)}">解除绑定</button>`
+        + `</div>`
+        + `</div>`;
+    }).join('');
+  });
 }
 
 async function loadMemIdentityLinksPanel() {
@@ -1417,71 +1498,71 @@ async function loadMemV20Tab() {
     const daysPill = document.getElementById('memV20DaysCountPill');
     if (daysPill) daysPill.textContent = `${days.length} 项`;
     const daysList = document.getElementById('memV20DaysList');
-    if (daysList) {
-      daysList.innerHTML = days.length
-        ? days.map((d) => {
-            const urgentCls = d.daysUntil === 0 ? 'pill g' : (d.daysUntil <= 3 ? 'pill y' : 'pill');
-            const cdBadge = d.daysUntil === 0 ? '就在今天' : `${d.daysUntil} 天后`;
-            return `<div class="v20-row-item">`
-              + `<div style="flex:1;min-width:180px">`
-              + `<div><span class="${urgentCls}" style="margin-right:6px">${esc(cdBadge)}</span><strong>${esc(d.title)}</strong> <span class="meta">(${esc(d.dateLabel)})</span></div>`
-              + `<div class="meta">${esc(d.countdownText)} · <code>${esc(d.scope || 'global')}</code></div>`
-              + `</div>`
-              + `<button type="button" class="small is-subtle-danger" data-v20-day-del="${Number(d.id)}">移除</button>`
-              + `</div>`;
-          }).join('')
-        : '<span class="meta">暂无已登记生日或纪念日。聊天自然提及或上方手动登记后自动追踪公历/农历倒计时。</span>';
-    }
-
     const promPill = document.getElementById('memV20PromisesCountPill');
     if (promPill) {
       promPill.textContent = `${openPromCnt} 项待办`;
       promPill.className = openPromCnt > 0 ? 'pill y' : 'pill g';
     }
     const promList = document.getElementById('memV20PromisesList');
-    if (promList) {
-      promList.innerHTML = promises.length
-        ? promises.map((p) => {
-            const isOpen = p.status === 'open';
-            const actorTag = p.actor === 'bot' ? '<span class="pill b">猫猫答应</span>' : '<span class="pill">对方约好</span>';
-            const stTag = isOpen
-              ? (Number(p.due_at) > 0 && Number(p.due_at) <= Date.now()
-                  ? '<span class="pill y">已到点待兑现</span>'
-                  : '<span class="pill g">进行中</span>')
-              : (p.status === 'done' ? '<span class="pill">已核销</span>' : '<span class="pill">已取消</span>');
-            const dueTxt = Number(p.due_at) > 0
-              ? ` · 约定时间 ${new Date(Number(p.due_at)).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}`
-              : '';
-            const btns = isOpen
-              ? `<div class="row" style="gap:4px"><button type="button" class="small primary" data-v20-promise-act="complete" data-v20-promise-id="${Number(p.id)}">核销</button><button type="button" class="small is-subtle-danger" data-v20-promise-act="cancel" data-v20-promise-id="${Number(p.id)}">取消</button></div>`
-              : '';
-            return `<div class="v20-row-item">`
-              + `<div style="flex:1;min-width:180px">`
-              + `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">${actorTag}${stTag}<span>${esc(p.content)}</span></div>`
-              + `<div class="meta"><code>${esc(p.scope || 'global')}</code>${esc(dueTxt)}</div>`
-              + `</div>${btns}</div>`;
-          }).join('')
-        : '<span class="meta">暂无约定记录。日常聊到「明早叫我」「回头给你发」会自动登记。</span>';
-    }
-
     const sfPill = document.getElementById('memV20SelfFactsCountPill');
     if (sfPill) sfPill.textContent = `${selfFacts.length} 条`;
     const sfList = document.getElementById('memV20SelfFactsList');
-    if (sfList) {
-      sfList.innerHTML = selfFacts.length
-        ? selfFacts.map((sf) => {
-            const catLbl = SELF_FACT_CAT_LABELS[sf.category] || sf.category || '设定';
-            const wasBadge = sf.was_value ? ` <span class="pill y">曾说：${esc(sf.was_value)}</span>` : '';
-            return `<div class="v20-row-item">`
-              + `<div style="flex:1;min-width:180px">`
-              + `<div><span class="pill b" style="margin-right:6px">${esc(catLbl)}</span><strong>${esc(sf.statement || sf.value)}</strong>${wasBadge}</div>`
-              + `<div class="meta">印证 ×${Number(sf.hits) || 1} · <code>${esc(sf.scope || 'global')}</code></div>`
-              + `</div>`
-              + `<button type="button" class="small is-subtle-danger" data-v20-selffact-del="${Number(sf.id)}">移除</button>`
-              + `</div>`;
-          }).join('')
-        : '<span class="meta">暂无猫猫口头自述补充设定。猫猫在聊天中自称喜欢/讨厌/习惯的事会自动记录防吃书。</span>';
-    }
+    withPreservedScroll([daysList, promList, sfList], () => {
+      if (daysList) {
+        daysList.innerHTML = days.length
+          ? days.map((d) => {
+              const urgentCls = d.daysUntil === 0 ? 'pill g' : (d.daysUntil <= 3 ? 'pill y' : 'pill');
+              const cdBadge = d.daysUntil === 0 ? '就在今天' : `${d.daysUntil} 天后`;
+              return `<div class="v20-row-item">`
+                + `<div style="flex:1;min-width:180px">`
+                + `<div><span class="${urgentCls}" style="margin-right:6px">${esc(cdBadge)}</span><strong>${esc(d.title)}</strong> <span class="meta">(${esc(d.dateLabel)})</span></div>`
+                + `<div class="meta">${esc(d.countdownText)} · <code>${esc(d.scope || 'global')}</code></div>`
+                + `</div>`
+                + `<button type="button" class="small is-subtle-danger" data-v20-day-del="${Number(d.id)}">移除</button>`
+                + `</div>`;
+            }).join('')
+          : '<span class="meta">暂无已登记生日或纪念日。聊天自然提及或上方手动登记后自动追踪公历/农历倒计时。</span>';
+      }
+      if (promList) {
+        promList.innerHTML = promises.length
+          ? promises.map((p) => {
+              const isOpen = p.status === 'open';
+              const actorTag = p.actor === 'bot' ? '<span class="pill b">猫猫答应</span>' : '<span class="pill">对方约好</span>';
+              const stTag = isOpen
+                ? (Number(p.due_at) > 0 && Number(p.due_at) <= Date.now()
+                    ? '<span class="pill y">已到点待兑现</span>'
+                    : '<span class="pill g">进行中</span>')
+                : (p.status === 'done' ? '<span class="pill">已核销</span>' : '<span class="pill">已取消</span>');
+              const dueTxt = Number(p.due_at) > 0
+                ? ` · 约定时间 ${new Date(Number(p.due_at)).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}`
+                : '';
+              const btns = isOpen
+                ? `<div class="row" style="gap:4px"><button type="button" class="small primary" data-v20-promise-act="complete" data-v20-promise-id="${Number(p.id)}">核销</button><button type="button" class="small is-subtle-danger" data-v20-promise-act="cancel" data-v20-promise-id="${Number(p.id)}">取消</button></div>`
+                : '';
+              return `<div class="v20-row-item">`
+                + `<div style="flex:1;min-width:180px">`
+                + `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">${actorTag}${stTag}<span>${esc(p.content)}</span></div>`
+                + `<div class="meta"><code>${esc(p.scope || 'global')}</code>${esc(dueTxt)}</div>`
+                + `</div>${btns}</div>`;
+            }).join('')
+          : '<span class="meta">暂无约定记录。日常聊到「明早叫我」「回头给你发」会自动登记。</span>';
+      }
+      if (sfList) {
+        sfList.innerHTML = selfFacts.length
+          ? selfFacts.map((sf) => {
+              const catLbl = SELF_FACT_CAT_LABELS[sf.category] || sf.category || '设定';
+              const wasBadge = sf.was_value ? ` <span class="pill y">曾说：${esc(sf.was_value)}</span>` : '';
+              return `<div class="v20-row-item">`
+                + `<div style="flex:1;min-width:180px">`
+                + `<div><span class="pill b" style="margin-right:6px">${esc(catLbl)}</span><strong>${esc(sf.statement || sf.value)}</strong>${wasBadge}</div>`
+                + `<div class="meta">印证 ×${Number(sf.hits) || 1} · <code>${esc(sf.scope || 'global')}</code></div>`
+                + `</div>`
+                + `<button type="button" class="small is-subtle-danger" data-v20-selffact-del="${Number(sf.id)}">移除</button>`
+                + `</div>`;
+            }).join('')
+          : '<span class="meta">暂无猫猫口头自述补充设定。猫猫在聊天中自称喜欢/讨厌/习惯的事会自动记录防吃书。</span>';
+      }
+    });
 
     renderMemV20WordGraph(r.wordGraph);
   } catch {}

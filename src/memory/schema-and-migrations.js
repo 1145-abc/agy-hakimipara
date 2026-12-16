@@ -259,9 +259,13 @@ export function initSqliteMemorySchema(db, log = () => {}) {
   ensureColumns('member_profiles', [
     ['aliases_json', "TEXT NOT NULL DEFAULT '[]'"],
     ['relation', "TEXT NOT NULL DEFAULT ''"],
+    ['relation_source', "TEXT NOT NULL DEFAULT ''"],
+    ['summary_source', "TEXT NOT NULL DEFAULT ''"],
     ['dm_nickname', "TEXT NOT NULL DEFAULT ''"],
     ['dm_relation', "TEXT NOT NULL DEFAULT ''"],
+    ['dm_relation_source', "TEXT NOT NULL DEFAULT ''"],
     ['dm_summary', "TEXT NOT NULL DEFAULT ''"],
+    ['dm_summary_source', "TEXT NOT NULL DEFAULT ''"],
     ['jokes_json', "TEXT NOT NULL DEFAULT '[]'"],
     ['archived_jokes_json', "TEXT NOT NULL DEFAULT '[]'"],
     ['affinity_locked', 'INTEGER NOT NULL DEFAULT 0'],

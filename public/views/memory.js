@@ -961,7 +961,7 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
             <input type="text" id="memQuickGroupFactInput" placeholder="为 TA 添加公开事实条目…" style="flex:1;min-width:180px">
             <button type="button" class="small primary" id="memQuickGroupFactBtn">➕ 添加</button>
           </div>
-          <div class="mem-fact-list" style="max-height:240px">${pubFactRows}</div>
+          <div id="memPubFactList" class="mem-fact-list" style="max-height:240px">${pubFactRows}</div>
         </div>
         <div>
           <strong style="font-size:12.5px">🤣 共同梗 / 笑点</strong>
@@ -995,7 +995,7 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
           <input type="text" id="memDmFactInput" placeholder="添加私聊专属事实条目 (visibility=dm)…" style="flex:1;min-width:200px">
           <button type="button" class="small primary" id="memAddDmFactBtn">🔒 添加私聊事实</button>
         </div>
-        <div class="mem-fact-list" style="max-height:180px">${dmFactRows}</div>
+        <div id="memDmFactList" class="mem-fact-list" style="max-height:180px">${dmFactRows}</div>
       </div>
 
       <div class="row" style="justify-content:flex-end;gap:10px">
@@ -1003,7 +1003,7 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
       </div>`;
   } else if (memUiState.innerTab === 'archive') {
     const relRows = relations.length
-      ? relations.map((r) => `<div class="mem-joke-row"><div style="min-width:0"><b>${esc(r.relation)}</b> → ${esc(r.target_name || r.target_uid)} ${r.target_uid ? `<span class="meta">(${esc(r.target_uid)})</span>` : ''}${r.note ? `<div class="meta">${esc(r.note)}</div>` : ''}</div><button type="button" class="small is-subtle-danger" data-rel-del="${r.id}" style="white-space:nowrap;flex-shrink:0">删除</button></div>`).join('')
+      ? relations.map((r) => `<div class="mem-joke-row" data-rel-id="${r.id}"><div style="min-width:0"><b>${esc(r.relation)}</b> → ${esc(r.target_name || r.target_uid)} ${r.target_uid ? `<span class="meta">(${esc(r.target_uid)})</span>` : ''}${r.note ? `<div class="meta">${esc(r.note)}</div>` : ''}</div><button type="button" class="small is-subtle-danger" data-rel-del="${r.id}" style="white-space:nowrap;flex-shrink:0">删除</button></div>`).join('')
       : '<div class="meta">暂无人物关系图谱记录，可在上方添加 TA 与其他群友的关系。</div>';
     const archRows = archivedFacts.length
       ? archivedFacts.map((f) => renderArchivedFactRowHtml(f)).join('')
@@ -1011,7 +1011,7 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
 
     innerHtml = `
       <div class="mem-sub-section">
-        <strong>🕸️ 人物关系图谱（${relations.length} 条）</strong>
+        <strong id="memRelSecTitle">🕸️ 人物关系图谱（${relations.length} 条）</strong>
         <div class="mem-fact-compose">
           <input type="text" id="memRelType" placeholder="关系（如：室友/师徒/队友）" style="max-width:150px">
           <input type="text" id="memRelTargetName" placeholder="对方昵称" style="max-width:130px">
@@ -1019,11 +1019,11 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
           <input type="text" id="memRelNote" placeholder="补充说明(可选)" style="flex:1;min-width:140px">
           <button type="button" class="small primary" id="memRelAddBtn">➕ 添加关系</button>
         </div>
-        <div class="mem-fact-list" style="max-height:200px">${relRows}</div>
+        <div id="memRelList" class="mem-fact-list" style="max-height:200px">${relRows}</div>
       </div>
       <div class="mem-sub-section">
-        <strong>📦 记忆历史与归档（${archivedFacts.length} 条）</strong>
-        <div class="mem-fact-list" style="max-height:240px">${archRows}</div>
+        <strong id="memArchFactSecTitle">📦 记忆历史与归档（${archivedFacts.length} 条）</strong>
+        <div id="memArchivedFactsList" class="mem-fact-list" style="max-height:240px">${archRows}</div>
       </div>
       <div class="mem-sub-section">
         <strong id="memArchJokeSecTitle">🤣 已归档共同梗（${(memUiState.draftArchivedJokes || []).length} 个）</strong>
@@ -1074,6 +1074,19 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
       </div>`;
   }
 
+  const curRenderKey = `${prof.groupId}|${prof.userId}|${memUiState.innerTab}`;
+  const isSameRenderedView = pane.dataset.renderedKey === curRenderKey;
+  const savedListScrolls = new Map();
+  if (isSameRenderedView) {
+    for (const lid of ['memPubFactList', 'memJokesList', 'memDmFactList', 'memRelList', 'memArchivedFactsList', 'memArchivedJokesList']) {
+      const lEl = document.getElementById(lid);
+      if (lEl && lEl.scrollTop > 0) savedListScrolls.set(lid, lEl.scrollTop);
+    }
+  }
+  const prevWinX = isSameRenderedView && typeof window !== 'undefined' ? (Number(window.scrollX ?? window.pageXOffset) || 0) : 0;
+  const prevWinY = isSameRenderedView && typeof window !== 'undefined' ? (Number(window.scrollY ?? window.pageYOffset) || 0) : 0;
+
+  pane.dataset.renderedKey = curRenderKey;
   pane.innerHTML = `
     <div class="mem-detail-header">
       <div class="mem-detail-ident">
@@ -1103,6 +1116,20 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
 
   bindAvatarFallbacks(pane);
   if (typeof upgradeLgGlassSliders === 'function') upgradeLgGlassSliders(pane);
+  if (typeof window.scanAuroraSelects === 'function') window.scanAuroraSelects(pane);
+  if (typeof window.__lgMonochromeIcons?.normalizeSubtree === 'function') window.__lgMonochromeIcons.normalizeSubtree(pane);
+  if (isSameRenderedView) {
+    for (const [lid, top] of savedListScrolls.entries()) {
+      const lEl = document.getElementById(lid);
+      if (lEl) lEl.scrollTop = top;
+    }
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      const curY = Number(window.scrollY ?? window.pageYOffset) || 0;
+      if (Math.abs(curY - prevWinY) > 1) {
+        try { window.scrollTo(prevWinX, prevWinY); } catch {}
+      }
+    }
+  }
   pane.querySelectorAll('[data-mem-inner]').forEach((btn) => {
     btn.addEventListener('click', () => {
       memUiState.innerTab = btn.dataset.memInner;
@@ -1189,6 +1216,152 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
     void refreshSqliteMemoryOverview({ skipDetailRender: true });
   };
 
+  const syncDetailCountBadgesInPlace = () => {
+    const detCur = memUiState.memberDetail;
+    const pubCnt = Array.isArray(detCur?.publicFacts) ? detCur.publicFacts.length : publicFacts.length;
+    const relCnt = Array.isArray(detCur?.relations) ? detCur.relations.length : relations.length;
+    const archFactCnt = Array.isArray(detCur?.archivedFacts) ? detCur.archivedFacts.length : archivedFacts.length;
+    const archJokeCnt = Array.isArray(memUiState.draftArchivedJokes) ? memUiState.draftArchivedJokes.length : 0;
+    const pubBadge = document.getElementById('memPubSecBadge');
+    if (pubBadge) {
+      pubBadge.dataset.factCount = String(pubCnt);
+      pubBadge.textContent = `${pubCnt} 条事实 · ${memUiState.draftJokes.length} 个梗`;
+    }
+    const relTitle = document.getElementById('memRelSecTitle');
+    if (relTitle) relTitle.textContent = `🕸️ 人物关系图谱（${relCnt} 条）`;
+    const archTitle = document.getElementById('memArchFactSecTitle');
+    if (archTitle) archTitle.textContent = `📦 记忆历史与归档（${archFactCnt} 条）`;
+    const archTab = pane.querySelector('[data-mem-inner="archive"]');
+    if (archTab) {
+      const baseCnt = relCnt + archFactCnt;
+      archTab.dataset.baseArchCount = String(baseCnt);
+      archTab.textContent = `关系与归档 (${baseCnt + archJokeCnt})`;
+    }
+  };
+
+  const handleDetailFactAction = (info) => {
+    const detCur = memUiState.memberDetail;
+    const fid = Number(info?.id) || 0;
+    if (!detCur || !detCur.profile
+      || String(detCur.profile.groupId) !== String(prof.groupId)
+      || String(detCur.profile.userId) !== String(prof.userId)
+      || !fid || !info?.action) {
+      reloadMember();
+      return;
+    }
+    const pubArr = Array.isArray(detCur.publicFacts) ? detCur.publicFacts : (detCur.publicFacts = []);
+    const dmArr = Array.isArray(detCur.dmFacts) ? detCur.dmFacts : (detCur.dmFacts = []);
+    const archArr = Array.isArray(detCur.archivedFacts) ? detCur.archivedFacts : (detCur.archivedFacts = []);
+
+    const removeRowInPlace = (listId, emptyHtml) => {
+      const listEl = document.getElementById(listId);
+      const rowEl = info.rowEl?.isConnected ? info.rowEl : listEl?.querySelector?.(`[data-fact-id="${fid}"]`);
+      withPreservedScroll(listEl, () => {
+        if (rowEl && rowEl.parentNode) rowEl.remove();
+        if (listEl && !listEl.querySelector('.mem-fact-item')) {
+          listEl.innerHTML = emptyHtml;
+        }
+      });
+    };
+
+    if (info.action === 'archive') {
+      const fromPub = pubArr.find((x) => Number(x.id) === fid);
+      const fromDm = fromPub ? null : dmArr.find((x) => Number(x.id) === fid);
+      const hit = fromPub || fromDm;
+      if (fromPub) detCur.publicFacts = pubArr.filter((x) => Number(x.id) !== fid);
+      if (fromDm) detCur.dmFacts = dmArr.filter((x) => Number(x.id) !== fid);
+      if (hit) detCur.archivedFacts = [{ ...hit, archived: 1, updated_at: Date.now() }, ...archArr.filter((x) => Number(x.id) !== fid)];
+      removeRowInPlace(
+        fromDm ? 'memDmFactList' : 'memPubFactList',
+        fromDm
+          ? '<div class="meta">暂无私聊专属事实，仅私聊场景会写入与召回。</div>'
+          : '<div class="meta">暂无公开事实条目，可点击右上角「⚡ 整理画像」自动提炼或在下方添加。</div>',
+      );
+      syncDetailCountBadgesInPlace();
+      void refreshSqliteMemoryOverview({ skipDetailRender: true });
+      return;
+    }
+
+    if (info.action === 'restore' || info.action === 'delete' || info.action === 'undo-supersede') {
+      const hit = archArr.find((x) => Number(x.id) === fid);
+      detCur.archivedFacts = archArr.filter((x) => Number(x.id) !== fid);
+      if (info.action === 'restore' || info.action === 'undo-supersede') {
+        if (hit) {
+          const restored = { ...hit, archived: 0, superseded_by: 0, updated_at: Date.now() };
+          if (restored.visibility === 'dm') {
+            detCur.dmFacts = [restored, ...dmArr.filter((x) => Number(x.id) !== fid)];
+          } else {
+            detCur.publicFacts = [restored, ...pubArr.filter((x) => Number(x.id) !== fid)];
+          }
+        }
+        let archivedSucc = null;
+        const succId = Number(info.response?.archivedSuccessorId) || 0;
+        if (succId > 0) {
+          const succ = pubArr.find((x) => Number(x.id) === succId) || dmArr.find((x) => Number(x.id) === succId);
+          detCur.publicFacts = detCur.publicFacts.filter((x) => Number(x.id) !== succId);
+          detCur.dmFacts = detCur.dmFacts.filter((x) => Number(x.id) !== succId);
+          if (succ) {
+            archivedSucc = { ...succ, archived: 1, updated_at: Date.now() };
+            detCur.archivedFacts = [archivedSucc, ...detCur.archivedFacts];
+          }
+        }
+        if (archivedSucc) {
+          const archListEl = document.getElementById('memArchivedFactsList');
+          withPreservedScroll(archListEl, () => {
+            if (archListEl) {
+              archListEl.innerHTML = detCur.archivedFacts.map((f) => renderArchivedFactRowHtml(f)).join('');
+              bindFactRowActions(archListEl, handleDetailFactAction);
+            }
+          });
+          syncDetailCountBadgesInPlace();
+          void refreshSqliteMemoryOverview({ skipDetailRender: true });
+          return;
+        }
+      }
+      removeRowInPlace('memArchivedFactsList', '<div class="meta">暂无已归档历史条目。</div>');
+      syncDetailCountBadgesInPlace();
+      void refreshSqliteMemoryOverview({ skipDetailRender: true });
+      return;
+    }
+
+    if (info.action === 'noinject' || info.action === 'update') {
+      const target = pubArr.find((x) => Number(x.id) === fid) || dmArr.find((x) => Number(x.id) === fid);
+      const rowEl = info.rowEl?.isConnected ? info.rowEl : pane.querySelector(`[data-fact-id="${fid}"]`);
+      if (target && rowEl && rowEl.parentElement) {
+        if (info.action === 'noinject') {
+          target.noInject = Boolean(info.noInject);
+          target.no_inject = info.noInject ? 1 : 0;
+        } else if (info.patch) {
+          target.category = info.patch.category || target.category;
+          target.kind = info.patch.kind || target.kind;
+          target.importance = info.patch.importance || target.importance;
+          target.fact_key = info.patch.factKey ?? target.fact_key;
+          target.event_date = info.patch.eventDate ?? target.event_date;
+          target.content = info.patch.content || target.content;
+          target.noInject = Boolean(info.patch.noInject);
+          target.no_inject = info.patch.noInject ? 1 : 0;
+        }
+        target.updated_at = Date.now();
+        const listEl = rowEl.parentElement;
+        withPreservedScroll(listEl, () => {
+          const tpl = document.createElement('div');
+          tpl.innerHTML = renderFactRowHtml(target);
+          const nextRow = tpl.firstElementChild;
+          if (nextRow) {
+            rowEl.replaceWith(nextRow);
+            bindFactRowActions(nextRow, handleDetailFactAction);
+            if (typeof window.scanAuroraSelects === 'function') window.scanAuroraSelects(nextRow);
+            if (typeof window.__lgMonochromeIcons?.normalizeSubtree === 'function') window.__lgMonochromeIcons.normalizeSubtree(nextRow);
+          }
+        });
+        void refreshSqliteMemoryOverview({ skipDetailRender: true });
+        return;
+      }
+    }
+
+    reloadMember();
+  };
+
   const autoSaveProfilePartial = async (patch, toastMsg = '') => {
     const r = await api('/api/memory-v2/profile', 'POST', {
       groupId: prof.groupId,
@@ -1237,7 +1410,7 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
     bindInputAutoSave('memEditDmNickname', 'dmNickname', '私聊称呼');
     bindInputAutoSave('memEditDmRelation', 'dmRelation', '私聊关系定位');
     bindInputAutoSave('memEditDmSummary', 'dmSummary', '私聊专属摘要');
-    bindFactRowActions(pane, reloadMember);
+    bindFactRowActions(pane, handleDetailFactAction);
 
     const affSl = document.getElementById('memEditAffSlider');
     const affIn = document.getElementById('memEditAffInput');
@@ -1447,7 +1620,7 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
       }
     });
   } else if (memUiState.innerTab === 'archive') {
-    bindFactRowActions(pane, reloadMember);
+    bindFactRowActions(pane, handleDetailFactAction);
     document.getElementById('memArchivedJokesList')?.addEventListener('click', async (ev) => {
       const restoreBtn = ev.target?.closest?.('[data-arch-joke-restore]');
       const delBtn = ev.target?.closest?.('[data-arch-joke-del]');
@@ -1490,9 +1663,33 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
     });
     pane.querySelectorAll('[data-rel-del]').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        await api('/api/memory-v2/relation-delete', 'POST', { id: Number(btn.dataset.relDel) });
-        showConsoleToast('🗑 已移除关系');
-        void fetchSelectedMemberDetail(prof);
+        if (btn.disabled) return;
+        const relId = Number(btn.dataset.relDel);
+        btn.disabled = true;
+        try {
+          const r = await api('/api/memory-v2/relation-delete', 'POST', { id: relId });
+          if (r?.ok === false) {
+            showConsoleToast('⚠️ 移除关系失败');
+            return;
+          }
+          showConsoleToast('🗑 已移除关系');
+          const detCur = memUiState.memberDetail;
+          if (detCur && Array.isArray(detCur.relations)) {
+            detCur.relations = detCur.relations.filter((x) => Number(x.id) !== relId);
+          }
+          const relList = document.getElementById('memRelList');
+          const rowEl = btn.closest?.('.mem-joke-row');
+          withPreservedScroll(relList, () => {
+            if (rowEl && rowEl.parentNode) rowEl.remove();
+            if (relList && !relList.querySelector('.mem-joke-row')) {
+              relList.innerHTML = '<div class="meta">暂无人物关系图谱记录，可在上方添加 TA 与其他群友的关系。</div>';
+            }
+          });
+          syncDetailCountBadgesInPlace();
+          void refreshSqliteMemoryOverview({ skipDetailRender: true });
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
       });
     });
   } else if (memUiState.innerTab === 'traces') {

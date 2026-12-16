@@ -38,6 +38,39 @@ import {
 } from './bridge-lifecycle.js';
 
 const require = createRequire(import.meta.url);
+export const MAX_MCP_PROXY_FRAME_BYTES = 3 * 1024 * 1024;
+
+export function guardMcpProxyToolPayload(res, maxBytes = MAX_MCP_PROXY_FRAME_BYTES) {
+  const serialized = JSON.stringify(res);
+  const byteLen = Buffer.byteLength(serialized, 'utf8');
+  if (byteLen > maxBytes) {
+    const tooLargeRes = {
+      ok: false,
+      status: 413,
+      json: {
+        ok: false,
+        tooLargeForMcp: true,
+        bytes: byteLen,
+        maxBytes,
+        error: `返回体 (${(byteLen / (1024 * 1024)).toFixed(1)} MB) 超过客户端内嵌 MCP 通道安全上限，已拦截防断连；请改用分块传输或在系统浏览器打开控制台`,
+      },
+    };
+    const safeText = JSON.stringify(tooLargeRes);
+    return {
+      content: [{ type: 'text', text: safeText }],
+      structuredContent: tooLargeRes,
+    };
+  }
+  return {
+    content: [{
+      type: 'text',
+      text: serialized.length > 65536
+        ? JSON.stringify({ ok: Boolean(res?.ok), status: res?.status ?? 200, _via: 'structuredContent' })
+        : serialized,
+    }],
+    structuredContent: res,
+  };
+}
 const SELF_MODULE_PATH = fileURLToPath(import.meta.url);
 const IS_HOT_IMPORT = import.meta.url.includes('?');
 const IS_MAIN_CONSOLE_MCP = Boolean(
@@ -688,7 +721,9 @@ export function buildMcpConsoleHtml() {
     if (m !== 'GET') return false;
     var p = String((task && task.args && task.args.path) || '');
     while (p.charAt(0) === '/') p = p.slice(1);
-    return p.indexOf('api/memory-v2/avatar') === 0 || p.indexOf('api/stickers/image') === 0;
+    return p.indexOf('api/memory-v2/avatar') === 0
+      || p.indexOf('api/stickers/image') === 0
+      || (p.indexOf('api/ui-prefs/wallpaper/media') === 0 && p.indexOf('slot=preview') !== -1);
   }
 
   function pumpQueue() {
@@ -1303,6 +1338,12 @@ export function getConsoleUiHash() {
     const trackedFiles = [path.join(CODE_ROOT, 'public', 'console.html')];
     const mcpAppPath = path.join(CODE_ROOT, 'src', 'mcp-console-app.js');
     if (fs.existsSync(mcpAppPath)) trackedFiles.push(mcpAppPath);
+    const partialsDir = path.join(CODE_ROOT, 'public', 'partials');
+    if (fs.existsSync(partialsDir)) {
+      for (const name of fs.readdirSync(partialsDir).filter((f) => f.endsWith('.html')).sort()) {
+        trackedFiles.push(path.join(partialsDir, name));
+      }
+    }
     const stylesDir = path.join(CODE_ROOT, 'public', 'styles');
     if (fs.existsSync(stylesDir)) {
       for (const name of fs.readdirSync(stylesDir).filter((f) => f.endsWith('.css')).sort()) {
@@ -1490,16 +1531,7 @@ export function createConsoleMcpServer() {
     },
     withTrackedRpc(async ({ path: reqPath, method, body }) => {
       const res = await forwardToLocalBridgeLatest({ reqPath, method, rawBody: body });
-      const serialized = JSON.stringify(res);
-      return {
-        content: [{
-          type: 'text',
-          text: serialized.length > 65536
-            ? JSON.stringify({ ok: Boolean(res?.ok), status: res?.status ?? 200, _via: 'structuredContent' })
-            : serialized,
-        }],
-        structuredContent: res,
-      };
+      return guardMcpProxyToolPayload(res);
     }),
   );
 
@@ -1523,8 +1555,14 @@ export function createConsoleMcpServer() {
         version: getPluginVersion(),
         html,
       };
+      const serialized = JSON.stringify(res);
       return {
-        content: [{ type: 'text', text: JSON.stringify(res) }],
+        content: [{
+          type: 'text',
+          text: serialized.length > 65536
+            ? JSON.stringify({ ok: true, uiHash: res.uiHash, version: res.version, _via: 'structuredContent' })
+            : serialized,
+        }],
         structuredContent: res,
       };
     }),

@@ -38,7 +38,8 @@ async function refreshSharedMemory({ fillForm = false } = {}) {
       note: '📌 备忘笔记',
       group_fun: '🐾 群聊见闻',
     };
-    box.replaceChildren();
+    const frag = typeof document.createDocumentFragment === 'function' ? document.createDocumentFragment() : box;
+    if (frag === box) box.replaceChildren();
     for (const it of items) {
       const row = document.createElement('div');
       row.className = 'sm-entry-item' + (it.pinned ? ' is-pinned' : '');
@@ -115,7 +116,12 @@ async function refreshSharedMemory({ fillForm = false } = {}) {
 
       actions.append(pinBtn, visBtn, delBtn);
       row.append(left, actions);
-      box.appendChild(row);
+      frag.appendChild(row);
+    }
+    if (frag !== box) {
+      withPreservedScroll(box, () => {
+        box.replaceChildren(frag);
+      });
     }
   } catch (err) {
     if (seq !== smListReqSeq || reqFilter !== smCurrentFilter) return;
@@ -861,8 +867,10 @@ function renderRefImages(items, stats = {}) {
   }
   grid.__appleHtmlSig = '';
   grid.__refGridSig = nextSig;
-  grid.replaceChildren(frag);
-  if (prevTop > 0) grid.scrollTop = prevTop;
+  withPreservedScroll(grid, () => {
+    grid.replaceChildren(frag);
+  });
+  if (prevTop > 0 && grid.scrollTop !== prevTop) grid.scrollTop = prevTop;
 }
 
 function syncStudioProviderUi() {

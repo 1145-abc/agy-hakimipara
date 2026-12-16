@@ -1218,8 +1218,11 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
     const segChroma = Math.min(1.45, pClamped * 0.86 + Math.min(0.68, Math.max(spX / 320, gelXClamped * 4.6)));
     const distRem = Math.hypot(st.x - st.tx, st.y - st.ty) + Math.abs(st.w - st.tw) * 0.5;
     const isLive = Boolean(distRem > 0.65 || pClamped > 0.08 || segChroma > 0.08 || segGel > 0.008 || st.pressed || st.dragging);
-    // 点选飞行进入目标 2.2px 着陆区内（曲边已完全越过相邻标签文字）即提前卸载软件 SVG feDisplacementMap 透镜，保留 CSS 玻璃高光消融
-    const liveTextLens = Boolean(st.pressed || st.dragging || distRem > 2.2);
+    const isBottomDock = Boolean(track.classList?.contains?.('lg-bottom-dock'));
+    // 点选飞行进入目标 2.2px 着陆区内即提前卸载软件 SVG feDisplacementMap 透镜；底部胶囊 Dock 仅在主动拖拽时启用曲边文字透镜，普通点击走纯 GPU 合成零卡顿
+    const liveTextLens = isBottomDock
+      ? Boolean(st.dragging)
+      : Boolean(st.pressed || st.dragging || distRem > 2.2);
     if (lastLiveClass !== isLive) {
       lastLiveClass = isLive;
       track.classList?.toggle?.('is-droplet-live', isLive);
@@ -1249,7 +1252,7 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
         st.gelX = 0; st.vGelX = 0; st.gelY = 0; st.vGelY = 0;
         st.skew = targetSkewNow; st.vSkew = 0;
         const stillLive = Boolean(tPress > 0.08 || st.pressed || st.dragging);
-        const stillTextLens = Boolean(st.pressed || st.dragging);
+        const stillTextLens = isBottomDock ? Boolean(st.dragging) : Boolean(st.pressed || st.dragging);
         lastLiveClass = stillLive;
         track.classList?.toggle?.('is-droplet-live', stillLive);
         setTrackVar('--seg-press-p', qSegPress(tPress));
@@ -1273,12 +1276,17 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
     if (!active || track.offsetParent === null || active.offsetWidth === 0) return;
     st.tx = active.offsetLeft; st.ty = active.offsetTop; st.tw = active.offsetWidth; st.th = active.offsetHeight;
     if (track.classList?.contains('lg-bottom-dock') && (Number(track.scrollWidth) || 0) > (Number(track.clientWidth) || 0) + 6) {
-      const targetLeft = Math.max(0, Math.round(st.tx + st.tw * 0.5 - (Number(track.clientWidth) || 0) * 0.5));
-      if (Math.abs((Number(track.scrollLeft) || 0) - targetLeft) > 4) {
-        if (!immediate && !isBypassed() && typeof track.scrollTo === 'function') {
-          track.scrollTo({ left: targetLeft, behavior: 'smooth' });
-        } else {
-          track.scrollLeft = targetLeft;
+      const cw = Number(track.clientWidth) || 0;
+      const curSl = Number(track.scrollLeft) || 0;
+      const edgePad = 16;
+      if (st.tx < curSl + edgePad || (st.tx + st.tw) > curSl + cw - edgePad) {
+        const targetLeft = Math.max(0, Math.round(st.tx + st.tw * 0.5 - cw * 0.5));
+        if (Math.abs(curSl - targetLeft) > 4) {
+          if (!immediate && !isBypassed() && typeof track.scrollTo === 'function') {
+            track.scrollTo({ left: targetLeft, behavior: 'smooth' });
+          } else {
+            track.scrollLeft = targetLeft;
+          }
         }
       }
       window.__lgHorizontalScrollMask?.syncElement?.(track);

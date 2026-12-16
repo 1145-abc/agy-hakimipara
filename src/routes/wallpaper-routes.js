@@ -22,6 +22,10 @@ import {
 
 const MCP_CHUNK_RAW_BYTES = 512 * 1024; // 每块 512KB 二进制（约 683KB Base64）
 const MAX_MCP_CHUNKED_VIDEO_BYTES = 36 * 1024 * 1024; // 内嵌 MCP IPC 直传上限 36MB
+const MCP_WEB_BUNDLE_CHUNK_BYTES = 384 * 1024; // Web 壁纸分块 384KB UTF-8（约 512KB Base64，远离 MCP JSON-RPC 行长上限）
+const MAX_MCP_WEB_BUNDLE_BYTES = 24 * 1024 * 1024; // 内嵌 MCP Web 壁纸分块上限 24MB
+const WEB_BUNDLE_CACHE_MAX = 4;
+const WEB_BUNDLE_CACHE_TTL_MS = 2 * 60 * 1000;
 
 export function createWallpaperRoutes(ctx) {
   const {
@@ -41,6 +45,32 @@ export function createWallpaperRoutes(ctx) {
     explicitPrismDataDir,
     ...(homeDir ? { homeDir } : {}),
   });
+  const webBundleCache = new Map();
+
+  function getCachedWebBundleBuffer(item) {
+    let sig = String(item.id || '');
+    try {
+      const st = fs.statSync(item._fs?.primaryAbs || '');
+      sig += `:${st.mtimeMs}:${st.size}`;
+    } catch {}
+    const now = Date.now();
+    const hit = webBundleCache.get(sig);
+    if (hit && now - hit.at < WEB_BUNDLE_CACHE_TTL_MS) {
+      webBundleCache.delete(sig);
+      webBundleCache.set(sig, hit);
+      return hit;
+    }
+    const html = bundleWebWallpaperHtml(item);
+    const buf = Buffer.from(html, 'utf8');
+    const entry = { at: now, html, buf };
+    webBundleCache.set(sig, entry);
+    while (webBundleCache.size > WEB_BUNDLE_CACHE_MAX) {
+      const oldestKey = webBundleCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      webBundleCache.delete(oldestKey);
+    }
+    return entry;
+  }
 
   function readPersistedRoot() {
     if (!fs.existsSync(uiPrefsPath)) return {};
@@ -294,12 +324,53 @@ export function createWallpaperRoutes(ctx) {
         return true;
       }
       try {
-        const html = bundleWebWallpaperHtml(item);
+        const wantChunked = url.searchParams.get('chunked') === '1';
+        const chunkParam = url.searchParams.get('chunk');
+        const bundled = getCachedWebBundleBuffer(item);
+        if (wantChunked || chunkParam !== null) {
+          const totalBytes = bundled.buf.length;
+          if (totalBytes > MAX_MCP_WEB_BUNDLE_BYTES) {
+            sendJson({
+              ok: false,
+              tooLargeForMcp: true,
+              bytes: totalBytes,
+              hasPreview: Boolean(item._fs?.previewAbs),
+              error: '大体积 Web 交互壁纸 (>24MB) 在内嵌面板已自动降级为封面预览，在系统浏览器打开可完整渲染',
+            });
+            return true;
+          }
+          const totalChunks = Math.max(1, Math.ceil(totalBytes / MCP_WEB_BUNDLE_CHUNK_BYTES));
+          if (chunkParam !== null) {
+            const idx = Number(chunkParam);
+            if (!Number.isInteger(idx) || idx < 0 || idx >= totalChunks) {
+              sendJson({ ok: false, error: '无效的 Web 壁纸分块索引' }, 400);
+              return true;
+            }
+            const offset = idx * MCP_WEB_BUNDLE_CHUNK_BYTES;
+            const end = Math.min(totalBytes, offset + MCP_WEB_BUNDLE_CHUNK_BYTES);
+            sendJson({
+              ok: true,
+              chunk: idx,
+              totalChunks,
+              data: bundled.buf.subarray(offset, end).toString('base64'),
+            });
+            return true;
+          }
+          sendJson({
+            ok: true,
+            chunked: true,
+            id: item.id,
+            title: item.title,
+            totalChunks,
+            bytes: totalBytes,
+          });
+          return true;
+        }
         sendJson({
           ok: true,
           id: item.id,
           title: item.title,
-          html,
+          html: bundled.html,
         });
       } catch (err) {
         sendJson({ ok: false, error: `Web 壁纸打包失败：${err?.message || err}` }, 500, { safeError: true });
@@ -336,13 +407,15 @@ export function createWallpaperRoutes(ctx) {
       const wantChunked = url.searchParams.get('chunked') === '1';
       const chunkParam = url.searchParams.get('chunk');
       if (wantChunked || chunkParam !== null) {
-        if (target.mediaKind === 'video' && st.size > MAX_MCP_CHUNKED_VIDEO_BYTES) {
+        if (st.size > MAX_MCP_CHUNKED_VIDEO_BYTES) {
           sendJson({
             ok: false,
             tooLargeForMcp: true,
             bytes: st.size,
             hasPreview: Boolean(item._fs?.previewAbs),
-            error: '大体积视频壁纸 (>36MB) 在内嵌面板已自动降级为封面/透出模式，在系统浏览器打开可享 4K 零缓冲流式播放',
+            error: target.mediaKind === 'video'
+              ? '大体积视频壁纸 (>36MB) 在内嵌面板已自动降级为封面/透出模式，在系统浏览器打开可享 4K 零缓冲流式播放'
+              : '大体积壁纸素材 (>36MB) 在内嵌面板已自动降级为封面预览，在系统浏览器打开可完整加载',
           });
           return true;
         }

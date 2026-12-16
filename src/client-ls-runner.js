@@ -521,6 +521,7 @@ async function runClientTurn({
         rawTrajBaselineLen = 0;
         maxDiskStepIdx = -1;
       } else {
+        await rearchiveDeferredAfterStop();
         throw err;
       }
     }
@@ -1279,17 +1280,22 @@ async function runClientTurn({
         return { conversationId: convId, model: effectiveModel, aborted: true };
       }
       submitted();
-      await callClientLsRpc(
-        endpoint,
-        'exa.language_server_pb.LanguageServerService/SendUserCascadeMessage',
-        {
-          cascadeId: convId,
-          items: [{ text: retryText }],
-          cascadeConfig: defaultCfg.cascadeConfig,
-        },
-        20_000,
-        fetchImpl,
-      );
+      try {
+        await callClientLsRpc(
+          endpoint,
+          'exa.language_server_pb.LanguageServerService/SendUserCascadeMessage',
+          {
+            cascadeId: convId,
+            items: [{ text: retryText }],
+            cascadeConfig: defaultCfg.cascadeConfig,
+          },
+          20_000,
+          fetchImpl,
+        );
+      } catch (retrySendErr) {
+        await rearchiveDeferredAfterStop();
+        throw retrySendErr;
+      }
       confirmed();
       if (!deferMidTurnArchive) {
         pendingArchivePromise = archive.update(endpoint, convId, shouldArchive, {

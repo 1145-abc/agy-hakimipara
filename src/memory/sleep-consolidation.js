@@ -875,8 +875,8 @@ export function createSleepConsolidationMethods({
     const uid = rawUid.startsWith('name:') ? rawUid : (rawUid.replace(/\D/g, '') || rawUid);
     if (!gid || !uid) return { ok: false, tagsAdded: 0 };
     const cur = db.prepareCached(`
-      SELECT nickname, relation, aliases_json, tags_json, summary, jokes_json, archived_jokes_json,
-             dm_relation, dm_summary, msg_count, interaction_count, affinity
+      SELECT nickname, relation, relation_source, aliases_json, tags_json, summary, summary_source, jokes_json, archived_jokes_json,
+             dm_relation, dm_relation_source, dm_summary, dm_summary_source, msg_count, interaction_count, affinity
       FROM member_profiles WHERE group_id = ? AND user_id = ?
     `).get(gid, uid);
     if (!cur) return { ok: false, tagsAdded: 0 };
@@ -950,48 +950,7 @@ export function createSleepConsolidationMethods({
     const mergedJokes = [...new Set([...oldJokes, ...llmJokes])].slice(0, 12);
     const jokesAdded = Math.max(0, mergedJokes.length - oldJokes.length);
 
-    // 3. 关系与立体画像摘要：允许自动升级旧机械模板值，严格保留主人手工填写的内容
-    const existingRelation = String(isPrivate ? (cur.dm_relation || '') : (cur.relation || '')).trim();
-    const existingSummary = String(isPrivate ? (cur.dm_summary || '') : (cur.summary || '')).trim();
-
-    const isAutoRuleRelation = AUTO_RULE_RELATIONS.has(existingRelation);
-    const canOverwriteRelation = forceOverwrite || !existingRelation || (isAutoRuleRelation && Boolean(llmResult?.relation));
-    let inferredRelation = canOverwriteRelation ? String(llmResult?.relation || '').trim().slice(0, 40) : '';
-    if (!inferredRelation && !existingRelation) {
-      const msgCnt = Math.max(Number(cur.msg_count) || 0, msgs.length);
-      const interCnt = Number(cur.interaction_count) || 0;
-      if (isPrivate) {
-        inferredRelation = interCnt >= 5 || msgCnt >= 20 ? '私聊常联系好友' : '私聊认识的好友';
-      } else if (interCnt >= 5 || msgCnt >= 40) {
-        inferredRelation = '高频互动活跃群友';
-      } else if (msgCnt >= 10) {
-        inferredRelation = '熟识群友';
-      } else if (msgCnt > 0) {
-        inferredRelation = '群里冒泡群友';
-      }
-    }
-    const finalRelation = canOverwriteRelation ? (inferredRelation || existingRelation) : existingRelation;
-    const relationUpdated = Boolean(finalRelation) && finalRelation !== existingRelation;
-
-    const AUTO_RULE_SUMMARY_RE = /^(?:私聊好友|私聊常联系好友|私聊认识的好友|高频互动活跃群友|熟识群友|群里冒泡群友|群聊成员)(?:（群内常称[^）]*）)?（累计 \d+ 条发言/;
-    const isAutoRuleSummary = AUTO_RULE_SUMMARY_RE.test(existingSummary);
-    const canOverwriteSummary = forceOverwrite
-      || !existingSummary
-      || (isAutoRuleSummary && (Boolean(llmResult?.summary) || tagsAdded > 0 || aliasesAdded > 0 || dirtyTagsRemoved > 0));
-    let inferredSummary = canOverwriteSummary ? String(llmResult?.summary || '').trim().slice(0, 240) : '';
-    if (!inferredSummary && canOverwriteSummary && (msgs.length > 0 || mergedTags.length > 0 || Number(cur.msg_count) > 0)) {
-      const msgCnt = Math.max(Number(cur.msg_count) || 0, msgs.length);
-      const slot = summarizeActiveTimeSlot(timestamps);
-      const slotPart = slot ? `，多在${slot}活跃` : '';
-      const aliasPart = mergedAliases.length ? `（群内常称「${mergedAliases.slice(0, 2).join(' / ')}」）` : '';
-      const topicPart = mergedTags.length ? `，近期常聊 ${mergedTags.slice(0, 4).join('、')}` : '';
-      const prefix = isPrivate ? '私聊好友' : (finalRelation || '群聊成员');
-      inferredSummary = `${prefix}${aliasPart}（累计 ${msgCnt} 条发言${slotPart}）${topicPart}。`.slice(0, 240);
-    }
-    const finalSummary = canOverwriteSummary ? (inferredSummary || existingSummary) : existingSummary;
-    const summaryUpdated = Boolean(inferredSummary) && finalSummary !== existingSummary;
-
-    // 4. 客观事实与偏好（支持长期特征 fact 与短期事件 episodic）：LLM 提炼优先 + 0 Token 自述兜底
+    // 3. 客观事实与偏好（支持长期特征 fact 与短期事件 episodic）：LLM 提炼优先 + 0 Token 自述兜底
     const scope = formatProfileScope(gid, uid);
     const visibility = isPrivate ? 'dm' : 'public';
     const llmFactList = Array.isArray(llmResult?.facts) ? llmResult.facts : [];
@@ -1042,6 +1001,64 @@ export function createSleepConsolidationMethods({
       }
     }
 
+    // 4. 关系与立体画像摘要：AI 生成与规则模板在后续整理时自动随最新偏好/标签/事实/梗刷新，严格保留主人手工填写内容
+    const existingRelation = String(isPrivate ? (cur.dm_relation || '') : (cur.relation || '')).trim();
+    const existingSummary = String(isPrivate ? (cur.dm_summary || '') : (cur.summary || '')).trim();
+    const existingRelationSource = String(isPrivate ? (cur.dm_relation_source || '') : (cur.relation_source || '')).trim();
+    const existingSummarySource = String(isPrivate ? (cur.dm_summary_source || '') : (cur.summary_source || '')).trim();
+
+    const isAutoRuleRelation = AUTO_RULE_RELATIONS.has(existingRelation) || existingRelationSource === 'rule';
+    const llmRelationText = String(llmResult?.relation || '').trim().slice(0, 40);
+    const canOverwriteRelation = forceOverwrite
+      || !existingRelation
+      || (Boolean(llmRelationText) && (isAutoRuleRelation || existingRelationSource !== 'manual'));
+    let inferredRelation = canOverwriteRelation ? llmRelationText : '';
+    let nextRelationSource = existingRelationSource;
+    if (inferredRelation) {
+      nextRelationSource = 'llm';
+    } else if (!existingRelation) {
+      const msgCnt = Math.max(Number(cur.msg_count) || 0, msgs.length);
+      const interCnt = Number(cur.interaction_count) || 0;
+      if (isPrivate) {
+        inferredRelation = interCnt >= 5 || msgCnt >= 20 ? '私聊常联系好友' : '私聊认识的好友';
+      } else if (interCnt >= 5 || msgCnt >= 40) {
+        inferredRelation = '高频互动活跃群友';
+      } else if (msgCnt >= 10) {
+        inferredRelation = '熟识群友';
+      } else if (msgCnt > 0) {
+        inferredRelation = '群里冒泡群友';
+      }
+      if (inferredRelation) nextRelationSource = 'rule';
+    }
+    const finalRelation = canOverwriteRelation ? (inferredRelation || existingRelation) : existingRelation;
+    const relationUpdated = Boolean(finalRelation) && finalRelation !== existingRelation;
+
+    const AUTO_RULE_SUMMARY_RE = /^(?:私聊好友|私聊常联系好友|私聊认识的好友|高频互动活跃群友|熟识群友|群里冒泡群友|群聊成员)(?:（群内常称[^）]*）)?（累计 \d+ 条发言/;
+    const isAutoRuleSummary = AUTO_RULE_SUMMARY_RE.test(existingSummary) || existingSummarySource === 'rule';
+    const llmSummaryText = String(llmResult?.summary || '').trim().slice(0, 240);
+    const ruleSummaryNeedsRefresh = isAutoRuleSummary
+      && (tagsAdded > 0 || aliasesAdded > 0 || dirtyTagsRemoved > 0 || factsAdded > 0 || jokesAdded > 0);
+    const canOverwriteSummary = forceOverwrite
+      || !existingSummary
+      || (Boolean(llmSummaryText) && (isAutoRuleSummary || existingSummarySource !== 'manual'))
+      || ruleSummaryNeedsRefresh;
+    let inferredSummary = canOverwriteSummary ? llmSummaryText : '';
+    let nextSummarySource = existingSummarySource;
+    if (inferredSummary) {
+      nextSummarySource = 'llm';
+    } else if (canOverwriteSummary && (msgs.length > 0 || mergedTags.length > 0 || Number(cur.msg_count) > 0)) {
+      const msgCnt = Math.max(Number(cur.msg_count) || 0, msgs.length);
+      const slot = summarizeActiveTimeSlot(timestamps);
+      const slotPart = slot ? `，多在${slot}活跃` : '';
+      const aliasPart = mergedAliases.length ? `（群内常称「${mergedAliases.slice(0, 2).join(' / ')}」）` : '';
+      const topicPart = mergedTags.length ? `，近期常聊 ${mergedTags.slice(0, 4).join('、')}` : '';
+      const prefix = isPrivate ? '私聊好友' : (finalRelation || '群聊成员');
+      inferredSummary = `${prefix}${aliasPart}（累计 ${msgCnt} 条发言${slotPart}）${topicPart}。`.slice(0, 240);
+      if (inferredSummary) nextSummarySource = 'rule';
+    }
+    const finalSummary = canOverwriteSummary ? (inferredSummary || existingSummary) : existingSummary;
+    const summaryUpdated = Boolean(inferredSummary) && finalSummary !== existingSummary;
+
     // 5. 人物关系图谱（群友之间的高频互动关系，去重更新）
     let relationsAdded = 0;
     if (!isPrivate && Array.isArray(llmResult?.relations) && llmResult.relations.length > 0) {
@@ -1082,14 +1099,16 @@ export function createSleepConsolidationMethods({
     if (isPrivate) {
       db.prepareCached(`
         UPDATE member_profiles
-        SET tags_json = ?, aliases_json = ?, jokes_json = ?, dm_relation = ?, dm_summary = ?, updated_at = ?
+        SET tags_json = ?, aliases_json = ?, jokes_json = ?, dm_relation = ?, dm_relation_source = ?, dm_summary = ?, dm_summary_source = ?, updated_at = ?
         WHERE group_id = ? AND user_id = ?
       `).run(
         JSON.stringify(mergedTags),
         JSON.stringify(mergedAliases),
         JSON.stringify(mergedJokes),
         finalRelation,
+        nextRelationSource,
         finalSummary,
+        nextSummarySource,
         nowMs,
         gid,
         uid,
@@ -1097,14 +1116,16 @@ export function createSleepConsolidationMethods({
     } else {
       db.prepareCached(`
         UPDATE member_profiles
-        SET tags_json = ?, aliases_json = ?, jokes_json = ?, relation = ?, summary = ?, updated_at = ?
+        SET tags_json = ?, aliases_json = ?, jokes_json = ?, relation = ?, relation_source = ?, summary = ?, summary_source = ?, updated_at = ?
         WHERE group_id = ? AND user_id = ?
       `).run(
         JSON.stringify(mergedTags),
         JSON.stringify(mergedAliases),
         JSON.stringify(mergedJokes),
         finalRelation,
+        nextRelationSource,
         finalSummary,
+        nextSummarySource,
         nowMs,
         gid,
         uid,

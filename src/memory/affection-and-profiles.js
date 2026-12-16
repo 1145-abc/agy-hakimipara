@@ -94,36 +94,52 @@ export function createAffectionAndProfileMethods({
     const cleanDmNick = dmNickname !== undefined ? sanitizeDisplayName(dmNickname, 40) : null;
     const cleanDmRel = dmRelation !== undefined ? String(dmRelation || '').trim().slice(0, 60) : null;
     const cleanDmSum = dmSummary !== undefined ? String(dmSummary || '').trim().slice(0, 240) : null;
+    const AUTO_RULE_SUM_RE = /^(?:私聊好友|私聊常联系好友|私聊认识的好友|高频互动活跃群友|熟识群友|群里冒泡群友|群聊成员)(?:（群内常称[^）]*）)?（累计 \d+ 条发言/;
+    const resolveEditedSource = (provided, nextVal, prevVal, prevSrc, autoRe = null) => {
+      if (!provided) return String(prevSrc || '');
+      if (!nextVal) return '';
+      if (nextVal === String(prevVal || '').trim()) return String(prevSrc || '');
+      if (autoRe && autoRe.test(nextVal)) return 'rule';
+      return 'manual';
+    };
 
     const cur = db.prepareCached(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(gid, uid);
     if (!cur) {
       const initAff = affinity !== undefined ? roundAffectionScore(affinity) : 0;
       const initLock = affinityLocked ? 1 : 0;
       const initNote = affinityNote !== undefined ? String(affinityNote || '').trim().slice(0, 120) : '';
+      const initSumSrc = resolveEditedSource(summary !== undefined, cleanSum, '', '', AUTO_RULE_SUM_RE);
+      const initRelSrc = resolveEditedSource(cleanRel !== null, cleanRel || '', '', '');
+      const initDmSumSrc = resolveEditedSource(cleanDmSum !== null, cleanDmSum || '', '', '', AUTO_RULE_SUM_RE);
+      const initDmRelSrc = resolveEditedSource(cleanDmRel !== null, cleanDmRel || '', '', '');
       db.prepareCached(`
         INSERT INTO member_profiles(
-          group_id, user_id, nickname, summary, tags_json,
-          aliases_json, relation, dm_nickname, dm_relation, dm_summary, jokes_json, archived_jokes_json,
+          group_id, user_id, nickname, summary, summary_source, tags_json,
+          aliases_json, relation, relation_source, dm_nickname, dm_relation, dm_relation_source, dm_summary, dm_summary_source, jokes_json, archived_jokes_json,
           msg_count, interaction_count, affinity, affinity_locked, affinity_note, affinity_updated_at,
           last_seen_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)
       `).run(
-        gid, uid, cleanName, cleanSum, tagsJson,
-        aliasesJson, cleanRel || '', cleanDmNick || '', cleanDmRel || '', cleanDmSum || '', jokesJson, archivedJokesJson,
+        gid, uid, cleanName, cleanSum, initSumSrc, tagsJson,
+        aliasesJson, cleanRel || '', initRelSrc, cleanDmNick || '', cleanDmRel || '', initDmRelSrc, cleanDmSum || '', initDmSumSrc, jokesJson, archivedJokesJson,
         initAff, initLock, initNote, affinity !== undefined ? nowMs : 0,
         nowMs, nowMs,
       );
     } else {
       const nextSum = summary !== undefined ? cleanSum : cur.summary;
+      const nextSumSrc = resolveEditedSource(summary !== undefined, nextSum, cur.summary, cur.summary_source, AUTO_RULE_SUM_RE);
       const nextTags = tags !== null ? tagsJson : cur.tags_json;
       const nextAliases = aliases !== null ? aliasesJson : (cur.aliases_json || '[]');
       const nextJokes = jokes !== null ? jokesJson : (cur.jokes_json || '[]');
       const nextArchivedJokes = archivedJokes !== null ? archivedJokesJson : (cur.archived_jokes_json || '[]');
       const nextRel = cleanRel !== null ? cleanRel : (cur.relation || '');
+      const nextRelSrc = resolveEditedSource(cleanRel !== null, nextRel, cur.relation, cur.relation_source);
       const nextDmNick = cleanDmNick !== null ? cleanDmNick : (cur.dm_nickname || '');
       const nextDmRel = cleanDmRel !== null ? cleanDmRel : (cur.dm_relation || '');
+      const nextDmRelSrc = resolveEditedSource(cleanDmRel !== null, nextDmRel, cur.dm_relation, cur.dm_relation_source);
       const nextDmSum = cleanDmSum !== null ? cleanDmSum : (cur.dm_summary || '');
+      const nextDmSumSrc = resolveEditedSource(cleanDmSum !== null, nextDmSum, cur.dm_summary, cur.dm_summary_source, AUTO_RULE_SUM_RE);
       const nextAff = affinity !== undefined ? roundAffectionScore(affinity) : roundAffectionScore(cur.affinity);
       const nextLock = affinityLocked !== undefined ? (affinityLocked ? 1 : 0) : Number(cur.affinity_locked || 0);
       const nextNote = affinityNote !== undefined ? String(affinityNote || '').trim().slice(0, 120) : (cur.affinity_note || '');
@@ -132,12 +148,16 @@ export function createAffectionAndProfileMethods({
         UPDATE member_profiles SET
           nickname = CASE WHEN ? <> '' THEN ? ELSE nickname END,
           summary = ?,
+          summary_source = ?,
           tags_json = ?,
           aliases_json = ?,
           relation = ?,
+          relation_source = ?,
           dm_nickname = ?,
           dm_relation = ?,
+          dm_relation_source = ?,
           dm_summary = ?,
+          dm_summary_source = ?,
           jokes_json = ?,
           archived_jokes_json = ?,
           affinity = ?,
@@ -147,8 +167,8 @@ export function createAffectionAndProfileMethods({
           updated_at = ?
         WHERE group_id = ? AND user_id = ?
       `).run(
-        cleanName, cleanName, nextSum, nextTags,
-        nextAliases, nextRel, nextDmNick, nextDmRel, nextDmSum, nextJokes, nextArchivedJokes,
+        cleanName, cleanName, nextSum, nextSumSrc, nextTags,
+        nextAliases, nextRel, nextRelSrc, nextDmNick, nextDmRel, nextDmRelSrc, nextDmSum, nextDmSumSrc, nextJokes, nextArchivedJokes,
         nextAff, nextLock, nextNote, nextAffTs,
         nowMs, gid, uid,
       );
@@ -159,28 +179,38 @@ export function createAffectionAndProfileMethods({
       const privCur = db.prepareCached(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(privGid, uid);
       if (!privCur) {
         if (cleanDmNick || cleanDmRel || cleanDmSum) {
+          const pDmRelSrc = resolveEditedSource(cleanDmRel !== null, cleanDmRel || '', '', '');
+          const pDmSumSrc = resolveEditedSource(cleanDmSum !== null, cleanDmSum || '', '', '', AUTO_RULE_SUM_RE);
           db.prepareCached(`
             INSERT INTO member_profiles(
               group_id, user_id, nickname, summary, tags_json,
-              aliases_json, relation, dm_nickname, dm_relation, dm_summary, jokes_json,
+              aliases_json, relation, dm_nickname, dm_relation, dm_relation_source, dm_summary, dm_summary_source, jokes_json,
               msg_count, interaction_count, affinity, affinity_locked, affinity_note, affinity_updated_at,
               last_seen_at, updated_at
             )
-            VALUES (?, ?, ?, '', '[]', '[]', '', ?, ?, ?, '[]', 0, 0, 0, 0, '', 0, ?, ?)
-          `).run(privGid, uid, cleanName, cleanDmNick || '', cleanDmRel || '', cleanDmSum || '', nowMs, nowMs);
+            VALUES (?, ?, ?, '', '[]', '[]', '', ?, ?, ?, ?, ?, '[]', 0, 0, 0, 0, '', 0, ?, ?)
+          `).run(privGid, uid, cleanName, cleanDmNick || '', cleanDmRel || '', pDmRelSrc, cleanDmSum || '', pDmSumSrc, nowMs, nowMs);
         }
       } else {
+        const nextPrivDmRel = cleanDmRel !== null ? cleanDmRel : (privCur.dm_relation || '');
+        const nextPrivDmRelSrc = resolveEditedSource(cleanDmRel !== null, nextPrivDmRel, privCur.dm_relation, privCur.dm_relation_source);
+        const nextPrivDmSum = cleanDmSum !== null ? cleanDmSum : (privCur.dm_summary || '');
+        const nextPrivDmSumSrc = resolveEditedSource(cleanDmSum !== null, nextPrivDmSum, privCur.dm_summary, privCur.dm_summary_source, AUTO_RULE_SUM_RE);
         db.prepareCached(`
           UPDATE member_profiles SET
             dm_nickname = ?,
             dm_relation = ?,
+            dm_relation_source = ?,
             dm_summary = ?,
+            dm_summary_source = ?,
             updated_at = ?
           WHERE group_id = ? AND user_id = ?
         `).run(
           cleanDmNick !== null ? cleanDmNick : (privCur.dm_nickname || ''),
-          cleanDmRel !== null ? cleanDmRel : (privCur.dm_relation || ''),
-          cleanDmSum !== null ? cleanDmSum : (privCur.dm_summary || ''),
+          nextPrivDmRel,
+          nextPrivDmRelSrc,
+          nextPrivDmSum,
+          nextPrivDmSumSrc,
           nowMs,
           privGid,
           uid,
@@ -267,12 +297,16 @@ export function createAffectionAndProfileMethods({
         userId: r.user_id,
         nickname: sanitizeDisplayName(r.nickname, 40),
         summary: r.summary,
+        summarySource: r.summary_source || '',
         tags: safeParseJsonArray(r.tags_json, 8),
         aliases: safeParseJsonArray(r.aliases_json, 8),
         relation: r.relation || '',
+        relationSource: r.relation_source || '',
         dmNickname: sanitizeDisplayName(r.dm_nickname, 40),
         dmRelation: r.dm_relation || '',
+        dmRelationSource: r.dm_relation_source || '',
         dmSummary: r.dm_summary || '',
+        dmSummarySource: r.dm_summary_source || '',
         jokes: safeParseJsonArray(r.jokes_json, 12),
         archivedJokes: safeParseJsonArray(r.archived_jokes_json, 30),
         hasDm: Boolean(r.dm_summary || r.dm_nickname || r.dm_relation || (Number(dmFactsRow?.c) || 0) > 0),

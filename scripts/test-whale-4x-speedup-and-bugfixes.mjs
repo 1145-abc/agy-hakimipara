@@ -695,6 +695,8 @@ test('Whale 4.x 新版目录结构 (wechatauto 1.3.0.2) 与旧版双兼容: brid
       encoding: 'utf8',
       env: {
         ...process.env,
+        PYTHONIOENCODING: 'utf-8',
+        PYTHONUTF8: '1',
         HAKIMI_INSTALL_ROOT: inspectedNew.installRoot,
         HAKIMI_BRIDGE_PARENT: inspectedNew.bridgeParentDir,
         HAKIMI_BRIDGE_PKG: inspectedNew.bridgePkgDir,
@@ -761,6 +763,8 @@ test('Whale 4.x 新版目录结构 (wechatauto 1.3.0.2) 与旧版双兼容: brid
       encoding: 'utf8',
       env: {
         ...process.env,
+        PYTHONIOENCODING: 'utf-8',
+        PYTHONUTF8: '1',
         HAKIMI_INSTALL_ROOT: oldInstallDir,
         HAKIMI_BRIDGE_PARENT: oldInstallDir,
         HAKIMI_BRIDGE_PKG: oldBridgeDir,
@@ -950,6 +954,8 @@ test('Whale 4.x 托管引导净室回归：import engine 后置同步 config.CON
       encoding: 'utf8',
       env: {
         ...process.env,
+        PYTHONIOENCODING: 'utf-8',
+        PYTHONUTF8: '1',
         HAKIMI_INSTALL_ROOT: installDir,
         HAKIMI_BRIDGE_PARENT: installDir,
         HAKIMI_BRIDGE_PKG: bridgeDir,

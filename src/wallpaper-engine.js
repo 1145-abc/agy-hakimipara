@@ -1713,24 +1713,42 @@ export function bundleWebWallpaperHtml(item, { maxTotalBytes = 18 * 1024 * 1024 
   let html = fs.readFileSync(entryAbs, 'utf8').replace(/^\uFEFF/, '');
   let usedBytes = Buffer.byteLength(html, 'utf8');
 
-  const inlineAssetAsDataUri = (baseDir, rawRef) => {
+  const inlineAssetAsDataUri = (baseDir, rawRef, { asDataUri = true } = {}) => {
     const cleanRef = String(rawRef || '').trim().split('#')[0].split('?')[0];
     if (!cleanRef || /^(?:data:|blob:|https?:|\/\/|javascript:)/i.test(cleanRef)) return null;
-    const relToProject = path.relative(projectDir, path.resolve(baseDir, cleanRef));
-    const fenced = resolveFencedPath(projectDir, relToProject);
+    const candidates = [cleanRef];
+    try {
+      const decoded = decodeURIComponent(cleanRef);
+      if (decoded && decoded !== cleanRef) candidates.push(decoded);
+    } catch {}
+    let fenced = null;
+    for (const refCandidate of candidates) {
+      const relToProject = path.relative(projectDir, path.resolve(baseDir, refCandidate));
+      const resolved = resolveFencedPath(projectDir, relToProject);
+      if (resolved) {
+        fenced = resolved;
+        break;
+      }
+    }
     if (!fenced) return null;
     const ext = path.extname(fenced).toLowerCase();
     const mime = WEB_ASSET_MIMES[ext] || 'application/octet-stream';
     let st;
     try { st = fs.statSync(fenced); } catch { return null; }
-    if (!st.isFile() || st.size <= 0 || usedBytes + st.size > maxTotalBytes) return null;
+    const estimatedBytes = asDataUri ? (Math.ceil((st.size * 4) / 3) + mime.length + 16) : st.size;
+    if (!st.isFile() || st.size <= 0 || usedBytes + estimatedBytes > maxTotalBytes) return null;
     const buf = fs.readFileSync(fenced);
-    usedBytes += buf.length;
-    return { fenced, mime, buf, dataUri: `data:${mime};base64,${buf.toString('base64')}` };
+    usedBytes += estimatedBytes;
+    return {
+      fenced,
+      mime,
+      buf,
+      dataUri: asDataUri ? `data:${mime};base64,${buf.toString('base64')}` : '',
+    };
   };
 
   const rewriteCssUrls = (cssText, cssDir) => cssText.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (full, quote, ref) => {
-    const inlined = inlineAssetAsDataUri(cssDir, ref);
+    const inlined = inlineAssetAsDataUri(cssDir, ref, { asDataUri: true });
     return inlined ? `url("${inlined.dataUri}")` : full;
   });
 
@@ -1742,7 +1760,7 @@ export function bundleWebWallpaperHtml(item, { maxTotalBytes = 18 * 1024 * 1024 
     if (!/\brel\s*=\s*(['"]?)stylesheet\1/i.test(attrs)) return full;
     const hrefMatch = /\bhref\s*=\s*(['"])([^'"]+)\1/i.exec(attrs);
     if (!hrefMatch) return full;
-    const inlined = inlineAssetAsDataUri(entryDir, hrefMatch[2]);
+    const inlined = inlineAssetAsDataUri(entryDir, hrefMatch[2], { asDataUri: false });
     if (!inlined) return full;
     const cssText = rewriteCssUrls(inlined.buf.toString('utf8'), path.dirname(inlined.fenced))
       .replace(/<\/style/gi, '<\\/style');
@@ -1756,7 +1774,7 @@ export function bundleWebWallpaperHtml(item, { maxTotalBytes = 18 * 1024 * 1024 
 
   // 内联本地 <script src="...">
   html = html.replace(/<script\b([^>]*?)\bsrc\s*=\s*(['"])([^'"]+)\2([^>]*)>\s*<\/script>/gi, (full, pre, _q, srcRef, post) => {
-    const inlined = inlineAssetAsDataUri(entryDir, srcRef);
+    const inlined = inlineAssetAsDataUri(entryDir, srcRef, { asDataUri: false });
     if (!inlined) return full;
     const typeMatch = `${pre} ${post}`;
     const isModule = /\btype\s*=\s*(['"]?)module\1/i.test(typeMatch);
@@ -1766,7 +1784,7 @@ export function bundleWebWallpaperHtml(item, { maxTotalBytes = 18 * 1024 * 1024 
 
   // 内联本地 <img src="..."> / <video src="..."> / <source src="...">
   html = html.replace(/(<(?:img|video|audio|source)\b[^>]*?\bsrc\s*=\s*(['"]))([^'"]+)(\2)/gi, (full, prefix, _q, srcRef, suffix) => {
-    const inlined = inlineAssetAsDataUri(entryDir, srcRef);
+    const inlined = inlineAssetAsDataUri(entryDir, srcRef, { asDataUri: true });
     return inlined ? `${prefix}${inlined.dataUri}${suffix}` : full;
   });
 
@@ -1778,15 +1796,31 @@ export function bundleWebWallpaperHtml(item, { maxTotalBytes = 18 * 1024 * 1024 
   var wrappedProps = {};
   Object.keys(initProps).forEach(function(k){ wrappedProps[k] = { value: initProps[k] }; });
   var audioCbs = [];
+  var trackedAudios = [];
   var wpState = { muted: true, volume: 0.4, paused: false };
+  function applyToMedia(el){
+    if (!el) return;
+    try {
+      el.muted = wpState.muted;
+      el.volume = wpState.volume;
+      if (wpState.paused) { try { el.pause(); } catch (e) {} }
+    } catch (e) {}
+  }
+  if (typeof window.Audio === 'function') {
+    var NativeAudio = window.Audio;
+    window.Audio = function(src){
+      var inst = src === undefined ? new NativeAudio() : new NativeAudio(src);
+      applyToMedia(inst);
+      if (trackedAudios.length < 32) trackedAudios.push(inst);
+      return inst;
+    };
+    window.Audio.prototype = NativeAudio.prototype;
+  }
   function syncMediaNodes(){
     try {
       var nodes = document.querySelectorAll('audio,video');
-      for (var i = 0; i < nodes.length; i++) {
-        nodes[i].muted = wpState.muted;
-        nodes[i].volume = wpState.volume;
-        if (wpState.paused) { try { nodes[i].pause(); } catch (e) {} }
-      }
+      for (var i = 0; i < nodes.length; i++) applyToMedia(nodes[i]);
+      for (var j = 0; j < trackedAudios.length; j++) applyToMedia(trackedAudios[j]);
     } catch (e) {}
   }
   window.addEventListener('message', function(ev){

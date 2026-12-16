@@ -535,25 +535,27 @@ function renderRoleLorebookList(roleName) {
     box.innerHTML = `<span class="meta">「${esc(roleName)}」暂无专属世界书词条；可在上方添加关键词按需唤醒设定，或直接导入带世界书的 SillyTavern 角色卡。</span>`;
     return;
   }
-  box.innerHTML = list.map((ent, idx) => {
-    const keys = Array.isArray(ent.key) ? ent.key.join(', ') : String(ent.key || '');
-    const secKeys = Array.isArray(ent.keysecondary) && ent.keysecondary.length
-      ? ` · 条件(${LORE_LOGIC_LABELS[ent.selectiveLogic] || '全部包含'}): ${ent.keysecondary.join(', ')}`
-      : '';
-    const sticky = Number(ent.sticky) >= 0 ? Number(ent.sticky) : 2;
-    const on = ent.enabled !== false;
-    const stPill = on ? '<span class="pill g">启用</span>' : '<span class="pill">已停用</span>';
-    return `<div class="v20-row-item" data-lore-idx="${idx}">`
-      + `<div style="flex:1;min-width:200px">`
-      + `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">${stPill}<strong>${esc(keys || '未填关键词')}</strong><span class="meta">余温 ${sticky} 轮${esc(secKeys)}</span></div>`
-      + `<div class="meta" style="margin-top:3px;white-space:pre-wrap;overflow-wrap:anywhere">${esc(String(ent.content || '').slice(0, 180))}</div>`
-      + `</div>`
-      + `<div class="row" style="gap:6px;flex-shrink:0">`
-      + `<button type="button" class="small" data-lore-act="edit" data-lore-idx="${idx}">编辑</button>`
-      + `<button type="button" class="small" data-lore-act="toggle" data-lore-idx="${idx}">${on ? '停用' : '启用'}</button>`
-      + `<button type="button" class="small is-subtle-danger" data-lore-act="delete" data-lore-idx="${idx}">移除</button>`
-      + `</div></div>`;
-  }).join('');
+  withPreservedScroll(box, () => {
+    box.innerHTML = list.map((ent, idx) => {
+      const keys = Array.isArray(ent.key) ? ent.key.join(', ') : String(ent.key || '');
+      const secKeys = Array.isArray(ent.keysecondary) && ent.keysecondary.length
+        ? ` · 条件(${LORE_LOGIC_LABELS[ent.selectiveLogic] || '全部包含'}): ${ent.keysecondary.join(', ')}`
+        : '';
+      const sticky = Number(ent.sticky) >= 0 ? Number(ent.sticky) : 2;
+      const on = ent.enabled !== false;
+      const stPill = on ? '<span class="pill g">启用</span>' : '<span class="pill">已停用</span>';
+      return `<div class="v20-row-item" data-lore-idx="${idx}">`
+        + `<div style="flex:1;min-width:200px">`
+        + `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">${stPill}<strong>${esc(keys || '未填关键词')}</strong><span class="meta">余温 ${sticky} 轮${esc(secKeys)}</span></div>`
+        + `<div class="meta" style="margin-top:3px;white-space:pre-wrap;overflow-wrap:anywhere">${esc(String(ent.content || '').slice(0, 180))}</div>`
+        + `</div>`
+        + `<div class="row" style="gap:6px;flex-shrink:0">`
+        + `<button type="button" class="small" data-lore-act="edit" data-lore-idx="${idx}">编辑</button>`
+        + `<button type="button" class="small" data-lore-act="toggle" data-lore-idx="${idx}">${on ? '停用' : '启用'}</button>`
+        + `<button type="button" class="small is-subtle-danger" data-lore-act="delete" data-lore-idx="${idx}">移除</button>`
+        + `</div></div>`;
+    }).join('');
+  });
 }
 
 async function persistRoleLorebook(roleName, nextEntries, toastMsg = '') {
@@ -2268,7 +2270,8 @@ function renderRoleDiaryListDom(roleName, diaries = []) {
     box.innerHTML = `<span class="meta">「${esc(roleName)}」还没有写下与该伙伴的第一人称手账；可在上方手动记一笔，或在聊天满 10 轮后由角色自动记录。</span>`;
     return;
   }
-  box.replaceChildren();
+  const frag = typeof document.createDocumentFragment === 'function' ? document.createDocumentFragment() : box;
+  if (frag === box) box.replaceChildren();
   for (const item of list) {
     const row = document.createElement('div');
     row.className = 'sm-entry-item';
@@ -2308,7 +2311,12 @@ function renderRoleDiaryListDom(roleName, diaries = []) {
       showConsoleToast('已移除该条手账');
     });
     row.append(left, delBtn);
-    box.appendChild(row);
+    frag.appendChild(row);
+  }
+  if (frag !== box) {
+    withPreservedScroll(box, () => {
+      box.replaceChildren(frag);
+    });
   }
 }
 
@@ -2790,25 +2798,27 @@ function renderGroupStyles(data) {
     box.innerHTML = '<span class="meta">当前筛选条件下暂无群聊画风条目；可选中一个群点击「✨ 从本群近期聊天学习画风」或手动添加。</span>';
     return;
   }
-  box.innerHTML = items.map((it) => {
-    const statusPill = it.status === 'approved'
-      ? '<span class="pill g">已批准</span>'
-      : (it.status === 'rejected' ? '<span class="pill r">已拒绝</span>' : '<span class="pill y">待审核</span>');
-    const btns = [];
-    if (it.status !== 'approved') btns.push(`<button type="button" class="small primary" data-gs-act="approve" data-gs-id="${esc(it.id)}">批准</button>`);
-    if (it.status !== 'rejected') btns.push(`<button type="button" class="small" data-gs-act="reject" data-gs-id="${esc(it.id)}">拒绝</button>`);
-    if (it.status !== 'pending') btns.push(`<button type="button" class="small" data-gs-act="pending" data-gs-id="${esc(it.id)}">撤回待审</button>`);
-    btns.push(`<button type="button" class="small is-subtle-danger" data-gs-act="delete" data-gs-id="${esc(it.id)}">删除</button>`);
-    return (
-      `<div class="lg-inset-box" style="padding:10px 12px;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center">` +
-      `<div style="flex:1;min-width:min(220px,100%)">` +
-      `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${statusPill}<code>${esc(it.scope)}</code><strong>${esc(it.situation)}</strong> → <span>${esc(it.expression)}</span></div>` +
-      (it.sample ? `<div class="meta" style="margin-top:4px">群友原话参考：${esc(it.sample)}</div>` : '') +
-      `</div>` +
-      `<div style="display:flex;gap:6px;flex-wrap:wrap">${btns.join('')}</div>` +
-      `</div>`
-    );
-  }).join('');
+  withPreservedScroll(box, () => {
+    box.innerHTML = items.map((it) => {
+      const statusPill = it.status === 'approved'
+        ? '<span class="pill g">已批准</span>'
+        : (it.status === 'rejected' ? '<span class="pill r">已拒绝</span>' : '<span class="pill y">待审核</span>');
+      const btns = [];
+      if (it.status !== 'approved') btns.push(`<button type="button" class="small primary" data-gs-act="approve" data-gs-id="${esc(it.id)}">批准</button>`);
+      if (it.status !== 'rejected') btns.push(`<button type="button" class="small" data-gs-act="reject" data-gs-id="${esc(it.id)}">拒绝</button>`);
+      if (it.status !== 'pending') btns.push(`<button type="button" class="small" data-gs-act="pending" data-gs-id="${esc(it.id)}">撤回待审</button>`);
+      btns.push(`<button type="button" class="small is-subtle-danger" data-gs-act="delete" data-gs-id="${esc(it.id)}">删除</button>`);
+      return (
+        `<div class="lg-inset-box" style="padding:10px 12px;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center">` +
+        `<div style="flex:1;min-width:min(220px,100%)">` +
+        `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${statusPill}<code>${esc(it.scope)}</code><strong>${esc(it.situation)}</strong> → <span>${esc(it.expression)}</span></div>` +
+        (it.sample ? `<div class="meta" style="margin-top:4px">群友原话参考：${esc(it.sample)}</div>` : '') +
+        `</div>` +
+        `<div style="display:flex;gap:6px;flex-wrap:wrap">${btns.join('')}</div>` +
+        `</div>`
+      );
+    }).join('');
+  });
 
   box.querySelectorAll('[data-gs-act]').forEach((btn) => {
     btn.addEventListener('click', async () => {

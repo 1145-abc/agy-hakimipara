@@ -176,6 +176,67 @@
     return { ok: true, objectUrl: objUrl, mimeType: mime, mediaKind: meta.mediaKind };
   }
 
+  async function fetchWebBundleForEnv(itemId, myGen) {
+    var baseApi = '/api/ui-prefs/wallpaper/web-bundle?id=' + encodeURIComponent(itemId);
+    if (!isMcpRpcEnv()) {
+      return await api(baseApi);
+    }
+    var meta = await api(baseApi + '&chunked=1');
+    if (myGen !== stageRenderGen) return { ok: false, aborted: true };
+    if (!meta || !meta.ok) return meta || { ok: false, error: 'Web 壁纸元数据读取失败' };
+    if (typeof meta.html === 'string') return meta;
+    var total = Math.max(1, Number(meta.totalChunks) || 1);
+    var parts = new Array(total);
+    var totalByteLen = 0;
+    for (var idx = 0; idx < total; idx += 1) {
+      if (myGen !== stageRenderGen) return { ok: false, aborted: true };
+      var cr = await api(baseApi + '&chunked=1&chunk=' + idx);
+      if (myGen !== stageRenderGen) return { ok: false, aborted: true };
+      if (!cr || !cr.ok || typeof cr.data !== 'string') {
+        return cr || { ok: false, error: 'Web 壁纸分块拉取失败' };
+      }
+      var bytes = base64ToUint8Array(cr.data);
+      parts[idx] = bytes;
+      totalByteLen += bytes.length;
+    }
+    var merged = new Uint8Array(totalByteLen);
+    var offset = 0;
+    for (var j = 0; j < parts.length; j += 1) {
+      merged.set(parts[j], offset);
+      offset += parts[j].length;
+    }
+    var html = '';
+    if (typeof TextDecoder === 'function') {
+      html = new TextDecoder('utf-8').decode(merged);
+    } else {
+      var blob = new Blob([merged], { type: 'text/html;charset=utf-8' });
+      html = await blob.text();
+    }
+    return { ok: true, id: meta.id || itemId, title: meta.title || '', html: html };
+  }
+
+  async function applyDegradedPreviewFallback(activeItem, els, myGen, msg) {
+    if (activeItem && activeItem.hasPreview) {
+      var fallbackImg = await resolveMediaSrcForEnv(activeItem.id, 'preview');
+      if (myGen !== stageRenderGen) {
+        revokeOrphanObjectUrl(fallbackImg);
+        return;
+      }
+      if (fallbackImg && fallbackImg.ok) {
+        degradedVideoPreview = true;
+        if (quickMuteBtn) quickMuteBtn.hidden = true;
+        els.img.src = fallbackImg.url || fallbackImg.objectUrl;
+        els.img.hidden = false;
+        els.video.hidden = true;
+        els.web.hidden = true;
+        root.dataset.hasCustomBg = '1';
+      }
+    }
+    if (msg && typeof showConsoleToast === 'function') {
+      showConsoleToast('ℹ️ ' + msg);
+    }
+  }
+
   async function resolveMediaSrcForEnv(itemId, slot, slideIndex, trackOnStage) {
     if (!isMcpRpcEnv()) {
       return { ok: true, url: buildDirectMediaUrl(itemId, slot, slideIndex) };
@@ -283,6 +344,13 @@
     } catch (e) {}
   }
 
+  function setImgSrcIfChanged(imgEl, nextSrc) {
+    if (!imgEl || !nextSrc) return;
+    if (imgEl.dataset.wpSrc === nextSrc && imgEl.getAttribute('src')) return;
+    imgEl.dataset.wpSrc = nextSrc;
+    imgEl.src = nextSrc;
+  }
+
   function updatePopoverPreviewForWallpaper(activeItem, wp) {
     var bgPreviewWrap = document.getElementById('customBgPreview');
     var bgPreviewImg = document.getElementById('customBgPreviewImg');
@@ -297,11 +365,11 @@
       }
       if (activeItem.hasPreview && bgPreviewImg && bgPreviewWrap && bgEmptyWrap) {
         if (!isMcpRpcEnv()) {
-          bgPreviewImg.src = buildDirectMediaUrl(activeItem.id, 'preview');
+          setImgSrcIfChanged(bgPreviewImg, buildDirectMediaUrl(activeItem.id, 'preview'));
           bgPreviewWrap.hidden = false;
           bgEmptyWrap.hidden = true;
         } else if (thumbObjectUrlMap.has(activeItem.id)) {
-          bgPreviewImg.src = thumbObjectUrlMap.get(activeItem.id);
+          setImgSrcIfChanged(bgPreviewImg, thumbObjectUrlMap.get(activeItem.id));
           bgPreviewWrap.hidden = false;
           bgEmptyWrap.hidden = true;
         } else {
@@ -309,7 +377,7 @@
             var u = r && r.ok ? (r.url || r.dataUrl || r.objectUrl) : '';
             if (u) {
               rememberThumbObjectUrl(activeItem.id, u);
-              bgPreviewImg.src = u;
+              setImgSrcIfChanged(bgPreviewImg, u);
               bgPreviewWrap.hidden = false;
               bgEmptyWrap.hidden = true;
             }
@@ -417,16 +485,22 @@
     updatePopoverPreviewForWallpaper(activeItem, wp);
 
     if (mediaKind === 'web') {
-      var bundleRes = await api('/api/ui-prefs/wallpaper/web-bundle?id=' + encodeURIComponent(activeItem.id));
-      if (myGen !== stageRenderGen) return;
+      var bundleRes = await fetchWebBundleForEnv(activeItem.id, myGen);
+      if (myGen !== stageRenderGen || (bundleRes && bundleRes.aborted)) return;
       if (!bundleRes || !bundleRes.ok || !bundleRes.html) {
+        if (bundleRes && bundleRes.tooLargeForMcp) {
+          await applyDegradedPreviewFallback(activeItem, els, myGen, bundleRes.error);
+          return;
+        }
         if (typeof showConsoleToast === 'function') {
           showConsoleToast('❌ ' + ((bundleRes && bundleRes.error) || 'Web 壁纸加载失败'));
         }
         return;
       }
+      els.img.removeAttribute('src');
       els.img.hidden = true;
       els.video.hidden = true;
+      delete root.dataset.lgWebglWp;
       els.web.onload = function () {
         if (myGen !== stageRenderGen) return;
         applyLiveWebControls((currentStatus && currentStatus.wallpaper) || wp);
@@ -436,6 +510,7 @@
       if (wp.interactiveWeb === true) root.dataset.wpWebInteractive = '1';
       else delete root.dataset.wpWebInteractive;
       root.dataset.hasCustomBg = '1';
+      if (typeof window.__lgSyncWallpaperSurface === 'function') window.__lgSyncWallpaperSurface();
       return;
     }
 
@@ -447,31 +522,19 @@
       }
       if (!vidRes || !vidRes.ok) {
         if (vidRes && vidRes.meta && vidRes.meta.tooLargeForMcp && activeItem.hasPreview) {
-          var fallbackImg = await resolveMediaSrcForEnv(activeItem.id, 'preview');
-          if (myGen !== stageRenderGen) {
-            revokeOrphanObjectUrl(fallbackImg);
-            return;
-          }
-          if (fallbackImg && fallbackImg.ok) {
-            degradedVideoPreview = true;
-            if (quickMuteBtn) quickMuteBtn.hidden = true;
-            els.img.src = fallbackImg.url || fallbackImg.objectUrl;
-            els.img.hidden = false;
-            els.video.hidden = true;
-            root.dataset.hasCustomBg = '1';
-          }
-          if (typeof showConsoleToast === 'function') {
-            showConsoleToast('ℹ️ ' + vidRes.meta.error);
-          }
+          await applyDegradedPreviewFallback(activeItem, els, myGen, vidRes.meta.error);
           return;
         }
         return;
       }
+      els.img.removeAttribute('src');
       els.img.hidden = true;
       els.web.hidden = true;
+      delete root.dataset.lgWebglWp;
       els.video.src = vidRes.url || vidRes.objectUrl;
       els.video.hidden = false;
       root.dataset.hasCustomBg = '1';
+      if (typeof window.__lgSyncWallpaperSurface === 'function') window.__lgSyncWallpaperSurface();
       applyLiveVideoControls(wp);
       return;
     }
@@ -518,8 +581,14 @@
 
     // image 或静态纹理型 scene
     var imgRes = await resolveMediaSrcForEnv(activeItem.id, 'primary');
-    if (myGen !== stageRenderGen || !imgRes || !imgRes.ok) {
+    if (myGen !== stageRenderGen) {
       revokeOrphanObjectUrl(imgRes);
+      return;
+    }
+    if (!imgRes || !imgRes.ok) {
+      if (imgRes && imgRes.meta && imgRes.meta.tooLargeForMcp && activeItem.hasPreview) {
+        await applyDegradedPreviewFallback(activeItem, els, myGen, imgRes.meta.error);
+      }
       return;
     }
     els.video.hidden = true;
@@ -746,14 +815,77 @@
     });
   }
 
-  function renderGalleryGrid() {
+  var lastRenderedGallerySig = '';
+
+  function getSelectedGalleryId() {
+    var wp = (currentStatus && currentStatus.wallpaper) || {};
+    return wp.mode === 'item'
+      ? (wp.itemId || '')
+      : (wp.mode === 'prism_sync' && currentStatus && currentStatus.activeItem ? (currentStatus.activeItem.id || '') : '');
+  }
+
+  function computeGalleryItemsSig(items) {
+    if (!Array.isArray(items) || !items.length) return '';
+    return items.map(function (it) {
+      return [
+        it.id || '',
+        it.title || '',
+        it.kind || '',
+        it.source || '',
+        it.fileSize || 0,
+        it.slideCount || 0,
+        it.hasPreview ? 1 : 0,
+      ].join('\u001f');
+    }).join('\n');
+  }
+
+  function syncGallerySelectionUi() {
     if (!galleryGrid) return;
+    var selectedId = getSelectedGalleryId();
+    var prismActiveId = (currentStatus && currentStatus.prism && currentStatus.prism.activeWallpaperId) || '';
+    var itemById = new Map();
+    for (var i = 0; i < libraryItems.length; i += 1) {
+      itemById.set(libraryItems[i].id, libraryItems[i]);
+    }
+    var cards = galleryGrid.querySelectorAll('.wp-card[data-wp-id]');
+    for (var c = 0; c < cards.length; c += 1) {
+      var card = cards[c];
+      var cid = card.dataset.wpId || '';
+      card.classList.toggle('is-selected', Boolean(selectedId && cid === selectedId));
+      var badges = card.querySelector('.wp-card-badges');
+      if (badges) {
+        var it = itemById.get(cid);
+        var isPrismNow = Boolean(
+          (prismActiveId && cid === prismActiveId)
+          || (!prismActiveId && it && it.isPrismActive)
+        );
+        var pBadge = badges.querySelector('.wp-card-badge.is-prism');
+        if (isPrismNow && !pBadge) {
+          pBadge = document.createElement('span');
+          pBadge.className = 'wp-card-badge is-prism';
+          pBadge.textContent = 'Prism 当前';
+          badges.appendChild(pBadge);
+        } else if (!isPrismNow && pBadge) {
+          pBadge.remove();
+        }
+      }
+    }
+  }
+
+  function renderGalleryGrid(forceRebuild) {
+    if (!galleryGrid) return;
+    var nextSig = computeGalleryItemsSig(libraryItems);
+    if (!forceRebuild && nextSig === lastRenderedGallerySig && galleryGrid.children.length === libraryItems.length) {
+      if (galleryEmpty) galleryEmpty.hidden = libraryItems.length > 0;
+      syncGallerySelectionUi();
+      return;
+    }
+    var gridWrap = galleryGrid.parentElement;
+    var prevScrollTop = gridWrap ? gridWrap.scrollTop : 0;
+    lastRenderedGallerySig = nextSig;
     mcpThumbQueue.length = 0;
     galleryGrid.innerHTML = '';
-    var wp = (currentStatus && currentStatus.wallpaper) || {};
-    var selectedId = wp.mode === 'item'
-      ? wp.itemId
-      : (wp.mode === 'prism_sync' && currentStatus && currentStatus.activeItem ? currentStatus.activeItem.id : '');
+    var selectedId = getSelectedGalleryId();
 
     if (!libraryItems.length) {
       if (galleryEmpty) galleryEmpty.hidden = false;
@@ -764,6 +896,7 @@
     libraryItems.forEach(function (item) {
       var card = document.createElement('button');
       card.type = 'button';
+      card.dataset.wpId = item.id;
       card.className = 'wp-card' + (item.id === selectedId ? ' is-selected' : '');
       card.addEventListener('click', function () {
         void applyWallpaperPatch({ mode: 'item', itemId: item.id }, '已应用壁纸：' + item.title);
@@ -822,6 +955,9 @@
         attachThumbPreview(pendingImg, item);
       }
     });
+    if (gridWrap && prevScrollTop > 0) {
+      gridWrap.scrollTop = prevScrollTop;
+    }
     pumpMcpThumbQueue();
   }
 
@@ -836,7 +972,7 @@
       if (!res || !res.ok) return;
       libraryItems = Array.isArray(res.items) ? res.items : [];
       renderFolderChips(res.customFolders || []);
-      renderGalleryGrid();
+      renderGalleryGrid(Boolean(forceRefresh));
     } catch (e) {}
   }
 
@@ -846,7 +982,7 @@
       var st = await api('/api/ui-prefs/wallpaper/status' + (forceScan ? '?refresh=1' : ''));
       if (st && st.ok) {
         await renderStageFromStatus(st);
-        if (modal && !modal.hidden) renderGalleryGrid();
+        if (modal && !modal.hidden) syncGallerySelectionUi();
       }
     } catch (e) {}
   }
@@ -862,7 +998,7 @@
         return;
       }
       await renderStageFromStatus(res);
-      if (modal && !modal.hidden) renderGalleryGrid();
+      if (modal && !modal.hidden) syncGallerySelectionUi();
       if (toastMsg && typeof showConsoleToast === 'function') {
         showConsoleToast(toastMsg);
       }

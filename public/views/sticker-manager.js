@@ -393,7 +393,11 @@ function renderStickerManageGrid(data) {
       card.append(topRow, imgBox, title, sub, ops);
       frag.appendChild(card);
     }
-    if (frag !== grid) grid.replaceChildren(frag);
+    if (frag !== grid) {
+      withPreservedScroll(grid, () => {
+        grid.replaceChildren(frag);
+      });
+    }
   }
 
   if (pager) {

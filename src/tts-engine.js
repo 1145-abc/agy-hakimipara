@@ -1563,40 +1563,53 @@ export async function synthesizeGptSovitsTts(text, cfg, fetchImpl = proxyAwareFe
 
 const VOICE_CACHE_PRUNE_INTERVAL_MS = 60_000;
 const voiceCacheLastPruneAt = new Map();
-const voiceCachePruneInFlight = new Set();
+const voiceCachePruneInFlight = new Map();
 
-export async function pruneVoiceCacheAsync(cacheDir, maxAgeMs = 86_400_000, maxFiles = 60) {
-  if (!cacheDir || voiceCachePruneInFlight.has(cacheDir)) return 0;
-  voiceCachePruneInFlight.add(cacheDir);
-  let removed = 0;
-  try {
-    const now = Date.now();
-    const names = await fs.promises.readdir(cacheDir);
-    const matched = names.filter((n) => /^tts_[0-9a-z_-]+\.(?:mp3|wav|m4a)$/i.test(n));
-    const stats = await Promise.all(
-      matched.map(async (n) => {
-        const full = path.join(cacheDir, n);
-        try {
-          const st = await fs.promises.stat(full);
-          return { full, mtimeMs: st.mtimeMs || 0 };
-        } catch {
-          return null;
-        }
-      }),
-    );
-    const list = stats.filter(Boolean).sort((a, b) => b.mtimeMs - a.mtimeMs);
-    for (let i = 0; i < list.length; i += 1) {
-      if (i >= maxFiles || (now - list[i].mtimeMs) > maxAgeMs) {
-        try {
-          await fs.promises.unlink(list[i].full);
-          removed += 1;
-        } catch {}
-      }
-    }
-  } catch {} finally {
-    voiceCachePruneInFlight.delete(cacheDir);
+export async function pruneVoiceCacheAsync(cacheDir, maxAgeMs = 86_400_000, maxFiles = 60, { skipIfInFlight = false } = {}) {
+  if (!cacheDir) return 0;
+  const existing = voiceCachePruneInFlight.get(cacheDir);
+  if (existing) {
+    if (skipIfInFlight) return 0;
+    try { await existing; } catch {}
+    if (voiceCachePruneInFlight.has(cacheDir)) return 0;
   }
-  return removed;
+  const runPromise = (async () => {
+    let removed = 0;
+    try {
+      const now = Date.now();
+      const names = await fs.promises.readdir(cacheDir);
+      const matched = names.filter((n) => /^tts_[0-9a-z_-]+\.(?:mp3|wav|m4a)$/i.test(n));
+      const stats = await Promise.all(
+        matched.map(async (n) => {
+          const full = path.join(cacheDir, n);
+          try {
+            const st = await fs.promises.stat(full);
+            return { full, mtimeMs: st.mtimeMs || 0 };
+          } catch {
+            return null;
+          }
+        }),
+      );
+      const list = stats.filter(Boolean).sort((a, b) => b.mtimeMs - a.mtimeMs);
+      for (let i = 0; i < list.length; i += 1) {
+        if (i >= maxFiles || (now - list[i].mtimeMs) > maxAgeMs) {
+          try {
+            await fs.promises.unlink(list[i].full);
+            removed += 1;
+          } catch {}
+        }
+      }
+    } catch {}
+    return removed;
+  })();
+  voiceCachePruneInFlight.set(cacheDir, runPromise);
+  try {
+    return await runPromise;
+  } finally {
+    if (voiceCachePruneInFlight.get(cacheDir) === runPromise) {
+      voiceCachePruneInFlight.delete(cacheDir);
+    }
+  }
 }
 
 function schedulePruneVoiceCacheAsync(cacheDir, maxAgeMs = 86_400_000, maxFiles = 60) {
@@ -1610,7 +1623,7 @@ function schedulePruneVoiceCacheAsync(cacheDir, maxAgeMs = 86_400_000, maxFiles 
     if (oldest !== undefined) voiceCacheLastPruneAt.delete(oldest);
   }
   const handle = setImmediate(() => {
-    void pruneVoiceCacheAsync(cacheDir, maxAgeMs, maxFiles);
+    void pruneVoiceCacheAsync(cacheDir, maxAgeMs, maxFiles, { skipIfInFlight: true });
   });
   handle.unref?.();
   return true;

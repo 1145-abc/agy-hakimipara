@@ -285,7 +285,9 @@ function renderSlangPanel(opts) {
       <td class="slang-col-actions"><div class="slang-actions">${actions.join('')}</div></td>
     </tr>`;
   }
-  box.innerHTML = html + '</tbody></table>';
+  withPreservedScroll(box, () => {
+    box.innerHTML = html + '</tbody></table>';
+  });
   updateSlangSelectAll(status);
 }
 

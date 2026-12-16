@@ -682,8 +682,6 @@ function transitionSubTabPanels({ prevEls = [], nextEls = [], dir = 1, span = 1,
 
   const sign = dir < 0 ? -1 : 1;
   const shiftPx = Math.min(22, 14 + Math.max(0, (Number(span) || 1) - 1) * 3);
-  const glideInPx = Math.min(88, 54 + Math.max(0, (Number(span) || 1) - 1) * 11);
-  const exitGlidePx = -sign * Math.round(glideInPx * 0.86);
 
   if (hostCard) {
     const activeMorph = __lgHostMorphState.get(hostCard);
@@ -697,85 +695,33 @@ function transitionSubTabPanels({ prevEls = [], nextEls = [], dir = 1, span = 1,
   }
 
   if (window.__allViewsBootstrapped && typeof window.__lgYieldWebglForTransition === 'function') {
-    window.__lgYieldWebglForTransition(380);
+    window.__lgYieldWebglForTransition(280);
   }
 
-  // 1) 零克隆 popLayout 真实图层测量：所有 DOM 读取集中在写操作之前一次性完成，杜绝写后读导致的强制同步重排
+  // 1) 清理在途离场状态与拖拽残余，立即切换真实显隐（零双页重影叠加、零 stage 定位篡改抖动）
   flushActiveSubTabExits();
-  const nextCandidateSet = new Set(Array.isArray(nextEls) ? nextEls : []);
-  const snapshots = [];
-  const livePrev = Array.from(prevEls || []).filter((el) => isSubTabElVisible(el) && !nextCandidateSet.has(el) && el.offsetWidth > 0 && el.offsetHeight > 0);
-  for (const el of livePrev.slice(0, 2)) {
-    const stage = el.offsetParent || el.parentElement;
-    if (!stage) continue;
-    let disp = 'block';
-    if (!el.classList?.contains('card') && el.tagName !== 'SECTION') {
-      try {
-        const cs = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(el) : null;
-        if (cs && cs.display && cs.display !== 'none') disp = cs.display;
-      } catch {}
-    }
-    let stageNeedsRel = false;
-    if (!stage.classList?.contains('card') && !stage.classList?.contains('lg-tab-stage-rel')) {
-      try {
-        const pos = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(stage)?.position : '';
-        if (!pos || pos === 'static') stageNeedsRel = true;
-      } catch {}
-    }
-    snapshots.push({
-      el,
-      stage,
-      stageNeedsRel,
-      left: el.offsetLeft || 0,
-      top: el.offsetTop || 0,
-      width: el.offsetWidth,
-      height: el.offsetHeight,
-      disp,
-      startX: startTugPx,
-    });
-  }
-
-  // 2) 同步执行真实 DOM 显隐切换（保证单元测试与业务状态零延迟同步）
-  applyVisibility();
-
-  const resolvedNext = (typeof nextEls === 'function' ? nextEls() : nextEls) || [];
-  const liveNext = Array.from(resolvedNext).filter((el) => isSubTabElVisible(el));
-  const finalNextSet = new Set(liveNext);
-
-  // 3) 将真实离场面板原地脱流 (.lg-tab-pop-exit) 复用既有 GPU 纹理向行进方向平滑滑出消融（写后 0 次 offsetHeight/getComputedStyle 读取）
-  const viewportCapH = Math.max(520, (typeof window.innerHeight === 'number' && window.innerHeight > 0) ? window.innerHeight - 96 : 760);
-  for (const snap of snapshots) {
-    const el = snap.el;
-    if (!el || finalNextSet.has(el) || !el.style) continue;
-    const stage = snap.stage;
-    let addedRel = false;
-    if (snap.stageNeedsRel && !stage.classList?.contains('lg-tab-stage-rel')) {
-      stage.classList?.add('lg-tab-stage-rel');
-      addedRel = true;
-    }
-    stage.classList?.add('lg-tab-stage-clip');
+  for (const el of Array.from(prevEls || [])) {
+    if (!el || !el.classList) continue;
     const prevEnterT = __lgSubTabEnterTimers.get(el);
     if (prevEnterT) {
       clearTimeout(prevEnterT);
       __lgSubTabEnterTimers.delete(el);
     }
-    el.classList?.remove('is-lg-tab-enter', 'is-stagger-pop', 'is-subpanel-pop', 'is-lg-drag-tug', 'is-lg-drag-rebound');
-    const clipH = Math.min(snap.height, viewportCapH);
-    const prevInert = el.inert;
-    try { el.inert = true; } catch {}
-    el.style.left = `${snap.left}px`;
-    el.style.top = `${snap.top}px`;
-    el.style.width = `${snap.width}px`;
-    el.style.maxHeight = `${clipH}px`;
-    el.style.setProperty('--lg-pop-display', snap.disp);
-    el.style.setProperty('--lg-tab-exit-start', `${snap.startX.toFixed(2)}px`);
-    el.style.setProperty('--lg-tab-exit-glide', `${exitGlidePx}px`);
-    el.classList?.add('lg-tab-pop-exit');
-    const timer = setTimeout(() => finalizeSubTabPopExit(el), 235);
-    __lgActivePopExits.set(el, { stage, addedRel, timer, prevInert });
+    el.classList.remove('is-lg-tab-enter', 'is-stagger-pop', 'is-subpanel-pop', 'is-lg-drag-tug', 'is-lg-drag-rebound');
+    el.style?.removeProperty('--lg-tab-shift');
+    el.style?.removeProperty('--lg-tab-glide');
+    el.style?.removeProperty('--lg-tab-dir');
+    el.style?.removeProperty('--lg-tab-delay');
+    el.style?.removeProperty('--lg-drag-tug-x');
   }
 
-  // 4) 入场面板以与顶部水滴滑块同频的 270ms Apple 临界阻尼弹簧曲线 (--lg-ios-pager-spring) 丝滑滑入并带动内部双层微级联
+  // 2) 同步执行真实 DOM 显隐切换（旧面板即刻退场，杜绝半透明玻璃卡片前后叠加）
+  applyVisibility();
+
+  const resolvedNext = (typeof nextEls === 'function' ? nextEls() : nextEls) || [];
+  const liveNext = Array.from(resolvedNext).filter((el) => isSubTabElVisible(el));
+
+  // 3) 入场面板单轴干净滑入（去除相互打架的多轴垂直 stagger 与次级子元素错位抖动）
   const needRestartEls = [];
   for (const el of liveNext) {
     const prevT = __lgSubTabEnterTimers.get(el);
@@ -786,16 +732,13 @@ function transitionSubTabPanels({ prevEls = [], nextEls = [], dir = 1, span = 1,
     if (hadEnter) needRestartEls.push(el);
   }
   if (liveNext.length) {
-    // 仅在打断尚未播完的同一入场面板时对该节点做局部重排，彻底省去常规切页时的全页 document.body.offsetWidth 强制同步重排
     for (const el of needRestartEls) {
       void el.offsetWidth;
     }
-    liveNext.forEach((el, idx) => {
-      const delay = Math.min(36, idx * 18);
+    liveNext.forEach((el) => {
       el.style?.setProperty('--lg-tab-shift', `${sign * shiftPx}px`);
-      el.style?.setProperty('--lg-tab-glide', `${sign * glideInPx}px`);
       el.style?.setProperty('--lg-tab-dir', String(sign));
-      el.style?.setProperty('--lg-tab-delay', `${delay}ms`);
+      el.style?.setProperty('--lg-tab-delay', '0ms');
       el.classList?.add('is-lg-tab-enter');
       const cleanup = (ev) => {
         if (ev && ev.target && ev.target !== el) return;
@@ -812,15 +755,8 @@ function transitionSubTabPanels({ prevEls = [], nextEls = [], dir = 1, span = 1,
         el.style?.removeProperty('--lg-tab-delay');
       };
       el.addEventListener?.('animationend', cleanup);
-      __lgSubTabEnterTimers.set(el, setTimeout(() => cleanup(null), 380 + delay));
+      __lgSubTabEnterTimers.set(el, setTimeout(() => cleanup(null), 260));
     });
-    const subCascade = collectPageInnerCascadeItems(
-      typeof currentConsolePage === 'string' ? currentConsolePage : '',
-      liveNext
-    );
-    if (subCascade.length) {
-      staggerRevealCards(subCascade, { baseDelay: 14, stepMs: 22, maxDelay: 145, sortVisual: true, shiftY: 14 });
-    }
   }
 }
 window.transitionSubTabPanels = transitionSubTabPanels;

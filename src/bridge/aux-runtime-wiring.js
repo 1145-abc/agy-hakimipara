@@ -117,6 +117,11 @@ export function createSemanticAndRolloverRuntime({
         });
         const runClientLs = async () => {
           let convId = '';
+          let settledCleanly = false;
+          const rawPrompt = String(prompt ?? '');
+          const sandboxPrompt = rawPrompt.startsWith('<!-- qq-cat-sandbox -->')
+            ? rawPrompt
+            : `<!-- qq-cat-sandbox -->\n${rawPrompt}`;
           try {
             try { fs.mkdirSync(SEMANTIC_AUX_WS_DIR, { recursive: true }); } catch {}
             const res = await executeClientLsTurn({
@@ -124,15 +129,19 @@ export function createSemanticAndRolloverRuntime({
               stateDir: STATE_DIR,
               sessionKey: 'semantic-aux',
               model: targetModel,
-              promptText: prompt,
+              promptText: sandboxPrompt,
+              rawEnvelope: true,
+              registerSandbox: true,
+              customTags: ['qq-cat', 'semantic-aux'],
               timeoutMs: timeoutMs || 45_000,
               log: () => {},
               onConversationId: (id) => { convId = id; },
             });
             convId = res?.conversationId || convId;
+            settledCleanly = true;
             return res?.response || '';
           } finally {
-            if (convId) {
+            if (convId && !settledCleanly) {
               void archiveClientConversationQuietly(convId, { tags: ['qq-cat', 'semantic-aux'] }).catch(() => {});
             }
           }
