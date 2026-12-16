@@ -6903,3 +6903,10 @@ html[data-optics-preset="crystal"][data-theme="dark"]:not([data-theme-variant^="
     border-top: 0.5px solid var(--border-subtle) !important;
   }
 }
+#v2SmartChimeAsrCard,
+#v2SmartChimeSlidersCard {
+  padding: 10px 14px;
+}
+#v2SmartChimeSlidersCard .sc-slider-cell {
+  gap: 5px;
+}

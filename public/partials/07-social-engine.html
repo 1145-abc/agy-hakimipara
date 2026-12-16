@@ -175,14 +175,10 @@
           </div>
         </div>
 
-        <details class="settings-group u-mt-10" id="v2SmartChimeDetails">
-          <summary>智能插话、自动语音与夜间静默（按需微调）</summary>
-          <div class="settings-content">
         <div id="v2SmartChimeSection" class="sc-section-wrap">
-          <label class="sc-asr-card u-pointer" id="v2SmartChimeAsrCard" for="v2AutoAsrEnabled">
+          <label class="sc-asr-card u-pointer" id="v2SmartChimeAsrCard" for="v2AutoAsrEnabled" title="对方发来语音条时，自动通过 QQ 转写 / 本地 SenseVoice 识别成文字，再判断唤醒与回复。">
             <div class="sc-asr-info">
               <div class="sc-asr-title">收到 QQ 语音自动听懂转文字（SenseVoice ASR）</div>
-              <div class="sc-asr-desc">对方发来语音条时，自动通过 QQ 转写 / 本地 SenseVoice 识别成文字，再判断唤醒与回复。</div>
             </div>
             <div class="sc-asr-ctrl">
               <input type="checkbox" id="v2AutoAsrEnabled" checked>
@@ -190,61 +186,58 @@
           </label>
 
           <div class="sc-sliders-card" id="v2SmartChimeSlidersCard">
-            <div class="sc-slider-cell">
+            <div class="sc-slider-cell" title="未被 @ 或叫名字时，开启新话题插话的概率。">
               <div class="sc-slider-top">
                 <label for="v2ScChimeProb">群聊主动插话概率</label>
                 <strong class="sc-slider-val" id="v2ScChimeProbVal">20%</strong>
               </div>
               <input type="range" id="v2ScChimeProb" class="lg-slider" min="0" max="100" step="1" value="20">
-              <div class="sc-slider-caption">未被 @ 或叫名字时，开启新话题插话的概率。</div>
             </div>
 
-            <div class="sc-slider-cell">
+            <div class="sc-slider-cell" title="0 = 不看话题纯随机接话；越高越挑感兴趣话题。">
               <div class="sc-slider-top">
                 <label for="v2ScTopicThreshold">默认话题相关度门槛</label>
                 <strong class="sc-slider-val" id="v2ScTopicThresholdVal">0.25</strong>
               </div>
               <input type="range" id="v2ScTopicThreshold" class="lg-slider" min="0" max="1" step="0.05" value="0.25">
-              <div class="sc-slider-caption">0 = 不看话题纯随机接话；越高越挑感兴趣话题。</div>
             </div>
 
-            <div class="sc-slider-cell">
+            <div class="sc-slider-cell" title="私聊简短回复（≤字数上限）用 TTS 发语音条的概率。">
               <div class="sc-slider-top">
                 <label for="v2ScPrivVoiceProb">私聊自动发语音概率</label>
                 <strong class="sc-slider-val" id="v2ScPrivVoiceProbVal">0%</strong>
               </div>
               <input type="range" id="v2ScPrivVoiceProb" class="lg-slider" min="0" max="100" step="1" value="0">
-              <div class="sc-slider-caption">私聊简短回复（≤字数上限）用 TTS 发语音条的概率。</div>
             </div>
 
-            <div class="sc-slider-cell">
+            <div class="sc-slider-cell" title="群聊简短回复（≤字数上限）用 TTS 发语音条的概率。">
               <div class="sc-slider-top">
                 <label for="v2ScGroupVoiceProb">群聊自动发语音概率</label>
                 <strong class="sc-slider-val" id="v2ScGroupVoiceProbVal">0%</strong>
               </div>
               <input type="range" id="v2ScGroupVoiceProb" class="lg-slider" min="0" max="100" step="1" value="0">
-              <div class="sc-slider-caption">群聊简短回复（≤字数上限）用 TTS 发语音条的概率。</div>
             </div>
 
-            <div class="sc-slider-cell" data-dev-only="1">
+            <div class="sc-slider-cell" data-dev-only="1" title="私聊回复未附带表情时，额外配一张表情包的概率。">
               <div class="sc-slider-top">
                 <label for="v2ScPrivStickerProb">私聊主动发表情包概率</label>
                 <strong class="sc-slider-val" id="v2ScPrivStickerProbVal">25%</strong>
               </div>
               <input type="range" id="v2ScPrivStickerProb" class="lg-slider" min="0" max="100" step="1" value="25">
-              <div class="sc-slider-caption">私聊回复未附带表情时，额外配一张表情包的概率。</div>
             </div>
 
-            <div class="sc-slider-cell" data-dev-only="1">
+            <div class="sc-slider-cell" data-dev-only="1" title="群聊回复未附带表情时，额外配一张表情包的概率。">
               <div class="sc-slider-top">
                 <label for="v2ScGroupStickerProb">群聊主动发表情包概率</label>
                 <strong class="sc-slider-val" id="v2ScGroupStickerProbVal">20%</strong>
               </div>
               <input type="range" id="v2ScGroupStickerProb" class="lg-slider" min="0" max="100" step="1" value="20">
-              <div class="sc-slider-caption">群聊回复未附带表情时，额外配一张表情包的概率。</div>
             </div>
           </div>
 
+          <details class="settings-group" id="v2SmartChimeRhythmDetails">
+            <summary>插话冷却、连聊上限与夜间静默（高级数字参数）</summary>
+            <div class="settings-content">
           <div class="sc-rhythm-card" id="v2SmartChimeRhythmCard">
             <div class="sc-rhythm-field">
               <label for="v2ScCooldownSec">插话冷却 (秒)</label>
@@ -295,9 +288,9 @@
               </div>
             </div>
           </div>
+            </div>
+          </details>
         </div>
-          </div>
-        </details>
 
         <div id="section-context-guard" class="wake-monitor-panel">
           <div class="wake-monitor-head">
