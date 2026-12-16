@@ -474,6 +474,166 @@ def _call_configure_compat(fn, managed_root, cfg_path, managed_cfg, prefer_path=
     if last_err is not None:
         raise last_err
 
+def _call_log_configure_compat(blog, log_file, boot_log="", level=None):
+    fn = getattr(blog, "configure", None)
+    if not callable(fn):
+        return
+    try:
+        sig = inspect.signature(fn)
+        params = sig.parameters
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        kwargs = {}
+        if ("boot_log" in params or has_varkw) and boot_log:
+            kwargs["boot_log"] = boot_log
+        if ("level" in params or has_varkw) and level:
+            kwargs["level"] = level
+        if "log_file" in params:
+            p_lf = params["log_file"]
+            if p_lf.kind == inspect.Parameter.POSITIONAL_ONLY:
+                return fn(log_file, **kwargs)
+            kwargs["log_file"] = log_file
+            return fn(**kwargs)
+        return fn(log_file, **kwargs) if kwargs else fn(log_file)
+    except (TypeError, ValueError):
+        return fn(log_file)
+
+_UIA_SEARCH_TLS = threading.local()
+
+class _SharedDbView:
+    def __init__(self, inner):
+        self._inner = inner
+    def search_contact(self, kw, *args, **kwargs):
+        fn = getattr(self._inner, "search_contact", None)
+        return fn(kw, *args, **kwargs) if callable(fn) else []
+    def close(self):
+        return None
+    def __enter__(self):
+        return self
+    def __exit__(self, exc_type, exc, tb):
+        return False
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+class _EmptyDbView:
+    def search_contact(self, _kw, *_args, **_kwargs):
+        return []
+    def close(self):
+        return None
+    def __enter__(self):
+        return self
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+def _resolve_live_runtime_db(bengine, uia_self=None):
+    for owner in (uia_self,):
+        if owner is None:
+            continue
+        for attr in ("db", "_db", "wechat_db"):
+            cand = getattr(owner, attr, None)
+            if cand is not None and callable(getattr(cand, "search_contact", None)):
+                return cand
+    g = getattr(bengine, "G", None) or bengine
+    rt = getattr(g, "RUNTIME", None) if g is not None else None
+    for owner in (rt, g, bengine):
+        if owner is None:
+            continue
+        for attr in ("db", "_db", "wechat_db", "DB"):
+            cand = getattr(owner, attr, None)
+            if cand is not None and callable(getattr(cand, "search_contact", None)):
+                return cand
+    return None
+
+def _fallback_pick_contact_keyword(hits, raw_kw):
+    for hit in (hits or ()):
+        if isinstance(hit, dict):
+            for k in ("remark", "nickname", "alias", "display_name", "name", "username", "wxid"):
+                val = str(hit.get(k) or "").strip()
+                if val:
+                    return val
+        else:
+            for k in ("remark", "nickname", "alias", "display_name", "name", "username", "wxid"):
+                val = str(getattr(hit, k, "") or "").strip()
+                if val:
+                    return val
+    return raw_kw
+
+def _install_uia_search_db_reuse_patch(bengine):
+    try:
+        db_mod = importlib.import_module("wechatauto.db")
+    except Exception:
+        db_mod = None
+    try:
+        uia_mod = importlib.import_module("wechatauto.uia_driver")
+    except Exception:
+        uia_mod = None
+
+    if db_mod is not None:
+        orig_db_cls = getattr(db_mod, "WeChatDB", None)
+        if isinstance(orig_db_cls, type) and not getattr(orig_db_cls, "_hakimi_db_patched", False):
+            orig_new = orig_db_cls.__new__
+            def _fast_db_new(cls, *args, **kwargs):
+                if cls is orig_db_cls and not args and not kwargs and getattr(_UIA_SEARCH_TLS, "active", False):
+                    shared_view = getattr(_UIA_SEARCH_TLS, "shared_db", None)
+                    return shared_view if shared_view is not None else _EmptyDbView()
+                if orig_new is object.__new__:
+                    return orig_new(cls)
+                return orig_new(cls, *args, **kwargs)
+            orig_db_cls.__new__ = staticmethod(_fast_db_new)
+            setattr(orig_db_cls, "_hakimi_db_patched", True)
+        elif callable(orig_db_cls) and not isinstance(orig_db_cls, type) and not getattr(orig_db_cls, "_hakimi_db_patched", False):
+            def _fast_db_factory(*args, **kwargs):
+                if not args and not kwargs and getattr(_UIA_SEARCH_TLS, "active", False):
+                    shared_view = getattr(_UIA_SEARCH_TLS, "shared_db", None)
+                    return shared_view if shared_view is not None else _EmptyDbView()
+                return orig_db_cls(*args, **kwargs)
+            setattr(_fast_db_factory, "_hakimi_db_patched", True)
+            setattr(db_mod, "WeChatDB", _fast_db_factory)
+            if uia_mod is not None and getattr(uia_mod, "WeChatDB", None) is orig_db_cls:
+                setattr(uia_mod, "WeChatDB", _fast_db_factory)
+
+    uia_cls = getattr(uia_mod, "WeChatUIA", None) if uia_mod is not None else None
+    if uia_cls is None or getattr(uia_cls, "_hakimi_resolve_kw_patched", False):
+        return
+    raw_desc = inspect.getattr_static(uia_cls, "_resolve_search_keyword", None)
+    if raw_desc is None:
+        return
+
+    def _invoke_with_shared_db(uia_self, call_orig, kw_arg):
+        live_db = _resolve_live_runtime_db(bengine, uia_self)
+        prev_active = getattr(_UIA_SEARCH_TLS, "active", False)
+        prev_shared = getattr(_UIA_SEARCH_TLS, "shared_db", None)
+        _UIA_SEARCH_TLS.active = True
+        _UIA_SEARCH_TLS.shared_db = _SharedDbView(live_db) if live_db is not None else None
+        try:
+            return call_orig()
+        except Exception:
+            if live_db is not None:
+                try:
+                    return _fallback_pick_contact_keyword(live_db.search_contact(kw_arg), kw_arg)
+                except Exception:
+                    pass
+            return kw_arg
+        finally:
+            _UIA_SEARCH_TLS.active = prev_active
+            _UIA_SEARCH_TLS.shared_db = prev_shared
+
+    if isinstance(raw_desc, staticmethod):
+        orig_fn = raw_desc.__func__
+        def _patched_static(keyword, *args, **kwargs):
+            return _invoke_with_shared_db(None, lambda: orig_fn(keyword, *args, **kwargs), keyword)
+        setattr(uia_cls, "_resolve_search_keyword", staticmethod(_patched_static))
+    elif isinstance(raw_desc, classmethod):
+        orig_fn = raw_desc.__func__
+        def _patched_cls(cls, keyword, *args, **kwargs):
+            return _invoke_with_shared_db(None, lambda: orig_fn(cls, keyword, *args, **kwargs), keyword)
+        setattr(uia_cls, "_resolve_search_keyword", classmethod(_patched_cls))
+    elif callable(raw_desc):
+        orig_fn = raw_desc
+        def _patched_method(self, keyword, *args, **kwargs):
+            return _invoke_with_shared_db(self, lambda: orig_fn(self, keyword, *args, **kwargs), keyword)
+        setattr(uia_cls, "_resolve_search_keyword", _patched_method)
+    setattr(uia_cls, "_hakimi_resolve_kw_patched", True)
+
 def _call_reload_config_compat(bengine, cfg_path, managed_cfg):
     fn = getattr(bengine, "reload_config", None)
     if not callable(fn):
@@ -576,9 +736,12 @@ def _bootstrap():
 
     use_top_level = _detect_top_level_layout(bridge_pkg, bridge_parent)
 
+    managed_log_file = os.path.join(data_dir, "bridge.log")
+    managed_boot_log = os.path.join(data_dir, "bridge-boot.log")
     _orig_builtin_open = builtins.open
     _orig_io_open = io.open
     _orig_path_open = _pathlib.Path.open
+    _orig_getmtime = os.path.getmtime
     _install_cfg_paths = set()
     for _rc in (install_root, bridge_parent, bridge_pkg):
         if _rc:
@@ -586,9 +749,7 @@ def _bootstrap():
                 _install_cfg_paths.add(os.path.normcase(os.path.abspath(_cand)))
                 _install_cfg_paths.add(os.path.normcase(os.path.realpath(_cand)))
 
-    def _is_install_cfg_read(target, mode):
-        if not isinstance(mode, str) or "r" not in mode or any(c in mode for c in ("+", "w", "a", "x")):
-            return False
+    def _is_install_cfg_path(target):
         try:
             fspath = os.fspath(target)
             if isinstance(fspath, str):
@@ -598,6 +759,11 @@ def _bootstrap():
         except Exception:
             pass
         return False
+
+    def _is_install_cfg_read(target, mode):
+        if not isinstance(mode, str) or "r" not in mode or any(c in mode for c in ("+", "w", "a", "x")):
+            return False
+        return _is_install_cfg_path(target)
 
     def _redirect_install_cfg_open(file, mode="r", *args, **kwargs):
         if _is_install_cfg_read(file, mode):
@@ -609,11 +775,20 @@ def _bootstrap():
             return _orig_io_open(cfg_path, mode, *args, **kwargs)
         return _orig_path_open(self_path, mode, *args, **kwargs)
 
-    # 先导入并初始化 config 与 log/bridge_log，再在只读配置重定向保护（覆盖 open / io.open / Path.open 与软链 realpath）下导入 engine 与 app：
-    # 确保 import engine 首次读取的快照 100% 来自托管配置，彻底避免 reload_config 误触发 os._exit(7)。
+    def _redirect_install_cfg_getmtime(target):
+        if _is_install_cfg_path(target):
+            return _orig_getmtime(cfg_path)
+        return _orig_getmtime(target)
+
+    # 先导入并初始化 config 与 log/bridge_log，再在只读配置与 mtime/日志重定向保护下导入 engine 与 app：
+    # 确保 import engine 首次读取的快照与日志目标 100% 指向托管目录，绝不触碰原安装目录。
     builtins.open = _redirect_install_cfg_open
     io.open = _redirect_install_cfg_open
     _pathlib.Path.open = _redirect_path_open
+    os.path.getmtime = _redirect_install_cfg_getmtime
+    blog = None
+    _orig_blog_configure = None
+    _captured_log_level = {"value": None}
     try:
         if use_top_level:
             bcfg = importlib.import_module("config")
@@ -638,7 +813,18 @@ def _bootstrap():
             bcfg.DATA_DIR = data_dir
         _call_configure_compat(getattr(bcfg, "configure", None), managed_root, cfg_path, managed_cfg, prefer_path=use_top_level)
         if hasattr(blog, "configure"):
-            blog.configure(os.path.join(data_dir, "bridge.log"))
+            _call_log_configure_compat(blog, managed_log_file, boot_log=managed_boot_log)
+            _orig_blog_configure = blog.configure
+            def _guarded_blog_configure(*_a, **_kw):
+                lvl = _kw.get("level") if "level" in _kw else (_a[2] if len(_a) >= 3 else None)
+                if lvl:
+                    _captured_log_level["value"] = lvl
+                setattr(blog, "configure", _orig_blog_configure)
+                try:
+                    return _call_log_configure_compat(blog, managed_log_file, boot_log=managed_boot_log, level=lvl)
+                finally:
+                    setattr(blog, "configure", _guarded_blog_configure)
+            setattr(blog, "configure", _guarded_blog_configure)
 
         if use_top_level:
             bengine = importlib.import_module("engine")
@@ -654,14 +840,63 @@ def _bootstrap():
         builtins.open = _orig_builtin_open
         io.open = _orig_io_open
         _pathlib.Path.open = _orig_path_open
+        os.path.getmtime = _orig_getmtime
+        if blog is not None and _orig_blog_configure is not None:
+            setattr(blog, "configure", _orig_blog_configure)
 
-    bengine.ROOT = managed_root
-    bengine.CONFIG_PATH = cfg_path
+    # import engine 顶层代码会把 config.CONFIG_PATH、bridge_log 路径与 CONFIG_MTIME_AT_START 重置回安装目录；
+    # 导入完成后必须全量同步回托管目录，彻底阻断 loop_mixin.config_watch 误读安装目录配置导致的每 ~20s os._exit(7) 死循环。
     target_g = getattr(bengine, "G", None) or bengine
+    bcfg.ROOT = managed_root
+    if hasattr(bcfg, "CONFIG_PATH"):
+        bcfg.CONFIG_PATH = cfg_path
+    if hasattr(bcfg, "DATA_DIR"):
+        bcfg.DATA_DIR = data_dir
+    _call_configure_compat(getattr(bcfg, "configure", None), managed_root, cfg_path, managed_cfg, prefer_path=use_top_level)
+
+    for _mod_obj in (bengine, target_g):
+        if _mod_obj is None:
+            continue
+        setattr(_mod_obj, "ROOT", managed_root)
+        setattr(_mod_obj, "CONFIG_PATH", cfg_path)
+        if hasattr(_mod_obj, "DATA_DIR"):
+            setattr(_mod_obj, "DATA_DIR", data_dir)
+        if hasattr(_mod_obj, "LOG_FILE"):
+            setattr(_mod_obj, "LOG_FILE", managed_log_file)
+        for _log_attr, _fname in (
+            ("BOOT_LOG", "bridge-boot.log"),
+            ("BOOT_LOG_FILE", "bridge-boot.log"),
+            ("CRASH_LOG", "bridge-crash.log"),
+            ("CRASH_LOG_FILE", "bridge-crash.log"),
+            ("HANG_LOG", "bridge-hang.log"),
+            ("HANG_LOG_FILE", "bridge-hang.log"),
+        ):
+            if hasattr(_mod_obj, _log_attr) and isinstance(getattr(_mod_obj, _log_attr), str):
+                setattr(_mod_obj, _log_attr, os.path.join(data_dir, _fname))
+
+    _eff_log_level = _captured_log_level["value"] or getattr(bengine, "LOG_LEVEL", None) or getattr(target_g, "LOG_LEVEL", None)
+    _call_log_configure_compat(blog, managed_log_file, boot_log=managed_boot_log, level=_eff_log_level)
+
     setattr(target_g, "WEBRIGE_UIA_ONLY", not bg_send_on)
     if target_g is not bengine and hasattr(bengine, "WEBRIGE_UIA_ONLY"):
         setattr(bengine, "WEBRIGE_UIA_ONLY", not bg_send_on)
     _call_reload_config_compat(bengine, cfg_path, managed_cfg)
+
+    bcfg.ROOT = managed_root
+    if hasattr(bcfg, "CONFIG_PATH"):
+        bcfg.CONFIG_PATH = cfg_path
+    bengine.CONFIG_PATH = cfg_path
+    if target_g is not bengine:
+        setattr(target_g, "CONFIG_PATH", cfg_path)
+    try:
+        _managed_mtime = os.path.getmtime(cfg_path)
+        for _mt_obj in (bengine, target_g, bcfg):
+            if _mt_obj is not None and hasattr(_mt_obj, "CONFIG_MTIME_AT_START"):
+                setattr(_mt_obj, "CONFIG_MTIME_AT_START", _managed_mtime)
+    except OSError:
+        pass
+
+    _install_uia_search_db_reuse_patch(bengine)
 
     base_api = bot_url.split("/webhook/wechat")[0].rstrip("/") if "/webhook/wechat" in bot_url else ""
     if base_api:

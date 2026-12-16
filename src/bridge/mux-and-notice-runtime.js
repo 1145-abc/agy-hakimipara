@@ -1,4 +1,4 @@
-import { buildAssistantStickerRecord, evaluateContinuationRateLimit, raceAutoVoiceWithTimeout } from './outbound-reply-pipeline.js';
+import { buildAssistantStickerRecord, evaluateContinuationRateLimit, raceAutoVoiceWithTimeout, resolveAutoVoiceTimeoutMs } from './outbound-reply-pipeline.js';
 import { createMuxQueue } from '../mux-queue.js';
 import { loadMonitor } from '../load-monitor.js';
 import { canStreamIncomingReply } from './group-member-reply-resolver.js';
@@ -1019,7 +1019,8 @@ export function createMuxAndNoticeRuntime({
                                   if (autoVoiceCheck.convert) {
                                     if (clock) clock.readyAt ??= Date.now();
                                     try {
-                                      const vRes = await raceAutoVoiceWithTimeout(() => speakVoiceV2(key, bubbles[0], {}), 2200);
+                                      const autoVoiceTimeoutMs = resolveAutoVoiceTimeoutMs(cfg.socialV2?.smartChime, cfg.socialV2?.voice?.tts);
+                                      const vRes = await raceAutoVoiceWithTimeout((signal) => speakVoiceV2(key, bubbles[0], { signal }), autoVoiceTimeoutMs);
                                       if (vRes?.ok) {
                                         autoVoiceHandled = true;
                                         fastReplyFirstSentAt = Date.now();

@@ -1,8 +1,8 @@
-# 🐾 AGY哈基米控制台 · HAKIMI☆PARA (`agy-hakimipara`) ![Version](https://img.shields.io/badge/version-v4.1.3-blue)
+# 🐾 AGY哈基米控制台 · HAKIMI☆PARA (`agy-hakimipara`) ![Version](https://img.shields.io/badge/version-v4.1.4--beta.1-blue)
 
 <p align="left">
   <img src="assets/author-avatar.jpg" width="76" height="76" alt="Bilibili 陆嘉静" style="border-radius:16px;vertical-align:middle;margin-right:12px" />
-  <b>作者：Bilibili 陆嘉静 · 当前版本：v4.1.3</b>
+  <b>作者：Bilibili 陆嘉静 · 当前版本：v4.1.4-beta.1</b>
 </p>
 
 > **在 Google Antigravity 客户端里开一座哈基米乐园（HAKIMI☆PARA）**  

@@ -11,10 +11,22 @@ import { describe, it } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { decide as guardDecide } from '../cat-workspace/.agents/plugins/qq-cat-runtime/guard-hook.mjs';
+import { createCompanionAndSlowRuntime } from '../src/bridge/companion-and-slow-runtime.js';
 import { createMediaPipeline } from '../src/bridge/media-pipeline.js';
 import { createMuxPendingAndNoticeHelpers } from '../src/bridge/mux-pending-and-notices.js';
+import {
+  DEFAULT_AUTO_VOICE_TIMEOUT_MS,
+  raceAutoVoiceWithTimeout,
+  resolveAutoVoiceTimeoutMs,
+} from '../src/bridge/outbound-reply-pipeline.js';
+import { createMediaAndVoiceActions } from '../src/bridge/v2-media-and-voice-actions.js';
+import { createVoiceAndMusicRuntime } from '../src/bridge/voice-and-music-runtime.js';
 import { executeClientLsTurn } from '../src/client-ls-runner.js';
+import { normalizeSmartChimeConfig } from '../src/group-enhancements.js';
+import { createSharedMemoryStore } from '../src/shared-memory.js';
+import { normalizeTtsConfig } from '../src/tts-engine.js';
 import { extractPreCachedImagesFromPrompt } from '../src/external-chat-backend.js';
 import { createSlangAdminRoutes } from '../src/routes/slang-admin-routes.js';
 import { MULTI_IMAGE_INLINE_MCP_BYTES, createWaitAndInspectRoutes } from '../src/routes/social-v2-wait-and-inspect.js';
@@ -1541,5 +1553,390 @@ describe('v4.1.3 精选梗库免审导入、遇陌生梗自动联网秒查与防
     assert.match(agentsMd, /media_\*.*免弹窗/);
     assert.match(agentsMd, /imageIndex=1\.\.N/);
     assert.match(mcpSrc, /media_\*.*免弹窗预授权/);
+  });
+
+  it('14. Issue #71 回归：runAutonomousQzonePost 试发 QQ 空间日程说说正确解包 sharedMemory.query({ items }) 且严隔 owner 私密记忆', async () => {
+    const tmpDir = makeTmpDir('v413-issue71-qzone-');
+    try {
+      const sharedMemory = createSharedMemoryStore({
+        filePath: path.join(tmpDir, 'shared-memory.json'),
+      });
+      sharedMemory.upsert({
+        content: '主人私密备忘：周末内部评审草稿绝不外发',
+        visibility: 'owner',
+        category: 'note',
+        source: 'desktop',
+        canWriteOwner: true,
+      });
+      sharedMemory.upsert({
+        content: '今天在群里和大家接了南北绿豆新暗号',
+        visibility: 'public',
+        category: 'group_fun',
+        source: 'qq:group:88801',
+        canWriteOwner: true,
+      });
+
+      let capturedUserPrompt = '';
+      const compCfg = {
+        qzone: { enabled: true, cookieMode: 'onebot', linkStudioSelfie: false },
+        ncm: { enabled: false },
+        douyin: { enabled: false },
+        doctor: { autoHeal: false },
+        semanticAux: { enabled: true, backend: 'agy' },
+      };
+      const compRuntime = createCompanionAndSlowRuntime({
+        ROOT: tmpDir,
+        CODE_ROOT: REPO_ROOT,
+        STATE_DIR: tmpDir,
+        getCfg: () => compCfg,
+        getApi: () => ({}),
+        getBot: () => ({
+          isConnected: true,
+          call: async (act) => (act === 'get_cookies'
+            ? { cookies: 'uin=o123456789; p_skey=pskey_issue71_mock_valid;' }
+            : {}),
+        }),
+        getIsAgyBackend: () => true,
+        getDshReady: () => true,
+        getCurrentMode: () => 'reserved2',
+        getSocialV2: () => ({ paused: false, conversations: new Map() }),
+        getSelfDisplayName: () => '双子星猫',
+        getSelfUserId: () => '123456789',
+        getSemanticAux: () => ({
+          chatJson: async ({ userPrompt }) => {
+            capturedUserPrompt = String(userPrompt || '');
+            return { content: '午后晒着太阳哼着南北绿豆小曲，今天也是元气满满的一天喵～' };
+          },
+        }),
+        getFetchMediaData: () => null,
+        proxyAwareFetch: async () => ({
+          ok: true,
+          status: 200,
+          text: async () => '_Callback({"code":0,"tid":"tid_issue71_ok","message":"ok"});',
+        }),
+        genericWakeCounter: new Map(),
+        genericChannelLocks: new Map(),
+        pendingNcmEventByKey: new Map(),
+        learnerSessions: new Set(),
+        learnerCollectors: new Map(),
+        waitLearnerTurn: async () => '',
+        ensureChatModel: async () => {},
+        currentRoleHintV2: () => '活泼可爱的双子星猫',
+        sharedMemory,
+        refImageStore: { list: () => [] },
+        runtimeDb: { recoverStaleRunningTasks: () => 0, claimNextTask: () => null },
+        slowWorkerPool: { sanitizeEventsOffThread: async (x) => x },
+        sqliteMemory: {
+          getOverview: () => ({
+            recentFacts: [
+              { content: '群友分享了超甜的烤红薯', visibility: 'public', scope: 'group:88801', source: 'group' },
+            ],
+          }),
+        },
+        readRoleState: () => ({ role: '双子星猫' }),
+        readRoleContent: () => '活泼可爱的双子星猫',
+        readJsonSafe: () => ({}),
+        atomicWriteJson: (fp, obj) => {
+          fs.mkdirSync(path.dirname(fp), { recursive: true });
+          fs.writeFileSync(fp, JSON.stringify(obj));
+        },
+        convKey: (kind, id) => `${kind}:${id}`,
+        canonicalV2Key: (k) => k,
+        isSessionAllowedInCurrentMode: () => true,
+        ensureWakeableV2: () => {},
+        getSocialV2State: () => ({}),
+        saveSocialV2State: () => {},
+        sendWakePromptV2: async () => {},
+        isSilentMarker: () => false,
+        hasKnownTokenFragment: () => false,
+        rememberProtectedCredential: () => {},
+        resolveSelfAvatarPath: () => '',
+        redactKnownTokensOnly: (s) => s,
+        isOwnerUpdateNotifyDisabled: () => true,
+        appendActivity: () => {},
+        log: () => {},
+      });
+
+      try {
+        const postRes = await compRuntime.runAutonomousQzonePost({ force: true });
+        assert.equal(postRes.ok, true, '试发空间日程说说不应再抛 rawShared is not iterable');
+        assert.equal(postRes.tid, 'tid_issue71_ok');
+        assert.match(capturedUserPrompt, /南北绿豆新暗号/);
+        assert.match(capturedUserPrompt, /烤红薯/);
+        assert.doesNotMatch(capturedUserPrompt, /主人私密备忘/);
+      } finally {
+        compRuntime.stopQzoneAutoScheduler();
+        globalThis.__qqCatStopNcm?.();
+        globalThis.__runtimeDbClose?.();
+      }
+    } finally {
+      cleanTmpDir(tmpDir);
+    }
+  });
+
+  it('15. 自动转语音超时双发修复：4800ms 可配置阈值 + AbortController 全链路取消幽灵语音 + sendChain 发包原子锁存防双发', async () => {
+    assert.equal(DEFAULT_AUTO_VOICE_TIMEOUT_MS, 4800);
+    assert.equal(normalizeSmartChimeConfig({}).autoVoiceTimeoutMs, 4800);
+    assert.equal(normalizeSmartChimeConfig({ autoVoiceTimeoutMs: 100 }).autoVoiceTimeoutMs, 500);
+    assert.equal(normalizeSmartChimeConfig({ autoVoiceTimeoutMs: 99999 }).autoVoiceTimeoutMs, 20000);
+    assert.equal(normalizeTtsConfig({}).autoVoiceTimeoutMs, 4800);
+    assert.equal(resolveAutoVoiceTimeoutMs({}, {}), 4800);
+    assert.equal(resolveAutoVoiceTimeoutMs({ autoVoiceTimeoutMs: 6200 }, { autoVoiceTimeoutMs: 4800 }), 6200);
+    assert.equal(resolveAutoVoiceTimeoutMs({ autoVoiceTimeoutMs: 4800 }, { autoVoiceTimeoutMs: 5500 }), 5500);
+
+    const makeValidWavBuffer = (samples = 800) => {
+      const dataBytes = samples * 2;
+      const buf = Buffer.alloc(44 + dataBytes);
+      buf.write('RIFF', 0, 'ascii');
+      buf.writeUInt32LE(36 + dataBytes, 4);
+      buf.write('WAVE', 8, 'ascii');
+      buf.write('fmt ', 12, 'ascii');
+      buf.writeUInt32LE(16, 16);
+      buf.writeUInt16LE(1, 20);
+      buf.writeUInt16LE(1, 22);
+      buf.writeUInt32LE(8000, 24);
+      buf.writeUInt32LE(16000, 28);
+      buf.writeUInt16LE(2, 32);
+      buf.writeUInt16LE(16, 34);
+      buf.write('data', 36, 'ascii');
+      buf.writeUInt32LE(dataBytes, 40);
+      return buf;
+    };
+    const wavBuf = makeValidWavBuffer(800);
+
+    const tmpDir = makeTmpDir('v413-autovoice-abort-');
+    try {
+      const key = 'qq:group:998877';
+      const botRecordCalls = [];
+      const textFallbackCalls = [];
+      const sendChains = new Map();
+      const sendChainFor = (k) => sendChains.get(k) || Promise.resolve();
+      const rememberSendChain = (k, p) => {
+        const guarded = Promise.resolve(p).catch(() => {});
+        sendChains.set(k, guarded);
+      };
+      let botCallDelayMs = 0;
+      const mockBot = {
+        call: async (action, params) => {
+          if (botCallDelayMs > 0) {
+            await new Promise((r) => setTimeout(r, botCallDelayMs));
+          }
+          botRecordCalls.push({ action, params });
+          return { message_id: `voice_${botRecordCalls.length}` };
+        },
+      };
+      const cfg = {
+        socialV2: {
+          memoryV2: { enabled: false },
+          voice: {
+            enabled: true,
+            maxPerMinute: 20,
+            maxPerHour: 100,
+            defaultVolume: 1,
+            autoReadback: false,
+            tts: {
+              enabled: true,
+              engine: 'breeze',
+              breezeApiKey: ['xi', 'mock'].join('-'),
+              breezeVoiceId: 'voc_test_cat',
+              breezeBaseUrl: formatEndpointUrl(LOOPBACK_HOST, 3120, '/v1'),
+              breezeOutputFormat: 'wav',
+              fallbackToText: true,
+              shortPhraseCache: false,
+            },
+          },
+        },
+      };
+      const convState = {
+        key,
+        recentMessages: [],
+        unread: [],
+        wakeConfig: { noActionCount: 0 },
+      };
+      const sendMessagesV2 = async (k, msgs) => {
+        textFallbackCalls.push({ key: k, msgs: [...msgs] });
+        return msgs;
+      };
+
+      const voiceRt = createVoiceAndMusicRuntime({
+        ROOT: tmpDir,
+        getCfg: () => cfg,
+        getState: () => ({ sessions: {} }),
+        getMusicClient: () => null,
+        getBotForKey: () => mockBot,
+        getSocialV2State: () => convState,
+        saveSocialV2State: () => {},
+        hasKnownTokenFragment: () => false,
+        shouldAuditKey: () => false,
+        captureSendGuard: () => () => {},
+        sendChainFor,
+        rememberSendChain,
+        rememberSelfSentMessageId: () => {},
+        recordSentMessagesV2: () => {},
+        sendMessagesV2,
+        getSendToolSucceededSessions: () => new Set(),
+        getMarkReadCalledKeys: () => new Set(),
+        requestedReadThroughSeqV2: () => 0,
+        acknowledgeMessagesV2: () => 0,
+        isSleepingConfigV2: () => false,
+        preSleepWaitBlockedV2: () => false,
+        ensureWakeableV2: () => {},
+        cancelReplyCheckV2: () => {},
+        scheduleReplyCheckV2: () => {},
+        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+        randInt: () => 0,
+        appendActivity: () => {},
+        log: () => {},
+      });
+
+      const actions = createMediaAndVoiceActions({
+        ROOT: tmpDir,
+        CODE_ROOT: REPO_ROOT,
+        STATE_DIR: tmpDir,
+        MAX_MEDIA_BYTES: 8 * 1024 * 1024,
+        MAX_MEDIA_PIXELS: 16_000_000,
+        MEDIA_FETCH_ALLOW_PORTS: [],
+        cfg,
+        api: {},
+        isAgyBackend: false,
+        sqliteMemory: { recordEvent: () => {} },
+        botPermissions: { evaluate: () => ({ allowed: true }) },
+        refImageStore: { getStudioConfig: () => ({}) },
+        markReadCalledKeys: new Set(),
+        sendToolSucceededSessions: new Set(),
+        slangResearchingIds: new Set(),
+        activeSendChainStore: new AsyncLocalStorage(),
+        getBot: () => mockBot,
+        getBotForKey: () => mockBot,
+        getState: () => ({ sessions: {} }),
+        getDshReady: () => true,
+        getStickerEntries: () => [],
+        setStickerEntries: () => {},
+        getSlangEntries: () => [],
+        getSelfDisplayName: () => '双子星猫',
+        getSocialV2State: () => convState,
+        saveSocialV2State: () => {},
+        isOwnerQqSessionKey: () => false,
+        onOwnerPrivateSentV2: () => {},
+        onOwnerRawSleepTagV2: () => {},
+        voiceCfg: voiceRt.voiceCfg,
+        resolveVoicePathForV2: voiceRt.resolveVoicePathForV2,
+        voiceBudgetCheck: voiceRt.voiceBudgetCheck,
+        voiceBudgetCommit: voiceRt.voiceBudgetCommit,
+        sendVoiceV2: voiceRt.sendVoiceV2,
+        redactKnownTokensOnly: (s) => s,
+        shouldAuditKey: () => false,
+        hasKnownTokenFragment: () => false,
+        isSleepingConfigV2: () => false,
+        preSleepWaitBlockedV2: () => false,
+        acknowledgeMessagesV2: () => 0,
+        ensureWakeableV2: () => {},
+        cancelReplyCheckV2: () => {},
+        sendMessagesV2,
+        recordSentMessagesV2: () => {},
+        captureSendGuard: () => () => {},
+        sendChainKey: (k) => k,
+        sendChainFor,
+        rememberSendChain,
+        resolveSessionRole: () => '',
+        canonicalV2Key: (k) => k,
+        ensureSlangLearnerSession: async () => '',
+        waitLearnerTurn: async () => '',
+        saveSlangStore: () => {},
+        invalidateSlangLearnerSession: () => {},
+        randInt: () => 0,
+        appendActivity: () => {},
+        log: () => {},
+      });
+
+      // 场景 A：云端 Breeze TTS 响应耗时 (360ms) 超过竞速阈值 (200ms) -> 立即中止底层 HTTP 请求、跳过内部 fallbackToText、0 幽灵语音发送
+      let fetchAbortedCount = 0;
+      const slowCloudFetch = (_url, init) => new Promise((resolve, reject) => {
+        const sig = init?.signal;
+        const timer = setTimeout(() => {
+          resolve({
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'content-type': 'audio/wav' }),
+            arrayBuffer: async () => wavBuf.buffer.slice(wavBuf.byteOffset, wavBuf.byteOffset + wavBuf.byteLength),
+          });
+        }, 360);
+        if (sig) {
+          const onAbort = () => {
+            clearTimeout(timer);
+            fetchAbortedCount += 1;
+            const e = new Error('The operation was aborted');
+            e.name = 'AbortError';
+            reject(e);
+          };
+          if (sig.aborted) onAbort();
+          else sig.addEventListener('abort', onAbort, { once: true });
+        }
+      });
+
+      let autoVoiceHandledA = false;
+      try {
+        const vRes = await raceAutoVoiceWithTimeout(
+          (signal) => actions.speakVoiceV2(key, '慢速云端语音超时期望只发一次文字', { signal, fetchImpl: slowCloudFetch }),
+          200,
+        );
+        autoVoiceHandledA = Boolean(vRes?.ok);
+      } catch {
+        autoVoiceHandledA = false;
+      }
+      if (!autoVoiceHandledA) {
+        await sendMessagesV2(key, ['慢速云端语音超时期望只发一次文字']);
+      }
+      await new Promise((r) => setTimeout(r, 240));
+      assert.equal(fetchAbortedCount, 1, '超时瞬间必须立刻 abort 底层云端 TTS HTTP 请求');
+      assert.equal(botRecordCalls.length, 0, '超时后绝不允许后台幽灵补发语音条');
+      assert.equal(textFallbackCalls.length, 1, 'speakVoiceV2 内部 fallbackToText 在超时取消时必须跳过，保证外层只发 1 次文字');
+
+      // 场景 B：TTS 极速合成完毕 (40ms)，但排队等待前序 sendChain (280ms) 期间外层在 200ms 超时 -> 进入 sendChain 回调时在 bot.call 前拦截幽灵语音
+      textFallbackCalls.length = 0;
+      botRecordCalls.length = 0;
+      const fastCloudFetch = async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'audio/wav' }),
+        arrayBuffer: async () => wavBuf.buffer.slice(wavBuf.byteOffset, wavBuf.byteOffset + wavBuf.byteLength),
+      });
+      rememberSendChain(key, new Promise((r) => setTimeout(r, 280)));
+      let autoVoiceHandledB = false;
+      try {
+        const vResB = await raceAutoVoiceWithTimeout(
+          (signal) => actions.speakVoiceV2(key, '队列等待期间超时绝不双发', { signal, fetchImpl: fastCloudFetch }),
+          200,
+        );
+        autoVoiceHandledB = Boolean(vResB?.ok);
+      } catch {
+        autoVoiceHandledB = false;
+      }
+      if (!autoVoiceHandledB) {
+        await sendMessagesV2(key, ['队列等待期间超时绝不双发']);
+      }
+      await new Promise((r) => setTimeout(r, 160));
+      assert.equal(botRecordCalls.length, 0, 'sendChain 排队期间已超时的语音必须在调用 OneBot API 前被拦截');
+      assert.equal(textFallbackCalls.length, 1, '队列等待超时同样仅降级发送 1 次文字');
+
+      // 场景 C：TTS 合成并在超时前已进入 sendChain 实际调用 bot.call（NapCat SILK 转码耗时 260ms > 200ms 阈值）-> _commitAutoVoiceSend 原子撤除超时定时器，避免已发包后误判超时再发文字
+      textFallbackCalls.length = 0;
+      botRecordCalls.length = 0;
+      botCallDelayMs = 260;
+      let autoVoiceHandledC = false;
+      const vResC = await raceAutoVoiceWithTimeout(
+        (signal) => actions.speakVoiceV2(key, '已进入网关发包临界点绝不误判超时', { signal, fetchImpl: fastCloudFetch }),
+        200,
+      );
+      autoVoiceHandledC = Boolean(vResC?.ok);
+      if (!autoVoiceHandledC) {
+        await sendMessagesV2(key, ['已进入网关发包临界点绝不误判超时']);
+      }
+      assert.equal(autoVoiceHandledC, true);
+      assert.equal(botRecordCalls.length, 1, '已进入发包临界点的语音正常送达 1 次');
+      assert.equal(textFallbackCalls.length, 0, '发包临界点原子撤除超时定时器后绝不再触发文字降级双发');
+    } finally {
+      cleanTmpDir(tmpDir);
+    }
   });
 });

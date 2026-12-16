@@ -9,7 +9,7 @@ import {
   parseRouteMessagesList,
 } from './social-v2-route-helpers.js';
 import { createSocialV2WakeAndWaitRoutes } from './social-v2-wake-and-wait.js';
-import { buildAssistantStickerRecord, prepareOutboundV2Messages, raceAutoVoiceWithTimeout } from '../bridge/outbound-reply-pipeline.js';
+import { buildAssistantStickerRecord, prepareOutboundV2Messages, raceAutoVoiceWithTimeout, resolveAutoVoiceTimeoutMs } from '../bridge/outbound-reply-pipeline.js';
 /**
  * 二代自主社交核心配置、读写、主动唤醒与文字/表情交互 HTTP 路由模块 (src/routes/social-v2-core.js)
  */
@@ -764,7 +764,8 @@ export function createSocialV2CoreRoutes(ctx) {
           });
           if (autoVoiceCheck.convert) {
             try {
-              const vRes = await raceAutoVoiceWithTimeout(() => ctx.speakVoiceV2(key, messages[0], {}), 2200);
+              const autoVoiceTimeoutMs = resolveAutoVoiceTimeoutMs(ctx.cfg.socialV2?.smartChime, ctx.cfg.socialV2?.voice?.tts);
+              const vRes = await raceAutoVoiceWithTimeout((signal) => ctx.speakVoiceV2(key, messages[0], { signal }), autoVoiceTimeoutMs);
               if (vRes?.ok) {
                 autoVoiceResult = vRes;
                 sentMessages = [messages[0]];

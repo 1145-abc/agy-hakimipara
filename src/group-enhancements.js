@@ -357,6 +357,7 @@ export const DEFAULT_SMART_CHIME_CONFIG = Object.freeze({
   burstWindowSec: 120,
   noOwnerStreakBrake: 6,
   autoVoiceMaxChars: 60,
+  autoVoiceTimeoutMs: 4800,
   nightQuietStartHour: 1,
   nightQuietEndHour: 8,
 });
@@ -402,6 +403,7 @@ export function normalizeSmartChimeConfig(raw = {}, base = DEFAULT_SMART_CHIME_C
     burstWindowSec: clampIntSC(r.burstWindowSec ?? b.burstWindowSec, 10, 3600, DEFAULT_SMART_CHIME_CONFIG.burstWindowSec),
     noOwnerStreakBrake: clampIntSC(r.noOwnerStreakBrake ?? b.noOwnerStreakBrake, 0, 200, DEFAULT_SMART_CHIME_CONFIG.noOwnerStreakBrake),
     autoVoiceMaxChars: clampIntSC(r.autoVoiceMaxChars ?? b.autoVoiceMaxChars, 5, 300, DEFAULT_SMART_CHIME_CONFIG.autoVoiceMaxChars),
+    autoVoiceTimeoutMs: clampIntSC(r.autoVoiceTimeoutMs ?? b.autoVoiceTimeoutMs, 500, 20000, DEFAULT_SMART_CHIME_CONFIG.autoVoiceTimeoutMs),
     nightQuietStartHour: clampIntSC(r.nightQuietStartHour ?? b.nightQuietStartHour, 0, 24, DEFAULT_SMART_CHIME_CONFIG.nightQuietStartHour),
     nightQuietEndHour: clampIntSC(r.nightQuietEndHour ?? b.nightQuietEndHour, 0, 24, DEFAULT_SMART_CHIME_CONFIG.nightQuietEndHour),
   };

@@ -777,6 +777,211 @@ test('Whale 4.x 新版目录结构 (wechatauto 1.3.0.2) 与旧版双兼容: brid
   }
 });
 
+test('Whale 4.x 托管引导净室回归：import engine 后置同步 config.CONFIG_PATH / CONFIG_MTIME_AT_START / bridge_log 防 20s exit(7) 死循环，且 UIA 搜索回退复用 RUNTIME.db 零内存重扫', (t) => {
+  const pyCheck = spawnSync('python3', ['-c', 'import sys; print(sys.version_info[0])'], { encoding: 'utf8' });
+  if (pyCheck.status !== 0) {
+    t.skip('当前环境无 python3，跳过引导脚本实跑验证');
+    return;
+  }
+
+  const tmpDir = makeTmpDir('hakimi-whale-exit7-uia-');
+  try {
+    const installDir = path.join(tmpDir, 'WhaleGirl');
+    const bridgeDir = path.join(installDir, 'bridge');
+    const installDataDir = path.join(installDir, 'data');
+    const vendorPkgDir = path.join(installDir, 'vendor', 'wechatauto');
+    const fakePyBin = path.join(installDir, 'runtime', 'python', 'python.exe');
+    fs.mkdirSync(bridgeDir, { recursive: true });
+    fs.mkdirSync(installDataDir, { recursive: true });
+    fs.mkdirSync(vendorPkgDir, { recursive: true });
+    fs.mkdirSync(path.dirname(fakePyBin), { recursive: true });
+    fs.writeFileSync(fakePyBin, 'MZ_MOCK', 'utf8');
+
+    // 安装目录自带旧 mtime 且无 gateway.wechat.inboundToken 的默认 config.json
+    const installCfgFile = path.join(installDataDir, 'config.json');
+    fs.writeFileSync(
+      installCfgFile,
+      JSON.stringify({ persona: { name: 'INSTALL_RAW' }, gateway: { wechat: { enabled: true } } }),
+      'utf8',
+    );
+    const oldTime = new Date(Date.now() - 120_000);
+    fs.utimesSync(installCfgFile, oldTime, oldTime);
+
+    // 模拟 vendor/wechatauto/{__init__,db,uia_driver}.py：无参 WeChatDB() 若被重复调用会触发昂贵内存密钥扫描计数
+    fs.writeFileSync(path.join(vendorPkgDir, '__init__.py'), '', 'utf8');
+    fs.writeFileSync(path.join(vendorPkgDir, 'db.py'), [
+      'MEMORY_KEY_SCAN_COUNT = 0',
+      'class WeChatDB:',
+      '    def __init__(self, db_dir=None):',
+      '        global MEMORY_KEY_SCAN_COUNT',
+      '        MEMORY_KEY_SCAN_COUNT += 1',
+      '        self.db_dir = db_dir',
+      '        self.closed = False',
+      '    def search_contact(self, kw):',
+      '        if kw == "wxid_alice_01":',
+      '            return [{"username": "wxid_alice_01", "remark": "阿狸备注", "nickname": "Alice"}]',
+      '        return []',
+      '    def close(self):',
+      '        self.closed = True',
+    ].join('\n'), 'utf8');
+    fs.writeFileSync(path.join(vendorPkgDir, 'uia_driver.py'), [
+      'class WeChatUIA:',
+      '    def _resolve_search_keyword(self, keyword):',
+      '        from wechatauto.db import WeChatDB',
+      '        db = WeChatDB()',
+      '        try:',
+      '            for hit in db.search_contact(keyword):',
+      '                if hit.get("remark"):',
+      '                    return hit["remark"]',
+      '                if hit.get("nickname"):',
+      '                    return hit["nickname"]',
+      '            return keyword',
+      '        finally:',
+      '            db.close()',
+      '    def open_chat(self, who):',
+      '        return self._resolve_search_keyword(who)',
+    ].join('\n'), 'utf8');
+
+    // 模拟 WhaleGirl 1.3.0.2 的 config.py / bridge_log.py / engine.py（顶层覆盖 CONFIG_PATH、CONFIG_MTIME_AT_START 与日志路径）
+    fs.writeFileSync(path.join(bridgeDir, 'config.py'), [
+      'import json, os',
+      'ROOT = ""',
+      'CONFIG_PATH = ""',
+      'def configure(root, cfg_path):',
+      '    global ROOT, CONFIG_PATH',
+      '    ROOT = root',
+      '    CONFIG_PATH = cfg_path',
+      'def read_config(strict=False):',
+      '    with open(CONFIG_PATH, "r", encoding="utf-8") as fh:',
+      '        return json.load(fh)',
+    ].join('\n'), 'utf8');
+
+    fs.writeFileSync(path.join(bridgeDir, 'bridge_log.py'), [
+      'ACTIVE_LOG_FILE = ""',
+      'ACTIVE_BOOT_LOG = ""',
+      'ACTIVE_LEVEL = ""',
+      'def configure(log_file="", boot_log="", level="INFO"):',
+      '    global ACTIVE_LOG_FILE, ACTIVE_BOOT_LOG, ACTIVE_LEVEL',
+      '    ACTIVE_LOG_FILE = log_file',
+      '    ACTIVE_BOOT_LOG = boot_log',
+      '    ACTIVE_LEVEL = level',
+      '    if log_file:',
+      '        with open(log_file, "a", encoding="utf-8") as fh:',
+      '            fh.write(f"log_init:{level}\\n")',
+    ].join('\n'), 'utf8');
+
+    fs.writeFileSync(path.join(bridgeDir, 'engine.py'), [
+      'import os',
+      'import config as bridge_config',
+      'import bridge_log',
+      'ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))',
+      'CONFIG_PATH = os.path.join(ROOT, "data", "config.json")',
+      'LOG_FILE = os.path.join(ROOT, "data", "wechat-bridge-4x.log")',
+      'CRASH_LOG_FILE = os.path.join(ROOT, "data", "bridge-crash.log")',
+      'HANG_LOG_FILE = os.path.join(ROOT, "data", "bridge-hang.log")',
+      'LOG_LEVEL = "DEBUG"',
+      'bridge_log.configure(log_file=LOG_FILE, boot_log=os.path.join(ROOT, "data", "boot.log"), level=LOG_LEVEL)',
+      'bridge_config.configure(ROOT, CONFIG_PATH)',
+      'CONFIG_MTIME_AT_START = os.path.getmtime(CONFIG_PATH)',
+      'BOOT_CFG = bridge_config.read_config(strict=True)',
+      'WEBRIGE_UIA_ONLY = True',
+      'RUNTIME = None',
+      'def read_config(strict=False):',
+      '    return bridge_config.read_config(strict=strict)',
+    ].join('\n'), 'utf8');
+
+    fs.writeFileSync(path.join(bridgeDir, 'app.py'), [
+      'import json, os, types',
+      'import config as bridge_config',
+      'import bridge_log',
+      'import engine as G',
+      'import wechatauto.db as wdb',
+      'from wechatauto.uia_driver import WeChatUIA',
+      'def main():',
+      '    # 1. 模拟启动 5s 后的 loop_mixin.config_watch 检查（此时 open 重定向早已在 finally 撤销）',
+      '    live_mtime = os.path.getmtime(G.CONFIG_PATH)',
+      '    mtime_matched = (live_mtime == G.CONFIG_MTIME_AT_START)',
+      '    after_cfg = G.read_config(strict=True)',
+      '    before_tok = G.BOOT_CFG.get("gateway", {}).get("wechat", {}).get("inboundToken", "")',
+      '    after_tok = after_cfg.get("gateway", {}).get("wechat", {}).get("inboundToken", "")',
+      '    if not mtime_matched or before_tok != after_tok or not after_tok:',
+      '        os._exit(7)',
+      '    # 2. 模拟 RUNTIME 初始化一次 WeChatDB，随后连续 4 次 UIA 搜索切会话 + 1 次无 DB 降级搜索',
+      '    rt_db = wdb.WeChatDB(db_dir="managed_db")',
+      '    G.RUNTIME = types.SimpleNamespace(db=rt_db)',
+      '    uia = WeChatUIA()',
+      '    resolved_hits = [uia.open_chat("wxid_alice_01") for _ in range(4)]',
+      '    rt_db_still_open = (not rt_db.closed)',
+      '    G.RUNTIME.db = None',
+      '    resolved_when_no_db = uia.open_chat("未入库新群聊")',
+      '    print(json.dumps({',
+      '        "mtime_matched": mtime_matched,',
+      '        "cfg_path": bridge_config.CONFIG_PATH,',
+      '        "engine_cfg_path": G.CONFIG_PATH,',
+      '        "log_file": bridge_log.ACTIVE_LOG_FILE,',
+      '        "boot_log": bridge_log.ACTIVE_BOOT_LOG,',
+      '        "log_level": bridge_log.ACTIVE_LEVEL,',
+      '        "crash_log": G.CRASH_LOG_FILE,',
+      '        "hang_log": G.HANG_LOG_FILE,',
+      '        "scan_count": wdb.MEMORY_KEY_SCAN_COUNT,',
+      '        "resolved_hits": resolved_hits,',
+      '        "rt_db_still_open": rt_db_still_open,',
+      '        "resolved_when_no_db": resolved_when_no_db,',
+      '    }, ensure_ascii=False))',
+    ].join('\n'), 'utf8');
+
+    const managedRoot = path.join(tmpDir, 'whale-bridge-managed');
+    const managedDataDir = path.join(managedRoot, 'data');
+    fs.mkdirSync(managedDataDir, { recursive: true });
+    const managedCfgPath = path.join(managedDataDir, 'config.json');
+    fs.writeFileSync(
+      managedCfgPath,
+      JSON.stringify({
+        persona: { name: '托管猫猫' },
+        gateway: { wechat: { enabled: true, inboundToken: ['wh', 'managed', 'ok'].join('_') } },
+      }),
+      'utf8',
+    );
+    const bootPyPath = path.join(managedRoot, 'hakimi_bridge_boot.py');
+    fs.writeFileSync(bootPyPath, buildHakimiBridgeBootstrapPy(), 'utf8');
+
+    const runRes = spawnSync('python3', ['-u', bootPyPath], {
+      cwd: managedRoot,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        HAKIMI_INSTALL_ROOT: installDir,
+        HAKIMI_BRIDGE_PARENT: installDir,
+        HAKIMI_BRIDGE_PKG: bridgeDir,
+        HAKIMI_MANAGED_ROOT: managedRoot,
+        HAKIMI_BG_SEND: '1',
+      },
+    });
+
+    assert.equal(runRes.status, 0, `托管引导不应触发 exit(7) 或报错: status=${runRes.status} stderr=${runRes.stderr}`);
+    const out = JSON.parse(runRes.stdout.trim());
+    assert.equal(out.mtime_matched, true, 'CONFIG_MTIME_AT_START 必须与托管 config.json 的 mtime 严格一致');
+    assert.equal(out.cfg_path, managedCfgPath, 'config.CONFIG_PATH 必须在 import engine 后恢复指向托管目录');
+    assert.equal(out.engine_cfg_path, managedCfgPath);
+    assert.equal(out.log_file, path.join(managedDataDir, 'bridge.log'), '日志路径必须指向托管目录 bridge.log');
+    assert.equal(out.boot_log, path.join(managedDataDir, 'bridge-boot.log'));
+    assert.equal(out.log_level, 'DEBUG');
+    assert.equal(out.crash_log, path.join(managedDataDir, 'bridge-crash.log'));
+    assert.equal(out.hang_log, path.join(managedDataDir, 'bridge-hang.log'));
+    assert.equal(
+      fs.existsSync(path.join(installDataDir, 'wechat-bridge-4x.log')),
+      false,
+      '原安装目录绝不应被写入 wechat-bridge-4x.log',
+    );
+    assert.equal(out.scan_count, 1, '全程仅允许 RUNTIME 启动时初始化 1 次 WeChatDB，UIA 搜索回退必须 0 次重扫内存');
+    assert.deepEqual(out.resolved_hits, ['阿狸备注', '阿狸备注', '阿狸备注', '阿狸备注']);
+    assert.equal(out.rt_db_still_open, true, 'UIA 搜索回退中的 db.close() 绝不能关闭共享的 RUNTIME.db');
+    assert.equal(out.resolved_when_no_db, '未入库新群聊', 'RUNTIME.db 未就绪时也应零阻塞秒级回退原搜索词');
+  } finally {
+    cleanTmpDir(tmpDir);
+  }
+});
+
 test('Whale 4.x 新版 sender_mixin 发言范围二次确认接口 (/api/wechat/send-permission): 白名单群/主人放行、非白名单与暂停拦截', async () => {
   assert.equal(isWhaleProtocolPath('/api/wechat/send-permission'), true);
   const tmpDir = makeTmpDir('hakimi-wx-sendperm-');
