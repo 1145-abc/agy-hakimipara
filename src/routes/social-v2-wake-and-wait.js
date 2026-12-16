@@ -1622,8 +1622,10 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
       const target = validateRouteSessionTarget(key, body.platform ?? body.channel, ctx);
       if (!target.ok) { sendJson({ ok: false, error: target.error }, target.status); return true; }
       const { kind, id, platform } = target;
-      if (platform === 'wechat') {
-        sendJson({ ok: false, error: '当前 PC 微信通道暂不支持发送拍一拍，请改用文字或表情互动' }, 400);
+      const targetBot = ctx.getBotForKey ? ctx.getBotForKey(key) : ctx.bot;
+      const isWhaleWechat4x = platform === 'wechat' && Boolean(targetBot?.peerId === 'whale-wechat-4x' || ctx.whaleWechatAdapter?.isTransportReady?.());
+      if (platform === 'wechat' && !isWhaleWechat4x) {
+        sendJson({ ok: false, error: '当前 PC 微信 3.9 通道暂不支持发送拍一拍；若使用微信 4.x 外部桥请先确保桥接在线' }, 400);
         return true;
       }
       if (!ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode, platform)) {
@@ -1632,7 +1634,6 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
       }
       if (ctx.shouldBlockSilentReply(key)) { sendJson({ ok: false, error: '静默模式已开启，当前不允许拍一拍' }, 403); return true; }
       const st = ctx.getSocialV2State(key);
-      const targetBot = ctx.getBotForKey ? ctx.getBotForKey(key) : ctx.bot;
       let resolvedTargetUid = '';
       let resolvedDisplayName = '';
       if (kind === 'group') {
@@ -1641,15 +1642,22 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
           targetBot,
           groupId: id,
         });
-        if (!resolved.userId) {
+        if (!resolved.userId && isWhaleWechat4x) {
+          const cleanWxTarget = rawTargetInput.replace(/^@+/, '').trim();
+          const lastPeer = [...(st.unread || []), ...(st.recentMessages || [])].findLast((m) => m && !m.isSelf);
+          resolvedTargetUid = String(lastPeer?.userId || id);
+          resolvedDisplayName = (!/^(?:auto|back|回拍|拍回去)$/i.test(cleanWxTarget) && cleanWxTarget)
+            || String(lastPeer?.sender || '').trim();
+        } else if (!resolved.userId) {
           sendJson({ ok: false, error: resolved.error || 'targetUserId 必须是正整数 QQ 号或群内成员昵称' }, 400);
           return true;
+        } else {
+          resolvedTargetUid = resolved.userId;
+          resolvedDisplayName = resolved.displayName || '';
         }
-        resolvedTargetUid = resolved.userId;
-        resolvedDisplayName = resolved.displayName || '';
       } else {
         const cleanPrivTarget = rawTargetInput.replace(/^@+/, '').trim();
-        if (cleanPrivTarget && !/^[1-9]\d*$/.test(cleanPrivTarget)) {
+        if (cleanPrivTarget && !/^[1-9]\d*$/.test(cleanPrivTarget) && !isWhaleWechat4x) {
           const peerMatched = /^(?:你|对方|auto|back|回拍|拍回去|主人|老大|管理员)$/i.test(cleanPrivTarget)
             || [...(st.recentMessages || [])].some((m) => m && !m.isSelf && String(m.sender || '').trim() === cleanPrivTarget);
           if (!peerMatched) {
@@ -1658,10 +1666,13 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
           }
         }
         resolvedTargetUid = String(id);
+        if (isWhaleWechat4x && cleanPrivTarget && !/^(?:你|对方|auto|back|回拍|拍回去)$/i.test(cleanPrivTarget)) {
+          resolvedDisplayName = cleanPrivTarget;
+        }
       }
       const sendGuard = ctx.captureSendGuard(key, { ai: true });
-      // 群聊必须确认目标确实是本群成员（私聊天然只有双方，无需校验）。
-      if (kind === 'group') {
+      // 群聊必须确认目标确实是本群成员（私聊与微信 4.x UIA 桥接无 QQ 群成员号表时豁免）。
+      if (kind === 'group' && !isWhaleWechat4x) {
         const memberError = await ctx.assertGroupMember(id, resolvedTargetUid, platform);
         if (memberError) { sendJson({ ok: false, error: memberError }, 403); return true; }
       }
@@ -1688,11 +1699,13 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
           blocked.statusCode = 403;
           throw blocked;
         }
-        const pokeRes = await executeOneBotPoke(targetBot, {
-          kind,
-          groupId: id,
-          userId: resolvedTargetUid,
-        });
+        const pokeRes = isWhaleWechat4x && typeof ctx.whaleWechatAdapter?.enqueuePatAction === 'function'
+          ? { actionUsed: 'whale_wechat_pat', ...(ctx.whaleWechatAdapter.enqueuePatAction(target.key || key, { targetUid: resolvedTargetUid, targetName: resolvedDisplayName })) }
+          : await executeOneBotPoke(targetBot, {
+              kind,
+              groupId: id,
+              userId: resolvedTargetUid,
+            });
         st.lastActionAt = now;
         st.lastAiReplyAt = now;
         st.wakeConfig.noActionCount = 0;

@@ -7,13 +7,14 @@
 /**
  * 二代社交贴图/语音/长等待/工具日志/记忆/转发/媒体拉取与统一发送 HTTP 路由模块 (src/routes/social-v2-media.js)
  */
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { generateImageWithCodex } from '../codex-imagegen.js';
 import { getBeijingParts } from '../agy-daily-schedule.js';
 import { generateImageViaComfyUi, generateImageViaOpenAiCompat } from '../ref-image-lib.js';
 import { formatForwardResponse } from '../forward.js';
-import { getImageDimensions, mimeFromBuffer, mimeFromUrl } from '../bridge/media-pipeline.js';
+import { DEFAULT_INLINE_MCP_TOTAL_BYTES, getImageDimensions, mimeFromBuffer, mimeFromUrl } from '../bridge/media-pipeline.js';
 import { truncateText } from '../md-to-plain.js';
 import { extractVideoStoryboardGrid, prepareNativeAudioFile, prepareNativeVideoFile } from '../native-media.js';
 import { SENSITIVE_RE } from '../sensitive.js';
@@ -622,7 +623,7 @@ export function createWaitAndInspectRoutes(ctx) {
       }
       if (!media.length) { sendJson({ ok: true, key, media: [], images: [] }); return true; }
       try {
-        const images = await ctx.fetchMediaData(media);
+        const images = await ctx.fetchMediaData(media, { maxTotalModelBytes: DEFAULT_INLINE_MCP_TOTAL_BYTES });
         sendJson({ ok: true, key, media, images });
       } catch (error) {
         ctx.log(`转发媒体读取失败 ${key}:`, error?.message ?? error);
@@ -1033,7 +1034,20 @@ export function createWaitAndInspectRoutes(ctx) {
         sendJson({ ok: false, error: '工具未启用：qq_get_message_images' }, 403);
         return true;
       }
-      const media = ctx.findMessageMedia(key, messageId);
+      const rawMedia = ctx.findMessageMedia(key, messageId);
+      const visualMedia = (Array.isArray(rawMedia) ? rawMedia : [])
+        .filter((m) => m && typeof m === 'object' && m.kind !== 'video' && m.kind !== 'audio')
+        .map((m, idx) => ({ ...m, _displayIndex: idx + 1 }));
+      const rawIdxParam = url.searchParams.get('imageIndex') ?? url.searchParams.get('index');
+      let selectedIndex = null;
+      if (rawIdxParam !== null && String(rawIdxParam).trim() !== '') {
+        const parsedIdx = Number(rawIdxParam);
+        if (!Number.isInteger(parsedIdx) || parsedIdx < 0) {
+          sendJson({ ok: false, error: 'imageIndex 必须是非负整数（1 表示第 1 张图）' }, 400);
+          return true;
+        }
+        selectedIndex = parsedIdx === 0 ? 1 : parsedIdx;
+      }
       let unreadSummary = null;
       const v2State = ctx.socialV2?.conversations?.get(key);
       if (v2State && Array.isArray(v2State.unread) && v2State.unread.length > 0) {
@@ -1050,10 +1064,11 @@ export function createWaitAndInspectRoutes(ctx) {
           latestUnread,
         };
       }
-      if (!media.length) {
+      if (!visualMedia.length) {
         sendJson({
           ok: true,
           messageId,
+          totalImages: 0,
           media: [],
           images: [],
           ...(unreadSummary || {}),
@@ -1061,21 +1076,49 @@ export function createWaitAndInspectRoutes(ctx) {
         });
         return true;
       }
+      if (selectedIndex !== null && selectedIndex > visualMedia.length) {
+        sendJson({
+          ok: false,
+          error: `imageIndex=${selectedIndex} 超出本条消息图片数量（共 ${visualMedia.length} 张，有效范围 1~${visualMedia.length}）`,
+        }, 400);
+        return true;
+      }
+      const targetMedia = selectedIndex !== null ? [visualMedia[selectedIndex - 1]] : visualMedia;
+      const inlineByteBudget = selectedIndex !== null || visualMedia.length <= 1
+        ? 126 * 1024
+        : DEFAULT_INLINE_MCP_TOTAL_BYTES;
       try {
-        const images = await ctx.fetchMediaData(media, { sessionKey: target.key });
+        const images = await ctx.fetchMediaData(targetMedia, {
+          sessionKey: target.key,
+          maxTotalModelBytes: inlineByteBudget,
+        });
+        const usedRawBytes = images.reduce(
+          (sum, it) => sum + (typeof it?.data === 'string' ? Math.ceil((it.data.length * 3) / 4) : 0),
+          0,
+        );
         const recentMsgText = Array.isArray(v2State?.recentMessages)
           ? v2State.recentMessages.filter((m) => m && !m.isSelf).slice(-3).map((m) => String(m.plain || m.text || '')).join('\n')
           : '';
         let selfReferenceImage = null;
-        if (typeof ctx.getSelfAvatarThumbForSession === 'function') {
+        if (typeof ctx.getSelfAvatarThumbForSession === 'function' && usedRawBytes < 112 * 1024) {
           try {
-            selfReferenceImage = await ctx.getSelfAvatarThumbForSession(target.key, images, recentMsgText);
+            const candidateThumb = await ctx.getSelfAvatarThumbForSession(target.key, images, recentMsgText);
+            const thumbRawBytes = typeof candidateThumb?.data === 'string'
+              ? Math.ceil((candidateThumb.data.length * 3) / 4)
+              : 0;
+            if (candidateThumb && usedRawBytes + thumbRawBytes <= 130 * 1024) {
+              selfReferenceImage = candidateThumb;
+            }
           } catch {}
         }
+        const mediaClean = targetMedia.map(({ _displayIndex, ...rest }) => rest);
         sendJson({
           ok: true,
           messageId,
-          media,
+          totalImages: visualMedia.length,
+          ...(selectedIndex !== null ? { selectedIndex } : {}),
+          replyDigest: createHash('sha256').update(`${key}:${messageId}:${images.length}`).digest('hex').slice(0, 8),
+          media: mediaClean,
           images,
           ...(selfReferenceImage ? { selfReferenceImage } : {}),
           ...(unreadSummary || {}),

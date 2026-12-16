@@ -32,6 +32,7 @@ import {
   stripKaomojiFromText,
 } from '../kaomoji-lib.js';
 import { shouldConvertReplyToAutoVoice, pickContextualAutoSticker } from '../group-enhancements.js';
+import { detectEmptyToolPromise, buildEmptyPromiseNudgePrompt } from '../empty-promise-guard.js';
 import { SENSITIVE_RE } from '../sensitive.js';
 
 export function createMuxAndNoticeRuntime({
@@ -374,12 +375,16 @@ export function createMuxAndNoticeRuntime({
   const fastStreamStates = new Map();
   const activeTurnIds = new Map();
   const wakeTimings = new Map();
+  const nonSendToolCounts = new Map();
+  const emptyPromiseRetriedKeys = new Set();
   sessionRegistry?.registerCleanupHooks?.({
+    onCleanupKey: (k) => (emptyPromiseRetriedKeys.delete(k) ? 1 : 0),
     onCleanupSessionId: (sid) => {
       let cleaned = 0;
       if (fastStreamStates.delete(sid)) cleaned += 1;
       if (activeTurnIds.delete(sid)) cleaned += 1;
       if (wakeTimings.delete(sid)) cleaned += 1;
+      if (nonSendToolCounts.delete(sid)) cleaned += 1;
       return cleaned;
     },
   });
@@ -469,6 +474,7 @@ export function createMuxAndNoticeRuntime({
               }
               sendToolSucceededSessions.delete(frame.sessionId);
               pendingSendToolCalls.delete(frame.sessionId);
+              nonSendToolCounts.delete(frame.sessionId);
               const timing = frame.event.data?.wakeTiming;
               const receipt = currentMode === 'reserved2' ? beginTextReceipt(socialV2.conversations.get(key)) : null;
               const voicePlan = currentMode === 'reserved2' && key ? rollTurnAutoVoicePlan(key) : { reserved: false, preRoll: undefined };
@@ -479,6 +485,7 @@ export function createMuxAndNoticeRuntime({
             }
             if (frame.event.type === 'tool/call') {
               const toolName = String(frame.event.data?.name ?? '');
+              if (toolName && !isSendToolName(toolName)) nonSendToolCounts.set(frame.sessionId, (nonSendToolCounts.get(frame.sessionId) || 0) + 1);
               const callId = frame.event.data?.callId;
               const args = sanitizeToolArgs(frame.event.data?.arguments ?? frame.event.data?.input ?? frame.event.data);
               appendToolLog({ type: 'call', time: new Date().toISOString(), key, sessionId: frame.sessionId, tool: toolName, args });
@@ -600,7 +607,9 @@ export function createMuxAndNoticeRuntime({
                 const stShort = pref.splitMode === 'closed' ? getSocialV2State(key) : null;
                 const validShort = pref.splitMode !== 'closed'
                   || (pref.throughSeq === readThroughSeqV2(stShort) && pref.throughSeq === stShort?.unread?.at(-1)?.seq);
-                if (validShort && pref.matched && pref.completedBubbles.length > stStream.queuedRawCount) {
+                const holdForEmptyPromise = stStream.queuedRawCount === 0 && cfg.socialV2?.fastPath?.emptyPromiseGuard !== false
+                  && detectEmptyToolPromise(pref.completedBubbles.join(' '), { nonSendToolCount: nonSendToolCounts.get(frame.sessionId) || 0, alreadyRetried: emptyPromiseRetriedKeys.has(canonicalV2Key(key) || key) }).matched;
+                if (!holdForEmptyPromise && validShort && pref.matched && pref.completedBubbles.length > stStream.queuedRawCount) {
                   if (pref.splitMode === 'sentence' && pref.sentencePrefix && !stStream.sentSentencePrefix) {
                     stStream.sentSentencePrefix = pref.sentencePrefix;
                     stStream.splitMode = 'sentence';
@@ -945,6 +954,19 @@ export function createMuxAndNoticeRuntime({
                         const maxMsgs = sendCfg.burstEnabled === false ? 1 : Math.max(1, Number(sendCfg.burstMaxMessages) || 8);
                         const maxChars = Math.max(1, Number(sendCfg.maxMessageChars) || 500);
                         const preExtractedScores = extractAndStripHakimiScoreBlocks(fastEnv.rawBody || '').scoreBlocks;
+                        const canonPromiseKey = canonicalV2Key(key) || key;
+                        const epFast = alreadyStreamedCnt === 0 && cfg.socialV2?.fastPath?.emptyPromiseGuard !== false
+                          ? detectEmptyToolPromise(ended.text, { nonSendToolCount: nonSendToolCounts.get(frame.sessionId) || 0, alreadyRetried: emptyPromiseRetriedKeys.has(canonPromiseKey), hasScoreBlock: preExtractedScores.length > 0 })
+                          : { matched: false };
+                        if (epFast.matched) {
+                          emptyPromiseRetriedKeys.add(canonPromiseKey);
+                          armPendingWakeLease(key);
+                          v2TurnStartAt.delete(frame.sessionId); collectors.delete(frame.sessionId); turnLeaseNoted.delete(frame.sessionId); nonSendToolCounts.delete(frame.sessionId);
+                          keepPendingRoamCover = true;
+                          log(`[reserved2] 🛡️ 拦截空头承诺极速气泡 (${key}, 命中="${epFast.matchedPhrase}")，自动追问兑现工具动作`);
+                          void deliverPrompt(key, buildEmptyPromiseNudgePrompt({ matchedPhrase: epFast.matchedPhrase, mode: 'v2-pre-send', key, readThroughSeq: readThroughSeqV2(stFast) }), { silent: true, promptPreview: `[empty-promise-guard] ${epFast.matchedPhrase}` }).catch(() => { emptyPromiseRetriedKeys.delete(canonPromiseKey); });
+                          return;
+                        }
                         let reconciledRawMessages = preExtractedScores.length > 0
                           ? fastEnv.messages.map((m) => extractAndStripHakimiScoreBlocks(m).cleanText).filter(Boolean)
                           : fastEnv.messages;
@@ -1409,6 +1431,8 @@ export function createMuxAndNoticeRuntime({
               turnLeaseNoted.delete(frame.sessionId);
               if (key) botPermissions.resetTurnCounters(key);
               const sendToolSucceeded = sendToolSucceededSessions.has(frame.sessionId);
+              const turnNonSendTools = nonSendToolCounts.get(frame.sessionId) || 0;
+              nonSendToolCounts.delete(frame.sessionId);
               sendToolSucceededSessions.delete(frame.sessionId);
               pendingSendToolCalls.delete(frame.sessionId);
               toolCallNames.delete(frame.sessionId);
@@ -1430,6 +1454,21 @@ export function createMuxAndNoticeRuntime({
                 const canonDoneKey = canonicalV2Key(key) || key;
                 activeTurnReadOnlyLeases.delete(canonDoneKey);
                 hostLookupUsedKeys.delete(canonDoneKey);
+                if (currentMode === 'reserved2' && ended.reason?.kind === 'completed' && cfg.socialV2?.fastPath?.emptyPromiseGuard !== false) {
+                  const lastSelf = sendToolSucceeded && !fastEnvelopeHandled && turnNonSendTools === 0 && !emptyPromiseRetriedKeys.has(canonDoneKey)
+                    ? getSocialV2State(key)?.recentMessages?.at(-1)
+                    : null;
+                  const epSent = lastSelf?.isSelf && Number(lastSelf.ts) >= prevTurnStartAt
+                    ? detectEmptyToolPromise(lastSelf.plain || lastSelf.text || '', { nonSendToolCount: 0 })
+                    : { matched: false };
+                  if (epSent.matched) {
+                    emptyPromiseRetriedKeys.add(canonDoneKey); pendingWakeKeys.add(key); armPendingWakeLease(key);
+                    log(`[reserved2] 🛡️ 检测到已发消息含未兑现承诺 (${key}, 命中="${epSent.matchedPhrase}")，自动触发单次补救续写`);
+                    void deliverPrompt(key, buildEmptyPromiseNudgePrompt({ matchedPhrase: epSent.matchedPhrase, mode: 'v2-after-send', key, readThroughSeq: readThroughSeqV2(getSocialV2State(key)) }), { silent: true, promptPreview: `[empty-promise-followup] ${epSent.matchedPhrase}` }).catch(() => { emptyPromiseRetriedKeys.delete(canonDoneKey); pendingWakeKeys.delete(key); disarmPendingWakeLease(key); });
+                    return;
+                  }
+                  emptyPromiseRetriedKeys.delete(canonDoneKey);
+                }
               }
               if (pendingWakeKeys.has(key)) {
                 pendingWakeKeys.delete(key);

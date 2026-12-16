@@ -239,6 +239,43 @@
             </summary>
             <div class="settings-content">
               <div class="meta">直接兼容外部微信 4.x 桥接端与 Linux/Docker Xvfb 容器桥的 <code>/webhook/wechat</code> 与 <code>/api/bridge/heartbeat</code> 协议，零侵入共享哈基米角色卡、猫的记忆、手账与双端主人互通。</div>
+
+              <div class="wx-connect-box u-mt-8" id="wxWhaleManagedLauncherBox">
+                <div class="row" style="align-items:center;gap:8px;flex-wrap:wrap">
+                  <strong style="display:inline-flex;align-items:center;gap:6px"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09Z"/><path d="m12 15-3-3a22 22 0 0 1 3.8-9.4A12.9 12.9 0 0 1 21 3a12.9 12.9 0 0 1-.4 8.2A22 22 0 0 1 12 15Z"/></svg>外部微信 4.x 桥托管启动器（推荐 · 免手动配环境变量）</strong>
+                  <span class="pill" id="wxWhaleLauncherBadge" style="margin-left:auto">未启动</span>
+                </div>
+                <div class="meta u-mt-6" id="wxWhaleDetectedInfo">单独下载安装 Webrige 或 whale_girl 后，点击扫描或一键托管启动即可跳过原启动器壳直连哈基米（不修改原安装目录任何文件，自动优先选用 Webrige wechatauto 1.3.0.2 驱动）。</div>
+                <div class="row u-row-wrap-mt" style="align-items:center">
+                  <input type="text" id="wxWhaleInstallPath" class="u-flex-1-min220" placeholder="留空自动扫描本机 Webrige / whale_girl 安装目录，或粘贴自定义目录路径">
+                  <button type="button" class="small" id="wxWhaleDetectBtn">自动扫描本机 4.x 桥</button>
+                </div>
+                <div class="row u-row-wrap-mt" style="gap:12px 20px;align-items:center">
+                  <label class="inline-check-label" style="display:flex;align-items:center;gap:6px;margin:0;width:auto;cursor:pointer">
+                    <input type="checkbox" id="wxWhaleAutoStart" style="width:auto;flex:0 0 auto">
+                    <span>随哈基米启动自动托管拉起 4.x 桥</span>
+                  </label>
+                  <label class="inline-check-label" style="display:flex;align-items:center;gap:6px;margin:0;width:auto;cursor:pointer">
+                    <input type="checkbox" id="wxWhaleZeroFocus" checked style="width:auto;flex:0 0 auto">
+                    <span>启用零焦点后台发送 bg_sender（不抢鼠标键盘）</span>
+                  </label>
+                </div>
+                <div class="row u-row-wrap-mt" style="align-items:center">
+                  <button type="button" class="primary small" id="wxWhaleLaunchStartBtn">一键托管启动 4.x 桥</button>
+                  <button type="button" class="small" id="wxWhaleLaunchRestartBtn">重启 4.x 桥</button>
+                  <button type="button" class="small is-subtle-danger" id="wxWhaleLaunchStopBtn">停止</button>
+                  <button type="button" class="small" id="wxWhaleLaunchRefreshLogBtn">刷新状态/日志</button>
+                  <button type="button" class="small is-subtle-danger" id="wxWhaleLaunchClearLogBtn">清空日志</button>
+                </div>
+                <details class="u-mt-8" id="wxWhaleLauncherLogDetails">
+                  <summary class="u-summary-title"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4h11a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="M8.5 9h7M8.5 13h7M8.5 17h4.5"/></svg>托管 4.x 桥实时日志</summary>
+                  <div class="console-log-wrap">
+                    <button type="button" class="small console-log-copy" data-copy-pre="wxWhaleLauncherLogs">复制</button>
+                    <pre id="wxWhaleLauncherLogs" class="console-log-pre">暂无托管微信 4.x 桥日志（点击「一键托管启动 4.x 桥」后在此实时显示脱敏输出）。</pre>
+                  </div>
+                </details>
+              </div>
+
               <div class="wx-connect-box u-mt-8">
                 <div class="wx-connect-row">
                   <span class="wx-connect-label">本机桥 WHALE_BOT_URL</span>

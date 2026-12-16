@@ -986,13 +986,15 @@ export function createMediaAndVoiceActions(deps) {
       return { ok: false, skipped: 'tool_disabled' };
     }
     const parsed = parsePlatformKey(key);
-    if (!parsed || parsed.platform === 'wechat') {
-      return { ok: false, skipped: 'unsupported_platform' };
-    }
+    if (!parsed) return { ok: false, skipped: 'unsupported_platform' };
     const { kind, id, platform } = parsed;
-    const st = getSocialV2State(key);
     const targetBot = getBotForKey(key);
     if (!targetBot) return { ok: false, skipped: 'bot_unavailable' };
+    const isWhale4x = platform === 'wechat' && targetBot?.peerId === 'whale-wechat-4x';
+    if (platform === 'wechat' && !isWhale4x) {
+      return { ok: false, skipped: 'unsupported_platform' };
+    }
+    const st = getSocialV2State(key);
 
     let resolvedUid = '';
     let resolvedDisplayName = '';
@@ -1002,9 +1004,18 @@ export function createMediaAndVoiceActions(deps) {
         targetBot,
         groupId: id,
       });
-      if (!resolved.userId) return { ok: false, error: resolved.error || 'unresolved_target' };
-      if (typeof assertGroupMember === 'function') {
-        const memberErr = await assertGroupMember(id, resolved.userId, platform);
+      if (!resolved.userId && isWhale4x) {
+        const lastPeer = [...(st.unread || []), ...(st.recentMessages || [])].findLast((m) => m && !m.isSelf);
+        resolvedUid = String(lastPeer?.userId || id);
+        resolvedDisplayName = String((rawTarget && !/^(?:auto|back|1|true)$/i.test(rawTarget) ? rawTarget : lastPeer?.sender) || '').trim();
+      } else if (!resolved.userId) {
+        return { ok: false, error: resolved.error || 'unresolved_target' };
+      } else {
+        resolvedUid = resolved.userId;
+        resolvedDisplayName = resolved.displayName || '';
+      }
+      if (!isWhale4x && typeof assertGroupMember === 'function') {
+        const memberErr = await assertGroupMember(id, resolvedUid, platform);
         if (memberErr) return { ok: false, error: memberErr };
       }
       const pPoke = botPermissions.evaluate({
@@ -1015,8 +1026,6 @@ export function createMediaAndVoiceActions(deps) {
         commit: true,
       });
       if (!pPoke.allowed) return { ok: false, error: pPoke.reason };
-      resolvedUid = resolved.userId;
-      resolvedDisplayName = resolved.displayName || '';
     } else {
       resolvedUid = String(id);
     }

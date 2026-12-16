@@ -119,6 +119,9 @@ export function createContactsAndSessionRunner({
     }
     if (res.platform === 'wechat') {
       const wechatBot = getWechatBot();
+      if (wechatBot?.isConnected) return wechatBot;
+      const whaleAdapter = typeof getWhaleWechatAdapter === 'function' ? getWhaleWechatAdapter() : null;
+      if (whaleAdapter?.isTransportReady?.()) return whaleAdapter.asOneBotTransport();
       if (!wechatBot) {
         const err = new Error('微信通道未就绪，已拒绝回落到 QQ 通道');
         err.statusCode = 503;

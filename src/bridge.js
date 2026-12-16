@@ -1164,7 +1164,7 @@ async function main() {
     getCurrentMode: () => currentMode,
     getDshReady: () => dshReady,
     isOnebotOnline: () => Boolean(onebotHealth.connected || bot?.isConnected),
-    isWechatOnline: () => Boolean(wechatHealth.connected || wechatBot?.isConnected),
+    isWechatOnline: () => Boolean(wechatHealth.connected || wechatBot?.isConnected || whaleWechatAdapter?.isOnline?.()),
     isOwnerQqSessionKey, isOwnerChatSessionKey, resolveOwnerWechatUid,
     proactiveTargetEnabled: (k) => proactiveTargetEnabled(k),
     getSocialV2State,
@@ -1427,7 +1427,7 @@ async function main() {
     stateDir: STATE_DIR, getCfg: () => cfg, getCurrentMode: () => currentMode,
     getDshReady: () => dshReady, getIsAgyBackend: () => isAgyBackend, getApi: () => api,
     getSocialV2: () => socialV2, getSocialV2State, saveSocialV2State, sqliteMemory, sharedMemory,
-    companionState, agyDailySchedule, silenceJudge, wechatHealth, wechatEntityIds,
+    companionState, agyDailySchedule, silenceJudge, reminderStore, wechatHealth, wechatEntityIds,
     sessionTransportMap, memContactsCache, applyContactsSnapshot, allowed, isOwnerUser,
     getOwnerInteropContext,
     onOwnerCrossChannelBubble: (k, dir, txt) => {
@@ -1437,6 +1437,13 @@ async function main() {
     sanitizeRoleName, getRoleInjectMaxChars: () => roleInjectMaxChars,
     genericChannelLocks, genericWakeCounter, learnerSessions, learnerCollectors,
     waitLearnerTurn: (...a) => waitLearnerTurn(...a), ensureChatModel: (...a) => ensureChatModel(...a),
+    resolveStickerBufferFn: async (stickerId, sessionKey) => {
+      const data = await getStickerImageData(stickerId, sessionKey);
+      if (!data?.entry) return null;
+      const buf = data.buffer || await readStickerImageBuffer(data.entry);
+      return buf ? { buffer: buf, entry: data.entry, ext: path.extname(data.entry.file || '') } : null;
+    },
+    getPromptStickersSummaryFn: (sessionKey) => getVisibleStickerEntries(stickerEntries, sessionKey).slice(0, 8).map((e) => `${e.id}(${e.desc || e.localNote || '表情'})`).join('、'),
     describeImageFn: async ({ base64, mimeType, prompt }) => {
       const aux = await semanticAux?.describeImageWithLlm?.({ base64Data: base64, mimeType, contextText: prompt, timeoutMs: 20_000 });
       if (aux) return aux;
@@ -1455,7 +1462,7 @@ async function main() {
     sanitizeDisplayName, sanitizeUntrustedText, hasKnownTokenFragment, redactKnownTokensOnly,
     rememberProtectedCredential, appendActivity, log,
   });
-  globalThis.__qqCatStopWhaleWechat = () => whaleWechatAdapter?.stopDedicatedServer?.();
+  globalThis.__qqCatStopWhaleWechat = () => whaleWechatAdapter?.stopAll?.();
 
   function startConsoleServer() {
     const port = cfg.consolePort ?? 3100;
@@ -1850,6 +1857,11 @@ async function main() {
   if (cfg.wechat?.enabled && cfg.wechat?.autoStart) {
     wechatLauncher.start({ manual: false }).catch((err) => {
       log(`[wechat] 自动拉起微信本地桥失败: ${err?.message ?? err}`);
+    });
+  }
+  if (cfg.wechat?.whaleWebhook?.enabled && cfg.wechat?.whaleWebhook?.managedLauncher?.autoStart) {
+    whaleWechatAdapter.launcher.start({ manual: false, consolePort: cfg.consolePort }).catch((err) => {
+      log(`[whale-launcher] 自动托管拉起微信 4.x 外部桥失败: ${err?.message ?? err}`);
     });
   }
 

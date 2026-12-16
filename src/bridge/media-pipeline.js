@@ -1,10 +1,44 @@
 /**
  * QQ 媒体（图片 / 表情 / 音视频）抓取、校验与模型归一化管线 (src/bridge/media-pipeline.js)
  */
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { safeFetchBuffer, looksLikeImageBuffer } from '../safe-fetch.js';
 import { normalizeImageForModel } from '../media-normalize.js';
+
+/**
+ * Antigravity 客户端 MCP 工具内联返回总原始字节安全预算（120 KB raw ≈ 160 KB base64）：
+ * 留足 JSON 包裹与 selfReferenceImage 余量，防止多图消息超过客户端 ~200 KB 内联阈值被转存至工作区外临时文件。
+ */
+export const DEFAULT_INLINE_MCP_TOTAL_BYTES = 120 * 1024;
+
+export function computeAdaptiveInlineMediaLimits({
+  visualCount = 1,
+  remainingCount = 1,
+  remainingTotalBytes = 0,
+  baseLimits = {},
+} = {}) {
+  const count = Math.max(1, Math.round(Number(visualCount) || 1));
+  const remCnt = Math.max(1, Math.round(Number(remainingCount) || 1));
+  const totalBudget = Number(remainingTotalBytes) > 0 ? Math.round(Number(remainingTotalBytes)) : 0;
+  if (!totalBudget) return {};
+  const baseEdge = Number(baseLimits.maxLongEdge) > 0 ? Number(baseLimits.maxLongEdge) : 1280;
+  const baseBytes = Number(baseLimits.maxModelBytes) > 0 ? Number(baseLimits.maxModelBytes) : 1024 * 1024;
+  if (count <= 1) {
+    return {
+      maxModelBytes: Math.min(baseBytes, Math.max(24 * 1024, totalBudget)),
+      maxLongEdge: Math.min(baseEdge, 1152),
+    };
+  }
+  const perItemBytes = Math.max(18 * 1024, Math.floor(totalBudget / remCnt));
+  const edgeCap = count === 2 ? 800 : (count === 3 ? 640 : 512);
+  return {
+    maxModelBytes: Math.min(baseBytes, perItemBytes),
+    maxLongEdge: Math.min(baseEdge, edgeCap),
+    gifTile: count >= 3 ? 140 : 176,
+  };
+}
 
 export function mimeFromBuffer(buf) {
   if (!buf || buf.length < 12) return 'image/jpeg';
@@ -158,8 +192,11 @@ export function createMediaPipeline(ctx) {
     };
   })();
 
-  async function toModelMedia(buffer, mimeType, label = '图片') {
-    const out = await normalizeImageForModel(buffer, mimeType, { ...modelMediaLimits, label });
+  async function toModelMedia(buffer, mimeType, label = '图片', limitOverrides = null) {
+    const effLimits = limitOverrides && typeof limitOverrides === 'object'
+      ? { ...modelMediaLimits, ...limitOverrides, label }
+      : { ...modelMediaLimits, label };
+    const out = await normalizeImageForModel(buffer, mimeType, effLimits);
     if (!out.ok) {
       log(`[media] ${label} 不提供：${out.error}`);
       return out;
@@ -452,6 +489,15 @@ export function createMediaPipeline(ctx) {
     let index = 0;
     let totalBytes = 0;
     const list = Array.isArray(mediaList) ? mediaList : [];
+    const inlineTotalCap = Number(opts?.maxTotalModelBytes) > 0
+      ? Math.min(MAX_MEDIA_BYTES, Math.round(Number(opts.maxTotalModelBytes)))
+      : 0;
+    const effectiveTotalCap = inlineTotalCap > 0 ? inlineTotalCap : MAX_MEDIA_BYTES;
+    const visualTotal = list
+      .slice(0, MAX_MEDIA_COUNT)
+      .filter((m) => m && typeof m === 'object' && m.kind !== 'video' && m.kind !== 'audio')
+      .length;
+    let visualProcessed = 0;
     // Overlap only downloads. Ordered conversion and admission preserve the
     // original byte budget, callback order and partial results on timeout.
     function download(media) {
@@ -463,43 +509,57 @@ export function createMediaPipeline(ctx) {
     let pending = null;
     for (const media of list) {
       index += 1;
+      const displayIndex = Number.isInteger(Number(media?._displayIndex)) && Number(media._displayIndex) > 0
+        ? Number(media._displayIndex)
+        : index;
       if (index > MAX_MEDIA_COUNT) {
-        out.push({ index, kind: media?.kind === 'face' ? 'face' : (media?.kind === 'sticker' ? 'sticker' : 'image'), text: `（超过单条上限 ${MAX_MEDIA_COUNT}，已跳过）` });
+        out.push({ index: displayIndex, kind: media?.kind === 'face' ? 'face' : (media?.kind === 'sticker' ? 'sticker' : 'image'), text: `（超过单条上限 ${MAX_MEDIA_COUNT}，已跳过）` });
         continue;
       }
       if (!media || typeof media !== 'object') continue;
       if (media.kind === 'video' || media.kind === 'audio') continue;
+      const remainingCount = Math.max(1, visualTotal - visualProcessed);
+      visualProcessed += 1;
+      const adaptiveLimits = inlineTotalCap > 0
+        ? computeAdaptiveInlineMediaLimits({
+            visualCount: visualTotal,
+            remainingCount,
+            remainingTotalBytes: Math.max(18 * 1024, inlineTotalCap - totalBytes),
+            baseLimits: modelMediaLimits,
+          })
+        : null;
       const current = pending || download(media);
       pending = current && index < MAX_MEDIA_COUNT ? download(list[index]) : null;
       const before = out.length;
       if (media.kind === 'face') {
         const face = await fetchFaceMedia(media, opts);
-        const prep = face.buffer ? await toModelMedia(face.buffer, face.mimeType, `表情#${media.faceId ?? index}`) : null;
+        const prep = face.buffer ? await toModelMedia(face.buffer, face.mimeType, `表情#${media.faceId ?? displayIndex}`, adaptiveLimits) : null;
         if (prep?.ok) {
-          if (totalBytes + prep.buffer.length > MAX_MEDIA_BYTES) {
-            out.push({ index, kind: 'face', faceId: media.faceId ? String(media.faceId) : undefined, text: '（图片总大小超限，已跳过）' });
+          if (totalBytes + prep.buffer.length > effectiveTotalCap) {
+            out.push({ index: displayIndex, kind: 'face', faceId: media.faceId ? String(media.faceId) : undefined, text: `（图片总大小超限，已跳过；可传 imageIndex=${displayIndex} 单独查看）` });
             continue;
           }
           totalBytes += prep.buffer.length;
           out.push({
-            index,
+            index: displayIndex,
             kind: 'face',
             faceId: media.faceId ? String(media.faceId) : undefined,
             mimeType: prep.mimeType,
             data: prep.buffer.toString('base64'),
+            sha8: createHash('sha256').update(prep.buffer).digest('hex').slice(0, 8),
             text: [face.text || '', prep.note ? `（${prep.note}）` : ''].filter(Boolean).join(' '),
           });
         } else if (prep && !prep.ok) {
-          out.push({ index, kind: 'face', faceId: media.faceId ? String(media.faceId) : undefined, text: `（获取失败：${prep.error}）` });
+          out.push({ index: displayIndex, kind: 'face', faceId: media.faceId ? String(media.faceId) : undefined, text: `（获取失败：${prep.error}）` });
         } else {
-          out.push({ index, kind: 'face', faceId: media.faceId ? String(media.faceId) : undefined, text: face.text || `[表情#${media.faceId}]` });
+          out.push({ index: displayIndex, kind: 'face', faceId: media.faceId ? String(media.faceId) : undefined, text: face.text || `[表情#${media.faceId}]` });
         }
       } else {
         const { img, failInfo } = await current;
         const kind = media.kind === 'sticker' ? 'sticker' : 'image';
         const noun = kind === 'sticker' ? '表情' : '图片';
         const base = {
-          index,
+          index: displayIndex,
           kind,
           ...(media.file ? { file: String(media.file) } : {}),
           ...(media.url ? { url: String(media.url) } : {}),
@@ -507,10 +567,10 @@ export function createMediaPipeline(ctx) {
           ...(media.summary ? { summary: String(media.summary) } : {}),
           ...(media.subType ? { subType: String(media.subType) } : {}),
         };
-        const prep = img?.buffer ? await toModelMedia(img.buffer, img.mimeType, `${noun}${index}`) : null;
+        const prep = img?.buffer ? await toModelMedia(img.buffer, img.mimeType, `${noun}${displayIndex}`, adaptiveLimits) : null;
         if (prep?.ok) {
-          if (totalBytes + prep.buffer.length > MAX_MEDIA_BYTES) {
-            out.push({ ...base, text: `（${noun}总大小超限，已跳过）` });
+          if (totalBytes + prep.buffer.length > effectiveTotalCap) {
+            out.push({ ...base, text: `（${noun}总大小超限，已跳过；可传 imageIndex=${displayIndex} 单独查看）` });
             continue;
           }
           totalBytes += prep.buffer.length;

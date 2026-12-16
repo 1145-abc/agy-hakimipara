@@ -1,30 +1,37 @@
 /**
- * 微信 4.x / Docker 外部桥接协议兼容网关 (src/whale-wechat-adapter.js)
+ * 微信 4.x / Docker 外部桥接协议兼容网关 + Phase 2 全功能出站与托管启动器集成
+ * (src/whale-wechat-adapter.js)
  *
  * 净室（Clean-Room）独立实现，零第三方依赖、零外部代码复制：
- * 1. 按公开 HTTP/JSON 报文契约兼容外部微信 4.x 桥接进程（Windows 本地桥与 Linux/Docker Xvfb 容器桥）：
- *    - GET  /healthz                 启动探活握手
- *    - GET  /webhook/wechat          桥接鉴权探针
- *    - POST /webhook/wechat          入站消息同步推理与气泡回复
- *    - POST /api/bridge/heartbeat    20s 心跳监控（45s 超时判定）与联系人刷新下发
- *    - POST /api/wechat/contacts/sync 微信群/好友列表同步至哈基米白名单与 ID 映射表
- *    - POST /api/vision              可选图片/表情包多模态识图描述
- *    - GET/POST 辅助轮询空转兼容端点（stickers / reminders / care / pat），消除外部桥 404 重试日志
- * 2. 完整接入 AGY 哈基米核心能力：
- *    - 会话统一映射为 wechat:group:<700000001+> / wechat:private:<800000001+>，复用 state/wechat-id-map.json
- *    - 完整共享角色卡（YAML Frontmatter + {{char}}/{{user}} 宏 + anchor 灵魂锚点）、猫的记忆 SQLite、
- *      (角色 × 伙伴) 隔离羁绊印象与手账、主人 QQ ↔ 微信 4.x ↔ 桌宠三端记忆互通与安全审计护栏
- * 3. 严格安全边界：
- *    - 独立 inboundToken（x-bot-token / Bearer / ?token= 常量时间比对），与控制台 consoleToken 物理隔离
- *    - 主控制台端口始终绑定 127.0.0.1（仅对上述协议路径可选放行 Docker Desktop 的容器网关 Host 头）
- *    - 可选独立 dedicatedPort 专属监听端口（仅挂载外部微信桥协议路径，物理隔离全部控制台管理 API）
+ * 1. 按公开 HTTP/JSON 报文契约完整兼容外部微信 4.x 桥接进程（whale_girl / Webrige / Linux Docker 桥）：
+ *    - GET  /healthz                             启动探活握手
+ *    - GET  /webhook/wechat                      桥接鉴权探针
+ *    - POST /webhook/wechat                      入站消息同步推理、多气泡回复、同步表情包与回拍（pat）
+ *    - POST /api/bridge/heartbeat                20s 心跳监控（45s 超时判定）与联系人刷新下发
+ *    - POST /api/wechat/contacts/sync            微信群/好友列表同步至哈基米白名单与 ID 映射表
+ *    - POST /api/vision                          图片/表情包多模态识图描述
+ *    - GET/POST /api/stickers/{gate,pending,claim,ack,cancel}  表情包与生成图片出站投递状态机
+ *    - GET/POST /api/reminders/{due,ack}         持久化提醒与零焦点异步文字出站队列
+ *    - GET/POST /api/care{/due,/sent,}           主动关怀轮询队列
+ *    - POST /api/pat/ack                         微信拍一拍执行回执
+ *    - GET/POST /api/wechat/whale/bridge-actions/{due,ack} 托管桥扩展动作队列（send_file / 异步 pat）
+ * 2. 提供 `asOneBotTransport()` 虚拟传输层：
+ *    当微信 3.9 反向 WS 未连接且 4.x 网关启用时，哈基米所有二代工具（qq_send_message / qq_send_sticker /
+ *    qq_send_generated_image / qq_send_web_image / qq_send_poke / wechat_pat / wechat_send_file / 定时提醒 /
+ *    主人主动关怀）均可无缝路由至微信 4.x 会话。
  */
 
 import crypto, { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  buildEmptyPromiseNudgePrompt,
+  detectEmptyToolPromise,
+} from './empty-promise-guard.js';
 import { mdToPlain, splitForQQ, truncateText } from './md-to-plain.js';
+import { normalizeMessage } from './onebot-client.js';
 import {
   expandRoleMacros,
   extractRoleMetadata,
@@ -32,6 +39,11 @@ import {
   synthesizeFallbackRoleAnchor,
 } from './role-card.js';
 import { SENSITIVE_RE } from './sensitive.js';
+import {
+  createWhaleBridgeLauncher,
+  DEFAULT_WHALE_MANAGED_LAUNCHER_CONFIG,
+  normalizeWhaleManagedLauncherConfig,
+} from './whale-bridge-launcher.js';
 
 const GROUP_ID_BASE = 700_000_001;
 const FRIEND_ID_BASE = 800_000_001;
@@ -39,9 +51,14 @@ const HEARTBEAT_ONLINE_TTL_MS = 45_000;
 const LOOPBACK_VISION_GRACE_MS = 95_000;
 const MAX_SEEN_MSG_IDS = 1200;
 const MAX_VISION_IMAGE_BYTES = 6 * 1024 * 1024;
+const MAX_STICKER_STAGE_BYTES = 20 * 1024 * 1024;
+const STICKER_JOB_TTL_MS = 15 * 60_000;
+const OUTBOX_ITEM_TTL_MS = 20 * 60_000;
 const HTTP_SCHEME_PREFIX = ['http:', ''].join('//');
 
 const BOND_TAG_STRIP_RE = /\s*[\[【]\s*(?:手账|角色手账|角色日记|羁绊印象|专属称呼|diary|impression|nickname)\s*[:：]\s*[^\]】\r\n]{1,280}\s*[\]】]\s*/gi;
+const INLINE_PAT_TAG_RE = /\s*(?:\[\s*(?:拍一拍|回拍|戳一戳|PAT)\s*\]|【\s*(?:拍一拍|回拍)\s*】)\s*/gi;
+const INLINE_STICKER_TAG_RE = /\s*[\[【]\s*(?:表情|表情包|贴图|sticker)\s*[:：]\s*([^\]】\r\n]{1,120})\s*[\]】]\s*/i;
 
 function formatEndpointUrl(host, port, routePath) {
   const cleanPath = String(routePath || '').startsWith('/') ? String(routePath) : `/${routePath}`;
@@ -65,6 +82,8 @@ export const WHALE_PROTOCOL_EXACT_PATHS = new Set([
   '/api/care/due',
   '/api/care/sent',
   '/api/pat/ack',
+  '/api/wechat/whale/bridge-actions/due',
+  '/api/wechat/whale/bridge-actions/ack',
 ]);
 
 export function isWhaleProtocolPath(pathname = '') {
@@ -99,6 +118,8 @@ export const DEFAULT_WHALE_WEBHOOK_CONFIG = Object.freeze({
   dedicatedPort: 0,
   dockerBindAll: false,
   replyTimeoutMs: 120_000,
+  stickerStagingDir: '',
+  managedLauncher: DEFAULT_WHALE_MANAGED_LAUNCHER_CONFIG,
 });
 
 export function generateWhaleInboundToken() {
@@ -128,6 +149,10 @@ export function normalizeWhaleWebhookConfig(raw = {}, existing = DEFAULT_WHALE_W
     ? Math.min(300_000, Math.max(10_000, Math.round(timeoutNum)))
     : DEFAULT_WHALE_WEBHOOK_CONFIG.replyTimeoutMs;
 
+  const stickerStagingDir = String(
+    src.stickerStagingDir !== undefined ? src.stickerStagingDir : (prev.stickerStagingDir ?? ''),
+  ).replace(/[\r\n\0]/g, '').trim().slice(0, 520);
+
   return {
     enabled: pickBool('enabled', false),
     inboundToken: cleanToken,
@@ -138,6 +163,11 @@ export function normalizeWhaleWebhookConfig(raw = {}, existing = DEFAULT_WHALE_W
     dedicatedPort,
     dockerBindAll: pickBool('dockerBindAll', false),
     replyTimeoutMs,
+    stickerStagingDir,
+    managedLauncher: normalizeWhaleManagedLauncherConfig(
+      src.managedLauncher !== undefined ? src.managedLauncher : prev.managedLauncher,
+      prev.managedLauncher ?? DEFAULT_WHALE_MANAGED_LAUNCHER_CONFIG,
+    ),
   };
 }
 
@@ -158,6 +188,8 @@ export function maskWhaleWebhookConfig(raw = {}) {
     dedicatedPort: cfg.dedicatedPort,
     dockerBindAll: cfg.dockerBindAll,
     replyTimeoutMs: cfg.replyTimeoutMs,
+    stickerStagingDir: cfg.stickerStagingDir,
+    managedLauncher: cfg.managedLauncher,
   };
 }
 
@@ -171,18 +203,24 @@ function timingSafeTokenMatch(supplied, expected) {
   return crypto.timingSafeEqual(ba, bb);
 }
 
-function detectImageMimeFromBytes(buf) {
-  if (!Buffer.isBuffer(buf) || buf.length < 12) return '';
-  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
-  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
-  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) return 'image/gif';
+function detectImageFormatFromBytes(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 12) return null;
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return { mime: 'image/png', ext: '.png' };
+  }
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return { mime: 'image/jpeg', ext: '.jpg' };
+  }
+  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) {
+    return { mime: 'image/gif', ext: '.gif' };
+  }
   if (
     buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46
     && buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50
   ) {
-    return 'image/webp';
+    return { mime: 'image/webp', ext: '.webp' };
   }
-  return '';
+  return null;
 }
 
 export class WhaleWeChatIdStore {
@@ -318,6 +356,28 @@ export class WhaleWeChatIdStore {
     return { record: rec, dirty: true, created: true };
   }
 
+  getByNumericId(numId) {
+    this._reloadIfChanged(false);
+    return this.byNumericId.get(Number(numId)) || null;
+  }
+
+  getBySessionKey(sessionKey = '') {
+    this._reloadIfChanged(false);
+    const m = /^wechat:(group|private):(\d+)$/i.exec(String(sessionKey || '').trim());
+    if (!m) return null;
+    const rec = this.byNumericId.get(Number(m[2])) || null;
+    if (!rec) return null;
+    if ((m[1].toLowerCase() === 'group') !== Boolean(rec.is_group)) return null;
+    return rec;
+  }
+
+  findByWxid(wxid = '') {
+    this._reloadIfChanged(false);
+    const clean = String(wxid || '').trim().replace(/^[gp]:/, '');
+    if (!clean) return null;
+    return this.byScopedKey.get(`p:${clean}`) || this.byScopedKey.get(`g:${clean}`) || null;
+  }
+
   flush() {
     this._save();
   }
@@ -372,13 +432,42 @@ export class WhaleWeChatIdStore {
 
 export function parseWhaleModelReply(rawText = '') {
   let text = String(rawText ?? '').trim();
-  if (!text) return { silent: true, bubbles: [], reply: '' };
+  if (!text) return { silent: true, bubbles: [], reply: '', pat: false, stickerRef: '' };
+
+  let pat = false;
+  let stickerRef = '';
+
+  const catTagAttrs = [...text.matchAll(/<(?:cat-reply|cat-silent)\b([^>]*)>/gi)];
+  for (const m of catTagAttrs) {
+    const attrStr = String(m[1] || '');
+    if (/\b(?:pat|poke)\s*=\s*["']?(?:1|true|yes|auto|back)/i.test(attrStr)) {
+      pat = true;
+    }
+    const stkAttr = /\bsticker(?:Id)?\s*=\s*["']([^"']+)["']/i.exec(attrStr);
+    if (stkAttr?.[1]?.trim()) {
+      stickerRef = stkAttr[1].trim();
+    }
+  }
+
+  if (INLINE_PAT_TAG_RE.test(text)) {
+    pat = true;
+    text = text.replace(INLINE_PAT_TAG_RE, ' ').trim();
+  }
+  INLINE_PAT_TAG_RE.lastIndex = 0;
+
+  const inlineStk = INLINE_STICKER_TAG_RE.exec(text);
+  if (inlineStk?.[1]?.trim()) {
+    if (!stickerRef) stickerRef = inlineStk[1].trim();
+    text = text.replace(INLINE_STICKER_TAG_RE, ' ').trim();
+  }
 
   text = text.replace(BOND_TAG_STRIP_RE, ' ').trim();
-  if (!text) return { silent: true, bubbles: [], reply: '' };
+  if (!text) {
+    return { silent: !pat && !stickerRef, bubbles: [], reply: '', pat, stickerRef };
+  }
 
   if ((/<cat-silent\b[^>]*\/?>/i.test(text) && !/<cat-reply\b/i.test(text)) || /^\s*\[(?:SILENT|SKIP|NO_REPLY)\]\s*$/i.test(text)) {
-    return { silent: true, bubbles: [], reply: '' };
+    return { silent: !pat && !stickerRef, bubbles: [], reply: '', pat, stickerRef };
   }
 
   const replyMatches = [...text.matchAll(/<cat-reply\b[^>]*>([\s\S]*?)<\/cat-reply>/gi)];
@@ -391,11 +480,13 @@ export function parseWhaleModelReply(rawText = '') {
     .replace(/<cat-silent\b[^>]*\/?>/gi, '')
     .replace(/<lookup\b[^>]*\/?>/gi, '')
     .replace(/\[(confident|curious|shocked|sleepy|SLEEP)\]/gi, '')
+    .replace(INLINE_PAT_TAG_RE, ' ')
+    .replace(INLINE_STICKER_TAG_RE, ' ')
     .replace(BOND_TAG_STRIP_RE, ' ')
     .trim();
 
   if (!text || /^\s*\[(?:SILENT|SKIP|NO_REPLY)\]\s*$/i.test(text) || /^[。\.…·\s]+$/.test(text)) {
-    return { silent: true, bubbles: [], reply: '' };
+    return { silent: !pat && !stickerRef, bubbles: [], reply: '', pat, stickerRef };
   }
 
   const rawParts = text.includes('||')
@@ -415,12 +506,14 @@ export function parseWhaleModelReply(rawText = '') {
 
   const capped = bubbles.slice(0, 4);
   if (!capped.length) {
-    return { silent: true, bubbles: [], reply: '' };
+    return { silent: !pat && !stickerRef, bubbles: [], reply: '', pat, stickerRef };
   }
   return {
     silent: false,
     bubbles: capped,
     reply: capped.join('\n'),
+    pat,
+    stickerRef,
   };
 }
 
@@ -439,6 +532,7 @@ export function createWhaleWeChatAdapter({
   companionState = null,
   agyDailySchedule = null,
   silenceJudge = null,
+  reminderStore = null,
   wechatHealth = null,
   wechatEntityIds = null,
   sessionTransportMap = null,
@@ -462,20 +556,34 @@ export function createWhaleWeChatAdapter({
   waitLearnerTurn = null,
   ensureChatModel = async () => 'applied',
   describeImageFn = null,
+  resolveStickerBufferFn = null,
+  getPromptStickersSummaryFn = null,
   sanitizeDisplayName = (s) => String(s || '').trim(),
   sanitizeUntrustedText = (s) => String(s || ''),
   hasKnownTokenFragment = () => false,
   redactKnownTokensOnly = (s) => String(s || ''),
   rememberProtectedCredential = () => {},
+  launcherSearchDirs = [],
+  launcherSystemScan = true,
+  launcherSpawnImpl = undefined,
   appendActivity = () => {},
   log = () => {},
 } = {}) {
   const idMapFile = path.join(stateDir, 'wechat-id-map.json');
   const idStore = new WhaleWeChatIdStore(idMapFile);
 
-  const seenMsgIds = new Map(); // msgId -> ts
-  const inflightMsgIds = new Map(); // msgId -> Promise
+  const seenMsgIds = new Map();
+  const inflightMsgIds = new Map();
   const visionRateTimestamps = [];
+
+  // Phase 2 出站与状态机存储
+  let stickerGeneration = 1;
+  let syntheticMsgSeq = 900_000_000;
+  const stickerJobs = new Map(); // id -> job
+  const textOutboxQueue = new Map(); // id -> item (via /api/reminders/due)
+  const careOutboxQueue = new Map(); // id -> item (via /api/care/due + /api/care)
+  const bridgeActionQueue = new Map(); // id -> item (via /api/wechat/whale/bridge-actions/due)
+  const recentPatAcks = [];
 
   const runtimeState = {
     lastHeartbeatAt: 0,
@@ -490,6 +598,9 @@ export function createWhaleWeChatAdapter({
     local: null,
     totalInbound: 0,
     totalReplied: 0,
+    totalStickersSent: 0,
+    totalPatsSent: 0,
+    totalFilesSent: 0,
     pendingContactsRefresh: null,
     dedicatedServerListening: false,
     dedicatedServerPort: 0,
@@ -507,6 +618,548 @@ export function createWhaleWeChatAdapter({
     }
     return norm;
   }
+
+  function resolveKnownOwnerWxids() {
+    const cfg = getCfg() || {};
+    const raw = String(cfg.wechat?.ownerWechatId || '').trim();
+    if (!raw) return [];
+    const out = new Set();
+    if (/^\d+$/.test(raw)) {
+      const rec = idStore.getByNumericId(Number(raw));
+      if (rec?.wxid) out.add(rec.wxid);
+    } else {
+      out.add(raw);
+      for (const f of idStore.listFriends()) {
+        if (f.rawId === raw || f.nickname === raw || f.remark === raw) {
+          if (f.wxid) out.add(f.wxid);
+        }
+      }
+    }
+    return [...out];
+  }
+
+  function resolveActivePort(consolePort = 3120) {
+    const wCfg = readWhaleConfig();
+    if (wCfg.dedicatedPort >= 1024 && runtimeState.dedicatedServerListening) {
+      return wCfg.dedicatedPort;
+    }
+    return Number(consolePort) || Number(getCfg()?.consolePort) || 3120;
+  }
+
+  function resolveActiveLocalWebhookUrl(consolePort = 3120) {
+    const loopbackHost = ['127', '0', '0', '1'].join('.');
+    return formatEndpointUrl(loopbackHost, resolveActivePort(consolePort), '/webhook/wechat');
+  }
+
+  const launcher = createWhaleBridgeLauncher({
+    stateDir,
+    getWhaleConfig: readWhaleConfig,
+    getWechatConfig: () => getCfg()?.wechat || {},
+    getOwnerWxids: resolveKnownOwnerWxids,
+    getBotEndpointUrl: ({ consolePort } = {}) => resolveActiveLocalWebhookUrl(consolePort),
+    redactText: redactKnownTokensOnly,
+    extraSearchDirs: launcherSearchDirs,
+    includeSystemScan: launcherSystemScan,
+    ...(launcherSpawnImpl ? { spawnImpl: launcherSpawnImpl } : {}),
+    log,
+  });
+
+  function resolveEffectiveStickerOutboxDir() {
+    const wCfg = readWhaleConfig();
+    if (wCfg.stickerStagingDir) {
+      const custom = path.resolve(wCfg.stickerStagingDir);
+      fs.mkdirSync(custom, { recursive: true, mode: 0o700 });
+      return custom;
+    }
+    fs.mkdirSync(launcher.stickerOutboxDir, { recursive: true, mode: 0o700 });
+    return launcher.stickerOutboxDir;
+  }
+
+  function resolveEffectiveFileOutboxDir() {
+    fs.mkdirSync(launcher.fileOutboxDir, { recursive: true, mode: 0o700 });
+    return launcher.fileOutboxDir;
+  }
+
+  function unlinkQuietly(filePath) {
+    if (!filePath) return;
+    try {
+      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    } catch {}
+  }
+
+  function pruneExpiredOutboxItems(nowMs = Date.now()) {
+    for (const [id, job] of stickerJobs.entries()) {
+      if (nowMs - job.createdAt > STICKER_JOB_TTL_MS) {
+        if (job.cleanupOnFinish) unlinkQuietly(job.stagedFilePath);
+        job.waiters?.forEach((w) => w({ ok: false, status: 'expired' }));
+        stickerJobs.delete(id);
+      }
+    }
+    for (const [id, item] of textOutboxQueue.entries()) {
+      if (nowMs - item.createdAt > OUTBOX_ITEM_TTL_MS) {
+        textOutboxQueue.delete(id);
+      }
+    }
+    for (const [id, item] of careOutboxQueue.entries()) {
+      if (nowMs - item.createdAt > OUTBOX_ITEM_TTL_MS) {
+        careOutboxQueue.delete(id);
+      }
+    }
+    for (const [id, item] of bridgeActionQueue.entries()) {
+      if (nowMs - item.createdAt > OUTBOX_ITEM_TTL_MS) {
+        if (item.cleanupOnFinish) unlinkQuietly(item.stagedFilePath);
+        item.waiters?.forEach((w) => w({ ok: false, error: 'expired' }));
+        bridgeActionQueue.delete(id);
+      }
+    }
+  }
+
+  function toPublicStickerJob(job) {
+    return {
+      id: job.id,
+      generation: job.generation,
+      status: job.status,
+      path: job.path,
+      chat: job.chat,
+      chatUsername: job.chatUsername,
+    };
+  }
+
+  function stageImageBufferForStickerTransport(buf, hintId = 'img') {
+    if (!Buffer.isBuffer(buf) || !buf.length) {
+      throw new Error('待发送微信图片字节为空');
+    }
+    if (buf.length > MAX_STICKER_STAGE_BYTES) {
+      throw new Error('待发送微信图片超过 20MB 安全上限');
+    }
+    const fmt = detectImageFormatFromBytes(buf);
+    if (!fmt) {
+      throw new Error('微信 4.x 图片发送仅支持 PNG/JPEG/GIF/WebP 魔数格式');
+    }
+    const outDir = resolveEffectiveStickerOutboxDir();
+    const safeTag = String(hintId || 'img').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24) || 'img';
+    const fileName = `hk_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}_${safeTag}${fmt.ext}`;
+    const fullPath = path.join(outDir, fileName);
+    fs.writeFileSync(fullPath, buf, { mode: 0o600 });
+    return { fullPath, mime: fmt.mime, ext: fmt.ext };
+  }
+
+  function resolveChatRecordOrThrow(sessionOrTarget) {
+    if (typeof sessionOrTarget === 'object' && sessionOrTarget?.wxid) return sessionOrTarget;
+    const raw = String(sessionOrTarget || '').trim();
+    const byKey = idStore.getBySessionKey(raw);
+    if (byKey) return byKey;
+    if (/^\d+$/.test(raw)) {
+      const byNum = idStore.getByNumericId(Number(raw));
+      if (byNum) return byNum;
+    }
+    const byWx = idStore.findByWxid(raw);
+    if (byWx) return byWx;
+    const err = new Error(`未找到微信 4.x 会话映射记录: ${raw}（请先收到一条消息或同步联系人）`);
+    err.statusCode = 404;
+    throw err;
+  }
+
+  function enqueueStickerOrImageBuffer({
+    target,
+    buffer,
+    hintId = 'img',
+    initialStatus = 'pending',
+  }) {
+    pruneExpiredOutboxItems();
+    const rec = resolveChatRecordOrThrow(target);
+    const staged = stageImageBufferForStickerTransport(buffer, hintId);
+    const id = `stk_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+    const job = {
+      id,
+      generation: stickerGeneration,
+      status: initialStatus,
+      path: staged.fullPath,
+      stagedFilePath: staged.fullPath,
+      cleanupOnFinish: true,
+      chat: rec.name || rec.wxid,
+      chatUsername: rec.wxid || rec.key,
+      sessionKey: rec.sessionKey,
+      createdAt: Date.now(),
+      claimedAt: 0,
+      waiters: [],
+    };
+    stickerJobs.set(id, job);
+    return job;
+  }
+
+  function enqueueAsyncTextMessage(arg1, arg2, arg3 = {}) {
+    const isPositional = typeof arg1 === 'string' || typeof arg1 === 'number' || Boolean(arg1?.wxid && arg2 !== undefined);
+    const target = isPositional ? arg1 : arg1?.target;
+    const text = isPositional ? arg2 : arg1?.text;
+    const atName = isPositional ? (arg3?.atName ?? '') : (arg1?.atName ?? '');
+    pruneExpiredOutboxItems();
+    const rec = resolveChatRecordOrThrow(target);
+    const cleanText = String(text ?? '').trim();
+    if (!cleanText) throw new Error('发送文本不能为空');
+    const id = `wxout_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+    const item = {
+      id,
+      wxid: rec.wxid || rec.key,
+      name: rec.name || rec.wxid,
+      text: cleanText,
+      chatType: rec.is_group ? 'group' : 'private',
+      atName: rec.is_group ? String(atName || '').trim() : '',
+      sessionKey: rec.sessionKey,
+      createdAt: Date.now(),
+      claimedAt: 0,
+    };
+    textOutboxQueue.set(id, item);
+    return item;
+  }
+
+  function enqueueProactiveCare(arg1, arg2) {
+    const isPositional = typeof arg1 === 'string' || typeof arg1 === 'number' || Boolean(arg1?.wxid && arg2 !== undefined);
+    const target = isPositional ? arg1 : arg1?.target;
+    const text = isPositional ? arg2 : arg1?.text;
+    pruneExpiredOutboxItems();
+    const rec = resolveChatRecordOrThrow(target);
+    const cleanText = String(text ?? '').trim();
+    if (!cleanText) throw new Error('主动关怀文本不能为空');
+    const id = `wxcare_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+    const item = {
+      id,
+      wxid: rec.wxid || rec.key,
+      name: rec.name || rec.wxid,
+      isGroup: Boolean(rec.is_group),
+      text: cleanText,
+      sessionKey: rec.sessionKey,
+      createdAt: Date.now(),
+    };
+    careOutboxQueue.set(id, item);
+    return item;
+  }
+
+  function enqueuePatAction(arg1, arg2 = {}) {
+    const isPositional = typeof arg1 === 'string' || typeof arg1 === 'number' || Boolean(arg1?.wxid && !('target' in arg1));
+    const target = isPositional ? arg1 : arg1?.target;
+    const opts = isPositional ? (arg2 || {}) : (arg1 || {});
+    const waitMs = Number(opts.waitMs) || 0;
+    pruneExpiredOutboxItems();
+    const rec = resolveChatRecordOrThrow(target);
+    const id = `wxact_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+    const patId = `pat_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+    const item = {
+      id,
+      kind: 'pat',
+      patId,
+      targetUid: String(opts.targetUid || '').trim(),
+      targetName: String(opts.targetName || '').trim(),
+      chat: rec.name || rec.wxid,
+      chatUsername: rec.wxid || rec.key,
+      sessionKey: rec.sessionKey,
+      createdAt: Date.now(),
+      claimedAt: 0,
+      cleanupOnFinish: false,
+      stagedFilePath: '',
+      waiters: [],
+    };
+    bridgeActionQueue.set(id, item);
+    const baseRes = { ok: true, queued: true, id, actionId: id, patId };
+    if (waitMs > 0) {
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(baseRes), waitMs);
+        timer.unref?.();
+        item.waiters.push((outcome) => {
+          clearTimeout(timer);
+          resolve({ ...baseRes, ...outcome });
+        });
+      });
+    }
+    return baseRes;
+  }
+
+  async function enqueueFileSend(arg1, arg2, arg3 = {}) {
+    const isPositional = typeof arg1 === 'string' || typeof arg1 === 'number' || Boolean(arg1?.wxid && arg2 !== undefined);
+    const target = isPositional ? arg1 : arg1?.target;
+    const sourceFilePath = isPositional ? arg2 : (arg1?.sourceFilePath ?? arg1?.filePath);
+    const opts = isPositional ? (arg3 || {}) : (arg1 || {});
+    const sendAsFile = Boolean(opts.sendAsFile);
+    const waitMs = Number(opts.waitMs) || 0;
+    const customFileName = String(opts.fileName || '').trim();
+    pruneExpiredOutboxItems();
+    const rec = resolveChatRecordOrThrow(target);
+    const resolvedSrc = path.resolve(String(sourceFilePath || '').trim());
+    const st = fs.statSync(resolvedSrc);
+    if (!st.isFile() || st.size <= 0) {
+      throw new Error('待发送文件不存在或为空文件');
+    }
+    if (st.size > 50 * 1024 * 1024) {
+      throw new Error('待发送微信文件超过 50MB 安全上限');
+    }
+    const baseName = customFileName || path.basename(resolvedSrc);
+    if (!sendAsFile && st.size <= MAX_STICKER_STAGE_BYTES && /\.(?:png|jpe?g|gif|webp)$/i.test(baseName)) {
+      const buf = fs.readFileSync(resolvedSrc);
+      if (detectImageFormatFromBytes(buf)) {
+        const job = enqueueStickerOrImageBuffer({
+          target: rec,
+          buffer: buf,
+          hintId: baseName,
+          initialStatus: 'pending',
+        });
+        const baseImgRes = {
+          ok: true,
+          queued: true,
+          transport: 'sticker_outbox',
+          jobId: job.id,
+          actionId: job.id,
+          fileName: baseName,
+          bytes: st.size,
+        };
+        if (waitMs > 0) {
+          return new Promise((resolve) => {
+            const timer = setTimeout(() => resolve(baseImgRes), waitMs);
+            timer.unref?.();
+            job.waiters.push((outcome) => {
+              clearTimeout(timer);
+              resolve({ ...baseImgRes, ok: outcome.ok !== false, status: outcome.status });
+            });
+          });
+        }
+        return baseImgRes;
+      }
+    }
+
+    const outDir = resolveEffectiveFileOutboxDir();
+    const safeName = baseName.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').slice(0, 120) || 'file.bin';
+    const subDir = path.join(outDir, `${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`);
+    fs.mkdirSync(subDir, { recursive: true, mode: 0o700 });
+    const stagedPath = path.join(subDir, safeName);
+    fs.copyFileSync(resolvedSrc, stagedPath);
+
+    const id = `wxact_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+    const item = {
+      id,
+      kind: 'send_file',
+      path: stagedPath,
+      fileName: safeName,
+      bytes: st.size,
+      chat: rec.name || rec.wxid,
+      chatUsername: rec.wxid || rec.key,
+      sessionKey: rec.sessionKey,
+      createdAt: Date.now(),
+      claimedAt: 0,
+      cleanupOnFinish: true,
+      stagedFilePath: stagedPath,
+      stagedSubDir: subDir,
+      waiters: [],
+    };
+    bridgeActionQueue.set(id, item);
+
+    const baseFileRes = {
+      ok: true,
+      queued: true,
+      transport: 'bridge_send_file',
+      actionId: id,
+      fileName: safeName,
+      bytes: st.size,
+    };
+    if (waitMs > 0) {
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(baseFileRes), waitMs);
+        timer.unref?.();
+        item.waiters.push((outcome) => {
+          clearTimeout(timer);
+          resolve({ ...baseFileRes, ok: outcome.ok !== false, ...(outcome.error ? { error: outcome.error } : {}) });
+        });
+      });
+    }
+    return baseFileRes;
+  }
+
+  function decodeOneBotImageFileRef(fileRef = '') {
+    const raw = String(fileRef || '').trim();
+    if (!raw) throw new Error('图片引用为空');
+    if (raw.startsWith('base64://')) {
+      return Buffer.from(raw.slice('base64://'.length).replace(/\s+/g, ''), 'base64');
+    }
+    if (raw.startsWith('data:image/')) {
+      const idx = raw.indexOf(',');
+      if (idx > 0) return Buffer.from(raw.slice(idx + 1).replace(/\s+/g, ''), 'base64');
+    }
+    if (/^file:\/\//i.test(raw)) {
+      const localPath = fileURLToPath(raw);
+      return fs.readFileSync(localPath);
+    }
+    throw new Error('不支持的图片引用格式');
+  }
+
+  /**
+   * 暴露虚拟 OneBot v11 传输接口，使哈基米全部二代工具与主动关怀/提醒无缝投递到微信 4.x 桥。
+   */
+  const virtualOneBotTransport = {
+    peerId: 'whale-wechat-4x',
+    isLoopbackPeer: true,
+    _connectionEpoch: 1,
+    _httpEpoch: 1,
+    get isConnected() {
+      return isOnline() || Boolean(readWhaleConfig().enabled && idStore.counts().total > 0);
+    },
+    async setInputStatus() {
+      return null;
+    },
+    async call(action, params = {}) {
+      const cleanAct = String(action || '').replace(/^\/+/, '').trim();
+      if (cleanAct === 'get_login_info') {
+        return {
+          user_id: runtimeState.account || 'whale_4x',
+          nickname: getCfg()?.wechat?.selfName || '微信 4.x',
+        };
+      }
+      if (cleanAct === 'get_status') {
+        return { online: isOnline(), good: isOnline() };
+      }
+      if (cleanAct === 'get_version_info') {
+        return { app_name: 'hakimi-whale-4x-gateway', app_version: '2.0.0', protocol_version: 'v11' };
+      }
+      if (cleanAct === 'get_friend_list') {
+        return idStore.listFriends();
+      }
+      if (cleanAct === 'get_group_list') {
+        return idStore.listGroups();
+      }
+      if (cleanAct === 'get_group_member_list') {
+        const gid = Number(params?.group_id);
+        const membersMap = new Map();
+        const st = typeof getSocialV2State === 'function' ? getSocialV2State(`wechat:group:${gid}`) : null;
+        for (const m of (Array.isArray(st?.recentMessages) ? st.recentMessages : [])) {
+          if (!m || m.isSelf || !m.userId) continue;
+          const uidStr = String(m.userId);
+          if (!membersMap.has(uidStr)) {
+            membersMap.set(uidStr, {
+              group_id: gid,
+              user_id: Number(uidStr) || uidStr,
+              nickname: String(m.sender || uidStr),
+              card: String(m.sender || uidStr),
+              role: 'member',
+            });
+          }
+        }
+        for (const f of idStore.listFriends()) {
+          if (!membersMap.has(f.user_id)) {
+            membersMap.set(f.user_id, {
+              group_id: gid,
+              user_id: Number(f.user_id) || f.user_id,
+              nickname: f.nickname,
+              card: f.remark || f.nickname,
+              role: 'member',
+            });
+          }
+        }
+        return [...membersMap.values()];
+      }
+      if (cleanAct === 'get_group_member_info') {
+        const gid = Number(params?.group_id);
+        const uid = Number(params?.user_id);
+        const rec = idStore.getByNumericId(uid);
+        if (!rec) return null;
+        return {
+          group_id: gid,
+          user_id: uid,
+          nickname: rec.name || rec.wxid,
+          card: rec.remark || rec.name || rec.wxid,
+          role: 'member',
+        };
+      }
+      if (cleanAct === 'group_poke' || cleanAct === 'send_poke' || cleanAct === 'friend_poke') {
+        const gid = Number(params?.group_id);
+        const uid = Number(params?.user_id);
+        const targetRec = Number.isSafeInteger(gid) && gid > 0
+          ? idStore.getByNumericId(gid)
+          : idStore.getByNumericId(uid);
+        if (!targetRec) {
+          throw new Error('未找到对应的微信 4.x 会话映射，无法发送拍一拍');
+        }
+        await enqueuePatAction({ target: targetRec, waitMs: 0 });
+        return { ok: true };
+      }
+      if (cleanAct === 'send_private_msg' || cleanAct === 'send_group_msg') {
+        const isGroup = cleanAct === 'send_group_msg';
+        const numId = Number(isGroup ? params?.group_id : params?.user_id);
+        const rec = idStore.getByNumericId(numId);
+        if (!rec) {
+          throw new Error(`未找到微信 4.x ${isGroup ? '群' : '好友'}映射 ID=${numId}`);
+        }
+        const segs = normalizeMessage(params?.message);
+        const segList = typeof segs === 'string' ? [{ type: 'text', data: { text: segs } }] : (Array.isArray(segs) ? segs : []);
+        const textChunks = [];
+        let atName = '';
+        for (const seg of segList) {
+          if (!seg || typeof seg !== 'object') continue;
+          if (seg.type === 'text') {
+            const t = String(seg.data?.text ?? '');
+            if (t) textChunks.push(t);
+          } else if (seg.type === 'at' && isGroup) {
+            const atUid = String(seg.data?.qq ?? '').trim();
+            if (atUid && atUid !== 'all') {
+              const memberRec = /^\d+$/.test(atUid) ? idStore.getByNumericId(Number(atUid)) : null;
+              atName = memberRec?.name || atUid;
+            }
+          } else if (seg.type === 'image') {
+            const imgBuf = decodeOneBotImageFileRef(seg.data?.file);
+            enqueueStickerOrImageBuffer({
+              target: rec,
+              buffer: imgBuf,
+              hintId: seg.data?.sub_type === 1 ? 'sticker' : 'image',
+              initialStatus: 'pending',
+            });
+          } else if (seg.type === 'poke') {
+            await enqueuePatAction({ target: rec, waitMs: 0 });
+          }
+        }
+        const joinedText = textChunks.join('').trim();
+        if (joinedText) {
+          enqueueAsyncTextMessage({
+            target: rec,
+            text: joinedText,
+            atName,
+          });
+        }
+        syntheticMsgSeq += 1;
+        return { message_id: syntheticMsgSeq };
+      }
+      throw new Error(`微信 4.x Webhook 兼容通道暂不支持 OneBot 动作: ${cleanAct}`);
+    },
+    raw(action, params = {}, options = {}) {
+      return this.call(action, params, options);
+    },
+    async request(action, params = {}, options = {}) {
+      const data = await this.call(action, params, options);
+      return { status: 'ok', retcode: 0, data, wording: '' };
+    },
+    async requestViaHttp(action, params = {}, options = {}) {
+      return this.request(action, params, options);
+    },
+    sendPrivateMessage(userId, message, options = {}) {
+      return this.call('send_private_msg', { user_id: Number(userId) || userId, message }, options);
+    },
+    sendGroupMessage(groupId, message, options = {}) {
+      return this.call('send_group_msg', { group_id: Number(groupId) || groupId, message }, options);
+    },
+    getFriendList(options) {
+      return this.call('get_friend_list', {}, options);
+    },
+    getGroupList(options) {
+      return this.call('get_group_list', {}, options);
+    },
+    getGroupMemberList(groupId, options) {
+      return this.call('get_group_member_list', { group_id: groupId }, options);
+    },
+    getGroupMemberInfo(groupId, userId, options) {
+      return this.call('get_group_member_info', { group_id: groupId, user_id: userId }, options);
+    },
+    getLoginInfo(options) {
+      return this.call('get_login_info', {}, options);
+    },
+    getStatus(options) {
+      return this.call('get_status', {}, options);
+    },
+  };
 
   function isOnline(nowMs = Date.now()) {
     return runtimeState.lastHeartbeatAt > 0 && (nowMs - runtimeState.lastHeartbeatAt) < HEARTBEAT_ONLINE_TTL_MS;
@@ -712,6 +1365,36 @@ export function createWhaleWeChatAdapter({
     return null;
   }
 
+  async function runSingleLearnerPrompt(api, turnSessionId, promptText, timeoutMs, previewText = '') {
+    learnerCollectors.delete(turnSessionId);
+    const waitP = waitLearnerTurn(turnSessionId, timeoutMs);
+    let needStop = true;
+    try {
+      const accepted = await api.sessions.prompt({
+        sessionId: turnSessionId,
+        mode: 'queue',
+        content: [{ type: 'text', text: promptText }],
+        ...(previewText ? { promptPreview: previewText } : {}),
+      });
+      if (!accepted?.result?.ok) {
+        waitP.cancel?.('whale webhook prompt rejected');
+        waitP.catch(() => {});
+        needStop = false;
+        return { ok: false, error: accepted?.result?.error?.message || '推理请求被拒绝' };
+      }
+      const rawReply = await waitP;
+      needStop = false;
+      return { ok: true, rawReply: String(rawReply || '') };
+    } catch (err) {
+      waitP.cancel?.('whale webhook turn failed');
+      waitP.catch(() => {});
+      if (needStop) {
+        try { await api.stopSessionWork?.(turnSessionId); } catch {}
+      }
+      throw err;
+    }
+  }
+
   async function processInboundMessage(body, wCfg) {
     const cfg = getCfg() || {};
     const socialV2 = getSocialV2();
@@ -768,6 +1451,7 @@ export function createWhaleWeChatAdapter({
       mergeSyncedWechatContactsIntoHost();
     }
 
+    const activeChatRecord = isGroup ? groupUpsert.record : senderUpsert.record;
     const groupNumId = isGroup ? groupUpsert.record.id : 0;
     const senderNumId = senderUpsert.record.id;
     const targetNumId = isGroup ? groupNumId : senderNumId;
@@ -952,6 +1636,9 @@ export function createWhaleWeChatAdapter({
           : '';
         const compLine = companionState?.buildPromptLine?.(undefined, { compact: isGroup }) || '';
         const schedLine = agyDailySchedule?.buildPromptInjection?.(sessionKey, undefined, { compact: isGroup }) || '';
+        const stickerHintLine = typeof getPromptStickersSummaryFn === 'function'
+          ? String(getPromptStickersSummaryFn(sessionKey) || '').trim()
+          : '';
 
         const st = getSocialV2State(sessionKey);
         const recentSlice = Array.isArray(st?.recentMessages) ? st.recentMessages.slice(-10, -1) : [];
@@ -967,6 +1654,13 @@ export function createWhaleWeChatAdapter({
           ? `微信群聊「${sanitizeUntrustedText(chatTitle)}」${isAddressed ? '（对方正在直接找你说话）' : '（群友日常聊天，可自然插一句或输出 [SILENT] 潜水）'}`
           : (isOwnerPrivate ? '微信私聊（对方是你的主人，与 QQ 和桌面桌宠共享同一份猫的记忆）' : `微信私聊（好友：${sanitizeUntrustedText(senderName)}）`);
 
+        const actionSyntaxNote = [
+          '请按角色设定直接输出你在微信里回复的纯文本短句（像真人手机打字，1~3条短气泡，可用 || 分隔多条气泡；严禁使用 Markdown 标题/代码块/列表编号，不要调用任何外部发送工具）。',
+          '可选自然动作：如需回拍/拍一拍当前会话，可在末尾附带 [拍一拍]（也可只发 [拍一拍] 不说话）；'
+            + (stickerHintLine ? `如需配发一张表情包，可在末尾附带 [表情:表情ID]（可用表情：${stickerHintLine}）；` : '')
+            + '严禁许下“稍等我去查/马上帮你画”等无法当场完成的空头承诺；若判断无需接话请只输出 [SILENT]。',
+        ].join('');
+
         const fullPrompt = [
           roleSection,
           [compLine, schedLine].filter(Boolean).join('\n'),
@@ -974,102 +1668,164 @@ export function createWhaleWeChatAdapter({
           sharedBlock ? sharedBlock.trim() : '',
           historyLines ? `【近期对话上下文】\n${historyLines}` : '',
           `【${sceneTitle}】\n${isOwnerSpeaker ? '[主人] ' : ''}${sanitizeUntrustedText(senderName)}${quoteNote}：${sanitizeUntrustedText(effectiveText)}`,
-          '请按角色设定直接输出你在微信里回复的纯文本短句（像真人手机打字，1~3条短气泡，可用 || 分隔多条气泡；严禁使用 Markdown 标题/代码块/列表编号，不要调用任何外部发送工具；若判断无需接话请只输出 [SILENT]）。',
+          actionSyntaxNote,
         ].filter(Boolean).join('\n\n');
 
-        learnerCollectors.delete(turnSessionId);
-        const waitP = waitLearnerTurn(turnSessionId, wCfg.replyTimeoutMs || 120_000);
-        let needStop = true;
-        try {
-          const accepted = await api.sessions.prompt({
-            sessionId: turnSessionId,
-            mode: 'queue',
-            content: [{ type: 'text', text: fullPrompt }],
-            promptPreview: `[微信4.x] ${senderName}：${effectiveText.slice(0, 60)}`,
+        const firstRun = await runSingleLearnerPrompt(
+          api,
+          turnSessionId,
+          fullPrompt,
+          wCfg.replyTimeoutMs || 120_000,
+          `[微信4.x] ${senderName}：${effectiveText.slice(0, 60)}`,
+        );
+        if (!firstRun.ok) {
+          return { status: 500, payload: { ok: false, error: firstRun.error } };
+        }
+        let rawReply = firstRun.rawReply;
+
+        // 防空头承诺净室拦截：若模型只说“稍等我去查/马上给你画”却无后续动作，同会话单次修正
+        const emptyCheck = detectEmptyToolPromise(rawReply, { nonSendToolCount: 0, alreadyRetried: false });
+        if (emptyCheck.matched) {
+          log(`[whale-wechat] 拦截疑似空头承诺 (${sessionKey}: "${emptyCheck.matchedPhrase}")，发起单次当场修正`);
+          const nudgePrompt = buildEmptyPromiseNudgePrompt({
+            matchedPhrase: emptyCheck.matchedPhrase,
+            mode: 'whale-sync',
           });
-          if (!accepted?.result?.ok) {
-            waitP.cancel?.('whale webhook prompt rejected');
-            waitP.catch(() => {});
-            needStop = false;
-            return { status: 500, payload: { ok: false, error: accepted?.result?.error?.message || '推理请求被拒绝' } };
+          const retryRun = await runSingleLearnerPrompt(
+            api,
+            turnSessionId,
+            nudgePrompt,
+            Math.min(35_000, wCfg.replyTimeoutMs || 60_000),
+            `[微信4.x·防空头承诺修正] ${senderName}`,
+          ).catch(() => null);
+          if (retryRun?.ok && retryRun.rawReply.trim()) {
+            rawReply = retryRun.rawReply;
           }
-          const rawReply = await waitP;
-          needStop = false;
+        }
 
-          if (sqliteMemory && cfg.socialV2?.memoryV2?.enabled !== false) {
-            try {
-              sqliteMemory.noteRoleBondTurn?.({
-                roleName: activeRoleName,
-                scope: sessionKey,
-                userId: String(senderNumId),
-                ownerInterop,
-                peerName: userLabel,
+        if (sqliteMemory && cfg.socialV2?.memoryV2?.enabled !== false) {
+          try {
+            sqliteMemory.noteRoleBondTurn?.({
+              roleName: activeRoleName,
+              scope: sessionKey,
+              userId: String(senderNumId),
+              ownerInterop,
+              peerName: userLabel,
+            });
+            sqliteMemory.applyRoleBondTagsForSession?.(sessionKey, String(rawReply || ''), {
+              roleName: activeRoleName,
+              userId: String(senderNumId),
+              peerName: userLabel,
+              ownerInterop,
+            });
+          } catch {}
+        }
+
+        const parsed = parseWhaleModelReply(String(rawReply || ''));
+        let stagedStickerJob = null;
+        if (parsed.stickerRef && typeof resolveStickerBufferFn === 'function') {
+          try {
+            const stkData = await resolveStickerBufferFn(parsed.stickerRef, sessionKey);
+            if (stkData?.buffer) {
+              stagedStickerJob = enqueueStickerOrImageBuffer({
+                target: activeChatRecord,
+                buffer: stkData.buffer,
+                hintId: stkData.id || parsed.stickerRef,
+                initialStatus: 'pending',
               });
-              sqliteMemory.applyRoleBondTagsForSession?.(sessionKey, String(rawReply || ''), {
-                roleName: activeRoleName,
-                userId: String(senderNumId),
-                peerName: userLabel,
-                ownerInterop,
-              });
-            } catch {}
+            }
+          } catch (stkErr) {
+            log(`[whale-wechat] 解析同步表情包 "${parsed.stickerRef}" 失败: ${stkErr?.message ?? stkErr}`);
           }
+        }
 
-          const parsed = parseWhaleModelReply(String(rawReply || ''));
-          if (parsed.silent || !parsed.bubbles.length) {
-            if (msgId) rememberMsgId(msgId);
-            return {
-              status: 200,
-              payload: { ok: true, action: 'ignore', reply: '', bubbles: [], reason: 'model_silent' },
-            };
+        const wantPat = Boolean(parsed.pat);
+        const patId = wantPat ? `pat_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}` : '';
+
+        if (parsed.silent && !wantPat && !stagedStickerJob) {
+          if (msgId) rememberMsgId(msgId);
+          return {
+            status: 200,
+            payload: { ok: true, action: 'ignore', reply: '', bubbles: [], reason: 'model_silent' },
+          };
+        }
+
+        const joined = parsed.bubbles.join('\n');
+        const tokPrefixLeak = Boolean(wCfg.inboundToken && wCfg.inboundToken.length >= 12 && joined.includes(wCfg.inboundToken.slice(0, 12)));
+        if (joined && (SENSITIVE_RE.test(joined) || hasKnownTokenFragment(joined) || tokPrefixLeak)) {
+          log(`[whale-wechat] 拦截疑似含敏感信息的出站回复 (${sessionKey})`);
+          if (stagedStickerJob?.cleanupOnFinish) {
+            unlinkQuietly(stagedStickerJob.stagedFilePath);
+            stickerJobs.delete(stagedStickerJob.id);
           }
+          return {
+            status: 200,
+            payload: { ok: true, action: 'ignore', reply: '', bubbles: [], reason: 'sensitive_guard_blocked' },
+          };
+        }
 
-          const joined = parsed.bubbles.join('\n');
-          const tokPrefixLeak = Boolean(wCfg.inboundToken && wCfg.inboundToken.length >= 12 && joined.includes(wCfg.inboundToken.slice(0, 12)));
-          if (SENSITIVE_RE.test(joined) || hasKnownTokenFragment(joined) || tokPrefixLeak) {
-            log(`[whale-wechat] ⚠️ 拦截疑似含敏感信息的出站回复 (${sessionKey})`);
-            return {
-              status: 200,
-              payload: { ok: true, action: 'ignore', reply: '', bubbles: [], reason: 'sensitive_guard_blocked' },
-            };
-          }
+        const safeBubbles = parsed.bubbles.map((b) => redactKnownTokensOnly(b).trim()).filter(Boolean);
+        const hasTextBubbles = safeBubbles.length > 0;
+        const stickerOnly = !hasTextBubbles && Boolean(stagedStickerJob);
+        const historySummary = [
+          hasTextBubbles ? safeBubbles.join('\n') : '',
+          stagedStickerJob ? `[表情包:${parsed.stickerRef}]` : '',
+          wantPat ? '[拍一拍]' : '',
+        ].filter(Boolean).join(' ');
 
-          const safeBubbles = parsed.bubbles.map((b) => redactKnownTokensOnly(b).trim()).filter(Boolean);
-          const finalReply = safeBubbles.join('\n');
+        if (historySummary) {
           recordConversationHistory({
             sessionKey,
             isGroup,
             groupNumId,
             senderNumId: 'self',
             senderName: cfg.wechat?.selfName || '我',
-            text: finalReply,
+            text: historySummary,
             isOwner: false,
             isDirectToBot: false,
             isSelf: true,
           });
           if (isOwnerPrivate && typeof onOwnerCrossChannelBubble === 'function') {
-            try { onOwnerCrossChannelBubble(sessionKey, 'out', finalReply); } catch {}
+            try { onOwnerCrossChannelBubble(sessionKey, 'out', historySummary); } catch {}
           }
-          if (msgId) rememberMsgId(msgId);
-          runtimeState.totalReplied += 1;
-          appendActivity(`[微信4.x] ${chatTitle} · ${senderName} → ${finalReply.slice(0, 50)}`);
+        }
+        if (msgId) rememberMsgId(msgId);
+        runtimeState.totalReplied += 1;
+        if (wantPat) runtimeState.totalPatsSent += 1;
+        appendActivity(`[微信4.x] ${chatTitle} · ${senderName} -> ${historySummary.slice(0, 50)}`);
+
+        // 仅拍一拍且无文字无表情：receiver_mixin 在检查 action!='reply' 前就会先执行 pat
+        if (!hasTextBubbles && !stagedStickerJob && wantPat) {
           return {
             status: 200,
             payload: {
               ok: true,
-              action: 'reply',
-              reply: finalReply,
-              bubbles: safeBubbles,
-              mention: '',
+              action: 'ignore',
+              reply: '',
+              bubbles: [],
+              pat: true,
+              patId,
+              reason: 'pat_only',
             },
           };
-        } catch (err) {
-          waitP.cancel?.('whale webhook turn failed');
-          waitP.catch(() => {});
-          if (needStop) {
-            try { await api.stopSessionWork?.(turnSessionId); } catch {}
-          }
-          throw err;
         }
+
+        // 注意：receiver_mixin.py 先判 `if data.get('action') != 'reply' or not data.get('reply'): return`，
+        // 再判 `if data.get('stickerOnly') is True:`，故 stickerOnly 模式下 reply 也必须给非空占位符 '[表情]'！
+        const finalReply = hasTextBubbles ? safeBubbles.join('\n') : '[表情]';
+        return {
+          status: 200,
+          payload: {
+            ok: true,
+            action: 'reply',
+            reply: finalReply,
+            bubbles: safeBubbles,
+            mention: '',
+            ...(wantPat ? { pat: true, patId } : {}),
+            ...(stickerOnly ? { stickerOnly: true } : {}),
+            ...(stagedStickerJob ? { sticker: toPublicStickerJob(stagedStickerJob) } : {}),
+          },
+        };
       } finally {
         releaseLock();
         if (genericChannelLocks.get(turnSessionId) === chainEntry) {
@@ -1108,8 +1864,8 @@ export function createWhaleWeChatAdapter({
     if (!buf.length || buf.length > MAX_VISION_IMAGE_BYTES) {
       return { status: 413, payload: { ok: false, code: 'image_too_large', error: '图片体积超出 6MB 限制' } };
     }
-    const detectedMime = detectImageMimeFromBytes(buf);
-    if (!detectedMime) {
+    const fmt = detectImageFormatFromBytes(buf);
+    if (!fmt) {
       return { status: 400, payload: { ok: false, code: 'unsupported_format', error: '仅支持 PNG/JPEG/GIF/WebP 图片' } };
     }
     visionRateTimestamps.push(now);
@@ -1121,7 +1877,7 @@ export function createWhaleWeChatAdapter({
       const prompt = String(body?.prompt || '简短描述这张微信图片或表情包的主体、情绪和文字，看不清请直说。').slice(0, 400);
       const desc = await describeImageFn({
         base64: buf.toString('base64'),
-        mimeType: detectedMime,
+        mimeType: fmt.mime,
         prompt,
         sha256: createHash('sha256').update(buf).digest('hex'),
       });
@@ -1133,6 +1889,78 @@ export function createWhaleWeChatAdapter({
     } catch (err) {
       return { status: 200, payload: { ok: false, code: 'vision_error', error: String(err?.message ?? err).slice(0, 160) } };
     }
+  }
+
+  function collectDueRemindersAndAsyncTexts() {
+    pruneExpiredOutboxItems();
+    const now = Date.now();
+    const items = [];
+
+    for (const item of textOutboxQueue.values()) {
+      if (item.claimedAt > 0 && now - item.claimedAt < 45_000) continue;
+      item.claimedAt = now;
+      items.push({
+        id: item.id,
+        wxid: item.wxid,
+        name: item.name,
+        text: item.text,
+        chatType: item.chatType,
+        ...(item.atName ? { atName: item.atName } : {}),
+      });
+      if (items.length >= 6) break;
+    }
+
+    // 若 AI 推理引擎当前未在线，则由外部桥直接兜底投递到点的微信持久化提醒，防止漏报
+    let nextDueAt = 0;
+    if (reminderStore && typeof reminderStore.list === 'function') {
+      try {
+        const wxReminders = reminderStore.list('').filter(
+          (r) => r && r.enabled && String(r.key || '').startsWith('wechat:'),
+        );
+        for (const r of wxReminders) {
+          const dueTs = Number(r.nextDueAt) || 0;
+          if (dueTs > 0 && (nextDueAt === 0 || dueTs < nextDueAt)) {
+            nextDueAt = dueTs;
+          }
+        }
+        if (!getDshReady() && items.length < 6 && typeof reminderStore.claimDue === 'function') {
+          const claimed = reminderStore.claimDue(now);
+          for (const rem of claimed) {
+            if (!String(rem?.key || '').startsWith('wechat:')) {
+              reminderStore.releaseDue?.(rem._claim);
+              continue;
+            }
+            const rec = idStore.getBySessionKey(rem.key);
+            if (!rec) {
+              reminderStore.releaseDue?.(rem._claim);
+              continue;
+            }
+            const wrapId = `wxrem_${rem.id}`;
+            textOutboxQueue.set(wrapId, {
+              id: wrapId,
+              wxid: rec.wxid || rec.key,
+              name: rec.name || rec.wxid,
+              text: `定时提醒：${rem.message}`,
+              chatType: rec.is_group ? 'group' : 'private',
+              atName: '',
+              sessionKey: rec.sessionKey,
+              createdAt: now,
+              claimedAt: now,
+              reminderClaim: rem._claim,
+            });
+            items.push({
+              id: wrapId,
+              wxid: rec.wxid || rec.key,
+              name: rec.name || rec.wxid,
+              text: `定时提醒：${rem.message}`,
+              chatType: rec.is_group ? 'group' : 'private',
+            });
+          }
+        }
+      } catch {}
+    }
+
+    return { items, nextDueAt };
   }
 
   async function handleHttpRequest(req, _res, urlObj, { readBody, sendJson, isLoopback = false }) {
@@ -1262,7 +2090,7 @@ export function createWhaleWeChatAdapter({
       return true;
     }
 
-    // 5. POST /webhook/wechat（核心入站消息处理与气泡回复）
+    // 5. POST /webhook/wechat（核心入站消息处理与气泡/表情/回拍回复）
     if (req.method === 'POST' && pathname === '/webhook/wechat') {
       if (!wCfg.enabled) {
         sendJson({ ok: true, skipped: 'adapter_disabled' }, 200);
@@ -1292,13 +2120,14 @@ export function createWhaleWeChatAdapter({
       return true;
     }
 
-    // 7. 外部桥后台轮询辅助兼容端点（stickers / reminders / care / pat 零报错静默响应）
+    // 7. Phase 2 出站轮询与确认协议（stickers / reminders / care / pat / bridge-actions）
     const isReadOnlyPoll = req.method === 'GET' && (
       pathname === '/api/care/due'
       || pathname === '/api/care'
       || pathname === '/api/stickers/gate'
       || pathname === '/api/stickers/pending'
       || pathname === '/api/reminders/due'
+      || pathname === '/api/wechat/whale/bridge-actions/due'
     );
     const auxAuth = verifyAuth(req, urlObj, {
       allowRecentLoopbackSession: isReadOnlyPoll,
@@ -1309,38 +2138,283 @@ export function createWhaleWeChatAdapter({
       return true;
     }
 
-    if (req.method === 'GET' && pathname === '/api/care/due') {
-      sendJson({ ok: true, due: false, reason: 'disabled' }, 200);
+    // 7a. 表情包与生成图片出站状态机
+    if (req.method === 'GET' && pathname === '/api/stickers/pending') {
+      pruneExpiredOutboxItems();
+      const pendingList = [];
+      for (const job of stickerJobs.values()) {
+        if (job.status === 'pending') pendingList.push(toPublicStickerJob(job));
+      }
+      sendJson({
+        ok: true,
+        generation: stickerGeneration,
+        items: pendingList,
+      }, 200);
       return true;
     }
-    if (req.method === 'GET' && pathname === '/api/care') {
-      sendJson({ ok: true, text: '' }, 200);
+
+    if (req.method === 'POST' && pathname === '/api/stickers/claim') {
+      pruneExpiredOutboxItems();
+      const body = await readBody().catch(() => ({}));
+      const id = String(body?.id ?? '').trim();
+      const job = id ? stickerJobs.get(id) : null;
+      if (!job || (job.status !== 'pending' && job.status !== 'sending')) {
+        sendJson({ ok: false, error: 'sticker_job_not_found' }, 404);
+        return true;
+      }
+      job.status = 'sending';
+      job.claimedAt = Date.now();
+      sendJson({
+        ok: true,
+        item: toPublicStickerJob(job),
+      }, 200);
       return true;
     }
-    if (req.method === 'POST' && pathname === '/api/care/sent') {
-      await readBody().catch(() => ({}));
+
+    if (req.method === 'GET' && pathname === '/api/stickers/gate') {
+      pruneExpiredOutboxItems();
+      const wantId = String(urlObj?.searchParams?.get('id') ?? '').trim();
+      const jobs = [];
+      if (wantId) {
+        const job = stickerJobs.get(wantId);
+        if (job) {
+          jobs.push({ id: job.id, status: job.status, generation: job.generation });
+        }
+      } else {
+        for (const job of stickerJobs.values()) {
+          if (job.status === 'pending' || job.status === 'sending') {
+            jobs.push({ id: job.id, status: job.status, generation: job.generation });
+          }
+        }
+      }
+      sendJson({
+        ok: true,
+        enabled: wCfg.enabled !== false,
+        generation: stickerGeneration,
+        jobs,
+      }, 200);
+      return true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/stickers/ack') {
+      const body = await readBody().catch(() => ({}));
+      const id = String(body?.id ?? '').trim();
+      const statusStr = String(body?.status || 'confirmed').trim();
+      const errorStr = String(body?.error || '').trim().slice(0, 180);
+      const job = id ? stickerJobs.get(id) : null;
+      if (job) {
+        job.status = statusStr;
+        job.error = errorStr;
+        const succeeded = statusStr === 'confirmed' || statusStr === 'unconfirmed';
+        if (succeeded) runtimeState.totalStickersSent += 1;
+        job.waiters?.forEach((w) => w({ ok: succeeded, status: statusStr, error: errorStr }));
+        job.waiters = [];
+        if (job.cleanupOnFinish && statusStr !== 'unconfirmed') {
+          unlinkQuietly(job.stagedFilePath);
+        } else if (job.cleanupOnFinish) {
+          const p = job.stagedFilePath;
+          setTimeout(() => unlinkQuietly(p), 30_000).unref?.();
+        }
+        stickerJobs.delete(id);
+      }
+      sendJson({ ok: true, id, status: statusStr }, 200);
+      return true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/stickers/cancel') {
+      const body = await readBody().catch(() => ({}));
+      const id = String(body?.id ?? '').trim();
+      const chatUsername = String(body?.chatUsername ?? '').trim();
+      const job = id ? stickerJobs.get(id) : null;
+      if (job) {
+        job.status = 'cancelled';
+        job.waiters?.forEach((w) => w({ ok: false, status: 'cancelled' }));
+        job.waiters = [];
+        if (job.cleanupOnFinish) unlinkQuietly(job.stagedFilePath);
+        stickerJobs.delete(id);
+      }
+      sendJson({
+        ok: true,
+        item: {
+          id,
+          generation: job?.generation || stickerGeneration,
+          chatUsername: job?.chatUsername || chatUsername,
+          status: 'cancelled',
+        },
+      }, 200);
+      return true;
+    }
+
+    // 7b. 提醒与异步零焦点文字出站队列
+    if (req.method === 'GET' && pathname === '/api/reminders/due') {
+      const due = collectDueRemindersAndAsyncTexts();
+      sendJson({
+        ok: true,
+        items: due.items,
+        nextDueAt: due.nextDueAt,
+      }, 200);
+      return true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/reminders/ack') {
+      const body = await readBody().catch(() => ({}));
+      const id = String(body?.id ?? '').trim();
+      const ok = body?.ok !== false;
+      const item = id ? textOutboxQueue.get(id) : null;
+      if (item) {
+        if (ok) {
+          if (item.reminderClaim && reminderStore?.ackDue) {
+            try { reminderStore.ackDue(item.reminderClaim, Date.now()); } catch {}
+          }
+          textOutboxQueue.delete(id);
+        } else {
+          if (item.reminderClaim && reminderStore?.releaseDue) {
+            try { reminderStore.releaseDue(item.reminderClaim); } catch {}
+            textOutboxQueue.delete(id);
+          } else if ((item.retryCount || 0) < 1) {
+            item.retryCount = (item.retryCount || 0) + 1;
+            item.claimedAt = 0;
+          } else {
+            log(`[whale-wechat] 异步文字出站发送失败 (${item.sessionKey}): ${String(body?.error || 'unknown').slice(0, 120)}`);
+            textOutboxQueue.delete(id);
+          }
+        }
+      }
       sendJson({ ok: true }, 200);
       return true;
     }
-    if (req.method === 'GET' && pathname === '/api/stickers/gate') {
-      sendJson({ ok: true, enabled: false, generation: 1, jobs: [] }, 200);
+
+    // 7c. 主动关怀轮询队列
+    if (req.method === 'GET' && pathname === '/api/care/due') {
+      pruneExpiredOutboxItems();
+      const first = careOutboxQueue.values().next().value || null;
+      if (!first) {
+        sendJson({ ok: true, due: false, reason: 'no_pending_care' }, 200);
+        return true;
+      }
+      sendJson({
+        ok: true,
+        due: true,
+        target: {
+          wxid: first.wxid,
+          name: first.name,
+          isGroup: first.isGroup,
+        },
+      }, 200);
       return true;
     }
-    if (req.method === 'GET' && pathname === '/api/stickers/pending') {
-      sendJson({ ok: true, generation: 1, items: [] }, 200);
+
+    if (req.method === 'GET' && pathname === '/api/care') {
+      pruneExpiredOutboxItems();
+      const chatWxid = String(urlObj?.searchParams?.get('chat') ?? '').trim();
+      let matched = null;
+      for (const item of careOutboxQueue.values()) {
+        if (!chatWxid || item.wxid === chatWxid || item.name === chatWxid) {
+          matched = item;
+          break;
+        }
+      }
+      sendJson({
+        ok: true,
+        id: matched?.id || '',
+        text: matched?.text || '',
+      }, 200);
       return true;
     }
-    if (req.method === 'POST' && (pathname === '/api/stickers/claim' || pathname === '/api/stickers/ack' || pathname === '/api/stickers/cancel')) {
-      await readBody().catch(() => ({}));
-      sendJson({ ok: true, status: 'cancelled' }, 200);
+
+    if (req.method === 'POST' && pathname === '/api/care/sent') {
+      const body = await readBody().catch(() => ({}));
+      const id = String(body?.id ?? '').trim();
+      const chat = String(body?.chat ?? '').trim();
+      const text = String(body?.text ?? '').trim();
+      if (id && careOutboxQueue.has(id)) {
+        careOutboxQueue.delete(id);
+      } else if (chat) {
+        for (const [k, item] of careOutboxQueue.entries()) {
+          if (item.wxid === chat || item.name === chat) {
+            careOutboxQueue.delete(k);
+            break;
+          }
+        }
+      }
+      if (chat && text) {
+        const rec = idStore.findByWxid(chat);
+        if (rec) {
+          recordConversationHistory({
+            sessionKey: rec.sessionKey,
+            isGroup: rec.is_group,
+            groupNumId: rec.is_group ? rec.id : 0,
+            senderNumId: 'self',
+            senderName: getCfg()?.wechat?.selfName || '我',
+            text,
+            isOwner: false,
+            isDirectToBot: false,
+            isSelf: true,
+          });
+        }
+      }
+      sendJson({ ok: true }, 200);
       return true;
     }
-    if (req.method === 'GET' && pathname === '/api/reminders/due') {
-      sendJson({ ok: true, items: [], nextDueAt: 0 }, 200);
+
+    // 7d. 拍一拍执行回执
+    if (req.method === 'POST' && pathname === '/api/pat/ack') {
+      const body = await readBody().catch(() => ({}));
+      recentPatAcks.push({
+        ts: Date.now(),
+        chatId: String(body?.chatId || '').slice(0, 80),
+        patId: String(body?.patId || '').slice(0, 64),
+        ok: body?.ok !== false,
+        reason: String(body?.reason || '').slice(0, 120),
+      });
+      if (recentPatAcks.length > 50) recentPatAcks.splice(0, recentPatAcks.length - 50);
+      sendJson({ ok: true }, 200);
       return true;
     }
-    if (req.method === 'POST' && (pathname === '/api/reminders/ack' || pathname === '/api/pat/ack')) {
-      await readBody().catch(() => ({}));
+
+    // 7e. 哈基米托管桥扩展动作队列（wechat_send_file / 异步 wechat_pat）
+    if (req.method === 'GET' && pathname === '/api/wechat/whale/bridge-actions/due') {
+      pruneExpiredOutboxItems();
+      const now = Date.now();
+      const items = [];
+      for (const act of bridgeActionQueue.values()) {
+        if (act.claimedAt > 0 && now - act.claimedAt < 45_000) continue;
+        act.claimedAt = now;
+        items.push({
+          id: act.id,
+          kind: act.kind,
+          ...(act.path ? { path: act.path, fileName: act.fileName } : {}),
+          ...(act.patId ? { patId: act.patId } : {}),
+          chat: act.chat,
+          chatUsername: act.chatUsername,
+        });
+        if (items.length >= 4) break;
+      }
+      sendJson({ ok: true, items }, 200);
+      return true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/wechat/whale/bridge-actions/ack') {
+      const body = await readBody().catch(() => ({}));
+      const id = String(body?.id ?? '').trim();
+      const ok = body?.ok !== false;
+      const errStr = String(body?.error || '').trim().slice(0, 180);
+      const act = id ? bridgeActionQueue.get(id) : null;
+      if (act) {
+        if (ok) {
+          if (act.kind === 'send_file') runtimeState.totalFilesSent += 1;
+          if (act.kind === 'pat') runtimeState.totalPatsSent += 1;
+        }
+        act.waiters?.forEach((w) => w({ ok, error: errStr }));
+        act.waiters = [];
+        if (act.cleanupOnFinish) {
+          unlinkQuietly(act.stagedFilePath);
+          if (act.stagedSubDir) {
+            try { fs.rmdirSync(act.stagedSubDir); } catch {}
+          }
+        }
+        bridgeActionQueue.delete(id);
+      }
       sendJson({ ok: true }, 200);
       return true;
     }
@@ -1354,12 +2428,10 @@ export function createWhaleWeChatAdapter({
     return runtimeState.pendingContactsRefresh;
   }
 
-  function getStatus({ consolePort = 3120 } = {}) {
+  function getStatus({ consolePort = 3120, probeInstalls = false } = {}) {
     const wCfg = readWhaleConfig();
     const counts = idStore.counts();
-    const activePort = (wCfg.dedicatedPort >= 1024 && runtimeState.dedicatedServerListening)
-      ? wCfg.dedicatedPort
-      : (Number(consolePort) || 3120);
+    const activePort = resolveActivePort(consolePort);
     const loopbackHost = ['127', '0', '0', '1'].join('.');
     const dockerInternalHost = ['host', 'docker', 'internal'].join('.');
     const linuxBridgeHost = ['172', '17', '0', '1'].join('.');
@@ -1383,9 +2455,25 @@ export function createWhaleWeChatAdapter({
       accountWhy: runtimeState.accountWhy,
       totalInbound: runtimeState.totalInbound,
       totalReplied: runtimeState.totalReplied,
+      totalStickersSent: runtimeState.totalStickersSent,
+      totalPatsSent: runtimeState.totalPatsSent,
+      totalFilesSent: runtimeState.totalFilesSent,
+      pendingOutbox: {
+        texts: textOutboxQueue.size,
+        stickers: stickerJobs.size,
+        care: careOutboxQueue.size,
+        actions: bridgeActionQueue.size,
+      },
+      outbox: {
+        pendingStickers: stickerJobs.size,
+        pendingAsyncTexts: textOutboxQueue.size,
+        pendingCare: careOutboxQueue.size,
+        pendingBridgeActions: bridgeActionQueue.size,
+      },
       pendingContactsRefresh: Boolean(runtimeState.pendingContactsRefresh),
       mappedGroups: counts.groups,
       mappedFriends: counts.friends,
+      launcher: launcher.getStatus({ includeLogs: true, probeInstalls }),
       dedicatedServer: {
         listening: runtimeState.dedicatedServerListening,
         port: runtimeState.dedicatedServerPort,
@@ -1416,6 +2504,13 @@ export function createWhaleWeChatAdapter({
         resolve();
       }
     });
+  }
+
+  async function stopAll() {
+    await Promise.allSettled([
+      launcher.stop(),
+      stopDedicatedServer(),
+    ]);
   }
 
   async function handleDedicatedHttpRequest(req, res, targetPort = 3121) {
@@ -1531,7 +2626,7 @@ export function createWhaleWeChatAdapter({
       srv.once('error', (err) => {
         runtimeState.dedicatedServerError = err?.message ?? String(err);
         runtimeState.dedicatedServerListening = false;
-        log(`[whale-wechat] ⚠️ 专属监听端口 ${targetHost}:${targetPort} 启动失败: ${runtimeState.dedicatedServerError}`);
+        log(`[whale-wechat] 专属监听端口 ${targetHost}:${targetPort} 启动失败: ${runtimeState.dedicatedServerError}`);
         resolve({ listening: false, port: targetPort, error: runtimeState.dedicatedServerError });
       });
       srv.listen(targetPort, targetHost, () => {
@@ -1549,17 +2644,26 @@ export function createWhaleWeChatAdapter({
 
   return {
     idStore,
+    launcher,
     isWhaleProtocolPath,
     readConfig: readWhaleConfig,
     isOnline,
+    isTransportReady: () => Boolean(readWhaleConfig().enabled && (isOnline() || idStore.counts().total > 0)),
+    asOneBotTransport: () => virtualOneBotTransport,
     hasMappedContacts: () => idStore.counts().total > 0,
     listGroups: () => idStore.listGroups(),
     listFriends: () => idStore.listFriends(),
+    enqueueStickerOrImageBuffer,
+    enqueueAsyncTextMessage,
+    enqueueProactiveCare,
+    enqueuePatAction,
+    enqueueFileSend,
     getStatus,
     requestContactsRefresh,
     handleHttpRequest,
     handleDedicatedHttpRequest,
     syncDedicatedServer,
     stopDedicatedServer,
+    stopAll,
   };
 }

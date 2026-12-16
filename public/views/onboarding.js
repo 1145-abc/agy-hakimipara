@@ -2872,10 +2872,22 @@ function buildWhaleFallbackUrls() {
   };
 }
 
+function collectWhaleManagedLauncherFormPayload() {
+  return {
+    installPath: String(document.getElementById('wxWhaleInstallPath')?.value || '').trim(),
+    autoStart: Boolean(document.getElementById('wxWhaleAutoStart')?.checked),
+    zeroFocusSend: document.getElementById('wxWhaleZeroFocus')
+      ? Boolean(document.getElementById('wxWhaleZeroFocus').checked)
+      : true,
+  };
+}
+
 function renderWhaleWechatPanel(whale, { fillForm = false } = {}) {
   if (!whale || typeof whale !== 'object') return;
   const wCfg = whale.config || {};
   const eps = whale.endpoints || {};
+  const lSt = whale.launcher || {};
+  const mCfg = wCfg.managedLauncher || lSt.config || {};
   const fb = buildWhaleFallbackUrls();
 
   const localUrlEl = document.getElementById('wxWhaleLocalUrl');
@@ -2894,12 +2906,69 @@ function renderWhaleWechatPanel(whale, { fillForm = false } = {}) {
       const kind = whale.bridgeKind === 'linux-docker' ? 'Docker 桥在线' : 'Windows 4.x 桥在线';
       badgeEl.textContent = whale.account ? `${kind} (${whale.account})` : kind;
       badgeEl.className = 'pill g';
+    } else if (lSt.running) {
+      badgeEl.textContent = '托管桥运行中 · 等待心跳';
+      badgeEl.className = 'pill y';
     } else if (wCfg.enabled) {
       badgeEl.textContent = '已启用 · 等待桥心跳';
       badgeEl.className = 'pill y';
     } else {
       badgeEl.textContent = '未启用';
       badgeEl.className = 'pill';
+    }
+  }
+
+  const launchBadgeEl = document.getElementById('wxWhaleLauncherBadge');
+  if (launchBadgeEl) {
+    if (lSt.running) {
+      const drvTag = lSt.activeDriverVersion ? ` · wechatauto ${lSt.activeDriverVersion}` : '';
+      launchBadgeEl.textContent = `托管运行中 (PID ${lSt.pid || '?'}${drvTag})`;
+      launchBadgeEl.className = 'pill g';
+    } else if (lSt.lastError) {
+      launchBadgeEl.textContent = '启动异常';
+      launchBadgeEl.className = 'pill y';
+    } else {
+      launchBadgeEl.textContent = '未启动';
+      launchBadgeEl.className = 'pill';
+    }
+  }
+
+  const detectedInfoEl = document.getElementById('wxWhaleDetectedInfo');
+  if (detectedInfoEl) {
+    const det = whale.detected || lSt.detected || null;
+    if (lSt.running) {
+      const flv = lSt.activeFlavor === 'webrige' ? 'Webrige' : (lSt.activeFlavor === 'whale_girl' ? 'whale_girl' : (lSt.activeFlavor || '外部桥'));
+      const drv = lSt.activeDriverVersion ? ` (wechatauto ${lSt.activeDriverVersion})` : '';
+      const rootTxt = lSt.activeInstallRoot ? ` · 目录: ${lSt.activeInstallRoot}` : '';
+      detectedInfoEl.textContent = `当前托管: ${flv}${drv}${rootTxt}`;
+      detectedInfoEl.className = 'meta u-mt-6 ok';
+    } else if (lSt.lastError) {
+      detectedInfoEl.textContent = `托管启动异常: ${lSt.lastError}`;
+      detectedInfoEl.className = 'meta u-mt-6 err';
+    } else if (det && det.ok && det.preferred) {
+      const p = det.preferred;
+      const drv = p.driverVersion ? ` (wechatauto ${p.driverVersion})` : '';
+      const extraCnt = Array.isArray(det.candidates) && det.candidates.length > 1 ? `（共识别到 ${det.candidates.length} 个候选目录，已自动优选高版本驱动）` : '';
+      detectedInfoEl.textContent = `已识别本机 4.x 桥: ${p.label || p.flavor}${drv} · ${p.installRoot}${extraCnt}`;
+      detectedInfoEl.className = 'meta u-mt-6 ok';
+    } else if (det && det.ok === false) {
+      detectedInfoEl.textContent = '未在默认目录扫描到 Webrige 或 whale_girl；请先安装任一软件，或在下方粘贴其安装目录路径。';
+      detectedInfoEl.className = 'meta u-mt-6 err';
+    }
+  }
+
+  if (Array.isArray(whale.logs)) {
+    const logPre = document.getElementById('wxWhaleLauncherLogs');
+    if (logPre) {
+      if (whale.logs.length > 0) {
+        logPre.textContent = whale.logs.map((l) => {
+          const t = l.ts ? new Date(l.ts).toLocaleTimeString('zh-CN', { hour12: false }) : '';
+          return `[${t}][${l.stream || 'out'}] ${l.text}`;
+        }).join('\n');
+        logPre.scrollTop = logPre.scrollHeight;
+      } else {
+        logPre.textContent = '暂无托管微信 4.x 桥日志（点击「一键托管启动 4.x 桥」后在此实时显示脱敏输出）。';
+      }
     }
   }
 
@@ -2910,7 +2979,7 @@ function renderWhaleWechatPanel(whale, { fillForm = false } = {}) {
     } else if (wCfg.hasInboundToken && wCfg.inboundTokenPreview) {
       tokenHintEl.textContent = `当前已保存令牌：${wCfg.inboundTokenPreview}（如需查看完整明文可点「重新生成令牌」或填入自定义令牌保存）。`;
     } else {
-      tokenHintEl.textContent = '独立于控制台管理令牌，首次勾选启用并保存时自动生成 40 位随机令牌。';
+      tokenHintEl.textContent = '独立于控制台管理令牌，首次勾选启用或一键托管启动时自动生成 40 位随机令牌。';
     }
   }
 
@@ -2927,6 +2996,15 @@ function renderWhaleWechatPanel(whale, { fillForm = false } = {}) {
     parts.push(`已映射 ${Number(whale.mappedGroups) || 0} 群 / ${Number(whale.mappedFriends) || 0} 好友`);
     if (whale.totalInbound > 0) {
       parts.push(`收 ${whale.totalInbound} / 回 ${whale.totalReplied}`);
+    }
+    const ob = whale.outbox || {};
+    const pendingTotal = (Number(ob.pendingStickers) || 0)
+      + (Number(ob.pendingAsyncTexts) || 0)
+      + (Number(ob.pendingCare) || 0)
+      + (Number(ob.pendingBridgeActions) || 0)
+      + (Number(ob.pendingPat) || 0);
+    if (pendingTotal > 0) {
+      parts.push(`待投递动作 ${pendingTotal}`);
     }
     if (whale.dedicatedServer?.listening) {
       parts.push(`隔离端口 ${whale.dedicatedServer.host}:${whale.dedicatedServer.port}`);
@@ -2949,10 +3027,80 @@ function renderWhaleWechatPanel(whale, { fillForm = false } = {}) {
     if (dpEl) dpEl.value = wCfg.dedicatedPort > 0 ? String(wCfg.dedicatedPort) : '';
     const bindEl = document.getElementById('wxWhaleDockerBindAll');
     if (bindEl) bindEl.checked = wCfg.dockerBindAll === true;
-    if (firstLoad && (wCfg.enabled || whale.online)) {
+    const instPathEl = document.getElementById('wxWhaleInstallPath');
+    if (instPathEl && mCfg.installPath !== undefined) instPathEl.value = String(mCfg.installPath || '');
+    const autoEl = document.getElementById('wxWhaleAutoStart');
+    if (autoEl) autoEl.checked = mCfg.autoStart === true;
+    const zfEl = document.getElementById('wxWhaleZeroFocus');
+    if (zfEl) zfEl.checked = mCfg.zeroFocusSend !== false;
+    if (firstLoad && (wCfg.enabled || whale.online || lSt.running || mCfg.autoStart)) {
       const det = document.getElementById('wxWhaleBridgeDetails');
       if (det) det.open = true;
     }
+  }
+}
+
+async function refreshWhaleWechatStatus({ probeInstalls = false, logs = true } = {}) {
+  try {
+    const qs = `?probeInstalls=${probeInstalls ? '1' : '0'}&logs=${logs ? '1' : '0'}`;
+    const r = await api('/api/wechat/whale/status' + qs);
+    if (r?.ok) renderWhaleWechatPanel(r, { fillForm: false });
+  } catch {}
+}
+
+async function runWhaleManagedLauncherAction(action, triggerBtn) {
+  const msgEl = document.getElementById('wxWhaleMsg');
+  if (triggerBtn) triggerBtn.disabled = true;
+  if (msgEl) {
+    const progressMap = {
+      start: '正在托管启动微信 4.x 桥进程…',
+      restart: '正在重启微信 4.x 桥进程…',
+      stop: '正在停止托管微信 4.x 桥进程…',
+      clear_logs: '正在清空日志…',
+    };
+    msgEl.textContent = progressMap[action] || '执行中…';
+    msgEl.className = 'meta';
+  }
+  try {
+    const managedLauncher = collectWhaleManagedLauncherFormPayload();
+    const r = await api('/api/wechat/whale/launcher/action', 'POST', {
+      action,
+      installPath: managedLauncher.installPath,
+      managedLauncher,
+    });
+    if (r?.generatedToken) {
+      wxWhalePlainTokenCache = String(r.generatedToken);
+      const tokInput = document.getElementById('wxWhaleTokenInput');
+      if (tokInput) tokInput.value = wxWhalePlainTokenCache;
+    }
+    if (r?.ok) {
+      renderWhaleWechatPanel(r, { fillForm: action === 'start' || action === 'restart' });
+      if (action === 'start' || action === 'restart') {
+        const logDet = document.getElementById('wxWhaleLauncherLogDetails');
+        if (logDet) logDet.open = true;
+      }
+      const doneMap = {
+        start: '已在后台隔离拉起外部微信 4.x 桥进程',
+        restart: '已重启外部微信 4.x 桥进程',
+        stop: '已停止托管的微信 4.x 桥进程',
+        clear_logs: '已清空托管微信 4.x 桥日志',
+      };
+      const doneTxt = doneMap[action] || '操作已完成';
+      if (msgEl) { msgEl.textContent = doneTxt; msgEl.className = 'meta ok'; }
+      showConsoleToast(doneTxt);
+      setTimeout(() => void refreshWhaleWechatStatus({ probeInstalls: false, logs: true }), 1600);
+    } else {
+      if (r && typeof r === 'object') renderWhaleWechatPanel(r, { fillForm: false });
+      const errTxt = r?.error || '托管启动器操作失败';
+      if (msgEl) { msgEl.textContent = errTxt; msgEl.className = 'meta err'; }
+      showConsoleToast(errTxt);
+    }
+  } catch (err) {
+    const errTxt = err?.message ?? String(err);
+    if (msgEl) { msgEl.textContent = errTxt; msgEl.className = 'meta err'; }
+    showConsoleToast(errTxt);
+  } finally {
+    if (triggerBtn) triggerBtn.disabled = false;
   }
 }
 
@@ -2968,6 +3116,7 @@ async function saveWhaleWechatConfig({ regenerateToken = false } = {}) {
     bypassWhitelist: Boolean(document.getElementById('wxWhaleBypassWl')?.checked),
     dedicatedPort: rawPort ? Number(rawPort) : 0,
     dockerBindAll: Boolean(document.getElementById('wxWhaleDockerBindAll')?.checked),
+    managedLauncher: collectWhaleManagedLauncherFormPayload(),
     regenerateToken: Boolean(regenerateToken),
   };
   if (!regenerateToken && typedToken) {
@@ -3001,6 +3150,55 @@ function currentWhaleTokenForCopy() {
   return typed || wxWhalePlainTokenCache || '';
 }
 
+document.getElementById('wxWhaleDetectBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  const infoEl = document.getElementById('wxWhaleDetectedInfo');
+  const pathInput = document.getElementById('wxWhaleInstallPath');
+  const customPath = String(pathInput?.value || '').trim();
+  if (infoEl) {
+    infoEl.textContent = '正在扫描本机 Webrige / whale_girl 安装目录与驱动版本…';
+    infoEl.className = 'meta u-mt-6';
+  }
+  try {
+    const qs = customPath ? `?path=${encodeURIComponent(customPath)}` : '';
+    const r = await api('/api/wechat/whale/launcher/detect' + qs);
+    if (r?.ok) {
+      renderWhaleWechatPanel(r, { fillForm: false });
+      const pref = r.detected?.preferred;
+      if (pref && pathInput && !customPath) {
+        pathInput.value = String(pref.installRoot || '');
+      }
+      if (pref) {
+        showConsoleToast(`已识别 ${pref.label || pref.flavor}${pref.driverVersion ? ` (wechatauto ${pref.driverVersion})` : ''}`);
+      } else {
+        showConsoleToast('未扫描到 Webrige 或 whale_girl 安装目录');
+      }
+    } else if (infoEl) {
+      infoEl.textContent = r?.error || '扫描失败';
+      infoEl.className = 'meta u-mt-6 err';
+    }
+  } catch (err) {
+    if (infoEl) {
+      infoEl.textContent = err?.message ?? String(err);
+      infoEl.className = 'meta u-mt-6 err';
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+document.getElementById('wxWhaleLaunchStartBtn')?.addEventListener('click', function () { void runWhaleManagedLauncherAction('start', this); });
+document.getElementById('wxWhaleLaunchRestartBtn')?.addEventListener('click', function () { void runWhaleManagedLauncherAction('restart', this); });
+document.getElementById('wxWhaleLaunchStopBtn')?.addEventListener('click', function () { void runWhaleManagedLauncherAction('stop', this); });
+document.getElementById('wxWhaleLaunchClearLogBtn')?.addEventListener('click', function () { void runWhaleManagedLauncherAction('clear_logs', this); });
+document.getElementById('wxWhaleLaunchRefreshLogBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  try {
+    await refreshWhaleWechatStatus({ probeInstalls: true, logs: true });
+    showConsoleToast('已刷新微信 4.x 托管桥状态与日志');
+  } finally {
+    this.disabled = false;
+  }
+});
 document.getElementById('wxWhaleSaveBtn')?.addEventListener('click', () => void saveWhaleWechatConfig({ regenerateToken: false }));
 document.getElementById('wxWhaleRegenTokenBtn')?.addEventListener('click', () => void saveWhaleWechatConfig({ regenerateToken: true }));
 document.getElementById('wxWhaleToggleTokenBtn')?.addEventListener('click', function () {
