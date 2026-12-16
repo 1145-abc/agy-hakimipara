@@ -2452,14 +2452,13 @@ document.querySelectorAll('input,select,textarea').forEach(input => {
     }
     input.setAttribute('aria-label', label.textContent.trim() + (siblings.length > 1 ? (siblings.indexOf(input) === 0 ? '（下限）' : '（上限）') : ''));
   } else {
-    const names = { consoleTokenInput: '新的控制台访问令牌', closedPreset: '封闭 Agent 预设', tsKind: '测试消息目标类型', slangLimitCand: '候选词显示数量', slangLimitConfirmed: '已确认词显示数量', slangLimitRejected: '已拒绝词显示数量', dshModelSelect: '模型选择', dshEffortSelect: '思考强度', liveSessionFilter: '实时围观会话筛选', liveInjectSelect: '插话目标会话选择', liveInjectKey: '插话目标会话 key', liveInjectText: '管理员插话指令' };
+    const names = { consoleTokenInput: '新的控制台访问令牌', tsKind: '测试消息目标类型', slangLimitCand: '候选词显示数量', slangLimitConfirmed: '已确认词显示数量', slangLimitRejected: '已拒绝词显示数量', dshModelSelect: '模型选择', dshEffortSelect: '思考强度', liveSessionFilter: '实时围观会话筛选', liveInjectSelect: '插话目标会话选择', liveInjectKey: '插话目标会话 key', liveInjectText: '管理员插话指令' };
     input.setAttribute('aria-label', names[input.id] || input.placeholder || input.closest('section')?.querySelector('h2')?.textContent || '设置');
   }
 });
 const primaryActions = ['roleSet','roleCreate','v2ConfigSave','v2ConfigSaveTop','secSave','consoleTokenSave','tsSend','slangAdd','slangConfigSave','slangModalDirectConfirm','liveInjectSend'];
 primaryActions.forEach(id => document.getElementById(id)?.classList.add('primary'));
 document.querySelectorAll('.meta[id$="Msg"], .meta[id$="Msg2"]').forEach(el => el.setAttribute('role','status'));
-document.getElementById('section-mode').querySelector('h2').dataset.note = '选择后即时生效';
 document.getElementById('section-activity').querySelector('h2').dataset.note = '每 3 秒自动同步';
 
 const CON_SEARCH_SYNONYMS = [
@@ -2501,19 +2500,29 @@ window.setConsoleDevMode = function setConsoleDevMode(enabled, opts = {}) {
     window.__lgToggleEngine?.syncInput?.(toggleEl);
   }
   if (!on && typeof currentConsolePage === 'string') {
-    const jumpId = currentConsolePage === 'access' ? 'accessJumpNav' : (currentConsolePage === 'operations' ? 'opsJumpNav' : '');
-    if (jumpId) {
-      const jumpNav = document.getElementById(jumpId);
+    if (currentConsolePage === 'social-v2' && typeof currentV2MainTab === 'string' && currentV2MainTab === 'advanced' && typeof setV2MainTab === 'function') {
+      setV2MainTab('wake', { animate: false });
+    }
+    const jumpMap = {
+      access: ['accessJumpNav', 'section-remote-task'],
+      operations: ['opsJumpNav', 'section-doctor'],
+      sessions: ['sessionsJumpNav', 'section-sessions'],
+    };
+    const jumpEntry = jumpMap[currentConsolePage];
+    if (jumpEntry) {
+      const jumpNav = document.getElementById(jumpEntry[0]);
       const activeBtn = jumpNav?.querySelector('.v2-main-tab.is-active');
       if (activeBtn && activeBtn.dataset?.devOnly === '1') {
-        const fallback = currentConsolePage === 'access' ? 'section-remote-task' : 'section-doctor';
-        if (typeof window.revealSectionInSubTabs === 'function') window.revealSectionInSubTabs(currentConsolePage, fallback);
+        if (typeof window.revealSectionInSubTabs === 'function') window.revealSectionInSubTabs(currentConsolePage, jumpEntry[1]);
       }
       jumpNav?.__lgSeg?.sync?.({ immediate: true });
     }
   } else if (on && typeof currentConsolePage === 'string') {
-    const jumpId = currentConsolePage === 'access' ? 'accessJumpNav' : (currentConsolePage === 'operations' ? 'opsJumpNav' : '');
+    const jumpId = currentConsolePage === 'access' ? 'accessJumpNav' : (currentConsolePage === 'operations' ? 'opsJumpNav' : (currentConsolePage === 'sessions' ? 'sessionsJumpNav' : ''));
     if (jumpId) document.getElementById(jumpId)?.__lgSeg?.sync?.({ immediate: true });
+  }
+  if (typeof currentConsolePage === 'string' && currentConsolePage === 'social-v2') {
+    document.getElementById('v2MainTabs')?.__lgSeg?.sync?.({ immediate: true });
   }
   if (!opts.silent && typeof showConsoleToast === 'function') {
     showConsoleToast(on ? '🔧 已开启开发者模式（已显示底层调试与参数）' : '已关闭开发者模式');
@@ -2559,7 +2568,7 @@ document.querySelectorAll('section[data-page]').forEach(section => {
     const cleanLabel = label.trim();
     const rawGroup = el.tagName !== 'SUMMARY' ? det?.querySelector(':scope > summary')?.textContent : '';
     const groupLabel = rawGroup ? rawGroup.replace(/（[^）]*）/g, '').trim() : '';
-    const devOnly = Boolean(el.closest('[data-dev-only="1"]'));
+    const devOnly = Boolean(el.closest('[data-dev-only="1"], #v2PanelAdvanced'));
     featureIndex.push({
       page,
       label: cleanLabel,

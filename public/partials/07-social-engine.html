@@ -22,7 +22,7 @@
       <div class="v2-main-tabs" id="v2MainTabs" role="tablist" aria-label="发言模式配置分组">
         <button type="button" class="v2-main-tab is-active" role="tab" aria-selected="true" data-v2-main-tab="wake"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-6 5 12 2.5-6H21"/></svg>唤醒与频率</button>
         <button type="button" class="v2-main-tab" role="tab" aria-selected="false" data-v2-main-tab="features"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.6"/></svg>功能与工具开关</button>
-        <button type="button" class="v2-main-tab" role="tab" aria-selected="false" data-v2-main-tab="advanced"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.2"/><circle cx="15" cy="17" r="2.2"/></svg>高级行为参数</button>
+        <button type="button" class="v2-main-tab" role="tab" aria-selected="false" data-v2-main-tab="advanced" data-dev-only="1"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.2"/><circle cx="15" cy="17" r="2.2"/></svg>高级行为参数</button>
         <button type="button" class="v2-main-tab" role="tab" aria-selected="false" data-v2-main-tab="addons"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5a2 2 0 1 1 4 0V5h3.5A1.5 1.5 0 0 1 19 6.5V10h1.5a2 2 0 1 1 0 4H19v3.5a1.5 1.5 0 0 1-1.5 1.5H14v-1.5a2 2 0 1 0-4 0V19H6.5A1.5 1.5 0 0 1 5 17.5V14h1.5a2 2 0 1 0 0-4H5V6.5A1.5 1.5 0 0 1 6.5 5H10V3.5Z"/></svg>扩展与玩法</button>
       </div>
 
@@ -178,6 +178,9 @@
           </div>
         </div>
 
+        <details class="settings-group u-mt-10" id="v2SmartChimeDetails">
+          <summary>智能插话、自动语音与夜间静默（按需微调）</summary>
+          <div class="settings-content">
         <div id="v2SmartChimeSection" class="sc-section-wrap">
           <label class="sc-asr-card u-pointer" id="v2SmartChimeAsrCard" for="v2AutoAsrEnabled">
             <div class="sc-asr-info">
@@ -296,6 +299,8 @@
             </div>
           </div>
         </div>
+          </div>
+        </details>
 
         <div id="section-context-guard" class="wake-monitor-panel">
           <div class="wake-monitor-head">

@@ -83,9 +83,9 @@ test('speed tuning & feedback section position wiring completeness', () => {
   assert.match(bridgeSrc, /isDirectWake/);
   assert.match(lsSrc, /pollIntervalMs\s*=\s*130/);
 
-  const silentIdx = htmlSrc.indexOf('id="section-silent"');
+  const obsIdx = htmlSrc.indexOf('id="section-observability"');
   const feedbackIdx = htmlSrc.indexOf('id="section-feedback"');
   const engineIdx = htmlSrc.indexOf('id="section-engine"');
-  assert.ok(silentIdx > 0 && feedbackIdx > silentIdx && feedbackIdx < engineIdx, '反馈通道卡片应紧接在静默开关正下方');
+  assert.ok(obsIdx > 0 && feedbackIdx > obsIdx && engineIdx > feedbackIdx, '反馈通道卡片应位于实时监控预览之后、模型配置之前');
   assert.match(htmlSrc, /id="section-onboarding-launcher"/);
 });

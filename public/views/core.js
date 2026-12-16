@@ -507,7 +507,6 @@ async function refresh() {
       throw new Error(s?.error || '桥接状态获取失败');
     }
     checkConsoleUiFreshness(s?.uiAssetVer, s?.pluginVersion?.version);
-    document.querySelectorAll('#modeRow button').forEach(b => (b.classList.toggle('active', b.dataset.mode === s.mode), b.setAttribute('aria-pressed', String(b.dataset.mode === s.mode))));
     document.getElementById('roleText').textContent = s.role || '无';
     document.getElementById('roleModeText').textContent = s.roleMode === 'silent' ? '静默' : '正常';
     const modeLabel = s.mode === 'reserved' ? '一代仿真模式' : s.mode === 'reserved2' ? '发言模式' : s.mode === 'closed-agent' ? '封闭 Agent' : '聊天模式';
@@ -516,8 +515,6 @@ async function refresh() {
       window.notifyOnebotLiveConnected(Boolean(s?.onebot?.connected));
     }
     document.getElementById('activity').textContent = s.activity || '（空）';
-    const presetSel = document.getElementById('closedPreset');
-    if (presetSel && document.activeElement !== presetSel) presetSel.value = s.closedAgentPreset || '';
   } catch (e) {
     const isMcpTimeout = Boolean(window.__CAT_MCP_APP__ && (e?.isMcpChannelError || /内嵌|MCP|握手超时/i.test(String(e?.message || ''))));
     document.getElementById('statusText').textContent = isMcpTimeout
@@ -531,6 +528,7 @@ async function refreshPresets() {
   try {
     const r = await api('/api/presets');
     const sel = document.getElementById('closedPreset');
+    if (!sel) return;
     sel.innerHTML = '';
     // 空值 = 使用引擎默认预设
     const defOpt = document.createElement('option');
@@ -550,7 +548,7 @@ async function refreshPresets() {
 async function saveMode(mode) {
   // 默认预设留空交由桥接自动匹配；
   // 留空表示使用桥接内置标准预设。
-  const preset = document.getElementById('closedPreset').value || '';
+  const preset = document.getElementById('closedPreset')?.value || '';
   const r = await api('/api/mode', 'POST', { mode, closedAgentPreset: preset });
   if (r.ok) {
     refresh();

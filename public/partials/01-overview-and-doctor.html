@@ -14,7 +14,13 @@
                 <span class="ov-stat-chip" id="ovStatFfmpegChip" title="FFmpeg 动图抽帧与音频转码依赖状态"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9h18M3 15h18M8 4v16M16 4v16"/></svg>动图 <strong id="ovStatFfmpeg">检测中</strong></span>
               </div>
             </div>
-            <button type="button" class="small" data-view="live">进入实时围观 →</button>
+            <div class="ov-head-actions">
+              <div class="ov-silent-inline" title="静默时群友消息不投递 agent，仅管理员可对话">
+                <span class="silent-state-label" id="silentStateText">正常接话</span>
+                <label class="v2-switch" title="切换静默模式"><input type="checkbox" role="switch" id="silentToggle" aria-label="切换静默模式"><span></span></label>
+              </div>
+              <button type="button" class="small" data-view="live">进入实时围观 →</button>
+            </div>
           </div>
           <div id="ovFfmpegNotice" class="meta lg-inset-box u-mb-8" style="padding:8px 12px" hidden></div>
           <div class="ov-live-list">
