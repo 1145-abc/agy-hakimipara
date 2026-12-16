@@ -1791,8 +1791,9 @@ export function startConsoleServerRuntime(deps) {
   });
 
   const sidecarPort = parseInt(process.env.QQ_CAT_SIDECAR_PORT || '', 10);
+  let sidecarServer = null;
   if (Number.isFinite(sidecarPort) && sidecarPort > 0 && sidecarPort !== port) {
-    const sidecarServer = http.createServer((req, res) => {
+    sidecarServer = http.createServer((req, res) => {
       req.__isSidecarPort = true;
       server.emit('request', req, res);
     });
@@ -1812,5 +1813,11 @@ export function startConsoleServerRuntime(deps) {
       log(`Sidecar 面板监听异常: ${err?.message ?? err}`);
     });
   }
+  globalThis.__qqCatCloseConsoleServers = () => {
+    try { sidecarServer?.closeAllConnections?.(); } catch {}
+    try { sidecarServer?.close?.(); } catch {}
+    try { server?.closeAllConnections?.(); } catch {}
+    try { server?.close?.(); } catch {}
+  };
   return server;
 }

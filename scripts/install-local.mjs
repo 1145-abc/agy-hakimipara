@@ -139,6 +139,7 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
   // 安装后核心入口完整性校验
   const requiredFiles = [
     ['src', 'bridge.js'],
+    ['src', 'bridge-lifecycle.js'],
     ['src', 'bili-client.js'],
     ['src', 'bili-qr.js'],
     ['src', 'shared-memory.js'],

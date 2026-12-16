@@ -138,6 +138,7 @@ import {
 } from './bridge/aux-runtime-wiring.js';
 import { createRemoteTaskRunner } from './remote-task-runner.js';
 import { createJoinRequestManager } from './join-requests.js';
+import { createBridgeRuntimeOwnerState, startBridgeSidecarOwnerWatchdog } from './bridge-lifecycle.js';
 
 for (const stream of [process.stdout, process.stderr]) {
   stream?.on?.('error', (err) => {
@@ -1880,45 +1881,36 @@ async function main() {
   await pumpMux();
 }
 
-process.on('SIGINT', () => {
-  log('退出中…');
-  try { globalThis.__qqCatStopReminders?.(); } catch {}
-  try { globalThis.__qqCatStopAgySchedule?.(); } catch {}
-  try { globalThis.__qqCatStopDouyin?.(); } catch {}
-  try { globalThis.__qqCatStopNcm?.(); } catch {}
-  try { globalThis.__qqCatStopOnebotLauncher?.(); } catch {}
-  try { globalThis.__qqCatStopWechatLauncher?.(); } catch {}
-  try { globalThis.__qqCatStopWechatBot?.(); } catch {}
-  try { globalThis.__qqCatStopWhaleWechat?.(); } catch {}
-  try { globalThis.__qqCatStopDesktopPet?.(); } catch {}
-  try { globalThis.__qqCatStopExtensions?.(); } catch {}
+const bridgeOwnerState = createBridgeRuntimeOwnerState(process.env, { codeRoot: CODE_ROOT });
+globalThis.__qqCatBridgeOwnerState = bridgeOwnerState;
+function gracefulStopAllSubsystems({ closeServers = true } = {}) {
+  for (const fn of [
+    globalThis.__qqCatStopSidecarOwnerWatchdog, globalThis.__qqCatStopReminders, globalThis.__qqCatStopAgySchedule,
+    globalThis.__qqCatStopDouyin, globalThis.__qqCatStopNcm, globalThis.__qqCatStopOnebotLauncher,
+    globalThis.__qqCatStopWechatLauncher, globalThis.__qqCatStopWechatBot, globalThis.__qqCatStopWhaleWechat,
+    globalThis.__qqCatStopDesktopPet, globalThis.__qqCatStopExtensions,
+  ]) { try { fn?.(); } catch {} }
   try { globalThis.__agyApiInstance?.closeAllWarmProcesses?.(); } catch {}
   try { globalThis.__qqCatFlushSocialV2State?.(); } catch {}
+  if (closeServers) { try { globalThis.__qqCatCloseConsoleServers?.(); } catch {} }
   try { globalThis.__sqliteMemoryClose?.(); } catch {}
   try { globalThis.__runtimeDbClose?.(); } catch {}
-  saveState();
+}
+globalThis.__qqCatGracefulStopSubsystems = gracefulStopAllSubsystems;
+function exitBridgeGracefully(reason = '') {
+  if (reason) log(reason);
+  gracefulStopAllSubsystems({ closeServers: true });
+  try { saveState(); } catch {}
   releaseLock();
   process.exit(0);
+}
+globalThis.__qqCatStopSidecarOwnerWatchdog = startBridgeSidecarOwnerWatchdog({
+  getOwnerState: () => bridgeOwnerState,
+  onOwnerDead: () => exitBridgeGracefully(),
+  log,
 });
-process.on('SIGTERM', () => {
-  try { globalThis.__qqCatStopReminders?.(); } catch {}
-  try { globalThis.__qqCatStopAgySchedule?.(); } catch {}
-  try { globalThis.__qqCatStopDouyin?.(); } catch {}
-  try { globalThis.__qqCatStopNcm?.(); } catch {}
-  try { globalThis.__qqCatStopOnebotLauncher?.(); } catch {}
-  try { globalThis.__qqCatStopWechatLauncher?.(); } catch {}
-  try { globalThis.__qqCatStopWechatBot?.(); } catch {}
-  try { globalThis.__qqCatStopWhaleWechat?.(); } catch {}
-  try { globalThis.__qqCatStopDesktopPet?.(); } catch {}
-  try { globalThis.__qqCatStopExtensions?.(); } catch {}
-  try { globalThis.__agyApiInstance?.closeAllWarmProcesses?.(); } catch {}
-  try { globalThis.__qqCatFlushSocialV2State?.(); } catch {}
-  try { globalThis.__sqliteMemoryClose?.(); } catch {}
-  try { globalThis.__runtimeDbClose?.(); } catch {}
-  saveState();
-  releaseLock();
-  process.exit(0);
-});
+process.on('SIGINT', () => exitBridgeGracefully('退出中…'));
+process.on('SIGTERM', () => exitBridgeGracefully());
 process.on('unhandledRejection', (error) => {
   log('未处理异常:', error?.stack ?? error?.message ?? error);
 });

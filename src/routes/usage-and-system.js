@@ -14,8 +14,14 @@ import {
   normalizeUpdaterConfig,
   resolveUpdaterTarget,
 } from '../self-updater.js';
-
-const PROCESS_BOOT_ID = `${process.pid}-${Date.now().toString(36)}`;
+import {
+  PROCESS_BOOT_AT,
+  PROCESS_BOOT_ID,
+  computeBridgeCodeFingerprint,
+  createBridgeRuntimeOwnerState,
+  readLiveSidecarGuardian,
+  spawnReplacementBridgeDetached,
+} from '../bridge-lifecycle.js';
 
 /**
  * 在线热更新前静默备份用户配置、角色状态与角色卡，防止升级中断或外部覆盖导致配置丢失。
@@ -277,14 +283,44 @@ export function createUsageAndSystemRoutes(ctx) {
         }
         return true;
       }
+      const resolveOwnerState = () => {
+        if (!globalThis.__qqCatBridgeOwnerState) {
+          globalThis.__qqCatBridgeOwnerState = createBridgeRuntimeOwnerState(process.env, { codeRoot: CODE_ROOT });
+        }
+        return globalThis.__qqCatBridgeOwnerState;
+      };
       if (req.method === 'GET' && url.pathname === '/api/system/version') {
+        const ownerState = resolveOwnerState();
         sendJson({
           ok: true,
           bootId: PROCESS_BOOT_ID,
+          bootAt: PROCESS_BOOT_AT,
+          pid: process.pid,
+          codeRoot: CODE_ROOT,
+          codeFingerprint: computeBridgeCodeFingerprint(CODE_ROOT),
+          restarting: Boolean(ownerState.restarting),
+          ownerState: ownerState.snapshot(),
           uiAssetVer: typeof getConsoleAssetVer === 'function' ? getConsoleAssetVer() : '',
           local: getLocalVersionInfo(CODE_ROOT),
           updaterConfig: normalizeUpdaterConfig(cfg?.updater),
           installedDir: getInstalledPluginDir(),
+        });
+        return true;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/system/claim-owner') {
+        const body = (await readBody()) || {};
+        const ownerState = resolveOwnerState();
+        const snap = ownerState.claim({
+          kind: body?.kind,
+          pid: body?.pid,
+          ppid: body?.ppid,
+        });
+        sendJson({
+          ok: true,
+          bootId: PROCESS_BOOT_ID,
+          bootAt: PROCESS_BOOT_AT,
+          pid: process.pid,
+          ownerState: snap,
         });
         return true;
       }
@@ -531,22 +567,34 @@ export function createUsageAndSystemRoutes(ctx) {
                 }
 
                 if (shouldRecycle) {
+                  const ownerState = resolveOwnerState();
+                  ownerState.restarting = true;
                   log('[updater] 在线更新完成，正在平滑退出子进程以便守护器加载新版代码…');
+                  try { globalThis.__qqCatGracefulStopSubsystems?.({ closeServers: true }); } catch {}
                   try { saveState(); } catch {}
-                  try { saveSocialV2State(); } catch {}
+                  try { saveSocialV2State({ immediate: true }); } catch {}
                   releaseLock();
-                  if (!process.env.QQ_CAT_SIDECAR_MODE && !process.env.ANTIGRAVITY_SIDECAR_WEB_PORT) {
+                  const stateDir = ROOT ? path.join(ROOT, 'state') : '';
+                  const hasLiveSidecar = Boolean(process.env.QQ_CAT_SIDECAR_MODE && readLiveSidecarGuardian(stateDir).alive);
+                  if (!hasLiveSidecar && !process.env.ANTIGRAVITY_SIDECAR_WEB_PORT && process.env.QQ_CAT_SUPERVISED !== '1') {
                     try {
                       const nextBridge = path.join(fs.existsSync(targetPluginDir) ? targetPluginDir : CODE_ROOT, 'src', 'bridge.js');
-                      const bootExpr = `setTimeout(() => { import(${JSON.stringify(pathToFileURL(nextBridge).href)}).catch(() => {}); }, 450);`;
                       const nodeRuntime = resolveNodeRuntimeExecutable();
-                      spawnDetached(nodeRuntime.command, ['-e', bootExpr], {
-                        cwd: ROOT,
-                        env: { ...process.env, ...nodeRuntime.env, QQ_CAT_DATA_DIR: ROOT },
-                        detached: true,
-                        stdio: 'ignore',
-                        windowsHide: true,
-                      }).unref();
+                      spawnReplacementBridgeDetached({
+                        nextBridgePath: nextBridge,
+                        dataDir: ROOT,
+                        nodeRuntime,
+                        spawnFn: spawnDetached,
+                        delayMs: 420,
+                        extraEnv: {
+                          QQ_CAT_OWNER_KIND: 'self-update',
+                          QQ_CAT_OWNER_PID: '0',
+                          QQ_CAT_OWNER_PPID: '0',
+                          QQ_CAT_MCP_CONSOLE_PID: '',
+                          QQ_CAT_MCP_CONSOLE_PPID: '',
+                          QQ_CAT_ATTACHED_MCP_JSON: '',
+                        },
+                      });
                     } catch {}
                   }
                   process.exit(0);

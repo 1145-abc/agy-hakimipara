@@ -2405,20 +2405,26 @@ document.getElementById('refreshConsole').addEventListener('click', async functi
     showConsoleToast('🔄 正在重启插件后台…');
   }
   try {
+    let prevBootId = '';
     try {
-      await api('/api/restart?recycle=1', 'POST', {});
+      const r = await api('/api/restart?recycle=1', 'POST', {});
+      prevBootId = String(r?.previousBootId || '');
     } catch {}
-    await new Promise((r) => setTimeout(r, 1200));
+    await new Promise((r) => setTimeout(r, 750));
     let restarted = false;
-    for (let i = 0; i < 18; i += 1) {
+    for (let i = 0; i < 20; i += 1) {
       try {
-        const st = await api('/api/status');
-        if (st?.ok !== false) {
+        const [st, ver] = await Promise.all([
+          api('/api/status'),
+          prevBootId ? api('/api/system/version').catch(() => null) : Promise.resolve(null),
+        ]);
+        const rotated = !prevBootId || !ver?.bootId || (ver.bootId !== prevBootId && !ver.restarting);
+        if (st?.ok !== false && rotated) {
           restarted = true;
           break;
         }
       } catch {}
-      await new Promise((r) => setTimeout(r, 800));
+      await new Promise((r) => setTimeout(r, 700));
     }
     if (restarted) {
       if (typeof window.triggerPageCardCascade === 'function') {
