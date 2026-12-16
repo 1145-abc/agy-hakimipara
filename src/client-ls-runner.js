@@ -1316,7 +1316,7 @@ export function buildFirstTurnSystemEnvelope(_workspaceDir, userPrompt, { onebot
     '【QQ 聊天极速省流协议（V2-Hybrid 单轮秒回版）】',
     '- 你通过 QQ 桥接聊天；若有「角色卡」直接代入说话。',
     ...(guidedWake ? [
-      `- MCP ServerName="${safeServer}"，禁读 schema。遵守本轮授权与文字回复约定。`,
+      `- MCP ServerName="${safeServer}"，禁读 schema。看图先调 \`qq_get_message_images\`，若返回 offloaded 路径须再调 \`read_file\` 读该 \`media_*\`。遵守本轮授权与文字回复约定。`,
     ] : [
       '- 极速单轮直出（零工具往返首选）：无需看媒体/查历史时，免调 MCP，直接以闭合标签结尾即可秒回并标已读：',
       '  · 发言：`<cat-reply seq="快照readThroughSeq" sticker="表情ID?" reply="messageId?">句1||句2</cat-reply>`（多条用 `||` 分隔）',
@@ -1347,7 +1347,7 @@ export function buildFollowUpEnvelope(userPrompt, { onebotServerName = 'agy-haki
   }
   const safeServer = String(onebotServerName || 'agy-hakimipara_onebot').trim() || 'agy-hakimipara_onebot';
   if (guidedWake) {
-    return `${SANDBOX_PROMPT_MARKER}\n【ServerName="${safeServer}"，禁读schema/外部SKILL.md，禁接生成视频/写代码，遇猜想证明禁长思考直接吐槽。遵守本轮授权与文字回复约定。】\n\n${text}`;
+    return `${SANDBOX_PROMPT_MARKER}\n【ServerName="${safeServer}"，禁读schema/外部SKILL.md，禁接生成视频/写代码，遇猜想证明禁长思考直接吐槽；看图先调 qq_get_message_images，返回 offloaded 路径再 read_file 读该 media_*。遵守本轮授权与文字回复约定。】\n\n${text}`;
   }
   const inlineQuickRef = `【极速铁律：ServerName="${safeServer}"，禁读schema/外部SKILL.md，禁接生成视频/写代码，遇猜想证明禁长思考直接吐槽。无需读工具时优先单轮直出 <cat-reply seq="readThroughSeq" sticker="ID?">句1||句2</cat-reply> 或 <cat-silent seq="readThroughSeq"/> 零工具秒回；若调 qq_send_message / qq_mark_read 收尾则仅回「。」勿重发；看图/动图先调 qq_get_message_images（返回 offloaded 路径再 read_file 读该 media_*），视频/语音用对应 MCP 工具】`;
   return `${SANDBOX_PROMPT_MARKER}\n${inlineQuickRef}\n\n${text}`;
@@ -1759,6 +1759,18 @@ async function runClientTurn({
     };
   };
 
+  const rearchiveDeferredAfterStop = async () => {
+    if (!convId || !shouldArchive || !deferMidTurnArchive || unarchivedForApproval) return;
+    archive.bind(endpoint, convId);
+    if (!archive.current()) return;
+    await archive.update(endpoint, convId, true, {
+      title: freshTitle || convTitle,
+      tags: effectiveTags,
+      fetchImpl,
+      log,
+    }, true).catch(() => null);
+  };
+
   // 若已有 conversationId，先读取当前 transcript 行数作为本轮增量起点，并直接沿用会话自身持久化模型续聊
   // （切勿在 CreateConversation 标准会话续聊时强行覆写 cascadeConfig，否则部分 MODEL_PLACEHOLDER_* 会在服务端触发 unknown model key）
   let usedStandbyCascade = false;
@@ -1867,6 +1879,7 @@ async function runClientTurn({
       if (standbyBootstrap) usedStandbyCascade = true;
       if (turnState?.aborted) {
         await turnState.cancelClientLs?.();
+        await rearchiveDeferredAfterStop();
         return { conversationId: convId, model: effectiveModel, aborted: true };
       }
       // Antigravity 客户端收到 SendUserCascadeMessage 会自动把会话取消归档；
@@ -1940,10 +1953,14 @@ async function runClientTurn({
       if (convId) {
         bindClientLsCancelHook(endpoint, convId);
         await turnState?.cancelClientLs?.();
+        await rearchiveDeferredAfterStop();
       }
       return { conversationId: '', tempConversationId: convId || '', model: effectiveModel, aborted: true };
     }
     if (convId) {
+      // 无论是否推迟归档（>= 2.41.0 deferMidTurnArchive），新建/重建会话后都必须立即绑定 archive lane，
+      // 否则回合结束时 archive.current() 为 falsy 会静默跳过归档，导致 [QQ猫猫] 会话泄漏至侧边栏。
+      archive.bind(endpoint, convId);
       bindClientLsCancelHook(endpoint, convId);
       reportConversationIdOnce(convId);
       if (shouldRegisterSandbox) registerCatClientConversation(stateDir, convId);
@@ -2592,7 +2609,12 @@ async function runClientTurn({
     }
   };
 
-  await runPollLoop();
+  try {
+    await runPollLoop();
+  } catch (pollErr) {
+    await rearchiveDeferredAfterStop();
+    throw pollErr;
+  }
 
   // 自愈重试：若旧 StartCascade 会话未设模型或命中服务端失效 MODEL_PLACEHOLDER_* 键，自动改用服务端 defaultOverrideModelConfig 保底重发一次
   if (
@@ -2605,6 +2627,7 @@ async function runClientTurn({
     const defaultCfg = await buildCascadeConfigForModel(endpoint, model, { preferDefault: true, fetchImpl });
     if (turnState?.aborted) {
       await turnState.cancelClientLs?.();
+      await rearchiveDeferredAfterStop();
       return { conversationId: convId, model: effectiveModel, aborted: true };
     }
     if (defaultCfg?.cascadeConfig) {
@@ -2640,6 +2663,7 @@ async function runClientTurn({
           : buildFollowUpEnvelope(promptText, { onebotServerName: retryServerName, guidedWake }));
       if (turnState?.aborted) {
         await turnState.cancelClientLs?.();
+        await rearchiveDeferredAfterStop();
         return { conversationId: convId, model: effectiveModel, aborted: true };
       }
       submitted();
@@ -2663,7 +2687,12 @@ async function runClientTurn({
           log,
         });
       }
-      await runPollLoop();
+      try {
+        await runPollLoop();
+      } catch (retryPollErr) {
+        await rearchiveDeferredAfterStop();
+        throw retryPollErr;
+      }
     }
   }
 
@@ -2693,7 +2722,7 @@ async function runClientTurn({
       if (deferMidTurnArchive || unarchivedForApproval || !result?.ok) {
         await archive.update(endpoint, convId, shouldArchive, {
           title: freshTitle || convTitle, tags: effectiveTags, fetchImpl, log,
-        });
+        }, true);
       }
     };
     const background = perf.backgroundArchive === true

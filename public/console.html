@@ -883,11 +883,11 @@
           <input type="checkbox" class="u-w-auto" id="wpModalMuteChk" checked>
           <span>静音播放</span>
         </label>
-        <label class="wp-foot-item wp-vol-wrap">
-          <span>音量</span>
-          <input type="range" class="lg-slider" id="wpVolumeRange" min="0" max="100" step="5" value="40">
+        <div class="wp-foot-item wp-vol-wrap">
+          <label for="wpVolumeRange">音量</label>
+          <input type="range" class="lg-slider" id="wpVolumeRange" min="0" max="100" step="5" value="40" style="width:112px">
           <strong id="wpVolumeVal">40%</strong>
-        </label>
+        </div>
         <label class="wp-foot-item">
           <input type="checkbox" class="u-w-auto" id="wpPauseHiddenChk" checked>
           <span>后台自动暂停省电</span>

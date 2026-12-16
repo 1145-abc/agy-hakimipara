@@ -55,6 +55,7 @@
   --lg-ios-pager-spring: linear( 0, 0.142 4.5%, 0.326 9.5%, 0.514 15%, 0.678 21%, 0.806 27.5%, 0.898 34.5%, 0.958 42%, 0.992 50%, 1.008 59%, 1.011 68%, 1.007 78%, 1.003 89%, 1 ); --lg-r-card: 26px; --lg-r-card-inner: 14px; --lg-r-card-row: 12px; --lg-r-modal: 30px; --lg-r-modal-inner: 16px; --lg-r-drawer: 26px; --lg-r-drawer-inner: 14px;
   --lg-type-title: 20px; --lg-type-headline: 15px; --lg-type-body: 13px; --lg-type-subhead: 12px; --lg-type-caption: 11px;
   --apple-r-inset: 10px; --apple-r-control: 10px; --apple-r-pill: 999px; --apple-ctrl-h-sm: 26px; --apple-ctrl-h-md: 32px; --apple-ctrl-h-lg: 36px;
+  --btn-radius: 999px; --btn-bg: var(--surface-chip-strong); --btn-bg-hover: var(--surface-hover); --btn-border: var(--card-border); --btn-border-hover: var(--accent-border-soft-hover); --btn-color: var(--text); --btn-color-hover: var(--text); --btn-shadow: var(--jelly-pill-rim); --btn-font-weight: 560; --btn-backdrop: blur(18px) saturate(180%);
 }
 [data-theme="dark"] {
   --bg: #070913;
@@ -556,17 +557,23 @@ html.lg-webgl-on[data-theme="dark"] .overview-summary > .metric {
 html:not([data-theme-variant^="google-"]) .modal::before { mix-blend-mode: normal !important; }
 .modal .update-info-box { min-height: 92px; }
 button, .update-pill-btn, .icon-button {
-  border-radius: 999px;
-  background: var(--surface-chip-strong);
-  backdrop-filter: blur(18px) saturate(180%);
-  -webkit-backdrop-filter: blur(18px) saturate(180%);
-  border: 1px solid var(--card-border);
-  box-shadow: var(--jelly-pill-rim);
-  font-weight: 560;
+  border-radius: var(--btn-radius, 999px);
+  background: var(--btn-bg, var(--surface-chip-strong));
+  backdrop-filter: var(--btn-backdrop, blur(18px) saturate(180%));
+  -webkit-backdrop-filter: var(--btn-backdrop, blur(18px) saturate(180%));
+  border: 1px solid var(--btn-border, var(--card-border));
+  color: var(--btn-color, var(--text));
+  box-shadow: var(--btn-shadow, var(--jelly-pill-rim));
+  font-weight: var(--btn-font-weight, 560);
   will-change: transform;
   transition: background 0.18s ease, box-shadow 0.18s ease, color 0.18s ease;
 }
-button:hover:not(:disabled), .update-pill-btn:hover:not(:disabled), .icon-button:hover:not(:disabled) { background: var(--surface-hover); }
+button:where(:hover:not(:disabled)) {
+  background: var(--btn-bg-hover, var(--surface-hover));
+  border-color: var(--btn-border-hover, var(--accent-border-soft-hover));
+  color: var(--btn-color-hover, var(--btn-color, var(--text)));
+}
+.update-pill-btn:hover:not(:disabled), .icon-button:hover:not(:disabled) { background: var(--surface-hover); }
 .mode-row button, .ob-mode-tabs:not(.v2-main-tabs) button { border-radius: 22px; }
 .ob-preset-card { color: var(--text); }
 .ob-preset-card.active { color: var(--text-strong); text-shadow: none; }
@@ -1543,6 +1550,7 @@ html:not(.spring-reduced-motion) .is-ms-chip-pulse { animation: msChipPulse 0.36
   display: flex;
   align-items: center;
   width: 100%;
+  min-width: 72px;
   height: 34px;
   user-select: none;
   touch-action: none;

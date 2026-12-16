@@ -1475,6 +1475,59 @@ function buildSceneTextureHints(entries) {
   return hints;
 }
 
+const sceneResolutionMemo = new Map();
+const SCENE_MEMO_MAX_ENTRIES = 128;
+
+function rememberSceneResolution(memoKey, result) {
+  if (!memoKey) return result;
+  if (sceneResolutionMemo.has(memoKey)) sceneResolutionMemo.delete(memoKey);
+  sceneResolutionMemo.set(memoKey, result);
+  while (sceneResolutionMemo.size > SCENE_MEMO_MAX_ENTRIES) {
+    const oldest = sceneResolutionMemo.keys().next().value;
+    if (oldest === undefined) break;
+    sceneResolutionMemo.delete(oldest);
+  }
+  return result;
+}
+
+export function pruneWallpaperCacheDir(cacheDir, {
+  keepPath = '',
+  maxFiles = 24,
+  maxTotalBytes = 256 * 1024 * 1024,
+} = {}) {
+  if (!cacheDir || !fs.existsSync(cacheDir)) return { removed: 0, remaining: 0, totalBytes: 0 };
+  const keepResolved = keepPath ? path.resolve(keepPath) : '';
+  let entries = [];
+  try {
+    for (const name of fs.readdirSync(cacheDir)) {
+      if (!name.startsWith('scene_')) continue;
+      const full = path.join(cacheDir, name);
+      try {
+        const st = fs.statSync(full);
+        if (!st.isFile()) continue;
+        entries.push({ full: path.resolve(full), size: st.size, mtimeMs: st.mtimeMs });
+      } catch {}
+    }
+  } catch {
+    return { removed: 0, remaining: 0, totalBytes: 0 };
+  }
+  entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  let totalBytes = entries.reduce((sum, e) => sum + e.size, 0);
+  let removed = 0;
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const remaining = entries.length - removed;
+    if (remaining <= maxFiles && totalBytes <= maxTotalBytes) break;
+    const ent = entries[i];
+    if (keepResolved && ent.full === keepResolved) continue;
+    try {
+      fs.unlinkSync(ent.full);
+      totalBytes = Math.max(0, totalBytes - ent.size);
+      removed += 1;
+    } catch {}
+  }
+  return { removed, remaining: entries.length - removed, totalBytes };
+}
+
 export function resolveScenePrimaryMedia(item, cacheDir) {
   if (!item || !item._fs) return null;
   const { projectDir, primaryAbs, previewAbs, scenePkgAbs } = item._fs;
@@ -1484,13 +1537,26 @@ export function resolveScenePrimaryMedia(item, cacheDir) {
     if (IMAGE_EXT_MIMES[ext]) return { filePath: primaryAbs, mime: IMAGE_EXT_MIMES[ext], mediaKind: 'image' };
   }
 
+  let memoKey = '';
   if (scenePkgAbs && fs.existsSync(scenePkgAbs) && cacheDir) {
     fs.mkdirSync(cacheDir, { recursive: true });
     let pkgStat;
     try { pkgStat = fs.statSync(scenePkgAbs); } catch { pkgStat = null; }
     if (pkgStat && pkgStat.size <= 384 * 1024 * 1024) {
-      // v3 缓存键：引入多图层 scene.json RGBA 画家算法合成后自动淘汰旧单图层碎片缓存
-      const cacheKey = crypto.createHash('sha1').update(`v3:${scenePkgAbs}:${pkgStat.size}:${pkgStat.mtimeMs}`).digest('hex').slice(0, 16);
+      let prevStat = null;
+      if (previewAbs && fs.existsSync(previewAbs)) {
+        try { prevStat = fs.statSync(previewAbs); } catch { prevStat = null; }
+      }
+      // v4 缓存键：引入 3D 透视场景自动回退 preview 与低不透明 HUD 过滤，自动淘汰旧 v3 破损黑底缓存
+      const cacheKey = crypto.createHash('sha1').update(`v4:${scenePkgAbs}:${pkgStat.size}:${pkgStat.mtimeMs}`).digest('hex').slice(0, 16);
+      memoKey = `v4:${cacheDir}:${cacheKey}:${previewAbs || ''}:${prevStat?.mtimeMs || 0}`;
+      if (sceneResolutionMemo.has(memoKey)) {
+        const memoHit = sceneResolutionMemo.get(memoKey);
+        if (!memoHit || (memoHit.filePath && fs.existsSync(memoHit.filePath))) {
+          return memoHit;
+        }
+        sceneResolutionMemo.delete(memoKey);
+      }
       for (const [ext, mime, mediaKind] of [
         ['.mp4', 'video/mp4', 'video'],
         ['.webm', 'video/webm', 'video'],
@@ -1499,8 +1565,15 @@ export function resolveScenePrimaryMedia(item, cacheDir) {
         ['.webp', 'image/webp', 'image'],
       ]) {
         const cached = path.join(cacheDir, `scene_${cacheKey}${ext}`);
-        if (fs.existsSync(cached)) return { filePath: cached, mime, mediaKind };
+        if (fs.existsSync(cached)) return rememberSceneResolution(memoKey, { filePath: cached, mime, mediaKind });
       }
+
+      const writeAndCache = (ext, buf, mime, mediaKind) => {
+        const outPath = path.join(cacheDir, `scene_${cacheKey}${ext}`);
+        fs.writeFileSync(outPath, buf);
+        pruneWallpaperCacheDir(cacheDir, { keepPath: outPath });
+        return rememberSceneResolution(memoKey, { filePath: outPath, mime, mediaKind });
+      };
 
       try {
         const pkgBuf = fs.readFileSync(scenePkgAbs);
@@ -1510,103 +1583,100 @@ export function resolveScenePrimaryMedia(item, cacheDir) {
         for (const ent of entries) {
           const ext = path.extname(ent.path).toLowerCase();
           if (ext === '.mp4' || ext === '.webm') {
-            const outPath = path.join(cacheDir, `scene_${cacheKey}${ext}`);
-            fs.writeFileSync(outPath, ent.slice());
-            return { filePath: outPath, mime: VIDEO_EXT_MIMES[ext], mediaKind: 'video' };
+            return writeAndCache(ext, ent.slice(), VIDEO_EXT_MIMES[ext], 'video');
           }
         }
 
-        // 1.5 多图层 Scene 画家算法 RGBA Alpha 合成（根治 Issue #55 多图层人物/背景分离只显示单层局部问题）
+        // 1.5 多图层 Scene 画家算法 RGBA Alpha 合成（含 3D 透视场景识别，避免产出黑底 HUD 碎片）
+        const hasPreview = Boolean(prevStat);
         const composited = compositeScenePkgEntries(entries, {
           decodeTexBuffer,
           encodeRgbaToPng,
           isLikelyMaskOrHelperPath,
-          hasPreviewFallback: Boolean(previewAbs && fs.existsSync(previewAbs)),
+          hasPreviewFallback: hasPreview,
         });
         if (composited?.kind === 'video' && composited.buffer) {
-          const outPath = path.join(cacheDir, `scene_${cacheKey}.mp4`);
-          fs.writeFileSync(outPath, composited.buffer);
-          return { filePath: outPath, mime: 'video/mp4', mediaKind: 'video' };
+          return writeAndCache('.mp4', composited.buffer, 'video/mp4', 'video');
         }
         if (composited?.kind === 'composited' && composited.pngBuffer) {
-          const outPath = path.join(cacheDir, `scene_${cacheKey}.png`);
-          fs.writeFileSync(outPath, composited.pngBuffer);
-          return { filePath: outPath, mime: 'image/png', mediaKind: 'image' };
+          return writeAndCache('.png', composited.pngBuffer, 'image/png', 'image');
         }
+        // 3D 透视场景在存在高清 preview 时直接跳过原始 3D UV 贴图提取，直接回退完整成品预览图
+        const skipRawTexFor3d = composited?.kind === 'unsupported_3d' && hasPreview;
 
-        const sceneHints = buildSceneTextureHints(entries);
+        const sceneHints = skipRawTexFor3d ? null : buildSceneTextureHints(entries);
 
         // 2. 扫描 .tex 纹理：结合真实不透明占比、scene.json 底层顺序与压缩体积（信息熵）综合选出主背景
         let bestOpaque = null;
         let bestTransparentFallback = null;
-        for (const ent of entries) {
-          const relLower = normalizePkgRelPath(ent.path);
-          if (!relLower.endsWith('.tex')) continue;
-          if (isLikelyMaskOrHelperPath(relLower)) continue;
-          if (sceneHints.hiddenTex.has(relLower) && !sceneHints.orderByTex.has(relLower)) continue;
-          let decoded;
-          try {
-            decoded = decodeTexBuffer(ent.slice());
-          } catch {
-            continue;
-          }
-          if (decoded.kind === 'video') {
-            const outPath = path.join(cacheDir, `scene_${cacheKey}.mp4`);
-            fs.writeFileSync(outPath, decoded.buffer);
-            return { filePath: outPath, mime: 'video/mp4', mediaKind: 'video' };
-          }
-          const w = decoded.width || 256;
-          const h = decoded.height || 256;
-          const aspect = Math.max(w / Math.max(1, h), h / Math.max(1, w));
-          const baseScore = w * h * ((w >= 512 || h >= 512) ? 2 : 1) * (aspect > 4 ? 0.25 : 1);
-          const payloadBytes = decoded.kind === 'encoded' ? (decoded.buffer?.length || 0) : (ent.size || 0);
-          const layerRank = sceneHints.orderByTex.has(relLower) ? sceneHints.orderByTex.get(relLower) : 9999;
-
-          if (decoded.opaqueRatio < 0.25) {
-            if (!bestTransparentFallback || baseScore > bestTransparentFallback.score) {
-              bestTransparentFallback = { decoded, score: baseScore, payloadBytes, layerRank };
+        if (!skipRawTexFor3d) {
+          for (const ent of entries) {
+            const relLower = normalizePkgRelPath(ent.path);
+            if (!relLower.endsWith('.tex')) continue;
+            if (isLikelyMaskOrHelperPath(relLower)) continue;
+            if (sceneHints.hiddenTex.has(relLower) && !sceneHints.orderByTex.has(relLower)) continue;
+            let decoded;
+            try {
+              decoded = decodeTexBuffer(ent.slice());
+            } catch {
+              continue;
             }
-            continue;
-          }
+            if (decoded.kind === 'video') {
+              return writeAndCache('.mp4', decoded.buffer, 'video/mp4', 'video');
+            }
+            const w = decoded.width || 256;
+            const h = decoded.height || 256;
+            const aspect = Math.max(w / Math.max(1, h), h / Math.max(1, w));
+            const baseScore = w * h * ((w >= 512 || h >= 512) ? 2 : 1) * (aspect > 4 ? 0.25 : 1);
+            const payloadBytes = decoded.kind === 'encoded' ? (decoded.buffer?.length || 0) : (ent.length || 0);
+            const layerRank = sceneHints.orderByTex.has(relLower) ? sceneHints.orderByTex.get(relLower) : 9999;
 
-          const opacityMult = decoded.opaqueRatio >= 0.9
-            ? 1.0
-            : (decoded.opaqueRatio >= 0.72 ? 0.55 : (decoded.opaqueRatio >= 0.5 ? 0.22 : 0.06));
-          // 底层优先加权（scene.json 中越靠前的背景图层权重略高）
-          const layerMult = layerRank === 0 ? 1.18 : (layerRank <= 2 ? 1.08 : 1.0);
-          // 信息量/体积微权（在同分辨率同不透明度平局时，数 MB 真背景稳定胜过几十 KB 局部遮挡层）
-          const bytesBonus = 1 + Math.min(0.28, Math.log10(Math.max(1, payloadBytes / 1024)) * 0.08);
-          const score = baseScore * opacityMult * layerMult * bytesBonus;
+            if (decoded.opaqueRatio < 0.25) {
+              if (!bestTransparentFallback || baseScore > bestTransparentFallback.score) {
+                bestTransparentFallback = { decoded, score: baseScore, payloadBytes, layerRank };
+              }
+              continue;
+            }
 
-          if (!bestOpaque) {
-            bestOpaque = { decoded, score, payloadBytes, layerRank };
-          } else {
-            const relDiff = Math.abs(score - bestOpaque.score) / Math.max(1, bestOpaque.score);
-            const isBetter = score > bestOpaque.score * 1.005
-              || (relDiff <= 0.005 && (
-                layerRank < bestOpaque.layerRank
-                || (layerRank === bestOpaque.layerRank && payloadBytes > bestOpaque.payloadBytes)
-              ));
-            if (isBetter) {
+            const opacityMult = decoded.opaqueRatio >= 0.9
+              ? 1.0
+              : (decoded.opaqueRatio >= 0.72 ? 0.55 : (decoded.opaqueRatio >= 0.5 ? 0.22 : 0.06));
+            // 底层优先加权（scene.json 中越靠前的背景图层权重略高）
+            const layerMult = layerRank === 0 ? 1.18 : (layerRank <= 2 ? 1.08 : 1.0);
+            // 信息量/体积微权（在同分辨率同不透明度平局时，数 MB 真背景稳定胜过几十 KB 局部遮挡层）
+            const bytesBonus = 1 + Math.min(0.28, Math.log10(Math.max(1, payloadBytes / 1024)) * 0.08);
+            const score = baseScore * opacityMult * layerMult * bytesBonus;
+
+            if (!bestOpaque) {
               bestOpaque = { decoded, score, payloadBytes, layerRank };
+            } else {
+              const relDiff = Math.abs(score - bestOpaque.score) / Math.max(1, bestOpaque.score);
+              const isBetter = score > bestOpaque.score * 1.005
+                || (relDiff <= 0.005 && (
+                  layerRank < bestOpaque.layerRank
+                  || (layerRank === bestOpaque.layerRank && payloadBytes > bestOpaque.payloadBytes)
+                ));
+              if (isBetter) {
+                bestOpaque = { decoded, score, payloadBytes, layerRank };
+              }
             }
           }
         }
 
         // 若 scene.json 为纯色底 + 多部件拆分场景且没有任何一张高不透明主底图，优先回退到完整成品预览图避免只显示碎片
         const shouldPreferPreview = Boolean(
-          previewAbs
-          && fs.existsSync(previewAbs)
+          !skipRawTexFor3d
+          && hasPreview
           && bestOpaque
           && bestOpaque.decoded.opaqueRatio < 0.72
           && (sceneHints.hasSolidBaseLayer || sceneHints.visibleImageLayerCount >= 3)
         );
-        const chosen = shouldPreferPreview ? null : (bestOpaque || (!previewAbs ? bestTransparentFallback : null));
+        const chosen = (skipRawTexFor3d || shouldPreferPreview)
+          ? null
+          : (bestOpaque || (!previewAbs ? bestTransparentFallback : null));
         if (chosen) {
           const buf = chosen.decoded.kind === 'rgba' ? chosen.decoded.materialize() : chosen.decoded.buffer;
-          const outPath = path.join(cacheDir, `scene_${cacheKey}${chosen.decoded.ext}`);
-          fs.writeFileSync(outPath, buf);
-          return { filePath: outPath, mime: chosen.decoded.mime, mediaKind: 'image' };
+          return writeAndCache(chosen.decoded.ext, buf, chosen.decoded.mime, 'image');
         }
       } catch {}
     }
@@ -1619,16 +1689,16 @@ export function resolveScenePrimaryMedia(item, cacheDir) {
         const ext = path.extname(name).toLowerCase();
         if (VIDEO_EXT_MIMES[ext]) {
           const fenced = resolveFencedPath(projectDir, name);
-          if (fenced) return { filePath: fenced, mime: VIDEO_EXT_MIMES[ext], mediaKind: 'video' };
+          if (fenced) return rememberSceneResolution(memoKey, { filePath: fenced, mime: VIDEO_EXT_MIMES[ext], mediaKind: 'video' });
         }
       }
     } catch {}
   }
   if (previewAbs && fs.existsSync(previewAbs)) {
     const ext = path.extname(previewAbs).toLowerCase();
-    return { filePath: previewAbs, mime: IMAGE_EXT_MIMES[ext] || 'image/jpeg', mediaKind: 'image' };
+    return rememberSceneResolution(memoKey, { filePath: previewAbs, mime: IMAGE_EXT_MIMES[ext] || 'image/jpeg', mediaKind: 'image' });
   }
-  return null;
+  return rememberSceneResolution(memoKey, null);
 }
 
 // ── Web 交互壁纸目录围栏打包器（生成自包含沙盒 srcdoc HTML） ────────────────
@@ -1708,11 +1778,40 @@ export function bundleWebWallpaperHtml(item, { maxTotalBytes = 18 * 1024 * 1024 
   var wrappedProps = {};
   Object.keys(initProps).forEach(function(k){ wrappedProps[k] = { value: initProps[k] }; });
   var audioCbs = [];
+  var wpState = { muted: true, volume: 0.4, paused: false };
+  function syncMediaNodes(){
+    try {
+      var nodes = document.querySelectorAll('audio,video');
+      for (var i = 0; i < nodes.length; i++) {
+        nodes[i].muted = wpState.muted;
+        nodes[i].volume = wpState.volume;
+        if (wpState.paused) { try { nodes[i].pause(); } catch (e) {} }
+      }
+    } catch (e) {}
+  }
+  window.addEventListener('message', function(ev){
+    var d = ev && ev.data;
+    if (!d || d.type !== 'hakimi-wp-control') return;
+    if (typeof d.muted === 'boolean') wpState.muted = d.muted;
+    if (typeof d.volume === 'number' && isFinite(d.volume)) wpState.volume = Math.max(0, Math.min(1, d.volume));
+    var prevPaused = wpState.paused;
+    if (typeof d.paused === 'boolean') wpState.paused = d.paused;
+    syncMediaNodes();
+    if (prevPaused !== wpState.paused && window.wallpaperPropertyListener && typeof window.wallpaperPropertyListener.setPaused === 'function') {
+      try { window.wallpaperPropertyListener.setPaused(wpState.paused); } catch (e) {}
+    }
+  });
+  document.addEventListener('play', function(ev){
+    var el = ev && ev.target;
+    if (!el || (el.tagName !== 'AUDIO' && el.tagName !== 'VIDEO')) return;
+    el.muted = wpState.muted;
+    el.volume = wpState.volume;
+  }, true);
   window.wallpaperRegisterAudioListener = function(cb){
     if (typeof cb === 'function') audioCbs.push(cb);
   };
   setInterval(function(){
-    if (!audioCbs.length || document.hidden) return;
+    if (!audioCbs.length || document.hidden || wpState.paused) return;
     var t = Date.now() / 650;
     var arr = new Array(128);
     for (var i = 0; i < 128; i++) {
@@ -1724,6 +1823,7 @@ export function bundleWebWallpaperHtml(item, { maxTotalBytes = 18 * 1024 * 1024 
     }
   }, 66);
   window.addEventListener('DOMContentLoaded', function(){
+    syncMediaNodes();
     if (window.wallpaperPropertyListener && typeof window.wallpaperPropertyListener.applyUserProperties === 'function') {
       try { window.wallpaperPropertyListener.applyUserProperties(wrappedProps); } catch (e) {}
     }
@@ -1881,7 +1981,16 @@ export function createWallpaperCatalogManager({
   function getItemById(id, { customFolders = [] } = {}) {
     const cleanId = String(id || '').trim();
     if (!cleanId) return null;
-    if (!lastScanAt) scan({ customFolders });
+    if (!lastScanAt) {
+      scan({ customFolders });
+    } else if (!itemMap.has(cleanId)) {
+      scan({ customFolders, force: false });
+      if (!itemMap.has(cleanId) && customFolders.length > 0) {
+        const prismInfo = discoverPrismStatus({ explicitDataDir: explicitPrismDataDir, homeDir });
+        const nextSig = [...new Set([...customFolders, ...(prismInfo.customFolders || [])])].join('|');
+        if (nextSig !== lastFoldersSig) scan({ customFolders, force: true });
+      }
+    }
     return itemMap.get(cleanId) || null;
   }
 

@@ -255,9 +255,9 @@ export function buildFactCheckDirective({
   if (effHasMedia) {
     const targetImgId = String(quotedTarget?.imageMessageId || quotedTarget?.messageId || '').trim();
     const imgTargetNote = targetImgId
-      ? `（若快照 preCachedImages 已提供 messageId="${targetImgId}" 的 filePath 可直接 read_file 查看，否则调用 qq_get_message_images 传入 messageId="${targetImgId}"）`
-      : '（若快照含 preCachedImages 可直接 read_file 查看，否则调用 qq_get_message_images）';
-    unpackHints.push(`先查看目标图片${imgTargetNote}，读取图片/新闻长图里的核心文字、发布账号与时间落款`);
+      ? `（调用 qq_get_message_images 传入 messageId="${targetImgId}"；若返回 [Resource offloaded to .../media_*]，必须再调 read_file 读该 media_* 路径真正看图；若快照已带 preCachedImages 且非 client-ls 模式也可直接 read_file）`
+      : '（调用 qq_get_message_images 查看；若返回 [Resource offloaded to .../media_*]，必须再调 read_file 读该 media_* 路径真正看图）';
+    unpackHints.push(`先真实查看目标图片${imgTargetNote}，读取图片/新闻长图里的核心文字、发布账号与时间落款，严禁未看清像素就凭群友历史记忆/共同梗盲猜`);
   }
 
   const quoteLockLines = [];
@@ -391,4 +391,86 @@ export function createFactCheckStore(stateDir) {
     listRecords,
     clearRecords,
   };
+}
+
+const IMAGE_READ_PATH_RE = /\.(?:png|jpe?g|webp|gif)(?:$|["'\s?#])/i;
+
+function extractToolPathArg(args) {
+  if (!args || typeof args !== 'object') return '';
+  return String(
+    args.Path ?? args.path ?? args.AbsolutePath ?? args.absolutePath ?? args.file_path ?? args.filePath ?? '',
+  ).trim();
+}
+
+/**
+ * 在工具调用阶段追踪当前求真任务是否尝试读取图片文件（read_file/view_file）。
+ */
+export function observeFactCheckToolCall(pendingFc, toolName, callId, args) {
+  if (!pendingFc || !pendingFc.hasMedia) return;
+  const name = String(toolName || '').trim().toLowerCase();
+  if ((name === 'read_file' || name === 'view_file') && callId != null) {
+    const p = extractToolPathArg(args);
+    if (p && IMAGE_READ_PATH_RE.test(p)) {
+      if (!(pendingFc._imageReadCallIds instanceof Set)) pendingFc._imageReadCallIds = new Set();
+      pendingFc._imageReadCallIds.add(String(callId));
+    }
+  }
+}
+
+/**
+ * 在工具回执阶段记录看图是否完成以及宿主是否将 MCP 图片落盘（[Resource offloaded to ...]）。
+ */
+export function observeFactCheckToolResult(pendingFc, toolName, callId, { isError = false, outputText = '' } = {}) {
+  if (!pendingFc || !pendingFc.hasMedia) return;
+  const cid = callId != null ? String(callId) : '';
+  if (cid && pendingFc._imageReadCallIds?.has(cid)) {
+    pendingFc._imageReadCallIds.delete(cid);
+    if (!isError) pendingFc.mediaReadInTurn = true;
+    return;
+  }
+  const name = String(toolName || '').trim().toLowerCase();
+  if (!isError && (name === 'qq_get_message_images' || name.endsWith('__qq_get_message_images') || name.endsWith('_qq_get_message_images'))) {
+    pendingFc.mediaFetched = true;
+    if (/Resource offloaded to/i.test(String(outputText || ''))) {
+      pendingFc.mediaOffloaded = true;
+    }
+  }
+}
+
+/**
+ * 判定一轮求真回复是否允许写入 24h 缓存：
+ * - 非图片求真：直接放行；
+ * - 图片求真：若存在实际 read_file 读图，或成功调过 qq_get_message_images 且未被宿主落盘，放行；
+ * - 若图片经宿主落盘后未被 read_file 读取，或整轮从未查图，拒绝入库以防盲猜结果污染 24h 缓存。
+ */
+export function evaluateFactCheckCacheEligibility(pendingFc) {
+  if (!pendingFc || typeof pendingFc !== 'object') return { allow: false, reason: 'missing' };
+  if (!pendingFc.hasMedia) return { allow: true, reason: 'text_only' };
+  if (pendingFc.mediaReadInTurn) return { allow: true, reason: 'media_read' };
+  if (pendingFc.mediaFetched && !pendingFc.mediaOffloaded) return { allow: true, reason: 'media_inline' };
+  if (pendingFc.mediaOffloaded) return { allow: false, reason: 'offloaded_media_unread' };
+  return { allow: false, reason: 'media_not_inspected' };
+}
+
+/**
+ * 在回合结束（所有 tool/result 轨迹消费完毕）时结算延迟的求真缓存入库。
+ */
+export function finalizeDeferredFactCheckCache(pendingFactCheckByKey, key, factCheckStore, log = () => {}) {
+  if (!pendingFactCheckByKey || !key) return null;
+  const pendingFc = pendingFactCheckByKey.get(key);
+  if (!pendingFc) return null;
+  pendingFc.turnActive = false;
+  if (!pendingFc.deferredSave) return null;
+  const payload = pendingFc.deferredSave;
+  pendingFactCheckByKey.delete(key);
+  const verdict = evaluateFactCheckCacheEligibility(pendingFc);
+  if (!verdict.allow) {
+    const desc = verdict.reason === 'offloaded_media_unread'
+      ? '图片经宿主落盘后未被 read_file 实际查看'
+      : '本轮未执行有效读图';
+    log(`[fact_check] 🛡️ 跳过写入 24h 缓存 (${key})：${desc}，防止盲猜结论污染缓存`);
+    return { saved: false, reason: verdict.reason };
+  }
+  const saved = factCheckStore?.saveRecord?.(payload) || null;
+  return { saved: Boolean(saved), reason: verdict.reason, record: saved };
 }

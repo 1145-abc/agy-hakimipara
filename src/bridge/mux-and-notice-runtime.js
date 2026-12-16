@@ -33,6 +33,7 @@ import {
 } from '../kaomoji-lib.js';
 import { shouldConvertReplyToAutoVoice, pickContextualAutoSticker } from '../group-enhancements.js';
 import { detectEmptyToolPromise, buildEmptyPromiseNudgePrompt } from '../empty-promise-guard.js';
+import { observeFactCheckToolCall, observeFactCheckToolResult, finalizeDeferredFactCheckCache } from '../fact-check.js';
 import { SENSITIVE_RE } from '../sensitive.js';
 
 export function createMuxAndNoticeRuntime({
@@ -77,6 +78,8 @@ export function createMuxAndNoticeRuntime({
   sqliteMemory,
   elasticRollover,
   botPermissions,
+  factCheckStore = null,
+  pendingFactCheckByKey = null,
   runtimeMetrics,
   withTimeout,
   convKey,
@@ -482,12 +485,16 @@ export function createMuxAndNoticeRuntime({
               const startedAt = Number(frame.event.time);
               v2TurnStartAt.set(frame.sessionId, timing && startedAt >= timing.enqueuedAt ? startedAt : Date.now());
               turnLeaseNoted.delete(frame.sessionId);
+              const fcStart = key ? pendingFactCheckByKey?.get(key) : null;
+              if (fcStart) fcStart.turnActive = true;
             }
             if (frame.event.type === 'tool/call') {
               const toolName = String(frame.event.data?.name ?? '');
               if (toolName && !isSendToolName(toolName)) nonSendToolCounts.set(frame.sessionId, (nonSendToolCounts.get(frame.sessionId) || 0) + 1);
               const callId = frame.event.data?.callId;
-              const args = sanitizeToolArgs(frame.event.data?.arguments ?? frame.event.data?.input ?? frame.event.data);
+              const rawArgs = frame.event.data?.arguments ?? frame.event.data?.input ?? frame.event.data;
+              if (key) observeFactCheckToolCall(pendingFactCheckByKey?.get(key), toolName, callId, rawArgs);
+              const args = sanitizeToolArgs(rawArgs);
               appendToolLog({ type: 'call', time: new Date().toISOString(), key, sessionId: frame.sessionId, tool: toolName, args });
               if (callId != null) {
                 if (isSendToolName(toolName)) {
@@ -512,6 +519,7 @@ export function createMuxAndNoticeRuntime({
               const resultBlock = frame.event.data?.message?.content?.[0];
               const resultError = frame.event.data?.message?.isError === true || resultBlock?.isError === true;
               const errorText = resultError ? String(resultBlock?.text ?? resultBlock?.error ?? frame.event.data?.message?.error ?? '') : '';
+              if (key) observeFactCheckToolResult(pendingFactCheckByKey?.get(key), toolName, callId, { isError: resultError, outputText: String(resultBlock?.text ?? '') });
               appendToolLog({
                 type: 'result',
                 time: new Date().toISOString(),
@@ -1429,7 +1437,10 @@ export function createMuxAndNoticeRuntime({
               v2TurnStartAt.delete(frame.sessionId);
               collectors.delete(frame.sessionId);
               turnLeaseNoted.delete(frame.sessionId);
-              if (key) botPermissions.resetTurnCounters(key);
+              if (key) {
+                finalizeDeferredFactCheckCache(pendingFactCheckByKey, key, factCheckStore, log);
+                botPermissions.resetTurnCounters(key);
+              }
               const sendToolSucceeded = sendToolSucceededSessions.has(frame.sessionId);
               const turnNonSendTools = nonSendToolCounts.get(frame.sessionId) || 0;
               nonSendToolCounts.delete(frame.sessionId);

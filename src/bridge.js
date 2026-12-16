@@ -1746,6 +1746,7 @@ async function main() {
     biliRuntime, replyInfoCache, messageMediaStore, seenForwardIds, markReadCalledKeys,
     wakeConfigUpdatedKeys, wakeConfigMissCount, pendingWakeKeys, activeTurnReadOnlyLeases,
     hostLookupUsedKeys, activeWaits, sqliteMemory, elasticRollover, botPermissions, sessionRegistry,
+    factCheckStore, pendingFactCheckByKey,
     runtimeMetrics, withTimeout, convKey, canonicalV2Key, saveSocialV2State, getSocialV2State,
     sendToQQ, sendBurstToQQ, planSocialTimeline, lastSendSucceeded, markTurnStarted,
     markTurnDelivered, refreshMode, refreshPresetList, reconcileSessionPolicies,

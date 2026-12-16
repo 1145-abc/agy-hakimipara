@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { extractAndStripHakimiScoreBlocks } from '../v2-hybrid-speedup.js';
+import { evaluateFactCheckCacheEligibility } from '../fact-check.js';
 
 export function createSnapshotAndNoticesRuntime({
   STATE_DIR,
@@ -233,14 +234,25 @@ export function createSnapshotAndNoticesRuntime({
     }
     const pendingFc = pendingFactCheckByKey.get(key);
     if (pendingFc && (now - pendingFc.at) < 10 * 60_000 && joinedSent.includes('【基米求真】')) {
-      factCheckStore.saveRecord({
+      const savePayload = {
         fingerprint: pendingFc.fingerprint || '',
         sessionKey: key,
         mode: pendingFc.mode || 'manual',
         preview: pendingFc.preview || joinedSent.slice(0, 80),
         reply: joinedSent,
-      });
-      pendingFactCheckByKey.delete(key);
+      };
+      if (pendingFc.hasMedia && pendingFc.turnActive && !pendingFc.mediaReadInTurn) {
+        // 等待本轮 turn/end 消费完全部 tool/result 轨迹后再决定是否入库，避免异步轨迹轮询竞态与落盘盲猜污染缓存
+        pendingFc.deferredSave = savePayload;
+      } else {
+        const elig = evaluateFactCheckCacheEligibility(pendingFc);
+        if (elig.allow) {
+          factCheckStore.saveRecord(savePayload);
+        } else {
+          log(`[fact_check] 🛡️ 跳过写入 24h 缓存 (${key})：${elig.reason === 'offloaded_media_unread' ? '图片经宿主落盘后未被 read_file 查看' : '本轮未执行有效读图'}`);
+        }
+        pendingFactCheckByKey.delete(key);
+      }
     }
     if (joinedSent.includes('【汤底揭晓】') && trpgStore?.tabletop?.settleSolvedSoup) {
       trpgStore.tabletop.settleSolvedSoup(key);

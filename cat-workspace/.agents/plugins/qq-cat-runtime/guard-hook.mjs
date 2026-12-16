@@ -205,7 +205,7 @@ function isAllowedGenerateImageRef(rawPath, currentConvId = '') {
   const check = (candidate) => {
     if (!ALLOWED_GEN_IMG_EXT_RE.test(candidate)) return false;
     const inBrain = brainRoots.some((root) => isBrainPathWithinCurrentConv(root, candidate, currentConvId))
-      && !candidate.split(/[\\/]+/).includes('.system_generated');
+      && (!candidate.split(/[\\/]+/).includes('.system_generated') || isAllowedOffloadedMediaPath(candidate, currentConvId));
     const inRepoAssets = isWithinDir(REPO_ASSETS_DIR, candidate) || isAllowedCatAvatarFile(candidate);
     const inRefImages = isDirectChildInAnyDir(refImageDirs, candidate);
     const inMediaCache = isDirectChildInAnyDir(mediaCacheDirs, candidate);
