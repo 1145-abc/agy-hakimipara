@@ -897,6 +897,7 @@ function setV2MainTab(targetTab, { animate = true } = {}) {
   // Read-Before-Write：在下方切换面板 hidden 之前先行读取标签几何信息启动滑块，消除强制同步重排
   document.getElementById('v2MainTabs')?.__lgSeg?.sync();
   const v2Sec = document.getElementById('section-social-v2');
+  const addonsNav = document.getElementById('v2AddonsSubTabs');
   const factSec = document.getElementById('section-v2-factcheck');
   const trpgSec = document.getElementById('section-v2-trpg');
   const qzoneSec = document.getElementById('section-v2-qzone');
@@ -910,6 +911,7 @@ function setV2MainTab(targetTab, { animate = true } = {}) {
 
   let shownPanel = null;
   const showAddons = onV2Page && nextTab === 'addons';
+  const activeAddon = typeof currentV2AddonTab === 'string' && currentV2AddonTab ? currentV2AddonTab : 'section-v2-factcheck';
   const shouldAnim = Boolean(animate && onV2Page && motion.changed && typeof window.transitionSubTabPanels === 'function');
   const applyDom = () => {
     if (v2Sec) {
@@ -921,9 +923,27 @@ function setV2MainTab(targetTab, { animate = true } = {}) {
       panel.hidden = !match;
       if (match) shownPanel = panel;
     });
-    if (factSec) factSec.hidden = !showAddons;
-    if (trpgSec) trpgSec.hidden = !showAddons;
-    if (qzoneSec) qzoneSec.hidden = !showAddons;
+    if (addonsNav) {
+      addonsNav.hidden = !showAddons;
+      if (showAddons) {
+        addonsNav.querySelectorAll('[data-v2-addon-tab]').forEach((b) => {
+          const on = b.dataset.v2AddonTab === activeAddon;
+          b.classList.toggle('is-active', on);
+          b.setAttribute('aria-selected', String(on));
+        });
+        if (!addonsNav.__lgSeg && typeof mountLiquidSegmented === 'function') {
+          mountLiquidSegmented(addonsNav, {
+            itemSelector: '[data-v2-addon-tab]',
+            activeClass: 'is-active',
+            onPick: (btn) => { if (btn?.dataset?.v2AddonTab) setV2AddonTab(btn.dataset.v2AddonTab); },
+          });
+        }
+        addonsNav.__lgSeg?.sync?.({ immediate: true });
+      }
+    }
+    if (factSec) factSec.hidden = !(showAddons && activeAddon === 'section-v2-factcheck');
+    if (trpgSec) trpgSec.hidden = !(showAddons && activeAddon === 'section-v2-trpg');
+    if (qzoneSec) qzoneSec.hidden = !(showAddons && activeAddon === 'section-v2-qzone');
     if (nextTab === 'features') {
       const hubBody = document.getElementById('v2HubBody');
       const hasExistingCards = Boolean(hubBody && hubBody.children && hubBody.children.length > 0);
@@ -1722,6 +1742,7 @@ window.revealSectionInSubTabs = function (page, sectionOrTargetId) {
   }
   if (page === 'social-v2') {
     if (sectionOrTargetId === 'section-v2-factcheck' || sectionOrTargetId === 'section-v2-trpg' || sectionOrTargetId === 'section-v2-qzone') {
+      currentV2AddonTab = sectionOrTargetId;
       setV2MainTab('addons', { animate: false });
     }
     return;
@@ -1741,6 +1762,33 @@ window.revealSectionInSubTabs = function (page, sectionOrTargetId) {
 };
 window.applyPageSubTab = applyPageSubTab;
 window.setV2MainTab = setV2MainTab;
+
+var currentV2AddonTab = currentV2AddonTab || 'section-v2-factcheck';
+function setV2AddonTab(targetId, { animate = true } = {}) {
+  const valid = ['section-v2-factcheck', 'section-v2-qzone', 'section-v2-trpg'];
+  const next = valid.includes(targetId) ? targetId : 'section-v2-factcheck';
+  currentV2AddonTab = next;
+  const bar = document.getElementById('v2AddonsSubTabs');
+  if (bar) {
+    bar.querySelectorAll('[data-v2-addon-tab]').forEach((b) => {
+      const on = b.dataset.v2AddonTab === next;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-selected', String(on));
+    });
+    bar.__lgSeg?.sync?.({ immediate: !animate });
+  }
+  const onAddons = (typeof currentConsolePage === 'string' && currentConsolePage === 'social-v2') && currentV2MainTab === 'addons';
+  for (const id of valid) {
+    const el = document.getElementById(id);
+    if (el) el.hidden = !(onAddons && id === next);
+  }
+}
+window.setV2AddonTab = setV2AddonTab;
+document.getElementById('v2AddonsSubTabs')?.addEventListener('click', (ev) => {
+  const btn = ev.target?.closest?.('[data-v2-addon-tab]');
+  if (!btn) return;
+  setV2AddonTab(btn.dataset.v2AddonTab);
+});
 
 (function mountPageJumpNavs() {
   document.querySelectorAll('.page-jump-nav').forEach((nav) => {

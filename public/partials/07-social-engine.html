@@ -27,7 +27,7 @@
       </div>
 
       <div class="v2-main-panel" id="v2PanelWake" data-v2-panel="wake">
-      <div class="v2-overhead-card" id="v2PromptOverheadCard">
+      <div class="v2-overhead-card" id="v2PromptOverheadCard" data-dev-only="1">
         <div class="v2-oh-main">
           <div class="v2-oh-head">
             <span>每轮提示词附加开销</span>
@@ -164,23 +164,6 @@
           </div>
         </div>
 
-        <div id="v2WakeMonitorPanel" class="wake-monitor-panel">
-          <div class="wake-monitor-head">
-            <div>
-              <strong style="font-size:13px">各群唤醒状态</strong>
-              <span class="meta u-ml-8" id="v2WakeMonitorSummary">点击刷新查看各群实际生效状态</span>
-            </div>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-              <span class="meta" id="v2SliderMsg" role="status"></span>
-              <button type="button" class="small" id="v2ApplyWakeSlidersBtn" title="滑块拖动后已自动保存并同步到默认群聊；点击此按钮可将曾单独调过概率/上限的群也统一重置为当前全局值">重置单群微调并同步全群</button>
-              <button type="button" class="small" id="v2WakeMonitorRefresh">刷新监控</button>
-            </div>
-          </div>
-          <div id="v2WakeMonitorList" class="wake-monitor-list">
-            <div class="meta">加载各群唤醒状态中…</div>
-          </div>
-        </div>
-
         <div id="v2SmartChimeSection" class="sc-section-wrap">
           <div class="sc-sliders-card" id="v2SmartChimeSlidersCard">
             <div class="sc-slider-cell" title="未被 @ 或叫名字时，开启新话题插话的概率。">
@@ -287,6 +270,23 @@
           </div>
             </div>
           </details>
+        </div>
+
+        <div id="v2WakeMonitorPanel" class="wake-monitor-panel">
+          <div class="wake-monitor-head">
+            <div>
+              <strong style="font-size:13px">各群唤醒状态</strong>
+              <span class="meta u-ml-8" id="v2WakeMonitorSummary">点击刷新查看各群实际生效状态</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span class="meta" id="v2SliderMsg" role="status"></span>
+              <button type="button" class="small" id="v2ApplyWakeSlidersBtn" title="滑块拖动后已自动保存并同步到默认群聊；点击此按钮可将曾单独调过概率/上限的群也统一重置为当前全局值">重置单群微调并同步全群</button>
+              <button type="button" class="small" id="v2WakeMonitorRefresh">刷新监控</button>
+            </div>
+          </div>
+          <div id="v2WakeMonitorList" class="wake-monitor-list">
+            <div class="meta">加载各群唤醒状态中…</div>
+          </div>
         </div>
 
         <div id="section-context-guard" class="wake-monitor-panel">
@@ -427,7 +427,7 @@
           </div>
         </div>
 
-        <details class="settings-group u-mt-12" data-v2-config-scope>
+        <details class="settings-group u-mt-12" data-v2-config-scope data-dev-only="1">
           <summary>唤醒推荐值（给 AI 的默认潜水与触发建议）</summary>
           <div class="settings-content">
             <div class="row">
@@ -458,7 +458,7 @@
           </div>
         </details>
 
-        <details class="settings-group" data-v2-config-scope>
+        <details class="settings-group" data-v2-config-scope data-dev-only="1">
           <summary>唤醒硬限制（频控上限、合并窗口与沉睡前观察）</summary>
           <div class="settings-content">
             <div class="row" style="display:none">
@@ -1167,6 +1167,12 @@
         </div>
       </div>
     </section>
+
+    <div class="v2-main-tabs v2-addons-tabs span-all" id="v2AddonsSubTabs" data-page="social-v2" role="tablist" aria-label="扩展与玩法切换" hidden>
+      <button type="button" class="v2-main-tab is-active" data-v2-addon-tab="section-v2-factcheck" role="tab" aria-selected="true"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.8"/><path d="m20 20-3.6-3.6"/></svg>基米求真</button>
+      <button type="button" class="v2-main-tab" data-v2-addon-tab="section-v2-qzone" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.2 14.7 8.7l6.1.9-4.4 4.3 1 6.1L12 17.1 6.6 20l1-6.1-4.4-4.3 6.1-.9Z"/></svg>QQ 空间</button>
+      <button type="button" class="v2-main-tab" data-v2-addon-tab="section-v2-trpg" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="9" cy="9" r="1.2" fill="currentColor"/><circle cx="15" cy="9" r="1.2" fill="currentColor"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/><circle cx="9" cy="15" r="1.2" fill="currentColor"/><circle cx="15" cy="15" r="1.2" fill="currentColor"/></svg>TRPG 跑团</button>
+    </div>
 
     <section id="section-v2-factcheck" data-page="social-v2" class="card span-all">
       <div class="bili-section-head">

@@ -1452,14 +1452,17 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   }
   if (page === 'social-v2' && typeof setV2MainTab === 'function') {
     if (target === 'section-v2-factcheck' || target === 'section-v2-trpg' || target === 'section-v2-qzone') {
+      if (typeof setV2AddonTab === 'function') setV2AddonTab(target, { animate: false });
       setV2MainTab('addons', { animate: false });
     } else {
       setV2MainTab(typeof currentV2MainTab === 'string' ? currentV2MainTab : 'wake', { animate: false });
     }
   } else {
+    const addonsNav = document.getElementById('v2AddonsSubTabs');
     const factSec = document.getElementById('section-v2-factcheck');
     const trpgSec = document.getElementById('section-v2-trpg');
     const qzoneSec = document.getElementById('section-v2-qzone');
+    if (addonsNav) addonsNav.hidden = true;
     if (factSec) factSec.hidden = true;
     if (trpgSec) trpgSec.hidden = true;
     if (qzoneSec) qzoneSec.hidden = true;

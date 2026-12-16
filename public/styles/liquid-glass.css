@@ -6965,3 +6965,12 @@ html[data-optics-preset="crystal"][data-theme="dark"]:not([data-theme-variant^="
 [data-theme="dark"] #section-social-v2 #v2SpeedPills.v2-main-tabs button.v2-speed-pill.is-active {
   color: #9ec5ff !important;
 }
+.v2-addons-tabs {
+  display: inline-flex;
+  width: fit-content;
+  max-width: 100%;
+  padding: 3.5px;
+  gap: 3px;
+  margin: 0 0 2px;
+}
+.v2-addons-tabs[hidden] { display: none !important; }

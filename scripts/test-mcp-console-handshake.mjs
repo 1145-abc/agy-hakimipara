@@ -576,7 +576,7 @@ test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二�
   assert.equal(panel.getEl('section-v2-factcheck').hidden, true, '发言模式默认分栏不应堆叠求真卡');
   assert.equal(panel.getEl('section-v2-trpg').hidden, true, '发言模式默认分栏不应堆叠骰娘卡');
   panel.win.revealSectionInSubTabs('social-v2', 'section-v2-trpg');
-  assert.equal(panel.getEl('section-v2-factcheck').hidden, false);
+  assert.equal(panel.getEl('section-v2-factcheck').hidden, true);
   assert.equal(panel.getEl('section-v2-trpg').hidden, false);
 
   // 3) v3.5.0-beta.14 侧边栏零截断双行品牌头与运行总览 Bento 紧凑排布校验
