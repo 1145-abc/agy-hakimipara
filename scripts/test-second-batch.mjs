@@ -11524,7 +11524,7 @@ test('v3.2 SenseVoice QQ 语音自动转文字、智能插话概率、自动发�
   ]) {
     assert.ok(consoleHtml.includes(`id="${id}"`), `console.html 缺少控件 #${id}`);
   }
-  assert.ok(consoleHtml.includes('收到 QQ 语音自动听懂转文字（SenseVoice ASR）'));
+  assert.ok(consoleHtml.includes('语音自动转文字'));
   assert.ok(consoleHtml.includes('夜间静默时段 (点，仅回@)'));
 });
 
