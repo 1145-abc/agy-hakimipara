@@ -12,7 +12,7 @@ import net from 'node:net';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { safeFetchBuffer, validateFetchUrl } from './safe-fetch.js';
-import { proxyAwareFetch } from './system-proxy.js';
+import { clearProxyTunnelPool, proxyAwareFetch, resetSystemProxyCache } from './system-proxy.js';
 
 async function readResponseBytesLimited(res, maxBytes, label = '响应体') {
   const limit = Math.max(1024, Number(maxBytes) || (15 * 1024 * 1024));
@@ -65,7 +65,7 @@ export const DEFAULT_STUDIO_CONFIG = Object.freeze({
   provider: 'agy-native',
   apiBaseUrl: '',
   apiKey: '',
-  model: 'gpt-image-1',
+  model: 'gpt-image-2.6-flare',
   comfyuiBaseUrl: 'http://127.0.0.1:8188',
   comfyuiCheckpoint: '',
   comfyuiNegativePrompt: 'lowres, bad anatomy, bad hands, text, error, blurry, watermark, extra fingers',
@@ -217,7 +217,10 @@ export function normalizeStudioConfig(raw = {}, prev = DEFAULT_STUDIO_CONFIG) {
   const rawProv = String(src.provider !== undefined ? src.provider : (base.provider || 'agy-native')).trim();
   const provider = ['agy-native', 'codex', 'openai-compat', 'comfyui'].includes(rawProv) ? rawProv : 'agy-native';
   const apiBaseUrl = sanitizeRefText(src.apiBaseUrl !== undefined ? src.apiBaseUrl : base.apiBaseUrl, 300).replace(/\/+$/, '');
-  const model = sanitizeRefText(src.model !== undefined ? src.model : (base.model || 'gpt-image-1'), 120) || 'gpt-image-1';
+  const model = sanitizeRefText(
+    src.model !== undefined ? src.model : (base.model || DEFAULT_STUDIO_CONFIG.model),
+    120,
+  ) || DEFAULT_STUDIO_CONFIG.model;
   const comfyuiBaseUrl = sanitizeRefText(
     src.comfyuiBaseUrl !== undefined ? src.comfyuiBaseUrl : (base.comfyuiBaseUrl || DEFAULT_STUDIO_CONFIG.comfyuiBaseUrl),
     300,
@@ -313,10 +316,13 @@ export function shouldAttachSelfRefForMessage({
   return true;
 }
 
+export const DEFAULT_OPENAI_COMPAT_IMAGE_BASE_URL = 'https://api.openai.com/v1';
+
 function resolveOpenAiCompatEndpoint(baseUrl) {
+  const rawInput = String(baseUrl ?? '').trim() || DEFAULT_OPENAI_COMPAT_IMAGE_BASE_URL;
   let parsedBase;
   try {
-    parsedBase = new URL(String(baseUrl || '').trim());
+    parsedBase = new URL(rawInput);
   } catch {
     throw new Error('OpenAI 兼容接口 Base URL 无效');
   }
@@ -328,6 +334,19 @@ function resolveOpenAiCompatEndpoint(baseUrl) {
   }
   const normalizedBase = parsedBase.href.replace(/\/+$/, '');
   return /\/v1$/i.test(normalizedBase) ? normalizedBase : `${normalizedBase}/v1`;
+}
+
+function isTransientImageFetchError(err) {
+  if (!err) return false;
+  const name = String(err?.name || '');
+  if (name === 'TimeoutError' || name === 'AbortError') return false;
+  if (err?.isProxyConnectError === true) return true;
+  const code = String(err?.code || err?.cause?.code || '');
+  if (/^(?:ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT)$/i.test(code)) {
+    return true;
+  }
+  const msg = String(err?.message || '') + ' ' + String(err?.cause?.message || '');
+  return /fetch failed|socket hang up|ECONNRESET|unexpected end of file|connect proxy|连接代理超时|代理 CONNECT/i.test(msg);
 }
 
 const IMAGE_MODEL_HINT_RE = /image|flux|dall-e|sdxl|sd3|kolors|cogview|wanx|imagen|recraft|ideogram|midjourney|seedream|jimeng|grok-2-image|nano-banana|gemini-.*image/i;
@@ -402,60 +421,91 @@ export async function generateImageViaOpenAiCompat({
   baseUrl,
   apiKey,
   authToken,
-  model = 'gpt-image-1',
+  model = DEFAULT_STUDIO_CONFIG.model,
   prompt,
   referenceImages = [],
   shape = '1:1 square',
   outputDir,
   fetchImpl = proxyAwareFetch,
-  timeoutMs = 90_000,
+  timeoutMs = 160_000,
 } = {}) {
   const cleanPrompt = String(prompt || '').trim();
   if (!cleanPrompt) throw new Error('prompt 不能为空');
   const cleanKey = String(apiKey || authToken || '').trim();
   if (!cleanKey) throw new Error('AGY 生图工作室尚未配置 OpenAI 兼容接口密钥');
   const endpointRoot = resolveOpenAiCompatEndpoint(baseUrl);
+  const cleanModel = String(model || DEFAULT_STUDIO_CONFIG.model).trim() || DEFAULT_STUDIO_CONFIG.model;
+  // gpt-image-* 系列默认返回 b64_json，传入 response_format 会触发上游 400 Unknown parameter
+  const omitResponseFormat = /^gpt-image/i.test(cleanModel);
   const size = shape.includes('16:9')
     ? '1536x1024'
     : (shape.includes('9:16') ? '1024x1536' : '1024x1024');
 
   const refs = Array.isArray(referenceImages) ? referenceImages.filter((r) => Buffer.isBuffer(r?.buffer)).slice(0, 3) : [];
   const startedAt = Date.now();
-  let res;
+  const totalBudgetMs = Math.max(5000, Number(timeoutMs) || 160_000);
 
-  if (refs.length > 0) {
-    const fd = new FormData();
-    fd.append('model', String(model || 'gpt-image-1').trim());
-    fd.append('prompt', cleanPrompt.slice(0, 3000));
-    fd.append('size', size);
-    fd.append('n', '1');
-    for (let i = 0; i < refs.length; i += 1) {
-      const mime = refs[i].mimeType || 'image/png';
-      const ext = MIME_TO_EXT[mime] || '.png';
-      fd.append('image', new Blob([refs[i].buffer], { type: mime }), `ref_${i + 1}${ext}`);
+  const sendOnce = async (_attemptIdx, { forceGenerationsOnly = false } = {}) => {
+    const elapsed = Date.now() - startedAt;
+    const remMs = Math.max(4000, totalBudgetMs - elapsed);
+    if (refs.length > 0 && !forceGenerationsOnly) {
+      const fd = new FormData();
+      fd.append('model', cleanModel);
+      fd.append('prompt', cleanPrompt.slice(0, 3000));
+      fd.append('size', size);
+      fd.append('n', '1');
+      for (let i = 0; i < refs.length; i += 1) {
+        const mime = refs[i].mimeType || 'image/png';
+        const ext = MIME_TO_EXT[mime] || '.png';
+        fd.append('image', new Blob([refs[i].buffer], { type: mime }), `ref_${i + 1}${ext}`);
+      }
+      return fetchImpl(`${endpointRoot}/images/edits`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${cleanKey}` },
+        body: fd,
+        signal: AbortSignal.timeout(remMs),
+      });
     }
-    res = await fetchImpl(`${endpointRoot}/images/edits`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${cleanKey}` },
-      body: fd,
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-  } else {
-    res = await fetchImpl(`${endpointRoot}/images/generations`, {
+    return fetchImpl(`${endpointRoot}/images/generations`, {
       method: 'POST',
       headers: {
         authorization: `Bearer ${cleanKey}`,
         'content-type': 'application/json',
       },
       body: JSON.stringify({
-        model: String(model || 'gpt-image-1').trim(),
+        model: cleanModel,
         prompt: cleanPrompt.slice(0, 3000),
         size,
         n: 1,
-        response_format: 'b64_json',
+        ...(omitResponseFormat ? {} : { response_format: 'b64_json' }),
       }),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: AbortSignal.timeout(remMs),
     });
+  };
+
+  let res;
+  try {
+    res = await sendOnce(0);
+  } catch (firstErr) {
+    const canRetry = isTransientImageFetchError(firstErr) && (Date.now() - startedAt + 4500) < totalBudgetMs;
+    if (!canRetry) throw firstErr;
+    if (fetchImpl === proxyAwareFetch) {
+      resetSystemProxyCache();
+      clearProxyTunnelPool();
+    }
+    await new Promise((r) => setTimeout(r, 350));
+    res = await sendOnce(1);
+  }
+
+  // 部分第三方 OpenAI 兼容生图网关（如 gpt-image-2.6-flare 中转）仅实现 /v1/images/generations，
+  // 当自动附带本人主设参考图走到 /v1/images/edits 返回 404/405/501 时，自动无感降级为纯文生图重试一次。
+  if (
+    refs.length > 0
+    && (res.status === 404 || res.status === 405 || res.status === 501)
+    && (Date.now() - startedAt + 4500) < totalBudgetMs
+  ) {
+    try { await res.body?.cancel?.(); } catch {}
+    res = await sendOnce(1, { forceGenerationsOnly: true });
   }
 
   const rawBuf = await readResponseBytesLimited(res, 32 * 1024 * 1024, '生图接口响应');

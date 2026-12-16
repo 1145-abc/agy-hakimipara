@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { CODE_ROOT } from '../runtime-paths.js';
 import { applySystemProxyToEnv } from '../system-proxy.js';
 import { readJsonSafe } from './prompt-budget-and-preview.js';
 
@@ -382,12 +383,21 @@ export function buildAgyCliEnv({
   if (dataDir && !safeBase.QQ_CAT_DATA_DIR) {
     safeBase.QQ_CAT_DATA_DIR = path.resolve(String(dataDir));
   }
+  if (CODE_ROOT && !safeBase.QQ_CAT_CODE_DIR) {
+    safeBase.QQ_CAT_CODE_DIR = CODE_ROOT;
+  }
   const normalizedBotHome = (botAgyHome && typeof botAgyHome === 'object')
     ? (botAgyHome.enabled ? String(botAgyHome.effectiveHome || '') : '')
     : String(botAgyHome || '');
   const effectiveHome = String(normalizedBotHome || safeBase.BOT_AGY_HOME || '').trim();
   if (effectiveHome) {
     const absHome = path.resolve(effectiveHome);
+    if (!safeBase.QQ_CAT_REAL_HOME) {
+      const priorHome = String(safeBase.HOME || safeBase.USERPROFILE || os.homedir() || '').trim();
+      if (priorHome && path.resolve(priorHome) !== absHome) {
+        safeBase.QQ_CAT_REAL_HOME = path.resolve(priorHome);
+      }
+    }
     try { fs.mkdirSync(absHome, { recursive: true }); } catch {}
     safeBase.HOME = absHome;
     safeBase.USERPROFILE = absHome;

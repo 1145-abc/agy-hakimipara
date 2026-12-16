@@ -56,6 +56,7 @@ import {
 } from '../role-card.js';
 import { computeRoleContentSha256 } from '../role-cocreate-and-share.js';
 import { filterRealFriends } from '../contacts-filter.js';
+import { maskWhaleWebhookConfig } from '../whale-wechat-adapter.js';
 
 const AGY_DEFAULT_MODEL = DEFAULT_AGY_MODEL;
 const AGY_DEFAULT_EFFORT = 'low';
@@ -95,7 +96,7 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
         },
         consolePort: ctx.boundBridgePort,
         reverseWsUrl: `ws://127.0.0.1:${ctx.boundBridgePort}${ob.reversePath}`,
-        presets: ONEBOT_PRESETS,
+        presets: ONEBOT_PRESETS.filter((p) => !p.hiddenInOnebotOnboarding),
         modes: ONEBOT_MODES,
         health: ctx.onebotHealthSnapshot(),
         self: bot?.selfInfo || (ctx.selfUserId ? { user_id: ctx.selfUserId, nickname: ctx.selfDisplayName } : null),
@@ -362,7 +363,11 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
     if (req.method === 'GET' && url.pathname === '/api/onebot/contacts') {
       const qqAvailable = Boolean(bot.isConnected || cfg.onebot?.httpUrl);
       const wxAvailable = Boolean(ctx.wechatBot?.isConnected);
-      if (!qqAvailable && !wxAvailable) {
+      const whaleAvailable = Boolean(
+        ctx.whaleWechatAdapter
+        && (ctx.whaleWechatAdapter.isOnline?.() || ctx.whaleWechatAdapter.hasMappedContacts?.()),
+      );
+      if (!qqAvailable && !wxAvailable && !whaleAvailable) {
         sendJson({ ok: false, connected: false, error: 'QQ 与微信均尚未连接，请先完成第 2 步连接或启动微信通道后再拉取列表' });
         return true;
       }
@@ -404,6 +409,25 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
           groups.push({
             group_id: gid,
             group_name: `[微信] ${String(g.group_name ?? '')}`.trim(),
+            member_count: Number(g.member_count) || 0,
+            platform: 'wechat',
+            contactKey: cKey,
+            sessionKey: makePlatformKey('wechat', 'group', gid),
+          });
+        }
+      }
+      if (whaleAvailable) {
+        for (const g of (ctx.whaleWechatAdapter.listGroups?.() || [])) {
+          const gid = String(g.group_id ?? '').trim();
+          if (!gid) continue;
+          ctx.wechatEntityIds?.groups?.add(gid);
+          const cKey = contactCompositeKey('wechat', gid);
+          if (!cKey || seenGroupKeys.has(cKey)) continue;
+          seenGroupKeys.add(cKey);
+          const rawName = String(g.group_name ?? '').trim();
+          groups.push({
+            group_id: gid,
+            group_name: rawName.startsWith('[微信]') ? rawName : `[微信] ${rawName}`.trim(),
             member_count: Number(g.member_count) || 0,
             platform: 'wechat',
             contactKey: cKey,
@@ -454,19 +478,40 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
           });
         }
       }
-      const anyFulfilled = [gRes, fRes, wxGRes, wxFRes].some((r) => r.status === 'fulfilled' && r.value !== null);
+      if (whaleAvailable) {
+        for (const f of (ctx.whaleWechatAdapter.listFriends?.() || [])) {
+          const uid = String(f.user_id ?? '').trim();
+          if (!uid) continue;
+          ctx.wechatEntityIds?.friends?.add(uid);
+          const cKey = contactCompositeKey('wechat', uid);
+          if (!cKey || seenFriendKeys.has(cKey)) continue;
+          seenFriendKeys.add(cKey);
+          const rawNick = String(f.nickname ?? '').trim();
+          friends.push({
+            user_id: uid,
+            nickname: rawNick.startsWith('[微信]') ? rawNick : `[微信] ${rawNick}`.trim(),
+            remark: String(f.remark ?? ''),
+            wxid: String(f.wxid ?? ''),
+            rawId: String(f.rawId ?? ''),
+            platform: 'wechat',
+            contactKey: cKey,
+            sessionKey: makePlatformKey('wechat', 'private', uid),
+          });
+        }
+      }
+      const anyFulfilled = whaleAvailable || [gRes, fRes, wxGRes, wxFRes].some((r) => r.status === 'fulfilled' && r.value !== null);
       if (!anyFulfilled) {
         sendJson({
           ok: false,
-          connected: Boolean(bot.isConnected || ctx.wechatBot?.isConnected),
+          connected: Boolean(bot.isConnected || ctx.wechatBot?.isConnected || ctx.whaleWechatAdapter?.isOnline?.()),
           error: 'OneBot 协议端响应超时或鉴权未通过，请检查 Access Token 与连接状态',
         });
         return true;
       }
       if (anyFulfilled) {
         ctx.applyContactsSnapshot({
-          friends: (fRes.status === 'fulfilled' || wxFRes.status === 'fulfilled') ? friends : null,
-          groups: ((gRes.status === 'fulfilled' || wxGRes.status === 'fulfilled') && groups.length > 0) ? groups : null,
+          friends: (whaleAvailable || fRes.status === 'fulfilled' || wxFRes.status === 'fulfilled') ? friends : null,
+          groups: ((whaleAvailable || gRes.status === 'fulfilled' || wxGRes.status === 'fulfilled') && groups.length > 0) ? groups : null,
           persist: true,
         });
         ctx.memContactsCache.at = Date.now();
@@ -475,7 +520,8 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
         ok: true,
         connected: true,
         qqConnected: Boolean(bot.isConnected),
-        wechatConnected: Boolean(ctx.wechatBot?.isConnected),
+        wechatConnected: Boolean(ctx.wechatBot?.isConnected || ctx.whaleWechatAdapter?.isOnline?.()),
+        whaleConnected: Boolean(ctx.whaleWechatAdapter?.isOnline?.()),
         self: bot.selfInfo || (ctx.selfUserId ? { user_id: ctx.selfUserId, nickname: ctx.selfDisplayName } : null),
         wechatSelf: ctx.wechatBot?.selfInfo || null,
         groups,
@@ -593,6 +639,7 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
         const raw = JSON.parse(fs.readFileSync(mapFile, 'utf8'));
         const entries = raw?.entries && typeof raw.entries === 'object' ? raw.entries : {};
         const ownerWx = typeof ctx.resolveOwnerWechatUid === 'function' ? String(ctx.resolveOwnerWechatUid() || '').trim() : '';
+        const rawOwnerCfg = String(cfg.wechat?.ownerWechatId || '').trim().toLowerCase();
         const out = [];
         const seen = new Set();
         for (const [scopedKey, item] of Object.entries(entries)) {
@@ -606,7 +653,17 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
           if (seen.has(sessionKey)) continue;
           seen.add(sessionKey);
           const idStr = String(id);
-          const isOwner = !isGroup && Boolean(ownerWx && ownerWx === idStr);
+          const itemWxid = String(item.wxid || item.key || '').trim().toLowerCase();
+          const itemWechatId = String(item.wechatId || '').trim().toLowerCase();
+          const isOwner = !isGroup && Boolean(
+            (ownerWx && ownerWx === idStr)
+            || (rawOwnerCfg && (
+              rawOwnerCfg === idStr.toLowerCase()
+              || (itemWxid && rawOwnerCfg === itemWxid)
+              || (itemWechatId && rawOwnerCfg === itemWechatId)
+              || rawOwnerCfg === name.toLowerCase()
+            )),
+          );
           const whitelisted = typeof ctx.allowed === 'function'
             ? Boolean(ctx.allowed(isGroup ? 'group' : 'private', idStr, cfg, 'wechat'))
             : false;
@@ -646,10 +703,17 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
         });
       }
       const snap = ctx.wechatHealthSnapshot ? ctx.wechatHealthSnapshot() : { connected: false };
+      const rawWxCfg = ctx.normalizeWechatConfig ? ctx.normalizeWechatConfig(cfg.wechat ?? {}) : (cfg.wechat || {});
+      const safeWxCfg = { ...rawWxCfg, whaleWebhook: maskWhaleWebhookConfig(rawWxCfg.whaleWebhook) };
+      const consolePort = Number(ctx.boundBridgePort) || Number(cfg.consolePort) || 3120;
       sendJson({
         ok: true,
-        config: ctx.normalizeWechatConfig ? ctx.normalizeWechatConfig(cfg.wechat ?? {}) : (cfg.wechat || {}),
+        config: safeWxCfg,
         health: snap,
+        whale: ctx.whaleWechatAdapter ? {
+          ...ctx.whaleWechatAdapter.getStatus({ consolePort }),
+          ...(ctx.whaleWechatAdapter.launcher ? { logs: ctx.whaleWechatAdapter.launcher.getLogs(100) } : {}),
+        } : null,
         status: ctx.wechatLauncher ? ctx.wechatLauncher.getStatus() : { running: false, pid: null, logCount: 0 },
         logs: ctx.wechatLauncher ? ctx.wechatLauncher.getLogs(120) : [],
         env: envInfo,
@@ -696,11 +760,14 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
         } catch {}
       }
       log(`控制台：已更新微信双端通道配置 (enabled=${next.enabled}, autoStart=${next.autoStart}, selfName=${next.selfName}, restarted=${restarted})`);
+      const safeNextCfg = { ...next, whaleWebhook: maskWhaleWebhookConfig(next.whaleWebhook) };
+      const consolePort = Number(ctx.boundBridgePort) || Number(cfg.consolePort) || 3120;
       sendJson({
         ok: true,
         restarted,
-        config: next,
+        config: safeNextCfg,
         health: ctx.wechatHealthSnapshot ? ctx.wechatHealthSnapshot() : { connected: false },
+        whale: ctx.whaleWechatAdapter ? ctx.whaleWechatAdapter.getStatus({ consolePort }) : null,
         status: ctx.wechatLauncher ? ctx.wechatLauncher.getStatus() : { running: false },
         logs: ctx.wechatLauncher ? ctx.wechatLauncher.getLogs(120) : [],
         discoveredChats: readWechatDiscoveredChats(),
@@ -739,12 +806,16 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
           sendJson({ ok: false, error: `未知微信通道动作: ${action}` }, 400);
           return true;
         }
+        const rawActCfg = ctx.normalizeWechatConfig ? ctx.normalizeWechatConfig(cfg.wechat ?? {}) : (cfg.wechat || {});
+        const safeActCfg = { ...rawActCfg, whaleWebhook: maskWhaleWebhookConfig(rawActCfg.whaleWebhook) };
+        const consolePort = Number(ctx.boundBridgePort) || Number(cfg.consolePort) || 3120;
         sendJson({
           ok: true,
           action,
           ...(res && typeof res === 'object' ? res : {}),
-          config: ctx.normalizeWechatConfig ? ctx.normalizeWechatConfig(cfg.wechat ?? {}) : (cfg.wechat || {}),
+          config: safeActCfg,
           health: ctx.wechatHealthSnapshot ? ctx.wechatHealthSnapshot() : { connected: false },
+          whale: ctx.whaleWechatAdapter ? ctx.whaleWechatAdapter.getStatus({ consolePort }) : null,
           status: ctx.wechatLauncher.getStatus(),
           logs: ctx.wechatLauncher.getLogs(120),
           discoveredChats: readWechatDiscoveredChats(),

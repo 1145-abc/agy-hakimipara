@@ -269,6 +269,19 @@ export function ensureRuntimeInitialized(dataDir = resolveDataDir(), runtimeOpts
     fs.writeFileSync(modeStatePath, `${JSON.stringify({ mode: 'reserved2' }, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
   }
 
+  // 2b. 初始化默认内置形象图 assets/cat-avatar.png（仅在数据目录缺失时同步一份，保留用户自定义替换）
+  const srcAvatar = path.join(CODE_ROOT, 'assets', 'cat-avatar.png');
+  const dstAssetsDir = path.join(dataDir, 'assets');
+  const dstAvatar = path.join(dstAssetsDir, 'cat-avatar.png');
+  if (path.resolve(dataDir) !== path.resolve(CODE_ROOT) && fs.existsSync(srcAvatar) && !fs.existsSync(dstAvatar)) {
+    try {
+      fs.mkdirSync(dstAssetsDir, { recursive: true });
+      fs.copyFileSync(srcAvatar, dstAvatar);
+    } catch (err) {
+      if (err?.code !== 'ENOSPC') throw err;
+    }
+  }
+
   // 3. 初始化/同步隔离沙箱工作区 cat-workspace（同步系统协议 AGENTS.md，绝不触碰 roles/ 用户角色卡）
   const dstCatWs = path.join(dataDir, 'cat-workspace');
   const dstPluginDir = path.join(dstCatWs, '.agents', 'plugins', 'qq-cat-runtime');

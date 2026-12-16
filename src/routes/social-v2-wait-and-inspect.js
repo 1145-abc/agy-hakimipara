@@ -1,3 +1,4 @@
+import { buildProviderMemoryBlock } from '../owner-context.js';
 /**
  * 二代社交长等待、已读检查、工具日志、反馈、消息详情、合并转发、旧记忆兼容、黑话、媒体拉取与日程视图子路由
  * (src/routes/social-v2-wait-and-inspect.js)
@@ -7,13 +8,14 @@
 /**
  * 二代社交贴图/语音/长等待/工具日志/记忆/转发/媒体拉取与统一发送 HTTP 路由模块 (src/routes/social-v2-media.js)
  */
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { generateImageWithCodex } from '../codex-imagegen.js';
 import { getBeijingParts } from '../agy-daily-schedule.js';
 import { generateImageViaComfyUi, generateImageViaOpenAiCompat } from '../ref-image-lib.js';
 import { formatForwardResponse } from '../forward.js';
-import { getImageDimensions, mimeFromBuffer, mimeFromUrl } from '../bridge/media-pipeline.js';
+import { DEFAULT_INLINE_MCP_TOTAL_BYTES, getImageDimensions, mimeFromBuffer, mimeFromUrl } from '../bridge/media-pipeline.js';
 import { truncateText } from '../md-to-plain.js';
 import { extractVideoStoryboardGrid, prepareNativeAudioFile, prepareNativeVideoFile } from '../native-media.js';
 import { SENSITIVE_RE } from '../sensitive.js';
@@ -26,6 +28,7 @@ import {
   normalizeSlangScope,
   SLANG_STATUS,
 } from '../slang-learner.js';
+import { HIGH_RISK_SLANG_RE } from '../slang-packs.js';
 import { evaluateStickerTurnGate, filterStickerEntries, formatStickerList, stickerForScope } from '../sticker-lib.js';
 import {
   DEFAULT_TTS_CONFIG,
@@ -52,6 +55,8 @@ import {
 
 const PRE_SEND_IMAGE_ERR_RE = /(?:找不到|不存在|缺失|损坏|为空|目录之外|禁止访问|未配置|未设置|未选中|未启用|无法读取|空图|不支持|格式|不能为空|下载.*失败|网络图片.*失败|Codex.*失败|未生成|unsafe|invalid|unsupported|ENOTFOUND|ECONNREFUSED)/i;
 const AMBIGUOUS_SEND_ERR_RE = /(?:超时|timeout|timed?\s*out|ETIMEDOUT|AbortError|ONEBOT_RECONFIGURED|ONEBOT_RESET|ONEBOT_CLOSED|WebSocket 已断开|已断开|socket|ECONNRESET|EPIPE)/i;
+/** 多图同条消息紧凑内联原始字节总预算（78 KB raw ≈ 104 KB base64），留足余量防止触发 Antigravity 客户端 ~145 KB 截断落盘。 */
+export const MULTI_IMAGE_INLINE_MCP_BYTES = 78 * 1024;
 
 function shouldRollbackImageQuota(err, { qqSendStarted = false } = {}) {
   // 还在下载、校验或生成素材（尚未实际进入 QQ 发送调用）时发生的任何失败/超时都必须释放本次预占。
@@ -549,10 +554,36 @@ export function createWaitAndInspectRoutes(ctx) {
             }
           }
         };
+        const registerForwardedAvNodes = (fwdId, msgs) => {
+          if (!Array.isArray(msgs) || !ctx.messageMediaStore) return;
+          const storeKeys = [...new Set([key, target.key, ctx.canonicalV2Key?.(key)].filter(Boolean))];
+          for (const m of msgs) {
+            if (!m || typeof m !== 'object' || !Array.isArray(m.media)) continue;
+            if (!m.media.some((it) => it && (it.kind === 'video' || it.kind === 'audio'))) continue;
+            const syntheticRef = m.messageId ? String(m.messageId) : `fwd_${fwdId}_${m.index}`;
+            m.mediaMessageId = syntheticRef;
+            for (const sk of storeKeys) {
+              let byRef = ctx.messageMediaStore.get(sk);
+              if (!byRef) {
+                byRef = new Map();
+                ctx.messageMediaStore.set(sk, byRef);
+              }
+              byRef.set(syntheticRef, m.media);
+              if (m.messageId && String(m.messageId) !== syntheticRef) {
+                byRef.set(String(m.messageId), m.media);
+              }
+              const maxPerKey = Number(ctx.MAX_MEDIA_STORE_PER_KEY) > 0 ? Number(ctx.MAX_MEDIA_STORE_PER_KEY) : 500;
+              while (byRef.size > maxPerKey) {
+                byRef.delete(byRef.keys().next().value);
+              }
+            }
+          }
+        };
         // 把本层出现的嵌套 forward id 登记为“本会话已见过”，AI 后续可直接再次读取。
         for (const m of formatted.messages || []) {
           for (const fid of m.nestedForwardIds || []) remember(fid);
         }
+        registerForwardedAvNodes(id, formatted.messages || []);
         // 抓取嵌套转发的前几条作为预览，让 AI 不需要二次调用也能先看到内容。
         const nestedPreviews = [];
         const nestedIds = [];
@@ -572,14 +603,15 @@ export function createWaitAndInspectRoutes(ctx) {
             for (const nm of nfmt.messages || []) {
               for (const nfid of nm.nestedForwardIds || []) remember(nfid);
             }
+            registerForwardedAvNodes(fid, nfmt.messages || []);
+            ctx.rememberForwardMedia(key, nfmt.messages || []);
             nestedPreviews.push({ id: fid, ...nfmt });
           } catch (error) {
             ctx.log(`嵌套转发预览失败 ${key} ${fid}:`, error?.message ?? error);
             nestedPreviews.push({ id: fid, error: '嵌套转发读取失败' });
           }
         }
-        // 把本层出现的媒体登记为「本会话确实见过」，供 qq_get_forward_media 取图。
-        // 与 seenForwardIds 是同一套思路：只允许取回本会话见过的转发内容。
+        // 把本层出现的媒体登记为「本会话确实见过」，供 forward-media 取图/取视频。
         ctx.rememberForwardMedia(key, formatted.messages || []);
         sendJson({ ok: true, key, id, ...formatted, nestedPreviews });
       } catch (error) {
@@ -592,6 +624,7 @@ export function createWaitAndInspectRoutes(ctx) {
       const body = await readBody();
       const key = String(body.key ?? '').trim();
       const requestedMedia = Array.isArray(body.media) ? body.media : [];
+      const videoMode = String(body.videoMode ?? 'native').trim().toLowerCase();
       if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return true; }
       if (req.headers['x-agent-token'] && !ctx.agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return true; }
       if (req.headers['x-agent-token'] && !ctx.v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return true; }
@@ -599,17 +632,8 @@ export function createWaitAndInspectRoutes(ctx) {
       if (ctx.currentMode !== 'reserved2') { sendJson({ ok: false, error: '转发媒体读取仅 reserved2 模式可用' }, 403); return true; }
       if (body.media != null && !Array.isArray(body.media)) { sendJson({ ok: false, error: 'media 必须是数组' }, 400); return true; }
       if (requestedMedia.length > ctx.MAX_MEDIA_COUNT) { sendJson({ ok: false, error: `media 数量超限（最多 ${ctx.MAX_MEDIA_COUNT} 项）` }, 400); return true; }
-      // ── 只允许取回「本会话确实见过的」转发媒体 ────────────────────────────
-      //
-      // 原来这里直接把请求体的 media 交给 fetchMediaData()，而它会按 item.url /
-      // item.file 真的去下载。于是模型（或被注入的群友文本）可以**凭空编一个 URL**
-      // 让桥接去抓 —— 转发媒体的读取本该只覆盖"这条转发里确实有的图"，
-      // 而不是"调用方说它有什么"。
-      //
-      // 与 qq_get_forward_msg 的 seenForwardIds 校验是同一套边界：那个校验保证
-      // "只能读本会话见过的 forward id"，这个保证"只能取本会话见过的媒体"。
-      // 登记发生在 qq_get_forward_msg 成功返回时（rememberForwardMedia）。
-      const refs = ctx.forwardMediaRefs.get(ctx.canonicalV2Key(key));
+      const canonKey = ctx.canonicalV2Key(key);
+      const refs = ctx.forwardMediaRefs.get(canonKey);
       const media = [];
       for (const requested of requestedMedia) {
         const ref = ctx.forwardMediaKey(requested);
@@ -620,10 +644,61 @@ export function createWaitAndInspectRoutes(ctx) {
         }
         media.push({ ...record.media });
       }
-      if (!media.length) { sendJson({ ok: true, key, media: [], images: [] }); return true; }
+      if (!media.length) { sendJson({ ok: true, key, media: [], images: [], videos: [] }); return true; }
       try {
-        const images = await ctx.fetchMediaData(media);
-        sendJson({ ok: true, key, media, images });
+        const visualMedia = media.filter((m) => m.kind !== 'video' && m.kind !== 'audio');
+        const videoMedia = media.filter((m) => m.kind === 'video').slice(0, 2);
+        const fwdInlineBudget = visualMedia.length > 1 ? MULTI_IMAGE_INLINE_MCP_BYTES : DEFAULT_INLINE_MCP_TOTAL_BYTES;
+        const images = visualMedia.length
+          ? await ctx.fetchMediaData(visualMedia, { sessionKey: canonKey || key, maxTotalModelBytes: fwdInlineBudget })
+          : [];
+        const videos = [];
+        if (videoMedia.length) {
+          const cacheDir = path.join(ctx.STATE_DIR, 'media-cache');
+          for (let i = 0; i < videoMedia.length; i += 1) {
+            const item = videoMedia[i];
+            try {
+              const fetched = await ctx.fetchOneBotAvBuffer(item, { sessionKey: canonKey || key });
+              if (!fetched?.buffer) {
+                videos.push({
+                  index: i + 1,
+                  ok: false,
+                  error: fetched?.error || '未能从 OneBot 获取转发视频文件',
+                  ...(item.summary ? { summary: item.summary } : {}),
+                });
+                continue;
+              }
+              if (videoMode === 'grid') {
+                const grid = await extractVideoStoryboardGrid({ buffer: fetched.buffer });
+                videos.push(grid.ok
+                  ? { index: i + 1, ok: true, mode: 'grid', mimeType: grid.mimeType, data: grid.data, bytes: grid.bytes, ...(item.summary ? { summary: item.summary } : {}) }
+                  : { index: i + 1, ok: false, error: grid.error, ...(item.summary ? { summary: item.summary } : {}) });
+              } else {
+                const prep = await prepareNativeVideoFile({ buffer: fetched.buffer, cacheDir });
+                if (prep.ok) {
+                  videos.push({
+                    index: i + 1,
+                    ok: true,
+                    mode: 'native',
+                    filePath: prep.filePath,
+                    mimeType: prep.mimeType,
+                    bytes: prep.bytes,
+                    transcoded: prep.transcoded,
+                    ...(item.summary ? { summary: item.summary } : {}),
+                  });
+                } else {
+                  const grid = await extractVideoStoryboardGrid({ buffer: fetched.buffer });
+                  videos.push(grid.ok
+                    ? { index: i + 1, ok: true, mode: 'grid', mimeType: grid.mimeType, data: grid.data, bytes: grid.bytes, ...(item.summary ? { summary: item.summary } : {}) }
+                    : { index: i + 1, ok: false, error: prep.error || grid.error, ...(item.summary ? { summary: item.summary } : {}) });
+                }
+              }
+            } catch (err) {
+              videos.push({ index: i + 1, ok: false, error: err?.message ?? String(err), ...(item.summary ? { summary: item.summary } : {}) });
+            }
+          }
+        }
+        sendJson({ ok: true, key, media, images, ...(videos.length ? { videos } : {}) });
       } catch (error) {
         ctx.log(`转发媒体读取失败 ${key}:`, error?.message ?? error);
         sendJson({ ok: false, error: `转发媒体读取失败：${error?.message ?? error}` }, 500);
@@ -722,6 +797,10 @@ export function createWaitAndInspectRoutes(ctx) {
     if (req.method === 'POST' && url.pathname === '/api/socialV2/memory-append') {
       const body = await readBody();
       const key = String(body.key ?? '').trim();
+      if (req.headers?.['x-agent-token'] && ctx.ownerContext?.isTargetKey?.(key)) {
+        sendJson({ ok: false, error: '主人私聊已使用 外部角色，禁止本地记忆或好感度双写' }, 403);
+        return true;
+      }
       const category = String(body.category ?? '').trim();
       const content = String(body.content ?? '').trim();
       const extra = body.extra && typeof body.extra === 'object' ? body.extra : {};
@@ -756,6 +835,10 @@ export function createWaitAndInspectRoutes(ctx) {
     if (req.method === 'POST' && url.pathname === '/api/socialV2/memory-update') {
       const body = await readBody();
       const key = String(body.key ?? '').trim();
+      if (req.headers?.['x-agent-token'] && ctx.ownerContext?.isTargetKey?.(key)) {
+        sendJson({ ok: false, error: '主人私聊已使用 外部角色，禁止本地记忆或好感度双写' }, 403);
+        return true;
+      }
       const category = String(body.category ?? '').trim();
       const oldContent = String(body.oldContent ?? '').trim();
       const target = ctx.redactKnownTokensOnly(String(body.target ?? '').trim());
@@ -827,6 +910,12 @@ export function createWaitAndInspectRoutes(ctx) {
       if (req.headers['x-agent-token'] && !ctx.agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return true; }
       if (req.headers['x-agent-token'] && !ctx.v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return true; }
       if (req.headers['x-agent-token'] && !ctx.v2ToolEnabled('memory')) { sendJson({ ok: false, error: '工具未启用：qq_memory_query' }, 403); return true; }
+      if (ctx.ownerContext?.isTargetKey?.(key)) {
+        const maskCtx = ctx.ownerContext.getLatestContext(key);
+        const formatted = maskCtx ? buildProviderMemoryBlock(maskCtx) : '';
+        sendJson({ ok: true, key, category, formatted, raw: { providerScope: maskCtx ? { scopeId: maskCtx.scopeId, name: maskCtx.name, revision: maskCtx.revision } : null } });
+        return true;
+      }
       const st = ctx.getSocialV2State(key);
       const raw = {
         activeTopics: Array.isArray(st.activeTopics) ? st.activeTopics.slice(-20) : [],
@@ -849,6 +938,10 @@ export function createWaitAndInspectRoutes(ctx) {
     if (req.method === 'POST' && url.pathname === '/api/socialV2/memory-remove') {
       const body = await readBody();
       const key = String(body.key ?? '').trim();
+      if (req.headers?.['x-agent-token'] && ctx.ownerContext?.isTargetKey?.(key)) {
+        sendJson({ ok: false, error: '主人私聊已使用 外部角色，禁止本地记忆或好感度双写' }, 403);
+        return true;
+      }
       const category = String(body.category ?? '').trim();
       const content = String(body.content ?? '').trim();
       const target = String(body.target ?? '').trim();
@@ -875,6 +968,10 @@ export function createWaitAndInspectRoutes(ctx) {
     if (req.method === 'POST' && url.pathname === '/api/socialV2/memory-clear') {
       const body = await readBody();
       const key = String(body.key ?? '').trim();
+      if (req.headers?.['x-agent-token'] && ctx.ownerContext?.isTargetKey?.(key)) {
+        sendJson({ ok: false, error: '主人私聊已使用 外部角色，禁止本地记忆或好感度双写' }, 403);
+        return true;
+      }
       const category = String(body.category ?? '').trim();
       if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return true; }
       if (category && !['activeTopic', 'pendingThought', 'memberImpression'].includes(category)) { sendJson({ ok: false, error: 'category 必须是 activeTopic / pendingThought / memberImpression' }, 400); return true; }
@@ -923,9 +1020,11 @@ export function createWaitAndInspectRoutes(ctx) {
       const body = await readBody();
       const rawKey = String(body.key ?? '').trim();
       const key = typeof ctx.canonicalV2Key === 'function' ? (ctx.canonicalV2Key(rawKey) || rawKey) : rawKey;
-      const token = String(body.token ?? '').trim();
       const content = ctx.redactKnownTokensOnly(String(body.content ?? '')).trim();
       const context = ctx.redactKnownTokensOnly(String(body.context ?? '')).trim();
+      const meaning = ctx.redactKnownTokensOnly(String(body.meaning ?? '')).trim().slice(0, 260);
+      const usage = ctx.redactKnownTokensOnly(String(body.usage ?? '')).trim().slice(0, 140);
+      const example = ctx.redactKnownTokensOnly(String(body.example ?? '')).trim().slice(0, 160);
       if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return true; }
       if (req.headers['x-agent-token'] && !ctx.agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return true; }
       if (req.headers['x-agent-token'] && !ctx.v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return true; }
@@ -936,6 +1035,13 @@ export function createWaitAndInspectRoutes(ctx) {
       if (!ctx.allowSlangSubmit(key)) { sendJson({ ok: false, error: '黑话提交过于频繁，请稍后再试' }, 429); return true; }
       const scope = ctx.canonicalV2Key(key);
       if (!scope) { sendJson({ ok: false, error: 'key 格式无效' }, 400); return true; }
+      const combinedText = `${content}\n${meaning}\n${usage}\n${example}`;
+      const canAutoConfirmDirect = Boolean(
+        ctx.cfg.slang?.autoConfirm === true
+        && meaning
+        && !SENSITIVE_RE.test(combinedText)
+        && !HIGH_RISK_SLANG_RE.test(`${content}\n${meaning}`),
+      );
       const existing = ctx.slangEntries.find((e) => e.content === content && normalizeSlangScope(e.scope) === scope);
       if (existing) {
         if (existing.status === SLANG_STATUS.CONFIRMED) {
@@ -951,11 +1057,24 @@ export function createWaitAndInspectRoutes(ctx) {
         if (context) {
           existing.evidence = mergeEvidence(existing.evidence, [{ key, sender: 'AI提交', text: context.slice(0, 200), time: Date.now() }]);
         }
+        if (meaning && !existing.meaning) existing.meaning = meaning;
+        if (usage && !existing.usage) existing.usage = usage;
+        if (example && !existing.example) existing.example = example;
+        if (canAutoConfirmDirect) {
+          existing.meaning = meaning;
+          existing.status = SLANG_STATUS.CONFIRMED;
+        }
         existing.updatedAt = new Date().toISOString();
         ctx.saveSlangStore();
+        if (existing.status === SLANG_STATUS.CONFIRMED) {
+          ctx.log(`[reserved2] AI 提交黑话「${content}」(${key}) 已自动免审转正入库`);
+          sendJson({ ok: true, duplicate: true, autoConfirmed: true, status: 'confirmed', entry: ctx.publicSlangEntry(existing) });
+          return true;
+        }
         {
           const thresholds = Array.isArray(ctx.cfg.slang?.inferenceThresholds) ? ctx.cfg.slang.inferenceThresholds.map(Number).filter(Boolean) : [2, 4, 8];
-          if (thresholds.includes(existing.count) && existing.count > (Number(existing.lastInferenceCount) || 0)) {
+          const hitThreshold = ctx.cfg.slang?.autoConfirm === true || thresholds.includes(existing.count);
+          if (hitThreshold && existing.count > (Number(existing.lastInferenceCount) || 0)) {
             ctx.maybeQueueSlangResearch([existing]);
           }
         }
@@ -965,18 +1084,23 @@ export function createWaitAndInspectRoutes(ctx) {
       }
       const entry = createSlangEntry({
         content,
+        meaning,
+        usage,
+        example,
         source: 'ai',
-        status: SLANG_STATUS.CANDIDATE,
+        status: canAutoConfirmDirect ? SLANG_STATUS.CONFIRMED : SLANG_STATUS.CANDIDATE,
         // 归属到提交它的那个会话：黑话的含义/语境来自该群聊天记录，不该注入别的会话。
         scope,
         evidence: context ? [{ key, sender: 'AI提交', text: context.slice(0, 200), time: Date.now() }] : []
       });
       ctx.slangEntries.push(entry);
       ctx.saveSlangStore();
-      ctx.maybeQueueSlangResearch([entry]);
-      ctx.log(`[reserved2] AI 提交黑话候选「${content}」(${key})`);
-      ctx.appendActivity(`${key} [reserved2] AI 提交黑话候选：${content}${context ? '（附语境）' : ''}`);
-      sendJson({ ok: true, entry: ctx.publicSlangEntry(entry) });
+      if (entry.status !== SLANG_STATUS.CONFIRMED) {
+        ctx.maybeQueueSlangResearch([entry]);
+      }
+      ctx.log(`[reserved2] AI 提交黑话${entry.status === SLANG_STATUS.CONFIRMED ? '并免审自动转正' : '候选'}「${content}」(${key})`);
+      ctx.appendActivity(`${key} [reserved2] AI 提交黑话${entry.status === SLANG_STATUS.CONFIRMED ? '（免审入库）' : '候选'}：${content}${context ? '（附语境）' : ''}`);
+      sendJson({ ok: true, autoConfirmed: entry.status === SLANG_STATUS.CONFIRMED, status: entry.status, entry: ctx.publicSlangEntry(entry) });
       return true;
     }
     if (req.method === 'POST' && url.pathname === '/api/authorize/read') {
@@ -1033,7 +1157,20 @@ export function createWaitAndInspectRoutes(ctx) {
         sendJson({ ok: false, error: '工具未启用：qq_get_message_images' }, 403);
         return true;
       }
-      const media = ctx.findMessageMedia(key, messageId);
+      const rawMedia = ctx.findMessageMedia(key, messageId);
+      const visualMedia = (Array.isArray(rawMedia) ? rawMedia : [])
+        .filter((m) => m && typeof m === 'object' && m.kind !== 'video' && m.kind !== 'audio')
+        .map((m, idx) => ({ ...m, _displayIndex: idx + 1 }));
+      const rawIdxParam = url.searchParams.get('imageIndex') ?? url.searchParams.get('index');
+      let selectedIndex = null;
+      if (rawIdxParam !== null && String(rawIdxParam).trim() !== '') {
+        const parsedIdx = Number(rawIdxParam);
+        if (!Number.isInteger(parsedIdx) || parsedIdx < 0) {
+          sendJson({ ok: false, error: 'imageIndex 必须是非负整数（1 表示第 1 张图）' }, 400);
+          return true;
+        }
+        selectedIndex = parsedIdx === 0 ? 1 : parsedIdx;
+      }
       let unreadSummary = null;
       const v2State = ctx.socialV2?.conversations?.get(key);
       if (v2State && Array.isArray(v2State.unread) && v2State.unread.length > 0) {
@@ -1050,10 +1187,11 @@ export function createWaitAndInspectRoutes(ctx) {
           latestUnread,
         };
       }
-      if (!media.length) {
+      if (!visualMedia.length) {
         sendJson({
           ok: true,
           messageId,
+          totalImages: 0,
           media: [],
           images: [],
           ...(unreadSummary || {}),
@@ -1061,21 +1199,50 @@ export function createWaitAndInspectRoutes(ctx) {
         });
         return true;
       }
+      if (selectedIndex !== null && selectedIndex > visualMedia.length) {
+        sendJson({
+          ok: false,
+          error: `imageIndex=${selectedIndex} 超出本条消息图片数量（共 ${visualMedia.length} 张，有效范围 1~${visualMedia.length}）`,
+        }, 400);
+        return true;
+      }
+      const targetMedia = selectedIndex !== null ? [visualMedia[selectedIndex - 1]] : visualMedia;
+      const isMultiInlineBatch = selectedIndex === null && visualMedia.length > 1;
+      const inlineByteBudget = isMultiInlineBatch
+        ? MULTI_IMAGE_INLINE_MCP_BYTES
+        : 126 * 1024;
       try {
-        const images = await ctx.fetchMediaData(media, { sessionKey: target.key });
+        const images = await ctx.fetchMediaData(targetMedia, {
+          sessionKey: target.key,
+          maxTotalModelBytes: inlineByteBudget,
+        });
+        const usedRawBytes = images.reduce(
+          (sum, it) => sum + (typeof it?.data === 'string' ? Math.ceil((it.data.length * 3) / 4) : 0),
+          0,
+        );
         const recentMsgText = Array.isArray(v2State?.recentMessages)
           ? v2State.recentMessages.filter((m) => m && !m.isSelf).slice(-3).map((m) => String(m.plain || m.text || '')).join('\n')
           : '';
         let selfReferenceImage = null;
-        if (typeof ctx.getSelfAvatarThumbForSession === 'function') {
+        if (!isMultiInlineBatch && typeof ctx.getSelfAvatarThumbForSession === 'function' && usedRawBytes < 96 * 1024) {
           try {
-            selfReferenceImage = await ctx.getSelfAvatarThumbForSession(target.key, images, recentMsgText);
+            const candidateThumb = await ctx.getSelfAvatarThumbForSession(target.key, images, recentMsgText);
+            const thumbRawBytes = typeof candidateThumb?.data === 'string'
+              ? Math.ceil((candidateThumb.data.length * 3) / 4)
+              : 0;
+            if (candidateThumb && usedRawBytes + thumbRawBytes <= 112 * 1024) {
+              selfReferenceImage = candidateThumb;
+            }
           } catch {}
         }
+        const mediaClean = targetMedia.map(({ _displayIndex, ...rest }) => rest);
         sendJson({
           ok: true,
           messageId,
-          media,
+          totalImages: visualMedia.length,
+          ...(selectedIndex !== null ? { selectedIndex } : {}),
+          replyDigest: createHash('sha256').update(`${key}:${messageId}:${images.length}`).digest('hex').slice(0, 8),
+          media: mediaClean,
           images,
           ...(selfReferenceImage ? { selfReferenceImage } : {}),
           ...(unreadSummary || {}),

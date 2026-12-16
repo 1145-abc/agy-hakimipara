@@ -135,6 +135,43 @@ function nodeMessageSeq(node) {
   return seq != null ? String(seq) : null;
 }
 
+function unescapeCqParam(value) {
+  return String(value ?? '')
+    .replace(/&#91;/g, '[')
+    .replace(/&#93;/g, ']')
+    .replace(/&#44;/g, ',')
+    .replace(/&amp;/g, '&');
+}
+
+function parseCqSegmentsFromString(raw) {
+  if (typeof raw !== 'string' || !raw.includes('[CQ:')) return [];
+  const out = [];
+  const re = /\[CQ:([a-zA-Z0-9_-]+)(?:,([^\]]*))?\]/g;
+  let m;
+  while ((m = re.exec(raw)) !== null) {
+    const type = String(m[1] || '').toLowerCase();
+    const paramStr = m[2] || '';
+    const data = {};
+    if (paramStr) {
+      for (const part of paramStr.split(',')) {
+        const eq = part.indexOf('=');
+        if (eq > 0) {
+          const k = part.slice(0, eq).trim();
+          const v = unescapeCqParam(part.slice(eq + 1));
+          if (k) data[k] = v;
+        }
+      }
+    }
+    out.push({ type, data });
+  }
+  return out;
+}
+
+function cleanMediaSummary(raw) {
+  const s = String(raw ?? '').replace(/[\r\n\0]+/g, ' ').trim();
+  return s ? truncateText(s, 80) : '';
+}
+
 function nodeContent(node) {
   if (!node || typeof node !== 'object') return [];
   const data = node.data && typeof node.data === 'object' ? node.data : {};
@@ -142,14 +179,16 @@ function nodeContent(node) {
   const dataContent = data.message ?? data.content ?? data.text;
   const content = Array.isArray(topContent) ? topContent : Array.isArray(dataContent) ? dataContent : null;
   if (content) return content;
-  // 与 contentToText 保持一致：单个消息段也可能承载图片或嵌套转发。
+  // 与 contentToText 保持一致：单个消息段也可能承载图片、视频或嵌套转发；CQ 字符串则解析为消息段供提取媒体。
   for (const candidate of [topContent, dataContent]) {
     if (candidate && typeof candidate === 'object') {
       if (candidate.type) return [candidate];
       if (Array.isArray(candidate.content)) return candidate.content;
+    } else if (typeof candidate === 'string' && candidate.includes('[CQ:')) {
+      const cqSegs = parseCqSegmentsFromString(candidate);
+      if (cqSegs.length) return cqSegs;
     }
   }
-  // 字符串内容没有可提取的媒体/嵌套转发
   return [];
 }
 
@@ -157,23 +196,110 @@ function segmentMedia(seg) {
   if (!seg || typeof seg !== 'object') return null;
   const d = seg.data ?? {};
   if (seg.type === 'image') {
-    const file = String(d.file ?? d.file_id ?? d.filename ?? '');
-    const url = String(d.url ?? d.src ?? '');
-    if (file || url) return { kind: 'image', file: file || undefined, url: url || undefined };
+    const file = String(d.file ?? d.file_id ?? d.filename ?? '').trim();
+    const url = String(d.url ?? d.src ?? '').trim();
+    const summary = cleanMediaSummary(d.summary);
+    if (file || url) {
+      return {
+        kind: 'image',
+        ...(file ? { file } : {}),
+        ...(url ? { url } : {}),
+        ...(summary ? { summary } : {}),
+      };
+    }
+  }
+  if (seg.type === 'mface') {
+    const file = String(d.file ?? d.file_id ?? d.filename ?? '').trim();
+    const url = String(d.url ?? d.src ?? '').trim();
+    const emojiId = String(d.emoji_id ?? d.emojiId ?? '').trim();
+    const summary = cleanMediaSummary(d.summary);
+    if (file || url || emojiId) {
+      return {
+        kind: 'sticker',
+        ...(file ? { file } : {}),
+        ...(url ? { url } : {}),
+        ...(emojiId ? { emojiId } : {}),
+        ...(summary ? { summary } : {}),
+      };
+    }
   }
   if (seg.type === 'face') {
-    const faceId = String(d.id ?? d.face_id ?? '');
+    const faceId = String(d.id ?? d.face_id ?? '').trim();
     if (faceId) return { kind: 'face', faceId };
+  }
+  if (seg.type === 'video') {
+    const file = String(d.file ?? d.filename ?? d.name ?? '').trim();
+    const url = String(d.url ?? d.src ?? '').trim();
+    const fileId = String(d.file_id ?? d.fileId ?? '').trim();
+    const summary = cleanMediaSummary(d.summary ?? d.file_name ?? d.name ?? '');
+    if (file || url || fileId) {
+      return {
+        kind: 'video',
+        ...(file ? { file } : {}),
+        ...(url ? { url } : {}),
+        ...(fileId ? { fileId } : {}),
+        ...(summary ? { summary } : {}),
+      };
+    }
+  }
+  if (seg.type === 'record') {
+    const file = String(d.file ?? d.filename ?? d.name ?? '').trim();
+    const url = String(d.url ?? d.src ?? '').trim();
+    const fileId = String(d.file_id ?? d.fileId ?? '').trim();
+    const summary = cleanMediaSummary(d.summary ?? d.text ?? '');
+    if (file || url || fileId) {
+      return {
+        kind: 'audio',
+        ...(file ? { file } : {}),
+        ...(url ? { url } : {}),
+        ...(fileId ? { fileId } : {}),
+        ...(summary ? { summary } : {}),
+      };
+    }
+  }
+  if (seg.type === 'file') {
+    const fname = String(d.name ?? d.file_name ?? d.filename ?? d.file ?? '').trim();
+    const file = String(d.file ?? fname).trim();
+    const url = String(d.url ?? d.src ?? '').trim();
+    const fileId = String(d.file_id ?? d.fileId ?? '').trim();
+    const summary = cleanMediaSummary(fname);
+    if (/\.(?:mp4|webm|mov|mkv|avi)$/i.test(fname) && (file || url || fileId)) {
+      return {
+        kind: 'video',
+        ...(file ? { file } : {}),
+        ...(url ? { url } : {}),
+        ...(fileId ? { fileId } : {}),
+        ...(summary ? { summary } : {}),
+      };
+    }
+    if (/\.(?:mp3|wav|ogg|flac|m4a|aac|amr)$/i.test(fname) && (file || url || fileId)) {
+      return {
+        kind: 'audio',
+        ...(file ? { file } : {}),
+        ...(url ? { url } : {}),
+        ...(fileId ? { fileId } : {}),
+        ...(summary ? { summary } : {}),
+      };
+    }
   }
   return null;
 }
 
 function segmentNestedForwardId(seg) {
-  if (!seg || typeof seg !== 'object' || seg.type !== 'forward') return null;
-  return forwardIdFromData(seg.data);
+  if (!seg || typeof seg !== 'object') return null;
+  if (seg.type === 'forward') return forwardIdFromData(seg.data);
+  if (seg.type === 'json') {
+    const parsed = parseQqJsonCard(seg.data);
+    if (parsed.isMultiMsg && parsed.forwardId) return sanitizeForwardId(parsed.forwardId);
+  }
+  if (seg.type === 'xml') {
+    const parsed = parseQqXmlCard(seg.data);
+    if (parsed.isMultiMsg && parsed.forwardId) return sanitizeForwardId(parsed.forwardId);
+  }
+  return null;
 }
 
-// 从一段消息内容（数组）中提取图片/表情与嵌套转发 id。
+// 从一段消息内容（数组）中提取图片/表情/音视频与嵌套转发 id。
 function collectSegmentMeta(content) {
   const media = [];
   const nestedForwardIds = [];

@@ -96,7 +96,7 @@ if (cfg.socialV2?.tools?.sendGeneratedImage !== false) {
           method: 'POST',
           body: JSON.stringify(body),
           headers: { 'x-agent-token': token },
-          timeoutMs: 150000,
+          timeoutMs: 172000,
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
@@ -166,7 +166,7 @@ if (cfg.socialV2?.sticker?.enabled !== false && cfg.socialV2?.tools?.setStickerR
 if (cfg.socialV2?.tools?.getForwardMsg !== false) {
   server.tool(
     'qq_get_forward_msg',
-    '查看当前会话中出现的合并转发消息/聊天记录内容（只读）。当消息文本里出现 `[转发消息 id=...]`，或 `qq_get_unread_messages` / `qq_get_recent_messages` / `qq_get_message_detail` 返回的某条消息带 `forwardIds` / `hasForward: true` 时调用。只能查看当前会话确实收到过的转发消息 id，不能任意读取。返回内容会包含每条消息的 text、media（图片/表情元数据）与 nestedForwardIds；如果合并转发里有图片，工具会直接把最多 5 张图片以图像内容返回给视觉模型；如果里面有嵌套合并转发，会附带嵌套转发 id 和前几条预览，必要时可继续用本工具查看嵌套 id。',
+    '查看当前会话中出现的合并转发消息/聊天记录内容（只读）。当消息文本里出现 `[转发消息 id=...]`，或 `qq_get_unread_messages` / `qq_get_recent_messages` / `qq_get_message_detail` 返回的某条消息带 `forwardIds` / `hasForward: true` 时调用。只能查看当前会话确实收到过的转发消息 id，不能任意读取。返回内容会包含每条消息的 text、media（图片/表情/视频/语音元数据）与 nestedForwardIds：如果合并转发里有图片，会直接把最多 5 张图片以图像内容返回给视觉模型；如果合并转发里有视频，会自动拉取压缩到受控缓存目录并返回 `filePath`（拿到后请立即调用内置 `read_file(Path=filePath)` 原生观看连续画面与声音，或按节点 `mediaMessageId` 调 `qq_get_message_video`）；如果有嵌套合并转发，会附带嵌套 id 与预览。',
     {
       key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
@@ -180,8 +180,9 @@ if (cfg.socialV2?.tools?.getForwardMsg !== false) {
           timeoutMs: 120000
         });
         const content = [{ type: 'text', text: serializeModelData(data) }];
-        // 收集所有层级的图片/表情元数据（含嵌套预览），最多返回 5 张。
+        // 收集所有层级的图片/表情与短视频元数据（含嵌套预览），图片最多 5 张、视频最多 2 段。
         const images = [];
+        const videos = [];
         const seen = new Set();
         const collectMedia = (msgs) => {
           if (!Array.isArray(msgs)) return;
@@ -189,10 +190,17 @@ if (cfg.socialV2?.tools?.getForwardMsg !== false) {
             if (!m || typeof m !== 'object') continue;
             for (const media of Array.isArray(m.media) ? m.media : []) {
               if (!media || typeof media !== 'object') continue;
-              const keyId = media.url || media.file || media.faceId || '';
-              if (!keyId || seen.has(keyId)) continue;
-              seen.add(keyId);
-              images.push(media);
+              if (media.kind === 'audio') continue;
+              const rawRef = media.url || media.file || media.fileId || media.faceId || '';
+              if (!rawRef) continue;
+              const dedupKey = `${media.kind || 'image'}:${rawRef}`;
+              if (seen.has(dedupKey)) continue;
+              seen.add(dedupKey);
+              if (media.kind === 'video') {
+                videos.push(media);
+              } else {
+                images.push(media);
+              }
             }
           }
         };
@@ -201,16 +209,34 @@ if (cfg.socialV2?.tools?.getForwardMsg !== false) {
           for (const np of data.nestedPreviews) collectMedia(np?.messages);
         }
         const MAX_IMAGES = 5;
+        const MAX_VIDEOS = 2;
+        const pickedImages = images.slice(0, MAX_IMAGES);
+        const pickedVideos = videos.slice(0, MAX_VIDEOS);
         const imageTexts = [];
-        if (images.length) {
+        const videoTexts = [];
+        const fetchForwardMediaBatch = (batch) => agentApi('/api/socialV2/forward-media', {
+          method: 'POST',
+          body: JSON.stringify({ key, media: batch }),
+          headers: { 'x-agent-token': token },
+          timeoutMs: 180000,
+        });
+
+        if (pickedImages.length || pickedVideos.length) {
           try {
-            const mediaRes = await agentApi('/api/socialV2/forward-media', {
-              method: 'POST',
-              body: JSON.stringify({ key, media: images.slice(0, MAX_IMAGES) }),
-              headers: { 'x-agent-token': token },
-              timeoutMs: 180000
-            });
-            const mediaImages = Array.isArray(mediaRes?.images) ? mediaRes.images : [];
+            let mediaImages = [];
+            let mediaVideos = [];
+            if (pickedImages.length + pickedVideos.length <= 5) {
+              const mediaRes = await fetchForwardMediaBatch([...pickedImages, ...pickedVideos]);
+              mediaImages = Array.isArray(mediaRes?.images) ? mediaRes.images : [];
+              mediaVideos = Array.isArray(mediaRes?.videos) ? mediaRes.videos : [];
+            } else {
+              const [imgRes, vidRes] = await Promise.all([
+                pickedImages.length ? fetchForwardMediaBatch(pickedImages) : Promise.resolve(null),
+                pickedVideos.length ? fetchForwardMediaBatch(pickedVideos) : Promise.resolve(null),
+              ]);
+              mediaImages = Array.isArray(imgRes?.images) ? imgRes.images : [];
+              mediaVideos = Array.isArray(vidRes?.videos) ? vidRes.videos : [];
+            }
             for (const img of mediaImages) {
               if (img?.data && img?.mimeType) {
                 content.push({ type: 'image', mimeType: img.mimeType, data: img.data });
@@ -219,12 +245,31 @@ if (cfg.socialV2?.tools?.getForwardMsg !== false) {
                 imageTexts.push(`[转发内图片${img.index != null ? ' ' + img.index : ''}（${img.text || '获取失败'}）]`);
               }
             }
+            for (const v of mediaVideos) {
+              const sumTag = v?.summary ? ` (${v.summary})` : '';
+              if (v?.ok && v.mode === 'grid' && v.data && v.mimeType) {
+                content.push({ type: 'image', mimeType: v.mimeType, data: v.data });
+                videoTexts.push(`[转发内视频${v.index != null ? ' ' + v.index : ''}${sumTag} 九宫格画面 (${Math.round((v.bytes || 0) / 1024)}KB)]`);
+              } else if (v?.ok && v.filePath) {
+                videoTexts.push(`[转发内视频${v.index != null ? ' ' + v.index : ''}${sumTag} 已就绪 (${v.mimeType}, ${Math.round((v.bytes || 0) / 1024)}KB)] 请立即调用 read_file(Path=${JSON.stringify(v.filePath)}) 原生观看视频画面与声音！`);
+              } else {
+                videoTexts.push(`[转发内视频${v.index != null ? ' ' + v.index : ''}${sumTag}（获取失败：${v?.error || '未知原因'}）]`);
+              }
+            }
           } catch (error) {
-            imageTexts.push(`[转发内图片（批量获取失败：${error?.message ?? error}）]`);
+            if (pickedImages.length) imageTexts.push(`[转发内图片（批量获取失败：${error?.message ?? error}）]`);
+            if (pickedVideos.length) videoTexts.push(`[转发内视频（获取失败：${error?.message ?? error}）]`);
           }
         }
+        const headerBlocks = [];
+        if (videoTexts.length) {
+          headerBlocks.push(`合并转发 ${id} 的视频内容（${videoTexts.length} 项）：\n${videoTexts.join('\n')}`);
+        }
         if (imageTexts.length) {
-          content.unshift({ type: 'text', text: `合并转发 ${id} 的图片内容（${imageTexts.length} 项）：\n${imageTexts.join('\n')}` });
+          headerBlocks.push(`合并转发 ${id} 的图片内容（${imageTexts.length} 项）：\n${imageTexts.join('\n')}`);
+        }
+        if (headerBlocks.length) {
+          content.unshift({ type: 'text', text: headerBlocks.join('\n\n') });
         }
         return { content };
       } catch (error) {
@@ -232,6 +277,73 @@ if (cfg.socialV2?.tools?.getForwardMsg !== false) {
       }
     }
   );
+  }
+
+  // ── 微信 4.x 原生拍一拍与工作区文件投递工具（净室实现） ─────────────────────
+  if (cfg.socialV2?.tools?.sendPoke !== false) {
+    server.tool(
+      'wechat_pat',
+      '在微信 4.x 会话中发送微信「拍一拍」（群聊或私聊）。群聊可传 targetUserId 指定要拍的群友昵称（省略则自动回拍最近发言人）；单拍不发文字时推荐顺带传 throughSeq 一步完成已读收尾。',
+      {
+        key: z.string().describe('微信会话 key，格式 wechat:group:ID 或 wechat:private:ID'),
+        token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+        targetUserId: z.union([z.string(), z.number()]).optional().describe('可选：群聊要拍的群友微信昵称（兼容 targetName 别名；省略则自动回拍最近发言人）'),
+        throughSeq: z.union([z.number(), z.string()]).optional().describe('可选：顺带确认已读的水位 readThroughSeq，单拍不说话时一步收尾'),
+      },
+      async ({ key, token, targetUserId, throughSeq }) => {
+        try {
+          const data = await agentApi('/api/socialV2/send-poke', {
+            method: 'POST',
+            body: JSON.stringify({
+              key,
+              targetUserId: targetUserId != null ? String(targetUserId) : '',
+              ...(throughSeq !== undefined && throughSeq !== null && String(throughSeq).trim() !== ''
+                ? { throughSeq: Number.isFinite(Number(throughSeq)) ? Number(throughSeq) : throughSeq }
+                : {}),
+            }),
+            headers: { 'x-agent-token': token },
+            timeoutMs: 60000,
+          });
+          return { content: [{ type: 'text', text: serializeModelData(data) }] };
+        } catch (error) {
+          return { content: [{ type: 'text', text: `微信拍一拍失败：${error?.message ?? error}` }], isError: true };
+        }
+      },
+    );
+  }
+
+  if (cfg.socialV2?.tools?.sendGeneratedImage !== false) {
+    server.tool(
+      'wechat_send_file',
+      '向当前微信 4.x 会话发送受控安全目录内的本地文件或高清原图（仅限 cat-workspace/、生图目录 brain/ 或 media-cache/ 下的非敏感文件，最大 25MB）。可选附带 caption 简短说明与 throughSeq 一步标已读收尾。',
+      {
+        key: z.string().describe('微信会话 key，格式 wechat:group:ID 或 wechat:private:ID'),
+        token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+        filePath: z.string().min(1).max(600).describe('待发送文件本地路径（支持 cat-workspace/ 相对路径或受控目录绝对路径）'),
+        fileName: z.string().max(96).optional().describe('可选：发到微信时展示的文件名'),
+        caption: z.string().max(300).optional().describe('可选：随文件一起发出的简短说明文字'),
+        throughSeq: z.union([z.number(), z.string()]).optional().describe('可选：传入快照 readThroughSeq 一步标已读收尾'),
+      },
+      async ({ key, token, filePath, fileName, caption, throughSeq }) => {
+        try {
+          const body = { key, filePath: String(filePath || '').trim() };
+          if (fileName) body.fileName = String(fileName).trim();
+          if (caption) body.caption = String(caption).trim();
+          if (throughSeq !== undefined && throughSeq !== null && String(throughSeq).trim() !== '') {
+            body.throughSeq = Number.isFinite(Number(throughSeq)) ? Number(throughSeq) : throughSeq;
+          }
+          const data = await agentApi('/api/socialV2/wechat-send-file', {
+            method: 'POST',
+            body: JSON.stringify(body),
+            headers: { 'x-agent-token': token },
+            timeoutMs: 120000,
+          });
+          return { content: [{ type: 'text', text: serializeModelData(data) }] };
+        } catch (error) {
+          return { content: [{ type: 'text', text: `发送微信文件失败：${error?.message ?? error}` }], isError: true };
+        }
+      },
+    );
   }
 }
 

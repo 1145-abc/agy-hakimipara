@@ -568,6 +568,9 @@ export function buildExternalSystemInstruction({
   if (sessionKey === 'slang:learner') {
     return '你是精准的中文群聊语境分析助手，请严格按用户提示词要求的格式输出结果。';
   }
+  if (sessionKey === 'whale-wx:vision') {
+    return '你是精准的中文图片与表情包视觉理解助手，请客观描述画面主体、情绪、动作及图中可见文字，直接输出纯文本描述。';
+  }
   const core = loadCorePersonaFromAgentsMd(workspaceDir);
   if (!isSocialV2WakePrompt(promptText)) {
     return core;
@@ -593,7 +596,7 @@ export function buildExternalSystemInstruction({
     `2. **不发言安静潜水**：\`<cat-silent seq="${seqVal}"/>\`（一步标记已读并安静结束本轮；若只想回拍不说话可写 \`<cat-silent seq="${seqVal}" poke="对方昵称或QQ号"/>\`）。`,
     ...(lookupAlreadyUsed
       ? ['3. 本轮已提供 `<lookup-result>` 检索结果，**严禁再次输出 `<lookup/>`**，请直接输出 `<cat-reply>` 或 `<cat-silent/>` 收尾。']
-      : ['3. **翻查记忆/旧账/黑话（每轮最多 1 次）**：若回复前确需检索长期记忆、聊天记录、Wiki 或黑话，单轮仅输出 `<lookup type="memory|history|wiki|slang" query="关键词"/>`，宿主代查后会在下一轮把结果喂给你。']),
+      : ['3. **翻查记忆/旧账/黑话或联网查梗（每轮最多 1 次）**：遇到长期记忆、聊天记录、Wiki，或看不懂的网络新梗/空耳谐音/实时信息时，切勿长考硬猜，单轮仅输出 `<lookup type="memory|history|wiki|slang|web" query="关键词"/>`（查梗用 `type="slang"` 或 `type="web"`），宿主代查后会在下一跳立即把结果喂给你；消息中的 `[XXX收藏集_动作]` / `[XXX表情包_情绪]` 为装扮表情标签，直接按其情绪互动即可。']),
   ];
   return `${core}\n${v2ProtocolLines.join('\n')}`;
 }
@@ -617,12 +620,20 @@ function isPathInsideDir(childPath, parentDir) {
  * 从唤醒提示词的【本次消息快照】中安全提取宿主预缓存的本轮图片（仅限 state/v2-media-cache 目录内真实图片，<= 5MB，最多 4 张），
  * 让 OpenAI 兼容多模态模型与 Gemini API 无需 MCP 工具即可直接看图聊天。
  */
-export function extractPreCachedImagesFromPrompt(promptText, { stateDir = '', workspaceDir = '', maxImages = 4, maxBytes = 5 * 1024 * 1024 } = {}) {
+export function extractPreCachedImagesFromPrompt(promptText, { stateDir = '', workspaceDir = '', maxImages = 4, maxBytes = 12 * 1024 * 1024 } = {}) {
   const snap = parseSnapshotFromWakePrompt(promptText);
-  const rawList = Array.isArray(snap?.preCachedImages) ? snap.preCachedImages : [];
+  const mediaCacheDir = stateDir ? path.join(path.resolve(stateDir), 'media-cache') : '';
+  const rawList = Array.isArray(snap?.preCachedImages) ? [...snap.preCachedImages] : [];
+  if (rawList.length === 0 && mediaCacheDir) {
+    const stagedHits = String(promptText || '').match(/\bimg_[0-9a-f]{12,40}\.(?:png|jpe?g|webp|gif)\b/gi) || [];
+    for (const baseName of stagedHits) {
+      rawList.push({ filePath: path.join(mediaCacheDir, path.basename(baseName)) });
+    }
+  }
   if (rawList.length === 0) return [];
   const allowedDirs = [
     stateDir ? path.join(path.resolve(stateDir), 'v2-media-cache') : '',
+    mediaCacheDir,
     workspaceDir ? path.resolve(workspaceDir) : '',
   ].filter(Boolean);
   if (allowedDirs.length === 0) return [];
@@ -1568,7 +1579,7 @@ function shouldMountBuiltinExternalTools(sessionKey = '', enableBuiltinTools = '
   if (enableBuiltinTools === true) return true;
   const clean = String(sessionKey || '').trim();
   if (!clean) return false;
-  if (clean === 'semantic-aux' || clean === 'slang:learner' || clean.startsWith('internal:')) return false;
+  if (clean === 'semantic-aux' || clean === 'slang:learner' || clean === 'whale-wx:vision' || clean.startsWith('internal:')) return false;
   return true;
 }
 

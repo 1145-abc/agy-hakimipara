@@ -27,10 +27,24 @@ import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mc
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { CODE_ROOT, ensureRuntimeInitialized, resolveDataDir, resolveNodeRuntimeExecutable } from './runtime-paths.js';
+import {
+  claimBridgeOwner,
+  computeBridgeCodeFingerprint,
+  evaluateMcpBootBridgeAction,
+  isVerifiedBridgeLockPid,
+  probeBridgeVersionInfo,
+  readLiveSidecarGuardian,
+  recycleRunningBridge,
+} from './bridge-lifecycle.js';
 
 const require = createRequire(import.meta.url);
 const SELF_MODULE_PATH = fileURLToPath(import.meta.url);
 const IS_HOT_IMPORT = import.meta.url.includes('?');
+const IS_MAIN_CONSOLE_MCP = Boolean(
+  process.argv[1]
+  && !IS_HOT_IMPORT
+  && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href,
+);
 export const CONSOLE_APP_URI = 'ui://qq-cat/console.html';
 export const STABLE_HAKIMI_APP_URI = 'ui://hakimipara/console.html';
 if (!IS_HOT_IMPORT) {
@@ -39,6 +53,8 @@ if (!IS_HOT_IMPORT) {
 
 let cachedExtAppsIife = null;
 let spawnInFlight = null;
+let initialMcpBootReconciled = false;
+let hasClaimedCurrentBridge = false;
 let activeRpcCount = 0;
 let lastRpcActivityAt = Date.now();
 
@@ -228,32 +244,164 @@ function isPortOpen(port, host = '127.0.0.1', timeoutMs = 350) {
   });
 }
 
+function isConsoleDiskDrifted() {
+  const cur = readConsoleDiskFingerprint(CODE_ROOT) || {};
+  if (!cur.version || !cur.selfSha) return false;
+  const verChanged = Boolean(BOOT_DISK_FINGERPRINT?.version) && cur.version !== BOOT_DISK_FINGERPRINT.version;
+  const shaChanged = Boolean(BOOT_DISK_FINGERPRINT?.selfSha) && cur.selfSha !== BOOT_DISK_FINGERPRINT.selfSha;
+  return verChanged || shaChanged;
+}
+
 /**
- * 确保本地桥接主进程 (src/bridge.js) 已在后台运行。
- * 当客户端以启用 Sidecar 模式运行时通常已由 cat_studio 托管；若在禁用 Sidecar 的 IDE 环境或首次冷启动时，自动拉起守护。
+ * 确保本地桥接主进程 (src/bridge.js) 已在后台运行，并在插件/MCP 服务重载时协同完成单次桥接热重启。
  */
-export async function ensureBridgeRunning() {
+export async function ensureBridgeRunning({ reloadOnOwnerChange = false } = {}) {
   const port = getBridgePort();
-  if (await isPortOpen(port)) return port;
+  const shouldReconcileOwner = Boolean(reloadOnOwnerChange || (IS_MAIN_CONSOLE_MCP && !initialMcpBootReconciled));
+
+  if (!shouldReconcileOwner && initialMcpBootReconciled && (await isPortOpen(port))) {
+    if (IS_MAIN_CONSOLE_MCP && !hasClaimedCurrentBridge && !isConsoleDiskDrifted()) {
+      hasClaimedCurrentBridge = true;
+      void claimBridgeOwner({
+        port,
+        consoleToken: readConsoleToken(),
+        kind: 'mcp-console',
+        pid: process.pid,
+        ppid: process.ppid,
+        codeRoot: CODE_ROOT,
+      }).catch(() => { hasClaimedCurrentBridge = false; });
+    }
+    return port;
+  }
+
+  if (!IS_MAIN_CONSOLE_MCP && !reloadOnOwnerChange && (await isPortOpen(port))) {
+    const tok = readConsoleToken();
+    const diskFp = computeBridgeCodeFingerprint(CODE_ROOT);
+    const verInfo = await probeBridgeVersionInfo({ port, consoleToken: tok, timeoutMs: 900 });
+    if (!verInfo?.ok || !verInfo?.codeFingerprint || !diskFp || verInfo.codeFingerprint === diskFp) {
+      return port;
+    }
+  }
+
   if (spawnInFlight) return spawnInFlight;
 
   spawnInFlight = (async () => {
     try {
       const curDir = resolveDataDir();
+      const stateDir = path.join(curDir, 'state');
+      let guardian = readLiveSidecarGuardian(stateDir);
+      if (guardian.alive && (!(await isPortOpen(port)) || (Date.now() - Number(guardian.startedAt || 0)) < 5500)) {
+        for (let i = 0; i < 18; i += 1) {
+          if (await isPortOpen(port)) {
+            const v = await probeBridgeVersionInfo({ port, consoleToken: readConsoleToken(), timeoutMs: 900 });
+            if (v?.ok && v?.ownerState?.ownerKind === 'sidecar' && Number(v?.ownerState?.ownerPid) === guardian.pid) {
+              break;
+            }
+          }
+          await new Promise((r) => setTimeout(r, 160));
+          guardian = readLiveSidecarGuardian(stateDir);
+          if (!guardian.alive) break;
+        }
+      }
+
+      if (await isPortOpen(port)) {
+        const tok = readConsoleToken();
+        const diskFp = computeBridgeCodeFingerprint(CODE_ROOT);
+        const verInfo = await probeBridgeVersionInfo({ port, consoleToken: tok, timeoutMs: 1400 });
+        guardian = readLiveSidecarGuardian(stateDir);
+        if (shouldReconcileOwner) {
+          if (!verInfo || verInfo.ok !== true) {
+            if (isVerifiedBridgeLockPid(curDir).verified) {
+              await recycleRunningBridge({ port, dataDir: curDir, consoleToken: tok, isPortOpenFn: (p) => isPortOpen(p) });
+              hasClaimedCurrentBridge = false;
+            }
+          } else {
+            const decision = evaluateMcpBootBridgeAction({
+              diskCodeFingerprint: diskFp,
+              bridgeVersionInfo: verInfo,
+              mcpPid: process.pid,
+              mcpParentPid: process.ppid,
+              liveSidecarGuardian: guardian,
+            });
+            if (decision.action === 'wait_restarting') {
+              for (let i = 0; i < 18; i += 1) {
+                await new Promise((r) => setTimeout(r, 140));
+                if (!(await isPortOpen(port))) break;
+              }
+            } else if (decision.action === 'recycle') {
+              await recycleRunningBridge({ port, dataDir: curDir, consoleToken: tok, isPortOpenFn: (p) => isPortOpen(p) });
+              hasClaimedCurrentBridge = false;
+            }
+          }
+        } else if (verInfo?.ok && verInfo.codeFingerprint && diskFp && verInfo.codeFingerprint !== diskFp) {
+          await recycleRunningBridge({ port, dataDir: curDir, consoleToken: tok, isPortOpenFn: (p) => isPortOpen(p) });
+          hasClaimedCurrentBridge = false;
+        }
+
+        if (IS_MAIN_CONSOLE_MCP) initialMcpBootReconciled = true;
+        if (await isPortOpen(port)) {
+          if (IS_MAIN_CONSOLE_MCP && !isConsoleDiskDrifted()) {
+            const claimed = await claimBridgeOwner({
+              port,
+              consoleToken: readConsoleToken(),
+              kind: 'mcp-console',
+              pid: process.pid,
+              ppid: process.ppid,
+              codeRoot: CODE_ROOT,
+            });
+            hasClaimedCurrentBridge = Boolean(claimed?.ok);
+          }
+          return port;
+        }
+      }
+
+      if (IS_MAIN_CONSOLE_MCP) initialMcpBootReconciled = true;
+      guardian = readLiveSidecarGuardian(stateDir);
+      if (guardian.alive) {
+        for (let i = 0; i < 20; i += 1) {
+          await new Promise((r) => setTimeout(r, 160));
+          if (await isPortOpen(port)) {
+            if (IS_MAIN_CONSOLE_MCP && !isConsoleDiskDrifted()) {
+              const claimed = await claimBridgeOwner({
+                port,
+                consoleToken: readConsoleToken(),
+                kind: 'mcp-console',
+                pid: process.pid,
+                ppid: process.ppid,
+                codeRoot: CODE_ROOT,
+              });
+              hasClaimedCurrentBridge = Boolean(claimed?.ok);
+            }
+            return port;
+          }
+        }
+      }
+
       const bridgeScript = path.join(CODE_ROOT, 'src', 'bridge.js');
       const nodeRuntime = resolveNodeRuntimeExecutable();
+      const claimAsMcpOwner = Boolean((IS_MAIN_CONSOLE_MCP || reloadOnOwnerChange) && !isConsoleDiskDrifted());
       const child = spawn(nodeRuntime.command, [bridgeScript], {
         cwd: curDir,
         env: {
           ...process.env,
           ...nodeRuntime.env,
           QQ_CAT_DATA_DIR: curDir,
+          ...(claimAsMcpOwner
+            ? {
+                QQ_CAT_OWNER_KIND: 'mcp-console',
+                QQ_CAT_OWNER_PID: String(process.pid),
+                QQ_CAT_OWNER_PPID: String(process.ppid || 0),
+                QQ_CAT_MCP_CONSOLE_PID: String(process.pid),
+                QQ_CAT_MCP_CONSOLE_PPID: String(process.ppid || 0),
+              }
+            : {}),
         },
         detached: true,
         stdio: 'ignore',
         windowsHide: true,
       });
       child.unref();
+      hasClaimedCurrentBridge = claimAsMcpOwner;
 
       for (let i = 0; i < 25; i += 1) {
         await new Promise((r) => setTimeout(r, 160));
@@ -986,12 +1134,16 @@ export async function forwardToLocalBridge({ reqPath, method = 'GET', rawBody })
     } catch {
       json = { ok: res.ok, raw: text };
     }
+    if (cleanPath.startsWith('api/restart') || cleanPath.startsWith('api/system/update-apply')) {
+      hasClaimedCurrentBridge = false;
+    }
     return {
       ok: res.ok,
       status: res.status,
       json,
     };
   } catch (err) {
+    hasClaimedCurrentBridge = false;
     return {
       ok: false,
       status: 502,
@@ -1456,18 +1608,17 @@ export function createConsoleMcpServer() {
   return server;
 }
 
-const isMain = process.argv[1] && !IS_HOT_IMPORT && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
-if (isMain) {
+if (IS_MAIN_CONSOLE_MCP) {
   const server = createConsoleMcpServer();
   await server.connect(new StdioServerTransport());
   const exitOnStdioClose = () => process.exit(0);
   process.stdin?.on?.('end', exitOnStdioClose);
   process.stdin?.on?.('close', exitOnStdioClose);
 
-  // 客户端启动时延迟 2 秒做一次后台桥接自检保活（若 Sidecar 已拉起则直接复用，否则自动兜底启动）
+  // 客户端启动/重载插件时协同自检桥接：若由 Sidecar 刚完成重启则直接挂载，若为无 Sidecar / 仅 MCP 重载则自动热重启旧 bridge.js
   setTimeout(() => {
-    void ensureBridgeRunning().catch(() => {});
-  }, 2000).unref?.();
+    void ensureBridgeRunning({ reloadOnOwnerChange: true }).catch(() => {});
+  }, 800).unref?.();
 
   // 版本漂移空闲自愈：在线热更新后，活跃面板先通过 buildLatestMcpConsoleHtml 热加载磁盘最新桥接代码，
   // 待面板关闭/切走或宿主旧管道静默 >= 12s 后主动触发宿主刷新并干净退出，杜绝老 PID 跨版本长期滞留。

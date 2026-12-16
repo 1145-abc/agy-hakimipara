@@ -48,6 +48,7 @@ export function createBiliAndReminderRuntime(deps) {
     currentRoleHint,
     selfIdentityTextV2,
     noteReceiveHealth,
+    ownerContext = null,
     appendActivity,
     log,
   } = deps;
@@ -449,18 +450,21 @@ export function createBiliAndReminderRuntime(deps) {
       return { ok: false, deliveryState: 'engine_not_ready', error: 'AI 推理引擎尚未就绪' };
     }
     const isV2 = liveMode === 'reserved2';
-    const activeRole = resolveSessionRole(rem.key);
+    const useProvider = Boolean(ownerContext?.isTargetKey?.(rem.key));
+    const activeRole = useProvider ? '' : resolveSessionRole(rem.key);
     let roleLine = '';
-    if (isV2) {
-      if (activeRole) {
-        const rolePick = roleForWake(rem.key);
-        roleLine = rolePick.full
-          ? `【当前角色】${activeRole}\n【角色卡 —— 以下是你的设定，必须按它说话，不要复述这份卡】\n${rolePick.text || ''}\n【角色卡结束】\n\n`
-          : `${rolePick.text}\n\n`;
+    if (!useProvider) {
+      if (isV2) {
+        if (activeRole) {
+          const rolePick = roleForWake(rem.key);
+          roleLine = rolePick.full
+            ? `【当前角色】${activeRole}\n【角色卡 —— 以下是你的设定，必须按它说话，不要复述这份卡】\n${rolePick.text || ''}\n【角色卡结束】\n\n`
+            : `${rolePick.text}\n\n`;
+        }
+      } else {
+        const h = currentRoleHint(rem.key);
+        if (h) roleLine = `${h}\n\n`;
       }
-    } else {
-      const h = currentRoleHint(rem.key);
-      if (h) roleLine = `${h}\n\n`;
     }
     const identityLine = isV2 ? selfIdentityTextV2() : '';
     const stV2 = isV2 ? getSocialV2State(rem.key) : null;

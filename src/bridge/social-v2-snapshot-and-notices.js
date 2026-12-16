@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { extractAndStripHakimiScoreBlocks } from '../v2-hybrid-speedup.js';
+import { evaluateFactCheckCacheEligibility } from '../fact-check.js';
 
 export function createSnapshotAndNoticesRuntime({
   STATE_DIR,
@@ -20,6 +21,7 @@ export function createSnapshotAndNoticesRuntime({
   companionState,
   extensionManager,
   factCheckStore,
+  trpgStore = null,
   pendingFactCheckByKey,
   groupWelcomeTracker,
   parsePlatformKey,
@@ -59,6 +61,7 @@ export function createSnapshotAndNoticesRuntime({
   suggestQuietMsV2,
   isLiftBanEvent,
   shouldWelcomeGroupSession,
+  ownerContext = null,
   appendActivity,
   log,
 }) {
@@ -174,18 +177,23 @@ export function createSnapshotAndNoticesRuntime({
     return before - st.unread.length;
   }
 
-  function recordSentMessagesV2(key, messages) {
+  function recordSentMessagesV2(key, messages, opts = {}) {
     const cfg = getCfg();
     const st = getSocialV2State(key);
     const now = Date.now();
     const recentLimit = Number(cfg.socialV2?.context?.recentLimit) || 100;
     const list = Array.isArray(messages) ? messages : [];
     const msgIds = Array.isArray(messages?.messageIds) ? messages.messageIds : [];
+    const activeScopeId = ownerContext?.isTargetKey?.(key) ? ownerContext.getActiveScopeId(key) : '';
+    const deliveredTexts = [];
     for (let i = 0; i < list.length; i++) {
+      const rawStr = String(list[i] ?? '').trim();
+      if (rawStr) deliveredTexts.push(rawStr);
       const msgText = redactKnownTokensOnly(String(list[i] ?? '')).slice(0, 200);
       const msgIdStr = msgIds[i] != null ? String(msgIds[i]) : null;
       st.recentMessages.push({
         ...(msgIdStr ? { messageId: msgIdStr } : {}),
+        ...(activeScopeId ? { scopeId: activeScopeId } : {}),
         sender: '我',
         text: msgText,
         plain: msgText,
@@ -195,6 +203,23 @@ export function createSnapshotAndNoticesRuntime({
         isSelf: true,
         time: now + i * 1000,
       });
+    }
+    if (!opts?.skipTrpgLog && list.length > 0 && trpgStore?.logs?.isRecording?.(key)) {
+      const botName = (typeof getSelfDisplayName === 'function' && getSelfDisplayName()) || 'KP';
+      const botUid = (typeof getSelfUserId === 'function' && getSelfUserId()) || 'bot';
+      for (let i = 0; i < list.length; i++) {
+        trpgStore.logs.recordLine(key, {
+          sender: botName,
+          userId: botUid,
+          text: redactKnownTokensOnly(String(list[i] ?? '')),
+          isDice: false,
+          isBot: true,
+          nowMs: now + i,
+        });
+      }
+    }
+    if (deliveredTexts.length > 0 && ownerContext?.isTargetKey?.(key)) {
+      ownerContext.recordDeliveredText(key, deliveredTexts);
     }
     if (st.recentMessages.length > recentLimit) st.recentMessages.splice(0, st.recentMessages.length - recentLimit);
     st.preSleepWaitSatisfiedAt = 0;
@@ -218,17 +243,32 @@ export function createSnapshotAndNoticesRuntime({
     }
     const pendingFc = pendingFactCheckByKey.get(key);
     if (pendingFc && (now - pendingFc.at) < 10 * 60_000 && joinedSent.includes('【基米求真】')) {
-      factCheckStore.saveRecord({
+      const savePayload = {
         fingerprint: pendingFc.fingerprint || '',
         sessionKey: key,
         mode: pendingFc.mode || 'manual',
         preview: pendingFc.preview || joinedSent.slice(0, 80),
         reply: joinedSent,
-      });
-      pendingFactCheckByKey.delete(key);
+      };
+      if (pendingFc.hasMedia && pendingFc.turnActive && !pendingFc.mediaReadInTurn) {
+        // 等待本轮 turn/end 消费完全部 tool/result 轨迹后再决定是否入库，避免异步轨迹轮询竞态与落盘盲猜污染缓存
+        pendingFc.deferredSave = savePayload;
+      } else {
+        const elig = evaluateFactCheckCacheEligibility(pendingFc);
+        if (elig.allow) {
+          factCheckStore.saveRecord(savePayload);
+        } else {
+          log(`[fact_check] 🛡️ 跳过写入 24h 缓存 (${key})：${elig.reason === 'offloaded_media_unread' ? '图片经宿主落盘后未被 read_file 查看' : '本轮未执行有效读图'}`);
+        }
+        pendingFactCheckByKey.delete(key);
+      }
+    }
+    if (joinedSent.includes('【汤底揭晓】') && trpgStore?.tabletop?.settleSolvedSoup) {
+      trpgStore.tabletop.settleSolvedSoup(key);
     }
     saveSocialV2State({ key });
-    if (cfg.socialV2?.memoryV2?.enabled !== false) {
+    const skipLocalLongTermMemory = Boolean(ownerContext?.isTargetKey?.(key));
+    if (!skipLocalLongTermMemory && cfg.socialV2?.memoryV2?.enabled !== false) {
       for (const m of list) {
         sqliteMemory.recordEvent({
           scope: key,
@@ -253,7 +293,8 @@ export function createSnapshotAndNoticesRuntime({
       });
     }
     if (
-      list.length > 0
+      !skipLocalLongTermMemory
+      && list.length > 0
       && cfg.socialV2?.memoryV2?.enabled !== false
       && cfg.socialV2?.affection?.enabled !== false
       && cfg.socialV2?.affection?.llmEvalEnabled !== false
@@ -723,7 +764,10 @@ export function createSnapshotAndNoticesRuntime({
     }
     if (v2ToolEnabled('getRecent') && maxRecent > 0) {
       const unread = new Set(st.unread.map((m) => m.seq));
-      let recentCandidates = st.recentMessages
+      const baseRecent = ownerContext?.isTargetKey?.(key)
+        ? ownerContext.filterMessagesForScope(key, st.recentMessages)
+        : st.recentMessages;
+      let recentCandidates = baseRecent
         .filter((m) => (!Number.isSafeInteger(m.seq) || !unread.has(m.seq))
           && (!minRecentAfterSeq || (Number.isSafeInteger(m.seq) && m.seq > minRecentAfterSeq)));
       const deltaSeen = (!minRecentAfterSeq && opts?.deltaSeenSeqs instanceof Set && opts.deltaSeenSeqs.size > 0)

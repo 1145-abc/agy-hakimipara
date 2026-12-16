@@ -2,6 +2,7 @@ import { createDomainContextFacade } from './domain-context-facade.js';
 import { createRoleCoCreateLlmRunner } from '../role-cocreate-and-share.js';
 import { assembleConsoleTemplate } from '../console-template-assembler.js';
 import { readConsoleHtmlCached } from '../console-template-assembler.js';
+import { isAllowedDockerBridgeHostHeader, isWhaleProtocolPath } from '../whale-wechat-adapter.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
@@ -202,6 +203,8 @@ export function startConsoleServerRuntime(deps) {
     semanticAux,
     sharedMemory,
     genericAdapter,
+    whaleWechatAdapter = null,
+    ownerContext = null,
     biliClient,
     BiliAuthError,
     companionState,
@@ -629,6 +632,8 @@ export function startConsoleServerRuntime(deps) {
     normalizeSharedMemoryConfig,
     normalizeGenericChannelConfig,
     genericAdapter,
+    whaleWechatAdapter,
+    ownerContext,
     biliRuntime,
     getAllowedBiliMids,
     isOwnerBiliSessionKey,
@@ -1201,8 +1206,10 @@ export function startConsoleServerRuntime(deps) {
     const boundBridgePort = server.address()?.port ?? port;
     const boundPort = isSidecarReq ? (req.socket?.localPort ?? boundBridgePort) : boundBridgePort;
     const allowedHosts = [`127.0.0.1:${boundPort}`, `localhost:${boundPort}`, `[::1]:${boundPort}`];
+    const isWhaleReq = Boolean(whaleWechatAdapter && isWhaleProtocolPath(url.pathname));
     const hostAllowed = allowedHosts.includes(hostHeader.toLowerCase())
-      || (isSidecarReq && /^agy-hakimipara--cat_studio(?:-\d+)?$/i.test(hostHeader));
+      || (isSidecarReq && /^agy-hakimipara--cat_studio(?:-\d+)?$/i.test(hostHeader))
+      || (isWhaleReq && getCfg()?.wechat?.whaleWebhook?.allowDockerHost !== false && isAllowedDockerBridgeHostHeader(hostHeader, boundPort));
     if (!hostAllowed) {
       sendJson({ ok: false, error: `Host 头不被允许（${hostHeader || '缺失'}）：控制台只接受本机回环访问` }, 403);
       return;
@@ -1410,6 +1417,27 @@ export function startConsoleServerRuntime(deps) {
       await genericAdapter.handleHttpMessage(req, res, url, readBody, sendJson);
       return;
     }
+    if (isWhaleReq) {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '禁止内部会话代理调用外部微信桥接网关端点' }, 403);
+        return;
+      }
+      if (req.method !== 'GET') {
+        const hasBody = req.headers['transfer-encoding'] !== undefined || Number(req.headers['content-length'] ?? 0) > 0;
+        const ctype = String(req.headers['content-type'] ?? '');
+        if (hasBody && !ctype.toLowerCase().includes('application/json')) {
+          sendJson({ ok: false, error: '请求必须是 application/json' }, 415);
+          return;
+        }
+      }
+      try {
+        const handled = await whaleWechatAdapter.handleHttpRequest(req, res, url, { readBody, sendJson, isLoopback });
+        if (!handled) sendJson({ ok: false, error: 'not found' }, 404);
+      } catch (err) {
+        sendJson({ ok: false, error: err?.message ?? String(err) }, Number(err?.statusCode) || 500, { safeError: true });
+      }
+      return;
+    }
     if (consoleToken && !tokenMatches) {
       if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/pet' || url.pathname === '/pet.html')) {
         res.writeHead(401, { 'content-type': 'text/html; charset=utf-8', ...SECURITY_HEADERS });
@@ -1532,6 +1560,8 @@ export function startConsoleServerRuntime(deps) {
           || url.pathname === '/api/slang/clear'
           || url.pathname === '/api/slang/extract'
           || url.pathname === '/api/slang/research'
+          || url.pathname === '/api/slang/import'
+          || url.pathname === '/api/slang/lookup-online'
           || url.pathname.startsWith('/api/slang/batch-')
           || url.pathname === '/api/socialV2/slang/submit')) ? '黑话库'
           : (!getStickerStoreWritable() && (url.pathname === '/api/stickers/sync'
@@ -1765,8 +1795,9 @@ export function startConsoleServerRuntime(deps) {
   });
 
   const sidecarPort = parseInt(process.env.QQ_CAT_SIDECAR_PORT || '', 10);
+  let sidecarServer = null;
   if (Number.isFinite(sidecarPort) && sidecarPort > 0 && sidecarPort !== port) {
-    const sidecarServer = http.createServer((req, res) => {
+    sidecarServer = http.createServer((req, res) => {
       req.__isSidecarPort = true;
       server.emit('request', req, res);
     });
@@ -1786,5 +1817,11 @@ export function startConsoleServerRuntime(deps) {
       log(`Sidecar 面板监听异常: ${err?.message ?? err}`);
     });
   }
+  globalThis.__qqCatCloseConsoleServers = () => {
+    try { sidecarServer?.closeAllConnections?.(); } catch {}
+    try { sidecarServer?.close?.(); } catch {}
+    try { server?.closeAllConnections?.(); } catch {}
+    try { server?.close?.(); } catch {}
+  };
   return server;
 }

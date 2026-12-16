@@ -1257,6 +1257,23 @@ window.addEventListener('beforeunload', () => {
     }
   }
 
+  window.__catRestoreStaticCustomBg = function () {
+    var fetchBgFn = typeof window.__catFetchChunkedImageDataUrl === 'function'
+      ? function () { return window.__catFetchChunkedImageDataUrl('/api/ui-prefs/bg?chunked=1'); }
+      : function () { return typeof api === 'function' ? api('/api/ui-prefs/bg') : Promise.resolve(null); };
+    return fetchBgFn().then(function (bgRes) {
+      if (bgRes && bgRes.ok && bgRes.hasBg && bgRes.dataUrl) {
+        applyCustomBgUrl(bgRes.dataUrl, bgRes.fileName || bgPrefs.fileName || '自定义背景');
+        return true;
+      }
+      applyCustomBgUrl(null, '');
+      return false;
+    }).catch(function () {
+      applyCustomBgUrl(null, '');
+      return false;
+    });
+  };
+
   function openBgDb() {
     return new Promise(function (resolve, reject) {
       if (typeof indexedDB === 'undefined') return reject(new Error('no-idb'));

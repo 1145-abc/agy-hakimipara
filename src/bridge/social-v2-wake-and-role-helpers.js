@@ -67,10 +67,16 @@ export function createWakeAndRoleHelpers({
     return safeForwardIds;
   }
 
+  const ALLOWED_FORWARD_MEDIA_KINDS = new Set(['image', 'face', 'sticker', 'video', 'audio']);
+  function normalizeForwardMediaKind(rawKind) {
+    const k = String(rawKind ?? '').trim().toLowerCase();
+    return ALLOWED_FORWARD_MEDIA_KINDS.has(k) ? k : 'image';
+  }
+
   function forwardMediaKey(item) {
     if (!item || typeof item !== 'object') return '';
-    const kind = item.kind === 'face' ? 'face' : 'image';
-    const values = ['file', 'url', 'faceId'].map((name) => (item[name] == null ? '' : String(item[name])));
+    const kind = normalizeForwardMediaKind(item.kind);
+    const values = ['file', 'url', 'faceId', 'fileId'].map((name) => (item[name] == null ? '' : String(item[name])));
     if (!values.some(Boolean)) return '';
     if (values.some((v) => v.length > 8192)) return '';
     return JSON.stringify([kind, ...values]);
@@ -89,8 +95,10 @@ export function createWakeAndRoleHelpers({
       for (const item of message?.media ?? []) {
         const ref = forwardMediaKey(item);
         if (!ref) continue;
-        const media = { kind: item.kind === 'face' ? 'face' : 'image' };
-        for (const name of ['file', 'url', 'faceId']) if (item[name] != null) media[name] = String(item[name]);
+        const media = { kind: normalizeForwardMediaKind(item.kind) };
+        for (const name of ['file', 'url', 'faceId', 'fileId', 'emojiId', 'summary']) {
+          if (item[name] != null && String(item[name]) !== '') media[name] = String(item[name]);
+        }
         refs.set(ref, { media, until: now + FORWARD_MEDIA_TTL_MS });
       }
     }

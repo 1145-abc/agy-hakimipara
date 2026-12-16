@@ -762,8 +762,8 @@ test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二�
   const slangQuickBox = panel.getEl('slangQuickSwitches');
   assert.ok(slangQuickBox, '内嵌面板必须包含 #slangQuickSwitches 黑话快捷开关容器');
   const slangFeatMatches = slangQuickBox.innerHTML.match(/data-feat-toggle="/g) || [];
-  assert.equal(slangFeatMatches.length, 4, '内嵌面板启动时 #slangQuickSwitches 必须即时生成全部 4 项黑话快捷胶囊滑块');
-  panel.win.syncV2HubSlangCfg({ enabled: true, autoExtract: false, autoResearch: true, autoConfirm: false });
+  assert.equal(slangFeatMatches.length, 5, '内嵌面板启动时 #slangQuickSwitches 必须即时生成全部 5 项黑话快捷胶囊滑块（含自动联网秒查）');
+  panel.win.syncV2HubSlangCfg({ enabled: true, autoExtract: false, autoResearch: true, autoConfirm: false, onlineLookup: true });
   assert.match(slangQuickBox.innerHTML, /data-feat-toggle="slangInject"\s+checked/, '黑话配置同步后 slangInject 滑块必须切换为 checked');
   assert.match(slangQuickBox.innerHTML, /data-feat-toggle="slangResearch"\s+checked/, '黑话配置同步后 slangResearch 滑块必须切换为 checked');
   assert.match(lgCssSrc, /label\.v2-switch\s*\{[\s\S]*?width:\s*48px;[\s\S]*?height:\s*26px;/, '内嵌面板样式必须包含 48×26 Apple 宽胶囊滑块尺寸');

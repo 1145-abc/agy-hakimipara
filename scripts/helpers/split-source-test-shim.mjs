@@ -11,6 +11,37 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const COMPANION_MODULES = Object.freeze({
+  'src/client-ls-runner.js': {
+    before: [
+      'src/client-ls/model-catalog-and-bootstrap.js',
+    ],
+  },
+  'src/whale-wechat-adapter.js': {
+    before: [
+      'src/whale/id-store-and-config.js',
+      'src/whale/outbox-and-transport.js',
+    ],
+  },
+  'src/trpg-dice.js': {
+    before: [
+      'src/trpg/store-and-sheets.js',
+    ],
+  },
+  'src/extensions-loader.js': {
+    after: [
+      'src/extensions/loader-helpers.js',
+    ],
+  },
+  'src/bridge/mux-and-notice-runtime.js': {
+    after: [
+      'src/bridge/mux-pending-and-notices.js',
+    ],
+  },
+  'src/bridge/wake-prompt-and-scheduler.js': {
+    after: [
+      'src/bridge/wake-scheduler-runtime.js',
+    ],
+  },
   'src/memory-sqlite.js': {
     after: [
       'src/memory/affection-and-profiles.js',
@@ -33,6 +64,11 @@ const COMPANION_MODULES = Object.freeze({
   'src/onebot-client.js': {
     after: [
       'src/onebot/presets-and-local-discovery.js',
+    ],
+  },
+  'src/routes/console-admin.js': {
+    after: [
+      'src/routes/slang-admin-routes.js',
     ],
   },
   'src/routes/social-v2-core.js': {

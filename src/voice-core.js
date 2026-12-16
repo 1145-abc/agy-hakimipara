@@ -355,11 +355,19 @@ export function resolveAudioProcessing({ volume = 1, normalize = false, loudness
  * 无信息量的"启动失败"，而不是 ENOENT 分支里那句"请设置 FFMPEG_PATH 或在 config.json 里指定"。
  */
 export function resolveFfmpeg({ ffmpegPath = null, envVar = 'FFMPEG_PATH' } = {}) {
-  const candidates = [ffmpegPath, process.env[envVar]].filter(Boolean);
+  const envVal = process.env[envVar];
+  const candidates = [ffmpegPath, envVal].filter(Boolean);
   for (const c of candidates) {
     try {
       if (fs.statSync(c).isFile()) return c;
     } catch {}
+  }
+  if (!ffmpegPath && !envVal && process.platform === 'darwin') {
+    for (const brewCand of ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg']) {
+      try {
+        if (fs.statSync(brewCand).isFile()) return brewCand;
+      } catch {}
+    }
   }
   // PATH 里找（不真正执行，交给 spawn 时再报错）；绝不再回退到不存在的候选路径。
   return 'ffmpeg';
@@ -398,6 +406,11 @@ export function probeFfmpegExecutable({ ffmpegPath = null, envVar = 'FFMPEG_PATH
     ? (String(process.env.PATHEXT || '.EXE;.CMD;.BAT').split(';').filter(Boolean).map((e) => e.toLowerCase()))
     : [''];
   const dirs = pathVal.split(path.delimiter).map((d) => d.trim().replace(/^"+|"+$/g, '')).filter(Boolean);
+  if (process.platform === 'darwin' && !ffmpegPath && !envVal) {
+    for (const extraDir of ['/opt/homebrew/bin', '/usr/local/bin']) {
+      if (!dirs.includes(extraDir)) dirs.push(extraDir);
+    }
+  }
   for (const dir of dirs) {
     for (const ext of exts) {
       const full = path.join(dir, isWin ? `ffmpeg${ext.startsWith('.') ? ext : `.${ext}`}` : 'ffmpeg');

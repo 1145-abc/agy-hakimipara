@@ -78,7 +78,16 @@ function startBridge(why) {
   }
   try { fs.rmSync(LOCK, { force: true }); } catch {}
   log(`启动桥接${why ? `（${why}）` : ''}，DSH 端口 ${lastPort ?? '未知'}`);
-  child = spawn(process.execPath, [path.join(ROOT, 'src', 'bridge.js')], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: process.env });
+  child = spawn(process.execPath, [path.join(ROOT, 'src', 'bridge.js')], {
+    cwd: ROOT,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      QQ_CAT_SUPERVISED: '1',
+      QQ_CAT_OWNER_KIND: 'supervise',
+      QQ_CAT_OWNER_PID: String(process.pid),
+    },
+  });
   child.stdout.on('data', (d) => process.stdout.write(d));
   child.stderr.on('data', (d) => process.stderr.write(d));
   child.on('exit', (code, signal) => {

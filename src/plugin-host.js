@@ -711,6 +711,9 @@ export function createSandboxedPluginHost({
         }, debounceMs);
         reloadTimer.unref?.();
       });
+      watcher.on?.('error', () => {
+        stopWatch();
+      });
       watcher.unref?.();
     } catch {}
   }

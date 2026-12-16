@@ -655,7 +655,14 @@ export function createCompanionAndSlowRuntime({
     const slotInfo = agyDailySchedule.getCurrentSlot?.() || {};
     const slot = slotInfo?.slot || slotInfo || {};
     const studioText = String(agyDailySchedule.getActiveStudioLinkText?.() || '').trim();
-    const rawShared = typeof sharedMemory?.query === 'function' ? (sharedMemory.query({ includeOwner: false, limit: 16 }) || []) : [];
+    const rawSharedRes = typeof sharedMemory?.query === 'function'
+      ? sharedMemory.query({ canReadOwner: false, visibility: 'public', limit: 16 })
+      : null;
+    const rawShared = Array.isArray(rawSharedRes)
+      ? rawSharedRes
+      : (Array.isArray(rawSharedRes?.items)
+        ? rawSharedRes.items
+        : (Array.isArray(rawSharedRes?.entries) ? rawSharedRes.entries : []));
     const rawOverviewFacts = Array.isArray(sqliteMemory?.getOverview?.()?.recentFacts) ? sqliteMemory.getOverview().recentFacts : [];
     const safeFacts = filterPublicSafeMemoriesForQzone([...rawShared, ...rawOverviewFacts], { hasKnownTokenFragment }).slice(0, 6);
     const roleName = String(readRoleState()?.role || getSelfDisplayName() || '哈基米').trim() || '哈基米';

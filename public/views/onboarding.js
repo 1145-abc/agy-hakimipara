@@ -9,6 +9,8 @@ var obLastConnected = false;
 var obActiveJumpTarget = 'section-onboarding-status';
 let obLauncherFormLoaded = false;
 let wxDualFormLoaded = false;
+let wxWhaleFormLoaded = false;
+let wxWhalePlainTokenCache = '';
 
 function syncOnboardingSectionVisibility() {
   const onPage = typeof currentConsolePage === 'string' && currentConsolePage === 'onboarding';
@@ -369,7 +371,11 @@ function renderObPresets() {
   const grid = document.getElementById('obPresetGrid');
   if (!grid) return;
   grid.replaceChildren();
-  for (const p of obPresetsCache) {
+  const visiblePresets = obPresetsCache.filter((p) => p && !p.hiddenInOnebotOnboarding && p.id !== 'wechat-4x-local');
+  if (!visiblePresets.some((p) => p.id === obCurrentPresetId) && visiblePresets[0]) {
+    obCurrentPresetId = visiblePresets[0].id;
+  }
+  for (const p of visiblePresets) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'ob-preset-card' + (p.id === obCurrentPresetId ? ' active' : '');
@@ -385,7 +391,7 @@ function renderObPresets() {
     });
     grid.appendChild(btn);
   }
-  const active = obPresetsCache.find((x) => x.id === obCurrentPresetId) || obPresetsCache[0];
+  const active = visiblePresets.find((x) => x.id === obCurrentPresetId) || visiblePresets[0];
   if (active) renderObGuide(active);
 }
 
@@ -410,9 +416,11 @@ async function loadOnboardingConfig() {
     const [r, w] = await Promise.all([api('/api/onebot/config'), api('/api/whitelist')]);
     if (r && r.ok) {
       obBridgePort = Number(r.consolePort) || 3120;
-      obPresetsCache = Array.isArray(r.presets) ? r.presets : [];
+      obPresetsCache = (Array.isArray(r.presets) ? r.presets : []).filter(
+        (p) => p && !p.hiddenInOnebotOnboarding && p.id !== 'wechat-4x-local',
+      );
       const ob = r.onebot || {};
-      obCurrentPresetId = ob.preset || 'napcat-reverse';
+      obCurrentPresetId = (!ob.preset || ob.preset === 'wechat-4x-local') ? 'napcat-reverse' : ob.preset;
       document.getElementById('obWsUrl').value = ob.wsUrl || '';
       document.getElementById('obHttpUrl').value = ob.httpUrl || '';
       document.getElementById('obReversePath').value = ob.reversePath || '/onebot/v11/ws';
@@ -2512,17 +2520,22 @@ document.getElementById('obLauncherClearLogBtn')?.addEventListener('click', func
 function renderWechatDualPanel(data, { fillForm = false } = {}) {
   const cfg = data?.config || {};
   const health = data?.health || {};
+  const whale = data?.whale || null;
   const st = data?.status || {};
   const logs = Array.isArray(data?.logs) ? data.logs : [];
   const discovered = Array.isArray(data?.discoveredChats) ? data.discoveredChats : [];
 
   const connBadge = document.getElementById('wxDualConnBadge');
   if (connBadge) {
-    if (health.connected) {
+    if (whale?.online) {
+      const kindTag = whale.bridgeKind === 'linux-docker' ? 'Docker 桥' : '4.x 桥';
+      connBadge.textContent = `已在线 (${whale.account || kindTag})`;
+      connBadge.className = 'pill g';
+    } else if (health.connected) {
       connBadge.textContent = `已在线 (${health.nickname || cfg.selfName || '微信'})`;
       connBadge.className = 'pill g';
-    } else if (cfg.enabled) {
-      connBadge.textContent = '等待微信桥连入';
+    } else if (cfg.enabled || whale?.config?.enabled) {
+      connBadge.textContent = whale?.config?.enabled ? '等待微信 4.x 桥心跳' : '等待微信桥连入';
       connBadge.className = 'pill y';
     } else {
       connBadge.textContent = '未启用';
@@ -2558,7 +2571,7 @@ function renderWechatDualPanel(data, { fillForm = false } = {}) {
       }).join('\n');
       logBox.scrollTop = logBox.scrollHeight;
     } else {
-      logBox.textContent = '暂无微信并发通道日志（点击「▶ 一键启动微信通道」即可与 QQ 同时在线）。';
+      logBox.textContent = '暂无微信 3.9 通道日志（点击「一键启动 3.9 通道」即可在后台接管输出）。';
     }
   }
 
@@ -2568,8 +2581,12 @@ function renderWechatDualPanel(data, { fillForm = false } = {}) {
   if (discBox && discList) {
     discBox.hidden = false;
     if (!discovered.length) {
-      if (discSum) discSum.textContent = st.running ? '尚未扫描到聊天（请确认桌面微信 3.9 已登录且未最小化托盘隐藏）' : '启动微信通道后自动扫描桌面微信左侧会话';
-      discList.innerHTML = '<div class="meta u-m-0">暂无已识别的微信群或好友，启动通道或收到一条消息后点「刷新」即可见。</div>';
+      if (discSum) {
+        discSum.textContent = (whale?.online || whale?.launcher?.running)
+          ? '4.x 桥已运行，点击上方「通知桥接同步联系人」或收到一条消息后即自动出现'
+          : (st.running ? '尚未扫描到聊天（请确认桌面微信 3.9 已登录且未最小化托盘隐藏）' : '同步微信 4.x 联系人或启动通道后自动展示会话列表');
+      }
+      discList.innerHTML = '<div class="meta u-m-0">暂无已识别的微信群或好友，启动 4.x 托管桥并同步联系人（或收到首条消息）后即可在此快速放行。</div>';
     } else {
       const wlCount = discovered.filter((c) => c.whitelisted).length;
       if (discSum) discSum.textContent = `共 ${discovered.length} 个会话 · 已放行 ${wlCount} 个`;
@@ -2653,6 +2670,7 @@ function renderWechatDualPanel(data, { fillForm = false } = {}) {
   }
 
   if (fillForm || !wxDualFormLoaded) {
+    const firstDualLoad = !wxDualFormLoaded;
     wxDualFormLoaded = true;
     const enabledEl = document.getElementById('wxDualEnabled');
     if (enabledEl) enabledEl.checked = cfg.enabled === true;
@@ -2664,6 +2682,13 @@ function renderWechatDualPanel(data, { fillForm = false } = {}) {
     if (watchEl && cfg.watch !== undefined) watchEl.value = String(cfg.watch || '');
     const ownerWxEl = document.getElementById('wxDualOwnerId');
     if (ownerWxEl && cfg.ownerWechatId !== undefined) ownerWxEl.value = String(cfg.ownerWechatId || '');
+    if (firstDualLoad && (cfg.enabled === true || health.connected || st.running)) {
+      const legacyDet = document.getElementById('wxLegacy39BridgeDetails');
+      if (legacyDet) legacyDet.open = true;
+    }
+  }
+  if (whale) {
+    renderWhaleWechatPanel(whale, { fillForm });
   }
 }
 
@@ -2786,9 +2811,410 @@ document.getElementById('wxDualCheckEnvBtn')?.addEventListener('click', async fu
   if (msgEl) { msgEl.textContent = '正在检测本机微信环境…'; msgEl.className = 'meta'; }
   try {
     await loadWechatDualPanel({ fillForm: false, probeEnv: true });
-    if (msgEl) { msgEl.textContent = '✅ 已完成本机微信并发环境检测'; msgEl.className = 'meta ok'; }
+    if (msgEl) { msgEl.textContent = '已完成本机微信并发环境检测'; msgEl.className = 'meta ok'; }
   } finally {
     this.disabled = false;
   }
 });
 
+function buildWhaleFallbackUrls() {
+  const scheme = ['http:', ''].join('//');
+  const portNum = Number(obBridgePort) || 3120;
+  const localHost = ['127', '0', '0', '1'].join('.');
+  const dockerHost = ['host', 'docker', 'internal'].join('.');
+  return {
+    localUrl: `${scheme}${localHost}:${portNum}/webhook/wechat`,
+    dockerUrl: `${scheme}${dockerHost}:${portNum}/webhook/wechat`,
+  };
+}
+
+function collectWhaleManagedLauncherFormPayload() {
+  return {
+    installPath: String(document.getElementById('wxWhaleInstallPath')?.value || '').trim(),
+    autoStart: Boolean(document.getElementById('wxWhaleAutoStart')?.checked),
+    zeroFocusSend: document.getElementById('wxWhaleZeroFocus')
+      ? Boolean(document.getElementById('wxWhaleZeroFocus').checked)
+      : true,
+  };
+}
+
+function renderWhaleWechatPanel(whale, { fillForm = false } = {}) {
+  if (!whale || typeof whale !== 'object') return;
+  const wCfg = whale.config || {};
+  const eps = whale.endpoints || {};
+  const lSt = whale.launcher || {};
+  const mCfg = wCfg.managedLauncher || lSt.config || {};
+  const fb = buildWhaleFallbackUrls();
+
+  const localUrlEl = document.getElementById('wxWhaleLocalUrl');
+  if (localUrlEl) localUrlEl.textContent = String(eps.localWebhookUrl || fb.localUrl);
+  const dockerUrlEl = document.getElementById('wxWhaleDockerUrl');
+  if (dockerUrlEl) {
+    const preferredDocker = (wCfg.dedicatedPort >= 1024 && wCfg.dockerBindAll && eps.linuxDockerBridgeUrl)
+      ? eps.linuxDockerBridgeUrl
+      : (eps.dockerDesktopWebhookUrl || fb.dockerUrl);
+    dockerUrlEl.textContent = String(preferredDocker);
+  }
+
+  const badgeEl = document.getElementById('wxWhaleStatusBadge');
+  if (badgeEl) {
+    if (whale.online) {
+      const kind = whale.bridgeKind === 'linux-docker' ? 'Docker 桥在线' : 'Windows 4.x 桥在线';
+      badgeEl.textContent = whale.account ? `${kind} (${whale.account})` : kind;
+      badgeEl.className = 'pill g';
+    } else if (lSt.running) {
+      badgeEl.textContent = '托管桥运行中 · 等待心跳';
+      badgeEl.className = 'pill y';
+    } else if (wCfg.enabled) {
+      badgeEl.textContent = '已启用 · 等待桥心跳';
+      badgeEl.className = 'pill y';
+    } else {
+      badgeEl.textContent = '未启用';
+      badgeEl.className = 'pill';
+    }
+  }
+
+  const launchBadgeEl = document.getElementById('wxWhaleLauncherBadge');
+  if (launchBadgeEl) {
+    if (lSt.running) {
+      const drvTag = lSt.activeDriverVersion ? ` · wechatauto ${lSt.activeDriverVersion}` : '';
+      launchBadgeEl.textContent = `托管运行中 (PID ${lSt.pid || '?'}${drvTag})`;
+      launchBadgeEl.className = 'pill g';
+    } else if (lSt.lastError) {
+      launchBadgeEl.textContent = '启动异常';
+      launchBadgeEl.className = 'pill y';
+    } else {
+      launchBadgeEl.textContent = '未启动';
+      launchBadgeEl.className = 'pill';
+    }
+  }
+
+  const detectedInfoEl = document.getElementById('wxWhaleDetectedInfo');
+  if (detectedInfoEl) {
+    const det = whale.detected || lSt.detected || null;
+    if (lSt.running) {
+      const flv = lSt.activeFlavor === 'webrige' ? 'Webrige' : (lSt.activeFlavor === 'whale_girl' ? 'whale_girl' : (lSt.activeFlavor || '外部桥'));
+      const drv = lSt.activeDriverVersion ? ` (wechatauto ${lSt.activeDriverVersion})` : '';
+      const rootTxt = lSt.activeInstallRoot ? ` · 目录: ${lSt.activeInstallRoot}` : '';
+      detectedInfoEl.textContent = `当前托管: ${flv}${drv}${rootTxt}`;
+      detectedInfoEl.className = 'meta u-mt-6 ok';
+    } else if (lSt.lastError) {
+      detectedInfoEl.textContent = `托管启动异常: ${lSt.lastError}`;
+      detectedInfoEl.className = 'meta u-mt-6 err';
+    } else if (det && det.ok && det.preferred) {
+      const p = det.preferred;
+      const drv = p.driverVersion ? ` (wechatauto ${p.driverVersion})` : '';
+      const extraCnt = Array.isArray(det.candidates) && det.candidates.length > 1 ? `（共识别到 ${det.candidates.length} 个候选目录，已自动优选高版本驱动）` : '';
+      detectedInfoEl.textContent = `已识别本机 4.x 桥: ${p.label || p.flavor}${drv} · ${p.installRoot}${extraCnt}`;
+      detectedInfoEl.className = 'meta u-mt-6 ok';
+    } else if (det && det.ok === false) {
+      detectedInfoEl.textContent = '未在默认目录扫描到 Webrige 或 whale_girl；请先安装任一软件，或在下方粘贴其安装目录路径。';
+      detectedInfoEl.className = 'meta u-mt-6 err';
+    }
+  }
+
+  if (Array.isArray(whale.logs)) {
+    const logPre = document.getElementById('wxWhaleLauncherLogs');
+    if (logPre) {
+      if (whale.logs.length > 0) {
+        logPre.textContent = whale.logs.map((l) => {
+          const t = l.ts ? new Date(l.ts).toLocaleTimeString('zh-CN', { hour12: false }) : '';
+          return `[${t}][${l.stream || 'out'}] ${l.text}`;
+        }).join('\n');
+        logPre.scrollTop = logPre.scrollHeight;
+      } else {
+        logPre.textContent = '暂无托管微信 4.x 桥日志（点击「一键托管启动 4.x 桥」后在此实时显示脱敏输出）。';
+      }
+    }
+  }
+
+  const tokenHintEl = document.getElementById('wxWhaleTokenHint');
+  if (tokenHintEl) {
+    if (wxWhalePlainTokenCache) {
+      tokenHintEl.textContent = '已就绪：可直接点击右侧按钮复制令牌或一键复制启动命令。';
+    } else if (wCfg.hasInboundToken && wCfg.inboundTokenPreview) {
+      tokenHintEl.textContent = `当前已保存令牌：${wCfg.inboundTokenPreview}（如需查看完整明文可点「重新生成令牌」或填入自定义令牌保存）。`;
+    } else {
+      tokenHintEl.textContent = '独立于控制台管理令牌，首次勾选启用或一键托管启动时自动生成 40 位随机令牌。';
+    }
+  }
+
+  const metaEl = document.getElementById('wxWhaleRuntimeMeta');
+  if (metaEl) {
+    const parts = [];
+    if (whale.online) {
+      parts.push(`心跳正常${whale.wechatPid ? ` (PID ${whale.wechatPid})` : ''}`);
+    } else if (whale.lastHeartbeatAt > 0) {
+      parts.push('心跳已超时离线');
+    } else {
+      parts.push('尚未收到外部桥心跳');
+    }
+    parts.push(`已映射 ${Number(whale.mappedGroups) || 0} 群 / ${Number(whale.mappedFriends) || 0} 好友`);
+    if (whale.totalInbound > 0) {
+      parts.push(`收 ${whale.totalInbound} / 回 ${whale.totalReplied}`);
+    }
+    const ob = whale.outbox || {};
+    const pendingTotal = (Number(ob.pendingStickers) || 0)
+      + (Number(ob.pendingAsyncTexts) || 0)
+      + (Number(ob.pendingCare) || 0)
+      + (Number(ob.pendingBridgeActions) || 0)
+      + (Number(ob.pendingPat) || 0);
+    if (pendingTotal > 0) {
+      parts.push(`待投递动作 ${pendingTotal}`);
+    }
+    if (whale.dedicatedServer?.listening) {
+      parts.push(`隔离端口 ${whale.dedicatedServer.host}:${whale.dedicatedServer.port}`);
+    } else if (whale.dedicatedServer?.error) {
+      parts.push(`隔离端口异常: ${whale.dedicatedServer.error}`);
+    }
+    metaEl.textContent = parts.join(' · ');
+  }
+
+  if (fillForm || !wxWhaleFormLoaded) {
+    const firstLoad = !wxWhaleFormLoaded;
+    wxWhaleFormLoaded = true;
+    const enEl = document.getElementById('wxWhaleEnabled');
+    if (enEl) enEl.checked = wCfg.enabled === true;
+    const atEl = document.getElementById('wxWhaleRequireAt');
+    if (atEl) atEl.checked = wCfg.groupRequireAt !== false;
+    const bwEl = document.getElementById('wxWhaleBypassWl');
+    if (bwEl) bwEl.checked = wCfg.bypassWhitelist === true;
+    const dpEl = document.getElementById('wxWhaleDedicatedPort');
+    if (dpEl) dpEl.value = wCfg.dedicatedPort > 0 ? String(wCfg.dedicatedPort) : '';
+    const bindEl = document.getElementById('wxWhaleDockerBindAll');
+    if (bindEl) bindEl.checked = wCfg.dockerBindAll === true;
+    const instPathEl = document.getElementById('wxWhaleInstallPath');
+    if (instPathEl && mCfg.installPath !== undefined) instPathEl.value = String(mCfg.installPath || '');
+    const autoEl = document.getElementById('wxWhaleAutoStart');
+    if (autoEl) autoEl.checked = mCfg.autoStart === true;
+    const zfEl = document.getElementById('wxWhaleZeroFocus');
+    if (zfEl) zfEl.checked = mCfg.zeroFocusSend !== false;
+  }
+}
+
+async function refreshWhaleWechatStatus({ probeInstalls = false, logs = true } = {}) {
+  try {
+    const qs = `?probeInstalls=${probeInstalls ? '1' : '0'}&logs=${logs ? '1' : '0'}`;
+    const r = await api('/api/wechat/whale/status' + qs);
+    if (r?.ok) renderWhaleWechatPanel(r, { fillForm: false });
+  } catch {}
+}
+
+async function runWhaleManagedLauncherAction(action, triggerBtn) {
+  const msgEl = document.getElementById('wxWhaleMsg');
+  if (triggerBtn) triggerBtn.disabled = true;
+  if (msgEl) {
+    const progressMap = {
+      start: '正在托管启动微信 4.x 桥进程…',
+      restart: '正在重启微信 4.x 桥进程…',
+      stop: '正在停止托管微信 4.x 桥进程…',
+      clear_logs: '正在清空日志…',
+    };
+    msgEl.textContent = progressMap[action] || '执行中…';
+    msgEl.className = 'meta';
+  }
+  try {
+    const managedLauncher = collectWhaleManagedLauncherFormPayload();
+    const ownerWechatId = String(document.getElementById('wxDualOwnerId')?.value || '').trim();
+    const r = await api('/api/wechat/whale/launcher/action', 'POST', {
+      action,
+      installPath: managedLauncher.installPath,
+      managedLauncher,
+      ...(action === 'start' || action === 'restart' ? { ownerWechatId } : {}),
+    });
+    if (r?.generatedToken) {
+      wxWhalePlainTokenCache = String(r.generatedToken);
+      const tokInput = document.getElementById('wxWhaleTokenInput');
+      if (tokInput) tokInput.value = wxWhalePlainTokenCache;
+    }
+    if (r?.ok) {
+      renderWhaleWechatPanel(r, { fillForm: action === 'start' || action === 'restart' });
+      if (action === 'start' || action === 'restart') {
+        const logDet = document.getElementById('wxWhaleLauncherLogDetails');
+        if (logDet) logDet.open = true;
+      }
+      const doneMap = {
+        start: '已在后台隔离拉起外部微信 4.x 桥进程',
+        restart: '已重启外部微信 4.x 桥进程',
+        stop: '已停止托管的微信 4.x 桥进程',
+        clear_logs: '已清空托管微信 4.x 桥日志',
+      };
+      const doneTxt = doneMap[action] || '操作已完成';
+      if (msgEl) { msgEl.textContent = doneTxt; msgEl.className = 'meta ok'; }
+      showConsoleToast(doneTxt);
+      setTimeout(() => void refreshWhaleWechatStatus({ probeInstalls: false, logs: true }), 1600);
+    } else {
+      if (r && typeof r === 'object') renderWhaleWechatPanel(r, { fillForm: false });
+      const errTxt = r?.error || '托管启动器操作失败';
+      if (msgEl) { msgEl.textContent = errTxt; msgEl.className = 'meta err'; }
+      showConsoleToast(errTxt);
+    }
+  } catch (err) {
+    const errTxt = err?.message ?? String(err);
+    if (msgEl) { msgEl.textContent = errTxt; msgEl.className = 'meta err'; }
+    showConsoleToast(errTxt);
+  } finally {
+    if (triggerBtn) triggerBtn.disabled = false;
+  }
+}
+
+async function saveWhaleWechatConfig({ regenerateToken = false } = {}) {
+  const msgEl = document.getElementById('wxWhaleMsg');
+  if (msgEl) { msgEl.textContent = regenerateToken ? '正在重新生成令牌…' : '保存中…'; msgEl.className = 'meta'; }
+  const tokInput = document.getElementById('wxWhaleTokenInput');
+  const typedToken = String(tokInput?.value || '').trim();
+  const rawPort = String(document.getElementById('wxWhaleDedicatedPort')?.value || '').trim();
+  const payload = {
+    enabled: regenerateToken ? true : Boolean(document.getElementById('wxWhaleEnabled')?.checked),
+    groupRequireAt: Boolean(document.getElementById('wxWhaleRequireAt')?.checked),
+    bypassWhitelist: Boolean(document.getElementById('wxWhaleBypassWl')?.checked),
+    dedicatedPort: rawPort ? Number(rawPort) : 0,
+    dockerBindAll: Boolean(document.getElementById('wxWhaleDockerBindAll')?.checked),
+    ownerWechatId: String(document.getElementById('wxDualOwnerId')?.value || '').trim(),
+    managedLauncher: collectWhaleManagedLauncherFormPayload(),
+    regenerateToken: Boolean(regenerateToken),
+  };
+  if (!regenerateToken && typedToken) {
+    payload.inboundToken = typedToken;
+  }
+  const r = await api('/api/wechat/whale/config', 'POST', payload);
+  if (r?.ok) {
+    if (r.generatedToken) {
+      wxWhalePlainTokenCache = String(r.generatedToken);
+      if (tokInput) tokInput.value = wxWhalePlainTokenCache;
+    } else if (typedToken) {
+      wxWhalePlainTokenCache = typedToken;
+    }
+    renderWhaleWechatPanel(r, { fillForm: true });
+    if (msgEl) {
+      msgEl.textContent = r.generatedToken ? '已保存并生成新桥接令牌' : '微信 4.x 兼容网关配置已保存';
+      msgEl.className = 'meta ok';
+    }
+    showConsoleToast(r.generatedToken ? '已生成并保存微信 4.x 桥接令牌' : '已保存微信 4.x 兼容网关配置');
+    void loadWechatDualPanel({ fillForm: false });
+    return;
+  }
+  if (msgEl) {
+    msgEl.textContent = r?.error || '保存失败';
+    msgEl.className = 'meta err';
+  }
+}
+
+function currentWhaleTokenForCopy() {
+  const typed = String(document.getElementById('wxWhaleTokenInput')?.value || '').trim();
+  return typed || wxWhalePlainTokenCache || '';
+}
+
+document.getElementById('wxWhaleDetectBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  const infoEl = document.getElementById('wxWhaleDetectedInfo');
+  const pathInput = document.getElementById('wxWhaleInstallPath');
+  const customPath = String(pathInput?.value || '').trim();
+  if (infoEl) {
+    infoEl.textContent = '正在扫描本机 Webrige / whale_girl 安装目录与驱动版本…';
+    infoEl.className = 'meta u-mt-6';
+  }
+  try {
+    const qs = customPath ? `?path=${encodeURIComponent(customPath)}` : '';
+    const r = await api('/api/wechat/whale/launcher/detect' + qs);
+    if (r?.ok) {
+      renderWhaleWechatPanel(r, { fillForm: false });
+      const pref = r.detected?.preferred;
+      if (pref && pathInput && !customPath) {
+        pathInput.value = String(pref.installRoot || '');
+      }
+      if (pref) {
+        showConsoleToast(`已识别 ${pref.label || pref.flavor}${pref.driverVersion ? ` (wechatauto ${pref.driverVersion})` : ''}`);
+      } else {
+        showConsoleToast('未扫描到 Webrige 或 whale_girl 安装目录');
+      }
+    } else if (infoEl) {
+      infoEl.textContent = r?.error || '扫描失败';
+      infoEl.className = 'meta u-mt-6 err';
+    }
+  } catch (err) {
+    if (infoEl) {
+      infoEl.textContent = err?.message ?? String(err);
+      infoEl.className = 'meta u-mt-6 err';
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+document.getElementById('wxWhaleLaunchStartBtn')?.addEventListener('click', function () { void runWhaleManagedLauncherAction('start', this); });
+document.getElementById('wxWhaleLaunchRestartBtn')?.addEventListener('click', function () { void runWhaleManagedLauncherAction('restart', this); });
+document.getElementById('wxWhaleLaunchStopBtn')?.addEventListener('click', function () { void runWhaleManagedLauncherAction('stop', this); });
+document.getElementById('wxWhaleLaunchClearLogBtn')?.addEventListener('click', function () { void runWhaleManagedLauncherAction('clear_logs', this); });
+document.getElementById('wxWhaleLaunchRefreshLogBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  try {
+    await refreshWhaleWechatStatus({ probeInstalls: true, logs: true });
+    showConsoleToast('已刷新微信 4.x 托管桥状态与日志');
+  } finally {
+    this.disabled = false;
+  }
+});
+document.getElementById('wxWhaleSaveBtn')?.addEventListener('click', () => void saveWhaleWechatConfig({ regenerateToken: false }));
+document.getElementById('wxWhaleRegenTokenBtn')?.addEventListener('click', () => void saveWhaleWechatConfig({ regenerateToken: true }));
+document.getElementById('wxWhaleToggleTokenBtn')?.addEventListener('click', function () {
+  const inp = document.getElementById('wxWhaleTokenInput');
+  if (!inp) return;
+  const nextType = inp.type === 'password' ? 'text' : 'password';
+  inp.type = nextType;
+  this.textContent = nextType === 'password' ? '显示' : '隐藏';
+});
+document.getElementById('wxWhaleCopyTokenBtn')?.addEventListener('click', async () => {
+  const tok = currentWhaleTokenForCopy();
+  if (!tok) {
+    showConsoleToast('当前令牌已脱敏隐藏，可点击「重新生成令牌」获取新明文令牌');
+    return;
+  }
+  const ok = await copyTextWithFallback(tok);
+  showConsoleToast(ok ? '已复制 WHALE_BOT_TOKEN 桥接鉴权令牌' : '自动复制失败，请点击「显示」后手动复制');
+});
+document.getElementById('wxWhaleCopyLocalBtn')?.addEventListener('click', async () => {
+  const u = (document.getElementById('wxWhaleLocalUrl')?.textContent || '').trim();
+  if (!u) return;
+  const ok = await copyTextWithFallback(u);
+  showConsoleToast(ok ? `已复制本机 WHALE_BOT_URL：${u}` : '自动复制失败，请手动选中地址复制');
+});
+document.getElementById('wxWhaleCopyDockerBtn')?.addEventListener('click', async () => {
+  const u = (document.getElementById('wxWhaleDockerUrl')?.textContent || '').trim();
+  if (!u) return;
+  const ok = await copyTextWithFallback(u);
+  showConsoleToast(ok ? `已复制 Docker 容器 WHALE_BOT_URL：${u}` : '自动复制失败，请手动选中地址复制');
+});
+document.getElementById('wxWhaleCopyPsCmdBtn')?.addEventListener('click', async () => {
+  const u = (document.getElementById('wxWhaleLocalUrl')?.textContent || '').trim();
+  const tok = currentWhaleTokenForCopy() || '<填入你的WHALE_BOT_TOKEN>';
+  const cmd = `$env:WHALE_BOT_URL="${u}"; $env:WHALE_BOT_TOKEN="${tok}"; python -m bridge`;
+  const ok = await copyTextWithFallback(cmd);
+  showConsoleToast(ok ? '已复制 Windows PowerShell 微信 4.x 桥启动命令' : '复制失败，请手动复制地址与令牌');
+});
+document.getElementById('wxWhaleCopyDockerEnvBtn')?.addEventListener('click', async () => {
+  const u = (document.getElementById('wxWhaleDockerUrl')?.textContent || '').trim();
+  const tok = currentWhaleTokenForCopy() || '<填入你的WHALE_BOT_TOKEN>';
+  const snippet = `-e WHALE_BOT_URL="${u}" -e WHALE_BOT_TOKEN="${tok}"`;
+  const ok = await copyTextWithFallback(snippet);
+  showConsoleToast(ok ? '已复制 Docker 容器桥环境变量参数' : '复制失败，请手动复制地址与令牌');
+});
+document.getElementById('wxWhaleSyncContactsBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  const msgEl = document.getElementById('wxWhaleMsg');
+  try {
+    const r = await api('/api/wechat/whale/refresh-contacts', 'POST', {});
+    if (r?.ok) {
+      renderWhaleWechatPanel(r, { fillForm: false });
+      if (msgEl) {
+        msgEl.textContent = '已下发联系人同步指令，将在外部桥下次心跳（约 20 秒内）拉取';
+        msgEl.className = 'meta ok';
+      }
+      showConsoleToast('已排队微信 4.x 联系人同步指令');
+    } else if (msgEl) {
+      msgEl.textContent = r?.error || '下发同步指令失败';
+      msgEl.className = 'meta err';
+    }
+  } finally {
+    this.disabled = false;
+  }
+});

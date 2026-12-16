@@ -4,6 +4,7 @@
  * 消除 social-v2-core.js 与 social-v2-wake-and-wait.js 之间约 520 行重复逻辑，
  * 并统一提供 parseRouteMessagesList 防止 send-burst / send-message 解析分叉或未定义报错。
  */
+import { createHash } from 'node:crypto';
 import { normalizeAffectionConfig } from '../affection-system.js';
 import { normalizeMaxConcurrentTurns } from '../agy-client.js';
 import { normalizeTrpgConfig } from '../trpg-dice.js';
@@ -348,6 +349,7 @@ export function createSocialV2RouteHelpers(ctx) {
     'silenceJudge',
     'affection',
     'trpg',
+    'tabletop',
     'factCheck',
     'smartChime',
   ];

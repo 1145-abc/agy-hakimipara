@@ -5,8 +5,8 @@
  * 仅放行：
  * 1. OneBot 聊天与安全搜索 MCP 工具（onebot / onebot-host / web-search-safe，含 qq-cat-runtime_ 与 agy-hakimipara_ 前缀）
  * 2. 只读联网搜索与回合控制内置工具（search_web / finish / wait）
- * 3. 内置生图工具（generate_image / image-generator 子代理）
- * 4. view_file / read_file 仅限读取 .gemini/{antigravity,antigravity-cli,antigravity-ide}/mcp/ 白名单 schema 或当前会话媒体图片
+ * 3. 内置生图工具（generate_image / image-generator 子代理及受限的会话树内子代理 send_message 通信）
+ * 4. view_file / read_file 仅限读取 .gemini/{antigravity,antigravity-cli,antigravity-ide}/mcp/ 白名单 schema 或当前会话媒体图片/默认主设图
  *
  * 其余任何本机命令执行、文件读写、浏览器操控、子代理调度一律硬拒绝（deny），
  * 防止群聊中的提示词注入操控宿主机。
@@ -71,10 +71,12 @@ const ALLOWED_EXACT_TOOLS = new Set([
 ]);
 
 const PRODUCT_DIRS = ['antigravity-cli', 'antigravity', 'antigravity-ide'];
+const PLUGIN_PACKAGE_DIRS = ['agy-hakimipara', 'qq-cat-runtime', 'antigravity-qq-cat'];
 
 const __filename = fileURLToPath(import.meta.url);
 const REPO_ASSETS_DIR = path.resolve(path.dirname(__filename), '..', '..', '..', '..', 'assets');
 const ALLOWED_GEN_IMG_EXT_RE = /\.(png|jpe?g|webp|gif)$/i;
+const ALLOWED_CAT_AVATAR_FILE_RE = /^cat-avatar\.(png|jpe?g|webp)$/i;
 
 function isWithinDir(baseDir, targetPath) {
   const rel = path.relative(baseDir, targetPath);
@@ -105,21 +107,41 @@ function isBrainPathWithinCurrentConv(brainRoot, candidate, currentConvId) {
   return Boolean(firstSeg) && firstSeg.toLowerCase() === currentConvId;
 }
 
-function getAllowedStateSubdirs(subdir) {
+function getCandidateHomes() {
+  const homes = [];
+  const pushHome = (raw) => {
+    const s = String(raw || '').trim();
+    if (s) homes.push(path.resolve(s));
+  };
+  pushHome(os.homedir());
+  pushHome(process.env.QQ_CAT_REAL_HOME);
+  try {
+    pushHome(os.userInfo()?.homedir);
+  } catch {}
+  return [...new Set(homes)];
+}
+
+function getCandidateDataDirs() {
   const dirs = [];
   const envData = String(process.env.QQ_CAT_DATA_DIR || '').trim();
-  if (envData) dirs.push(path.resolve(envData, 'state', subdir));
-  const home = os.homedir();
-  try {
-    const ptrFile = path.join(home, '.gemini', 'agy-hakimipara-datadir.json');
-    if (fs.existsSync(ptrFile)) {
-      const parsed = JSON.parse(fs.readFileSync(ptrFile, 'utf8').replace(/^\uFEFF/, ''));
-      const dd = String(parsed?.dataDir || '').trim();
-      if (dd) dirs.push(path.resolve(dd, 'state', subdir));
-    }
-  } catch {}
-  dirs.push(path.resolve(home, '.gemini', 'agy-hakimipara', 'state', subdir));
-  dirs.push(path.resolve(path.dirname(__filename), '..', '..', '..', '..', 'state', subdir));
+  if (envData) dirs.push(path.resolve(envData));
+  for (const home of getCandidateHomes()) {
+    try {
+      const ptrFile = path.join(home, '.gemini', 'agy-hakimipara-datadir.json');
+      if (fs.existsSync(ptrFile)) {
+        const parsed = JSON.parse(fs.readFileSync(ptrFile, 'utf8').replace(/^\uFEFF/, ''));
+        const dd = String(parsed?.dataDir || '').trim();
+        if (dd) dirs.push(path.resolve(dd));
+      }
+    } catch {}
+    dirs.push(path.resolve(home, '.gemini', 'agy-hakimipara'));
+  }
+  dirs.push(path.resolve(path.dirname(__filename), '..', '..', '..', '..'));
+  return [...new Set(dirs)];
+}
+
+function getAllowedStateSubdirs(subdir) {
+  const dirs = getCandidateDataDirs().map((d) => path.resolve(d, 'state', subdir));
   const expanded = [];
   for (const d of dirs) {
     expanded.push(d);
@@ -130,22 +152,43 @@ function getAllowedStateSubdirs(subdir) {
   return [...new Set(expanded)];
 }
 
-const ALLOWED_CAT_AVATAR_FILE_RE = /^cat-avatar\.(png|jpe?g|webp)$/i;
+function discoverCodeRootAssetsFromMcpConfig() {
+  const out = [];
+  try {
+    const mcpCfgPath = path.join(path.dirname(__filename), 'mcp_config.json');
+    if (!fs.existsSync(mcpCfgPath)) return out;
+    const parsed = JSON.parse(fs.readFileSync(mcpCfgPath, 'utf8').replace(/^\uFEFF/, ''));
+    const servers = parsed?.mcpServers;
+    if (!servers || typeof servers !== 'object') return out;
+    for (const srv of Object.values(servers)) {
+      if (!srv || typeof srv !== 'object') continue;
+      const envCode = String(srv?.env?.QQ_CAT_CODE_DIR || '').trim();
+      if (envCode) out.push(path.resolve(envCode, 'assets'));
+      const argsList = Array.isArray(srv.args) ? srv.args : [];
+      for (const arg of argsList) {
+        const s = String(arg || '').trim();
+        if (s && /[\\/]src[\\/]mcp-[a-z0-9_-]+\.js$/i.test(s)) {
+          out.push(path.resolve(path.dirname(s), '..', 'assets'));
+        }
+      }
+    }
+  } catch {}
+  return out;
+}
 
 function getAllowedAssetDirs() {
   const dirs = [REPO_ASSETS_DIR];
-  const envData = String(process.env.QQ_CAT_DATA_DIR || '').trim();
-  if (envData) dirs.push(path.resolve(envData, 'assets'));
-  const home = os.homedir();
-  try {
-    const ptrFile = path.join(home, '.gemini', 'agy-hakimipara-datadir.json');
-    if (fs.existsSync(ptrFile)) {
-      const parsed = JSON.parse(fs.readFileSync(ptrFile, 'utf8').replace(/^\uFEFF/, ''));
-      const dd = String(parsed?.dataDir || '').trim();
-      if (dd) dirs.push(path.resolve(dd, 'assets'));
+  const envCode = String(process.env.QQ_CAT_CODE_DIR || '').trim();
+  if (envCode) dirs.push(path.resolve(envCode, 'assets'));
+  dirs.push(...discoverCodeRootAssetsFromMcpConfig());
+  for (const dataDir of getCandidateDataDirs()) {
+    dirs.push(path.resolve(dataDir, 'assets'));
+  }
+  for (const home of getCandidateHomes()) {
+    for (const pkg of PLUGIN_PACKAGE_DIRS) {
+      dirs.push(path.resolve(home, '.gemini', 'config', 'plugins', pkg, 'assets'));
     }
-  } catch {}
-  dirs.push(path.resolve(home, '.gemini', 'agy-hakimipara', 'assets'));
+  }
   const expanded = [];
   for (const d of dirs) {
     expanded.push(d);
@@ -164,6 +207,21 @@ function isDirectChildInAnyDir(dirs, candidate) {
   });
 }
 
+function normalizeLocalPathOrFileUrl(rawPath) {
+  if (typeof rawPath !== 'string') return '';
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.includes('\0')) return '';
+  if (/^file:[\\/]{2}/i.test(trimmed)) {
+    try {
+      const converted = fileURLToPath(trimmed);
+      return converted && !converted.includes('\0') ? converted : '';
+    } catch {
+      return '';
+    }
+  }
+  return trimmed;
+}
+
 function isAllowedCatAvatarFile(candidate) {
   const base = path.basename(candidate);
   if (!ALLOWED_CAT_AVATAR_FILE_RE.test(base)) return false;
@@ -171,9 +229,8 @@ function isAllowedCatAvatarFile(candidate) {
 }
 
 function isAllowedStudioRefImagePath(rawPath) {
-  if (typeof rawPath !== 'string') return false;
-  const trimmed = rawPath.trim();
-  if (!trimmed || trimmed.includes('\0')) return false;
+  const trimmed = normalizeLocalPathOrFileUrl(rawPath);
+  if (!trimmed) return false;
   const resolved = path.resolve(trimmed);
   if (!ALLOWED_GEN_IMG_EXT_RE.test(resolved)) return false;
   const refImageDirs = getAllowedStateSubdirs('ref-images');
@@ -194,9 +251,8 @@ function isAllowedStudioRefImagePath(rawPath) {
 }
 
 function isAllowedGenerateImageRef(rawPath, currentConvId = '') {
-  if (typeof rawPath !== 'string') return false;
-  const trimmed = rawPath.trim();
-  if (!trimmed || trimmed.includes('\0')) return false;
+  const trimmed = normalizeLocalPathOrFileUrl(rawPath);
+  if (!trimmed) return false;
   const resolved = path.resolve(trimmed);
   if (!ALLOWED_GEN_IMG_EXT_RE.test(resolved)) return false;
   const brainRoots = getBrainRoots();
@@ -205,7 +261,7 @@ function isAllowedGenerateImageRef(rawPath, currentConvId = '') {
   const check = (candidate) => {
     if (!ALLOWED_GEN_IMG_EXT_RE.test(candidate)) return false;
     const inBrain = brainRoots.some((root) => isBrainPathWithinCurrentConv(root, candidate, currentConvId))
-      && !candidate.split(/[\\/]+/).includes('.system_generated');
+      && (!candidate.split(/[\\/]+/).includes('.system_generated') || isAllowedOffloadedMediaPath(candidate, currentConvId));
     const inRepoAssets = isWithinDir(REPO_ASSETS_DIR, candidate) || isAllowedCatAvatarFile(candidate);
     const inRefImages = isDirectChildInAnyDir(refImageDirs, candidate);
     const inMediaCache = isDirectChildInAnyDir(mediaCacheDirs, candidate);
@@ -231,9 +287,8 @@ const SCHEMA_READ_TOOLS = new Set([
 const ALLOWED_SCHEMA_REL_RE = /^(?:qq-cat-runtime_|agy-hakimipara_|antigravity-qq-cat_)?(onebot|onebot-host|web-search-safe)\/[^/\\]+\.(json|md)$/i;
 
 function isAllowedMcpSchemaPath(rawPath) {
-  if (typeof rawPath !== 'string') return false;
-  const trimmed = rawPath.trim();
-  if (!trimmed || trimmed.includes('\0')) return false;
+  const trimmed = normalizeLocalPathOrFileUrl(rawPath);
+  if (!trimmed) return false;
 
   const mcpRoots = getMcpRoots();
   const resolved = path.resolve(trimmed);
@@ -259,7 +314,7 @@ function isAllowedMcpSchemaPath(rawPath) {
   return true;
 }
 
-const ALLOWED_OFFLOADED_MEDIA_RE = /^(?:[0-9a-f-]+\/\.system_generated\/steps\/\d+\/media_\d+|[0-9a-f-]+\/[^/\\]+)\.(png|jpe?g|webp|gif)$/i;
+const ALLOWED_OFFLOADED_MEDIA_RE = /^(?:[0-9a-f-]+\/\.system_generated\/steps\/\d+\/(?:media_\d+\.(?:png|jpe?g|webp|gif)|(?:output|mcp_output)\.(?:txt|json))|[0-9a-f-]+\/[^/\\]+\.(?:png|jpe?g|webp|gif))$/i;
 const ALLOWED_NATIVE_MEDIA_FILE_RE = /^(?:(?:vid|aud)_[0-9a-f]{12,40}(?:_s\d+_t\d+)?\.(?:mp4|webm|mov|mp3|wav|m4a|ogg|aac)|img_[0-9a-f]{12,40}\.(?:png|jpe?g|webp|gif))$/i;
 
 function getAllowedMediaCacheDirs() {
@@ -267,9 +322,8 @@ function getAllowedMediaCacheDirs() {
 }
 
 function isAllowedNativeMediaCachePath(rawPath) {
-  if (typeof rawPath !== 'string') return false;
-  const trimmed = rawPath.trim();
-  if (!trimmed || trimmed.includes('\0')) return false;
+  const trimmed = normalizeLocalPathOrFileUrl(rawPath);
+  if (!trimmed) return false;
 
   const cacheDirs = getAllowedMediaCacheDirs();
   const resolved = path.resolve(trimmed);
@@ -297,9 +351,8 @@ function isAllowedNativeMediaCachePath(rawPath) {
 }
 
 function isAllowedOffloadedMediaPath(rawPath, currentConvId = '') {
-  if (typeof rawPath !== 'string') return false;
-  const trimmed = rawPath.trim();
-  if (!trimmed || trimmed.includes('\0')) return false;
+  const trimmed = normalizeLocalPathOrFileUrl(rawPath);
+  if (!trimmed) return false;
 
   const brainRoots = getBrainRoots();
   const resolved = path.resolve(trimmed);
@@ -355,6 +408,189 @@ function parseArgsObject(raw) {
   return null;
 }
 
+const FORBIDDEN_SEND_MESSAGE_KEYS = [
+  'thread_id', 'threadId',
+  'email', 'cc', 'bcc', 'subject', 'htmlBody', 'html_body',
+  'webhook', 'url', 'uri', 'endpoint',
+  'command', 'CommandLine', 'command_line',
+  'skills', 'Skills',
+];
+
+const SEND_MESSAGE_TARGET_KEYS = [
+  'conversation_id', 'conversationId',
+  'to', 'To',
+  'recipient', 'Recipient',
+  'target', 'Target',
+  'agent_id', 'agentId',
+  'subagent_id', 'subagentId',
+];
+
+const SEND_MESSAGE_BODY_KEYS = [
+  'message', 'Message',
+  'description', 'Description',
+  'content', 'Content',
+  'text', 'Text',
+  'summary', 'Summary',
+  'prompt', 'Prompt',
+];
+
+const ALLOWED_SEND_MESSAGE_TYPES = new Set([
+  'message',
+  'text',
+  'result',
+  'response',
+  'reply',
+  'status',
+  'shutdown_response',
+]);
+
+function canonicalizeCatSessionKey(rawKey) {
+  const s = String(rawKey || '').trim();
+  if (!s) return '';
+  const qqMatch = /^(?:qq:)?(group|private):(\d{1,20})$/i.exec(s);
+  if (qqMatch) return `${qqMatch[1].toLowerCase()}:${qqMatch[2]}`;
+  return s.toLowerCase();
+}
+
+function loadRegisteredCatConversationMap() {
+  const convToKey = new Map();
+  for (const dir of getCandidateDataDirs()) {
+    const sessFile = path.join(dir, 'state', 'agy-sessions.json');
+    try {
+      if (!fs.existsSync(sessFile)) continue;
+      const parsed = JSON.parse(fs.readFileSync(sessFile, 'utf8').replace(/^\uFEFF/, ''));
+      const sessions = parsed?.sessions && typeof parsed.sessions === 'object' ? parsed.sessions : {};
+      for (const [sessId, item] of Object.entries(sessions)) {
+        const cid = String(item?.conversationId || '').trim().toLowerCase();
+        if (!cid) continue;
+        const sk = canonicalizeCatSessionKey(item?.sessionKey || item?.key || sessId);
+        if (sk && !convToKey.has(cid)) convToKey.set(cid, sk);
+      }
+    } catch {}
+  }
+  return convToKey;
+}
+
+function validateSubagentSendMessage(args, currentConvId = '') {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) {
+    return { ok: false, reason: 'QQ 聊天安全边界：send_message 参数格式无效。' };
+  }
+
+  for (const key of FORBIDDEN_SEND_MESSAGE_KEYS) {
+    const val = args[key];
+    if (val === undefined || val === null) continue;
+    if (typeof val === 'string' && val.trim() === '') continue;
+    if (Array.isArray(val) && val.length === 0) continue;
+    return {
+      ok: false,
+      reason: `QQ 聊天安全边界：send_message 禁止携带越权或外部通道参数 "${key}"。`,
+    };
+  }
+
+  const rawType = args.type ?? args.Type;
+  if (rawType !== undefined && rawType !== null) {
+    if (typeof rawType !== 'string') {
+      return { ok: false, reason: 'QQ 聊天安全边界：send_message type 参数类型无效。' };
+    }
+    const cleanType = rawType.trim().toLowerCase();
+    if (cleanType && !ALLOWED_SEND_MESSAGE_TYPES.has(cleanType)) {
+      return {
+        ok: false,
+        reason: `QQ 聊天安全边界：send_message 仅允许内部子代理点对点通信，禁止 "${rawType}"。`,
+      };
+    }
+  }
+
+  let convMap = null;
+  const boundSelfKey = canonicalizeCatSessionKey(process.env.QQ_BRIDGE_SELF_KEY || '');
+  for (const key of SEND_MESSAGE_TARGET_KEYS) {
+    const val = args[key];
+    if (val === undefined || val === null) continue;
+    if (typeof val !== 'string') {
+      return { ok: false, reason: `QQ 聊天安全边界：send_message 目标参数 "${key}" 类型无效。` };
+    }
+    const target = val.trim();
+    if (!target) continue;
+    if (!/^[0-9a-z_.:-]{1,120}$/i.test(target) || target.includes('..') || target.includes('://')) {
+      return {
+        ok: false,
+        reason: 'QQ 聊天安全边界：send_message 目标标识符格式非法（仅限会话树内父/子智能体通信）。',
+      };
+    }
+    convMap ??= loadRegisteredCatConversationMap();
+    const targetLower = target.toLowerCase();
+    if (convMap.has(targetLower)) {
+      const targetSessKey = convMap.get(targetLower);
+      if (boundSelfKey && targetSessKey && targetSessKey !== boundSelfKey) {
+        return {
+          ok: false,
+          reason: 'QQ 聊天安全边界：禁止通过 send_message 向其他聊天会话投递跨会话消息。',
+        };
+      }
+      if (!boundSelfKey && currentConvId && convMap.has(currentConvId) && targetLower !== currentConvId) {
+        return {
+          ok: false,
+          reason: 'QQ 聊天安全边界：禁止通过 send_message 向其他聊天会话投递跨会话消息。',
+        };
+      }
+    }
+  }
+
+  const fileRefs = args.file_references ?? args.fileReferences;
+  if (fileRefs !== undefined && fileRefs !== null) {
+    if (!Array.isArray(fileRefs) || fileRefs.length > 8) {
+      return { ok: false, reason: 'QQ 聊天安全边界：send_message file_references 参数格式或数量无效。' };
+    }
+    for (const item of fileRefs) {
+      if (typeof item !== 'string') {
+        return { ok: false, reason: 'QQ 聊天安全边界：send_message file_references 条目必须为字符串。' };
+      }
+      const ref = item.trim();
+      if (!ref || ref.length > 512 || ref.includes('\0') || ref.includes('..')) {
+        return { ok: false, reason: 'QQ 聊天安全边界：send_message file_references 包含非法引用。' };
+      }
+      const looksLikePath = /[\\/]/.test(ref) || /^[A-Za-z]:/.test(ref) || /^file:/i.test(ref);
+      if (looksLikePath) {
+        let candidatePath = ref;
+        if (/^file:\/\//i.test(ref)) {
+          try {
+            candidatePath = fileURLToPath(ref);
+          } catch {
+            return { ok: false, reason: 'QQ 聊天安全边界：send_message file_references URL 无效。' };
+          }
+        }
+        if (
+          !isAllowedGenerateImageRef(candidatePath, currentConvId)
+          && !isAllowedNativeMediaCachePath(candidatePath)
+          && !isAllowedStudioRefImagePath(candidatePath)
+        ) {
+          return {
+            ok: false,
+            reason: 'QQ 聊天安全边界：send_message file_references 路径不在当前会话允许目录内。',
+          };
+        }
+      } else if (!/^[A-Za-z0-9_.-]{1,160}$/.test(ref)) {
+        return { ok: false, reason: 'QQ 聊天安全边界：send_message 虚拟文件引用名非法。' };
+      }
+    }
+  }
+
+  let hasBody = false;
+  for (const key of SEND_MESSAGE_BODY_KEYS) {
+    const val = args[key];
+    if (val === undefined || val === null) continue;
+    if (typeof val !== 'string' || val.length > 32768) {
+      return { ok: false, reason: `QQ 聊天安全边界：send_message "${key}" 内容格式或长度无效。` };
+    }
+    if (val.trim()) hasBody = true;
+  }
+  if (!hasBody) {
+    return { ok: false, reason: 'QQ 聊天安全边界：send_message 缺少有效的子代理通信文本内容。' };
+  }
+
+  return { ok: true };
+}
+
 export function decide(payload) {
   const currentConvId = parseSafeConversationId(
     payload?.conversationId || payload?.conversation_id || payload?.sessionId || payload?.session_id
@@ -407,6 +643,17 @@ export function decide(payload) {
     return {
       decision: 'deny',
       reason: `QQ 聊天安全边界：仅允许调用 image-generator 生图子智能体，禁止调度 "${typeName || 'unknown'}"。`,
+    };
+  }
+
+  if (toolName === 'send_message') {
+    const check = validateSubagentSendMessage(args, currentConvId);
+    if (check.ok) {
+      return { decision: 'allow' };
+    }
+    return {
+      decision: 'deny',
+      reason: check.reason,
     };
   }
 
@@ -518,8 +765,16 @@ export function sanitizeHookOutputForHost(decisionObj) {
   return clean;
 }
 
-
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const isMain = (() => {
+  if (!process.argv[1]) return false;
+  const selfPath = fileURLToPath(import.meta.url);
+  if (path.resolve(process.argv[1]) === selfPath) return true;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(selfPath);
+  } catch {
+    return false;
+  }
+})();
 
 if (isMain) {
   let raw = '';

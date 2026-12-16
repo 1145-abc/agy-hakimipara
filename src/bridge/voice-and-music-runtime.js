@@ -12,6 +12,7 @@ import {
 } from '../send-voice-lib.js';
 import { SENSITIVE_RE } from '../sensitive.js';
 import { parsePlatformKey } from '../platform-key.js';
+import { createAutoVoiceAbortError } from './outbound-reply-pipeline.js';
 
 export class VoiceRateLimitError extends Error {
   constructor(message) {
@@ -189,7 +190,8 @@ export function createVoiceAndMusicRuntime({
     voiceSendTimes.set(scopeKey, bucket);
   }
 
-  async function sendVoiceV2(key, filePath, { guard = false, audit = true, audio = null } = {}) {
+  async function sendVoiceV2(key, filePath, { guard = false, audit = true, audio = null, signal = null } = {}) {
+    if (signal?.aborted) throw createAutoVoiceAbortError(signal);
     const assertSendAllowed = guard ? captureSendGuard(key, { ai: true }) : null;
     const vc = voiceCfg();
     if (audit) assertOutboundAuditOk(key, `[语音:${path.basename(filePath)}]`);
@@ -200,6 +202,7 @@ export function createVoiceAndMusicRuntime({
       throw new Error(`音频检查失败：${error?.message ?? error}`);
     }
     if (!info.ok) throw new Error(`音频不可发送：${info.error}`);
+    if (signal?.aborted) throw createAutoVoiceAbortError(signal);
 
     let processed;
     try {
@@ -213,32 +216,36 @@ export function createVoiceAndMusicRuntime({
       throw new Error(`音量处理失败：${error?.message ?? error}`);
     }
     const sendPath = processed.path;
-
-    const partsVoice = parsePlatformKey(key);
-    if (!partsVoice) throw new Error(`无效会话 key: ${key}`);
-    if (partsVoice.platform === 'wechat') {
-      throw new Error('微信通道暂不支持发送 QQ 语音条（record）');
-    }
-    const { kind, id } = partsVoice;
-    const recordSegment = { type: 'record', data: { file: sendPath } };
-    let resolveSend;
-    let rejectSend;
-    const sendPromise = new Promise((resolve, reject) => { resolveSend = resolve; rejectSend = reject; });
-    const sendChain = sendChainFor(key).then(async () => {
-      try {
-        if (assertSendAllowed) assertSendAllowed();
-        const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
-        const params = kind === 'private'
-          ? { user_id: Number(id), message: [recordSegment] }
-          : { group_id: Number(id), message: [recordSegment] };
-        const data = await getBotForKey(key).call(action, params, { timeoutMs: 60000 });
-        resolveSend(data);
-      } catch (error) {
-        rejectSend(error);
-      }
-    });
-    rememberSendChain(key, sendChain);
     try {
+      if (signal?.aborted) throw createAutoVoiceAbortError(signal);
+      const partsVoice = parsePlatformKey(key);
+      if (!partsVoice) throw new Error(`无效会话 key: ${key}`);
+      if (partsVoice.platform === 'wechat') {
+        throw new Error('微信通道暂不支持发送 QQ 语音条（record）');
+      }
+      const { kind, id } = partsVoice;
+      const recordSegment = { type: 'record', data: { file: sendPath } };
+      let resolveSend;
+      let rejectSend;
+      const sendPromise = new Promise((resolve, reject) => { resolveSend = resolve; rejectSend = reject; });
+      const sendChain = sendChainFor(key).then(async () => {
+        try {
+          if (signal?.aborted) throw createAutoVoiceAbortError(signal);
+          if (typeof signal?._commitAutoVoiceSend === 'function' && !signal._commitAutoVoiceSend()) {
+            throw createAutoVoiceAbortError(signal);
+          }
+          if (assertSendAllowed) assertSendAllowed();
+          const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
+          const params = kind === 'private'
+            ? { user_id: Number(id), message: [recordSegment] }
+            : { group_id: Number(id), message: [recordSegment] };
+          const data = await getBotForKey(key).call(action, params, { timeoutMs: 60000 });
+          resolveSend(data);
+        } catch (error) {
+          rejectSend(error);
+        }
+      });
+      rememberSendChain(key, sendChain);
       const data = await sendPromise;
       return {
         messageId: data?.message_id ?? null,

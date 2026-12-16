@@ -15,9 +15,10 @@
               </div>
             </div>
             <div class="ov-head-actions">
-              <div class="ov-silent-inline" title="静默时群友消息不投递 agent，仅管理员可对话">
-                <span class="silent-state-label" id="silentStateText">正常接话</span>
-                <label class="v2-switch" title="切换静默模式"><input type="checkbox" role="switch" id="silentToggle" aria-label="切换静默模式"><span></span></label>
+              <div class="v2-main-tabs ov-silent-seg" id="ovSilentSeg" role="tablist" aria-label="接话与静默模式" title="静默时群友消息不投递 agent，仅管理员可对话">
+                <button type="button" class="v2-main-tab is-active" role="tab" aria-selected="true" data-silent-mode="active">正常接话</button>
+                <button type="button" class="v2-main-tab" role="tab" aria-selected="false" data-silent-mode="silent">静默模式</button>
+                <input type="checkbox" id="silentToggle" hidden aria-hidden="true">
               </div>
               <button type="button" class="small" data-view="live">进入实时围观 →</button>
             </div>

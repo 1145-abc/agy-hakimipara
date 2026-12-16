@@ -74,6 +74,7 @@ export const DEFAULT_TTS_CONFIG = Object.freeze({
   fallbackToSystem: true,
   fallbackToText: true,
   maxTextChars: 180,
+  autoVoiceTimeoutMs: 4800,
   doubaoApiKey: '',
   doubaoVoice: 'zh_female_vv_uranus_bigtts',
   doubaoResourceId: '',
@@ -493,6 +494,7 @@ export function normalizeTtsConfig(raw = {}, prev = null) {
     fallbackToSystem: merged.fallbackToSystem !== false,
     fallbackToText: merged.fallbackToText !== false,
     maxTextChars: clamp(merged.maxTextChars, 20, 400, DEFAULT_TTS_CONFIG.maxTextChars),
+    autoVoiceTimeoutMs: clamp(merged.autoVoiceTimeoutMs, 500, 20000, DEFAULT_TTS_CONFIG.autoVoiceTimeoutMs),
     doubaoApiKey: pickKey('doubaoApiKey', 'clearDoubaoSecret'),
     doubaoVoice: cleanStr(merged.doubaoVoice, 100) || DEFAULT_TTS_CONFIG.doubaoVoice,
     doubaoResourceId: cleanStr(merged.doubaoResourceId, 60),
@@ -698,9 +700,44 @@ function escapeXml(str) {
     .replace(/'/g, '&apos;');
 }
 
+function createTtsAbortError(signal) {
+  const reason = signal?.reason;
+  if (reason instanceof Error) {
+    if (!reason.code) reason.code = 'AUTO_VOICE_ABORTED';
+    return reason;
+  }
+  const err = new Error(typeof reason === 'string' && reason ? reason : 'TTS 合成请求已取消');
+  err.name = 'AbortError';
+  err.code = 'AUTO_VOICE_ABORTED';
+  return err;
+}
+
+function isTtsAbortError(err, signal = null) {
+  return Boolean(
+    signal?.aborted
+    || err?.name === 'AbortError'
+    || err?.code === 'AUTO_VOICE_TIMEOUT'
+    || err?.code === 'AUTO_VOICE_ABORTED'
+    || err?.code === 'ABORT_ERR'
+  );
+}
+
+function composeTtsSignal(signal, timeoutMs = 45_000) {
+  if (signal?.aborted) throw createTtsAbortError(signal);
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  if (!signal) return timeoutSignal;
+  return typeof AbortSignal.any === 'function'
+    ? AbortSignal.any([signal, timeoutSignal])
+    : signal;
+}
+
 // ── Edge-TTS 原生 RFC 6455 WSS 客户端 ────────────────────────────────────────
-function runEdgeWsOnce(text, { voice, rate, pitch, timeoutMs = 15000 }) {
+function runEdgeWsOnce(text, { voice, rate, pitch, timeoutMs = 15000, signal = null }) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(createTtsAbortError(signal));
+      return;
+    }
     const gec = generateSecMsGecV2();
     const connId = crypto.randomUUID().replace(/-/g, '');
     const muid = crypto.randomBytes(16).toString('hex').toUpperCase();
@@ -730,18 +767,26 @@ function runEdgeWsOnce(text, { voice, rate, pitch, timeoutMs = 15000 }) {
     let settled = false;
     let upgradedSocket = null;
     let sawTurnEnd = false;
+    const onAbort = () => {
+      try { req.destroy(); } catch {}
+      try { upgradedSocket?.destroy(); } catch {}
+      finishErr(createTtsAbortError(signal));
+    };
     const finishErr = (err) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener?.('abort', onAbort);
       reject(err);
     };
     const finishOk = (buf) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener?.('abort', onAbort);
       resolve(buf);
     };
+    signal?.addEventListener?.('abort', onAbort, { once: true });
 
     const timer = setTimeout(() => {
       try { req.destroy(); } catch {}
@@ -904,17 +949,17 @@ function runEdgeWsOnce(text, { voice, rate, pitch, timeoutMs = 15000 }) {
   });
 }
 
-export async function synthesizeEdgeTts(text, { voice = DEFAULT_TTS_CONFIG.voice, rate = '+0%', pitch = '+0Hz', timeoutMs = 15000 } = {}) {
+export async function synthesizeEdgeTts(text, { voice = DEFAULT_TTS_CONFIG.voice, rate = '+0%', pitch = '+0Hz', timeoutMs = 15000, signal = null } = {}) {
   try {
-    const buf = await runEdgeWsOnce(text, { voice, rate, pitch, timeoutMs });
+    const buf = await runEdgeWsOnce(text, { voice, rate, pitch, timeoutMs, signal });
     if (!buf || buf.length < 256) throw new Error('Edge-TTS 返回空音频');
     return { buffer: buf, mimeType: 'audio/mpeg', ext: '.mp3' };
   } catch (err) {
-    if (err?.statusCode === 403 && err?.serverDate) {
+    if (!isTtsAbortError(err, signal) && err?.statusCode === 403 && err?.serverDate) {
       const serverMs = Date.parse(err.serverDate);
       if (Number.isFinite(serverMs)) {
         clockSkewSeconds = (serverMs - Date.now()) / 1000;
-        const retryBuf = await runEdgeWsOnce(text, { voice, rate, pitch, timeoutMs });
+        const retryBuf = await runEdgeWsOnce(text, { voice, rate, pitch, timeoutMs, signal });
         if (retryBuf && retryBuf.length >= 256) {
           return { buffer: retryBuf, mimeType: 'audio/mpeg', ext: '.mp3' };
         }
@@ -925,7 +970,8 @@ export async function synthesizeEdgeTts(text, { voice = DEFAULT_TTS_CONFIG.voice
   }
 }
 
-export async function synthesizeSystemTts(text, outDir, { timeoutMs = 25000 } = {}) {
+export async function synthesizeSystemTts(text, outDir, { timeoutMs = 25000, signal = null } = {}) {
+  if (signal?.aborted) throw createTtsAbortError(signal);
   const id = `tts_sys_${crypto.randomBytes(6).toString('hex')}`;
   if (process.platform === 'win32') {
     const outFile = path.join(outDir, `${id}.wav`);
@@ -942,9 +988,11 @@ export async function synthesizeSystemTts(text, outDir, { timeoutMs = 25000 } = 
     try {
       await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
         timeout: timeoutMs,
+        signal: signal || undefined,
         windowsHide: true,
         env: { ...process.env, HAKIMI_TTS_TEXT: text, HAKIMI_TTS_OUT: outFile },
       });
+      if (signal?.aborted) throw createTtsAbortError(signal);
       if (!fs.existsSync(outFile) || fs.statSync(outFile).size < 512) {
         throw new Error('Windows 系统语音生成失败');
       }
@@ -957,7 +1005,11 @@ export async function synthesizeSystemTts(text, outDir, { timeoutMs = 25000 } = 
   if (process.platform === 'darwin') {
     const outFile = path.join(outDir, `${id}.m4a`);
     try {
-      await execFileAsync('say', ['-o', outFile, '--data-format=aac', text], { timeout: timeoutMs });
+      await execFileAsync('say', ['-o', outFile, '--data-format=aac', text], {
+        timeout: timeoutMs,
+        signal: signal || undefined,
+      });
+      if (signal?.aborted) throw createTtsAbortError(signal);
       if (!fs.existsSync(outFile) || fs.statSync(outFile).size < 256) {
         throw new Error('macOS say 语音生成失败');
       }
@@ -1025,7 +1077,7 @@ function volcanoHint(code, message) {
   return '';
 }
 
-export async function synthesizeDoubaoTts(text, cfg, fetchImpl = proxyAwareFetch) {
+export async function synthesizeDoubaoTts(text, cfg, fetchImpl = proxyAwareFetch, { signal = null } = {}) {
   const apiKey = String(cfg?.doubaoApiKey || '').trim();
   if (!apiKey) throw new Error('豆包语音尚未配置 API Key');
   const speaker = String(cfg?.doubaoVoice || DEFAULT_TTS_CONFIG.doubaoVoice).trim();
@@ -1053,7 +1105,7 @@ export async function synthesizeDoubaoTts(text, cfg, fetchImpl = proxyAwareFetch
         audio_params: audioParams,
       },
     }),
-    signal: AbortSignal.timeout(45_000),
+    signal: composeTtsSignal(signal, 45_000),
   });
   if (!res?.ok) {
     const rawErr = await readLimitedErrorSnippet(res, 4096);
@@ -1090,7 +1142,7 @@ export async function synthesizeDoubaoTts(text, cfg, fetchImpl = proxyAwareFetch
   return { buffer, mimeType: 'audio/mpeg', ext: '.mp3' };
 }
 
-export async function synthesizeGeminiTts(text, cfg, fetchImpl = proxyAwareFetch) {
+export async function synthesizeGeminiTts(text, cfg, fetchImpl = proxyAwareFetch, { signal = null } = {}) {
   const apiKey = String(cfg?.geminiApiKey || '').trim();
   if (!apiKey) throw new Error('Gemini TTS 尚未配置 API Key');
   const base = (String(cfg?.geminiBaseUrl || '').trim() || 'https://generativelanguage.googleapis.com').replace(/\/+$/, '');
@@ -1113,7 +1165,7 @@ export async function synthesizeGeminiTts(text, cfg, fetchImpl = proxyAwareFetch
         speech_config: [{ voice }],
       },
     }),
-    signal: AbortSignal.timeout(45_000),
+    signal: composeTtsSignal(signal, 45_000),
   });
   if (!res?.ok) {
     const errText = await readLimitedErrorSnippet(res, 2048);
@@ -1148,7 +1200,7 @@ export async function synthesizeGeminiTts(text, cfg, fetchImpl = proxyAwareFetch
   return { buffer, mimeType, ext };
 }
 
-export async function synthesizeGoogleCloudTts(text, cfg, fetchImpl = proxyAwareFetch) {
+export async function synthesizeGoogleCloudTts(text, cfg, fetchImpl = proxyAwareFetch, { signal = null } = {}) {
   const apiKey = String(cfg?.googlecloudApiKey || '').trim();
   if (!apiKey) throw new Error('Google Cloud TTS 尚未配置 API Key');
   const rawBase = String(cfg?.googlecloudBaseUrl || '').trim().replace(/\/+$/, '');
@@ -1195,7 +1247,7 @@ export async function synthesizeGoogleCloudTts(text, cfg, fetchImpl = proxyAware
       voice: { languageCode, name: voiceName },
       audioConfig,
     }),
-    signal: AbortSignal.timeout(45_000),
+    signal: composeTtsSignal(signal, 45_000),
   });
   if (!res?.ok) {
     const errText = await readLimitedErrorSnippet(res, 2048);
@@ -1311,7 +1363,7 @@ async function readLimitedResponseBuffer(res, maxBytes = MAX_TTS_RESPONSE_BYTES,
   return buffer;
 }
 
-export async function synthesizeBreezeTts(text, cfg, fetchImpl = proxyAwareFetch) {
+export async function synthesizeBreezeTts(text, cfg, fetchImpl = proxyAwareFetch, { signal = null } = {}) {
   const apiKey = String(cfg?.breezeApiKey || '').trim();
   if (!apiKey) throw new Error('BreezeBlue 云端语音尚未配置 API Key（xi-api-key）');
   const voiceId = String(cfg?.breezeVoiceId || '').trim();
@@ -1353,7 +1405,7 @@ export async function synthesizeBreezeTts(text, cfg, fetchImpl = proxyAwareFetch
         use_speaker_boost: useSpeakerBoost,
       },
     }),
-    signal: AbortSignal.timeout(45_000),
+    signal: composeTtsSignal(signal, 45_000),
   });
   if (res?.status >= 300 && res?.status < 400) {
     throw new Error(`BreezeBlue TTS 拒绝重定向响应 (${res.status})，防止 xi-api-key 随跨源跳转泄露`);
@@ -1379,7 +1431,7 @@ export async function synthesizeBreezeTts(text, cfg, fetchImpl = proxyAwareFetch
   };
 }
 
-export async function synthesizeFishDrama3(text, cfg, fetchImpl = proxyAwareFetch) {
+export async function synthesizeFishDrama3(text, cfg, fetchImpl = proxyAwareFetch, { signal = null } = {}) {
   const apiKey = String(cfg?.fishApiKey || '').trim();
   if (!apiKey) throw new Error('Fish Audio 尚未配置 API Key');
   const voiceId = String(cfg?.fishVoiceId || '').trim();
@@ -1403,7 +1455,7 @@ export async function synthesizeFishDrama3(text, cfg, fetchImpl = proxyAwareFetc
       reference_id: voiceId,
       format: 'mp3',
     }),
-    signal: AbortSignal.timeout(45_000),
+    signal: composeTtsSignal(signal, 45_000),
   });
   if (res?.status >= 300 && res?.status < 400) {
     try { await res?.body?.cancel?.(); } catch {}
@@ -1440,7 +1492,7 @@ export async function synthesizeFishDrama3(text, cfg, fetchImpl = proxyAwareFetc
   };
 }
 
-export async function synthesizeOpenAiTts(text, cfg, fetchImpl = proxyAwareFetch) {
+export async function synthesizeOpenAiTts(text, cfg, fetchImpl = proxyAwareFetch, { signal = null } = {}) {
   const base = String(cfg?.openaiBaseUrl || '').trim().replace(/\/+$/, '');
   const apiKey = String(cfg?.openaiApiKey || '').trim();
   if (!base) throw new Error('OpenAI 兼容 TTS 尚未配置 Base URL');
@@ -1459,7 +1511,7 @@ export async function synthesizeOpenAiTts(text, cfg, fetchImpl = proxyAwareFetch
       input: text,
       response_format: 'mp3',
     }),
-    signal: AbortSignal.timeout(45_000),
+    signal: composeTtsSignal(signal, 45_000),
   });
   if (!res?.ok) {
     const errText = await readLimitedErrorSnippet(res, 2048);
@@ -1473,7 +1525,7 @@ export async function synthesizeOpenAiTts(text, cfg, fetchImpl = proxyAwareFetch
   return { buffer, mimeType: detected.mimeType || 'audio/mpeg', ext: detected.ext || '.mp3' };
 }
 
-export async function synthesizeGptSovitsTts(text, cfg, fetchImpl = proxyAwareFetch) {
+export async function synthesizeGptSovitsTts(text, cfg, fetchImpl = proxyAwareFetch, { signal = null } = {}) {
   const endpoint = String(cfg?.gptsovitsUrl || DEFAULT_TTS_CONFIG.gptsovitsUrl).trim();
   if (!/^https?:\/\//i.test(endpoint)) {
     throw new Error('GPT-SoVITS / 本地 HTTP TTS 地址无效');
@@ -1494,7 +1546,7 @@ export async function synthesizeGptSovitsTts(text, cfg, fetchImpl = proxyAwareFe
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(60_000),
+    signal: composeTtsSignal(signal, 60_000),
   });
   if (!res?.ok) {
     const errText = await readLimitedErrorSnippet(res, 2048);
@@ -1574,8 +1626,10 @@ export async function synthesizeSpeech({
   instructions = '',
   cacheDir = path.join(os.tmpdir(), 'hakimi-voice-cache'),
   fetchImpl = proxyAwareFetch,
+  signal = null,
   log = () => {},
 } = {}) {
+  if (signal?.aborted) throw createTtsAbortError(signal);
   const resolvedRole = resolveRoleTtsConfig(config, roleName);
   if (resolvedRole.blockedByStrictRole) {
     throw new Error(resolvedRole.strictBlockReason);
@@ -1625,6 +1679,7 @@ export async function synthesizeSpeech({
     }
   }
 
+  if (signal?.aborted) throw createTtsAbortError(signal);
   await fs.promises.mkdir(cacheDir, { recursive: true });
   schedulePruneVoiceCacheAsync(cacheDir);
 
@@ -1632,33 +1687,34 @@ export async function synthesizeSpeech({
   let engineUsed = cfg.engine;
   if (cfg.engine === 'edge') {
     try {
-      result = await synthesizeEdgeTts(cleanText, { voice: cfg.voice, rate: cfg.rate, pitch: cfg.pitch });
+      result = await synthesizeEdgeTts(cleanText, { voice: cfg.voice, rate: cfg.rate, pitch: cfg.pitch, signal });
     } catch (edgeErr) {
-      if (!cfg.fallbackToSystem) throw edgeErr;
+      if (isTtsAbortError(edgeErr, signal) || !cfg.fallbackToSystem) throw edgeErr;
       log(`[tts] Edge-TTS 失败（${edgeErr?.message ?? edgeErr}），回退系统语音兜底…`);
-      result = await synthesizeSystemTts(cleanText, cacheDir);
+      result = await synthesizeSystemTts(cleanText, cacheDir, { signal });
       engineUsed = 'system';
     }
   } else if (cfg.engine === 'doubao') {
-    result = await synthesizeDoubaoTts(cleanText, cfg, fetchImpl);
+    result = await synthesizeDoubaoTts(cleanText, cfg, fetchImpl, { signal });
   } else if (cfg.engine === 'system') {
-    result = await synthesizeSystemTts(cleanText, cacheDir);
+    result = await synthesizeSystemTts(cleanText, cacheDir, { signal });
   } else if (cfg.engine === 'gemini') {
-    result = await synthesizeGeminiTts(cleanText, cfg, fetchImpl);
+    result = await synthesizeGeminiTts(cleanText, cfg, fetchImpl, { signal });
   } else if (cfg.engine === 'googlecloud') {
-    result = await synthesizeGoogleCloudTts(cleanText, cfg, fetchImpl);
+    result = await synthesizeGoogleCloudTts(cleanText, cfg, fetchImpl, { signal });
   } else if (cfg.engine === 'breeze') {
-    result = await synthesizeBreezeTts(cleanText, cfg, fetchImpl);
+    result = await synthesizeBreezeTts(cleanText, cfg, fetchImpl, { signal });
   } else if (cfg.engine === 'fish') {
-    result = await synthesizeFishDrama3(cleanText, cfg, fetchImpl);
+    result = await synthesizeFishDrama3(cleanText, cfg, fetchImpl, { signal });
   } else if (cfg.engine === 'openai') {
-    result = await synthesizeOpenAiTts(cleanText, cfg, fetchImpl);
+    result = await synthesizeOpenAiTts(cleanText, cfg, fetchImpl, { signal });
   } else if (cfg.engine === 'gptsovits') {
-    result = await synthesizeGptSovitsTts(cleanText, cfg, fetchImpl);
+    result = await synthesizeGptSovitsTts(cleanText, cfg, fetchImpl, { signal });
   } else {
     throw new Error(`不支持的 TTS 引擎: ${cfg.engine}`);
   }
 
+  if (signal?.aborted) throw createTtsAbortError(signal);
   if (shortCacheKey && result?.buffer) {
     storeShortPhraseTtsCache(shortCacheKey, {
       buffer: result.buffer,

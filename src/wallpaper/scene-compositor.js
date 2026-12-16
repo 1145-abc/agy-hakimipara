@@ -455,6 +455,15 @@ export function compositeScenePkgEntries(entries, {
     return [x, y];
   }
 
+  const ortho = sceneJson?.general?.orthogonalprojection;
+  const visibleModelCount = objects.filter(
+    (o) => o && typeof o === 'object' && isObjectVisible(o) && typeof o.model === 'string' && o.model.trim().length > 0,
+  ).length;
+  // 3D 透视场景（无 orthogonalprojection 且含可见 3D model 网格）无法用 2D 图层合成还原，直接交由上层回退高清 preview 成品图
+  if (!ortho && visibleModelCount > 0) {
+    return { kind: 'unsupported_3d', visibleModelCount };
+  }
+
   const texCache = new Map();
   function loadTexRgba(texPath) {
     if (texCache.has(texPath)) return texCache.get(texPath);
@@ -613,11 +622,21 @@ export function compositeScenePkgEntries(entries, {
   // 2) 有 1 个图像层 + 显式纯色底/clearcolor，且工程目录不存在 preview.jpg 回退图
   const hasExplicitClearColor = typeof sceneJson?.general?.clearcolor === 'string' && sceneJson.general.clearcolor.trim().length > 0;
   const hasExplicitSolidBase = drawPlan.some((d) => d.type === 'solid' && d.hasExplicitSolid) || hasExplicitClearColor;
+  const clear01Check = parseColorTriplet01(sceneJson?.general?.clearcolor, [0, 0, 0]);
+  const hasNonBlackBg = (clear01Check[0] + clear01Check[1] + clear01Check[2]) > 0.03
+    || drawPlan.some((d) => d.type === 'solid' && (d.color01[0] + d.color01[1] + d.color01[2]) > 0.03 && d.alpha > 0.05);
+  const maxImgOpaqueRatio = drawPlan.reduce(
+    (mx, d) => (d.type === 'image' ? Math.max(mx, Number(d.texData?.opaqueRatio) || 0) : mx),
+    0,
+  );
+  // 若有完整 preview 回退图且所有可见 2D 图像层均为低不透明度 HUD/粒子叠加层（且无非黑实心底），拒绝输出纯黑半成品
+  if (hasPreviewFallback && !hasNonBlackBg && maxImgOpaqueRatio < 0.25) {
+    return null;
+  }
   const shouldComposite = imageLayerCount >= 2
-    || (imageLayerCount === 1 && (solidLayerCount > 0 || hasExplicitClearColor) && (!hasPreviewFallback || hasExplicitSolidBase && !hasPreviewFallback));
+    || (imageLayerCount === 1 && (solidLayerCount > 0 || hasExplicitClearColor) && !hasPreviewFallback && (solidLayerCount > 0 || hasExplicitSolidBase));
   if (!shouldComposite) return null;
 
-  const ortho = sceneJson?.general?.orthogonalprojection;
   const projW = (!ortho?.auto && Number(ortho?.width) > 0) ? Number(ortho.width) : (largestW > 0 ? largestW : 1920);
   const projH = (!ortho?.auto && Number(ortho?.height) > 0) ? Number(ortho.height) : (largestH > 0 ? largestH : 1080);
   if (projW <= 0 || projH <= 0) return null;

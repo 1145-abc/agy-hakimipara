@@ -538,6 +538,9 @@ async function loadV2Config(options = {}) {
   if (typeof fillTrpgConfigForm === 'function' && c.trpg) {
     fillTrpgConfigForm(c.trpg);
   }
+  if (typeof fillTabletopConfigForm === 'function' && c.tabletop) {
+    fillTabletopConfigForm(c.tabletop);
+  }
   if (typeof fillFactCheckConfigForm === 'function' && c.factCheck) {
     fillFactCheckConfigForm(c.factCheck);
   }
@@ -1155,9 +1158,10 @@ const V2_HUB_FEATURES = [
   { id: 'reminders', cat: 'trigger', name: '持久化每日闹钟与定时提醒', cost: 'zero', short: '聊天一句话设跨重启定时提醒', desc: '直接对猫猫说「每天 7:30 叫我起床」即可写入本地持久化闹钟，跨会话/重启不掉，平时 0 Token 消耗，到点自动唤醒。', el: 'v2RemindersEnabled', body: (on) => ({ tools: { reminders: on } }) },
   { id: 'messageMerge', cat: 'trigger', name: '对话合并（防抖等待）', cost: 'zero', short: '防抖合并连发消息再回复', desc: '收到消息后先等待几秒，期间连发的多条消息会自动顺延并一并交给猫猫，避免拆开刷屏并节省额度。', el: 'v2MessageMergeEnabled', body: (on) => ({ wake: { messageMergeEnabled: on } }), extra: 'messageMerge' },
   { id: 'slangInject', cat: 'memory', name: '黑话词库注入', cost: 'mid', short: '将已确认群黑话注入上下文', desc: '把已确认的群黑话注入聊天上下文，让猫猫听得懂梗。', slang: 'enabled' },
+  { id: 'slangOnlineLookup', cat: 'memory', name: '不懂自动联网查梗', cost: 'low', short: '遇陌生热梗实时联网秒查不卡死', desc: '遇到本地词库未收录的新梗或空耳谐音（如叮咚鸡、南北绿豆）时自动联网查释义并防长考卡死，无需等人工审批也能自然接梗。', slang: 'onlineLookup', defaultOn: true },
   { id: 'slangExtract', cat: 'memory', name: '后台自动学黑话', cost: 'high', short: '定期从群聊提取候选黑话', desc: '定时开后台学习会话，从群聊里提取疑似黑话候选。', slang: 'autoExtract' },
   { id: 'slangResearch', cat: 'memory', name: '黑话自动联网研究', cost: 'high', short: '自动联网查释义供你确认', desc: '候选词达到阈值后自动联网查含义，结果回到黑话词库待你确认。', slang: 'autoResearch' },
-  { id: 'slangAutoConfirm', cat: 'memory', name: '黑话自动确认入库', cost: 'mid', short: '研究确认后自动生效注入聊天', desc: '自动联网研究确认有明确释义且非高风险词条后，自动置为已确认并生效（完整模式默认开启）。', slang: 'autoConfirm' },
+  { id: 'slangAutoConfirm', cat: 'memory', name: '黑话自动确认入库', cost: 'mid', short: '研究确认后免审自动生效', desc: '自动联网研究确认有明确释义且非高风险词条后，免人工审批直接置为已确认并生效（完整模式默认开启）。', slang: 'autoConfirm' },
   { id: 'recs', cat: 'memory', name: '唤醒推荐值引导', cost: 'mid', short: '在提示词附带潜水与唤醒参考', desc: '在提示词里附带推荐的潜水/唤醒参数；关闭后猫猫完全自主判断。', el: 'v2ProvideRecommendations', body: (on) => ({ provideRecommendations: on }) },
   { id: 'sticker', cat: 'media', name: '表情包体系', cost: 'mid', short: '识别并发送群聊表情包', desc: '同步 QQ 收藏表情，让猫猫能看懂并发送表情包。', el: 'v2StickerEnabled', body: (on) => ({ sticker: { enabled: on } }) },
   { id: 'stickerBuiltin', cat: 'media', name: '启用内置表情包', cost: 'low', short: '附带插件内置三套表情包', desc: '启用插件自带内置表情（哈基米 / Gemini猫娘 / Flash）；关闭后仅用自定义目录与 QQ 收藏。', el: 'v2StickerIncludeBuiltin', body: (on) => ({ sticker: { includeBuiltinStickers: on } }) },
@@ -1165,6 +1169,7 @@ const V2_HUB_FEATURES = [
   { id: 'music', cat: 'media', name: '网易云 / QQ 音乐听歌与点歌', cost: 'low', short: '原生听歌识旋律歌词，也能搜歌发音乐卡片', desc: '解析网易云音乐与 QQ 音乐长短链/分享卡片，截取精华音轨供猫猫原生多模态收听旋律唱腔（附双语歌词与热评），同时支持猫猫主动搜歌发音乐卡片。点右侧齿轮配置试听参数与可选 VIP Cookie。', el: 'v2MusicEnabled', body: (on) => ({ tools: { music: on } }) },
   { id: 'factCheck', cat: 'media', name: '基米求真（辟谣检测）', cost: 'low', short: '联网核验消息/图片真伪', desc: '引用消息/图片/合并转发说「基米求真」自动联网核验辟谣，支持可选自动嗅探与 24h 零 Token 缓存。', el: 'v2FcEnabled', body: (on) => ({ factCheck: { enabled: on } }) },
   { id: 'trpgDice', cat: 'media', name: 'TRPG 跑团骰娘 & AI KP', cost: 'low', short: '支持骰点指令与 AI 带团', desc: '零 Token 真随机指令（.r/.ra/.sc/.st/.coc/.dnd/.jrrp）+ 大成功/大失败人设吐槽 + AI 带团工具。', el: 'v2TrpgEnabled', body: (on) => ({ trpg: { enabled: on } }) },
+  { id: 'tabletopGames', cat: 'media', name: '海龟汤 & 谁是卧底桌游', cost: 'zero', short: '入座分流零打扰 · 15分钟自动散桌', desc: '群聊短局海龟汤与谁是卧底状态机：未入座群友正常水群零打扰，支持 15 分钟自动散桌与 JSON/YAML 本地题包导入。', el: 'v2TabletopEnabled', body: (on) => ({ tabletop: { enabled: on } }) },
   { id: 'stickerPrompt', cat: 'media', name: '表情摘要注入提示词', cost: 'mid', short: '附带常用表情摘要提高命中率', desc: '每次唤醒附带常用表情摘要，发表情更准但会增加提示词体积。', el: 'v2StickerIncludePrompt', body: (on) => ({ sticker: { includeInPrompt: on } }) },
   { id: 'stickerCollect', cat: 'media', name: 'AI 收藏表情', cost: 'low', short: '自动收藏群友常用表情', desc: '猫猫偶尔收藏群友发的表情并写简短备注。', el: 'v2StickerCollectEnabled', body: (on) => ({ sticker: { collect: { enabled: on } } }) },
 ];
@@ -1195,7 +1200,10 @@ function v2HubAllFeatures() {
 }
 
 function v2HubIsOn(f) {
-  if (f.slang) return v2HubSlangCfg ? v2HubSlangCfg[f.slang] === true : false;
+  if (f.slang) {
+    if (!v2HubSlangCfg) return Boolean(f.defaultOn);
+    return f.defaultOn ? v2HubSlangCfg[f.slang] !== false : v2HubSlangCfg[f.slang] === true;
+  }
   const el = f.input || document.getElementById(f.el);
   return Boolean(el && el.checked);
 }
@@ -1561,7 +1569,7 @@ async function v2HubToggleGroup(catId, btn) {
     for (const f of targets) {
       if (f.slang) {
         v2HubSlangCfg = { ...(v2HubSlangCfg || {}), [f.slang]: nextOn };
-        const pageEl = document.getElementById({ enabled: 'slangEnabled', autoExtract: 'slangAutoExtract', autoResearch: 'slangAutoResearch', autoConfirm: 'slangAutoConfirm' }[f.slang]);
+        const pageEl = document.getElementById({ enabled: 'slangEnabled', autoExtract: 'slangAutoExtract', autoResearch: 'slangAutoResearch', autoConfirm: 'slangAutoConfirm', onlineLookup: 'slangOnlineLookup' }[f.slang]);
         if (pageEl) pageEl.checked = nextOn;
       } else {
         const src = f.input || document.getElementById(f.el);
@@ -1613,7 +1621,7 @@ async function v2HubToggle(f, input) {
     if (!r || !r.ok) throw new Error(r?.error || '保存失败');
     if (f.slang) {
       v2HubSlangCfg = { ...(v2HubSlangCfg || {}), [f.slang]: on };
-      const pageEl = document.getElementById({ enabled: 'slangEnabled', autoExtract: 'slangAutoExtract', autoResearch: 'slangAutoResearch', autoConfirm: 'slangAutoConfirm' }[f.slang]);
+      const pageEl = document.getElementById({ enabled: 'slangEnabled', autoExtract: 'slangAutoExtract', autoResearch: 'slangAutoResearch', autoConfirm: 'slangAutoConfirm', onlineLookup: 'slangOnlineLookup' }[f.slang]);
       if (pageEl) pageEl.checked = on;
     } else {
       const src = f.input || document.getElementById(f.el);

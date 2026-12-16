@@ -993,11 +993,30 @@ function stripSensitiveCrossOriginHeaders(headersObj) {
   return next;
 }
 
+export function isLocalProxyUnreachableError(err) {
+  if (!err || err.isProxyConnectError !== true) return false;
+  const code = String(err.code || err.cause?.code || '').trim().toUpperCase();
+  return code === 'ECONNREFUSED' || code === 'ENETUNREACH' || code === 'EHOSTUNREACH' || code === 'EADDRNOTAVAIL';
+}
+
+function isTransientProxyTunnelError(err) {
+  if (!err || isLocalProxyUnreachableError(err)) return false;
+  const name = String(err.name || '');
+  if (name === 'AbortError' || name === 'TimeoutError') return false;
+  const code = String(err.code || err.cause?.code || '').trim().toUpperCase();
+  if (code === 'ECONNRESET' || code === 'EPIPE' || code === 'ETIMEDOUT' || code === 'UND_ERR_SOCKET') {
+    return true;
+  }
+  const msg = `${String(err.message || '')} ${String(err.cause?.message || '')}`;
+  return /socket hang up|ECONNRESET|unexpected end of file|连接代理超时|代理 CONNECT 握手失败 \(HTTP 50[234]\)/i.test(msg);
+}
+
 /**
  * 代理感知 Fetch：
  * - 若命中本地回环/内网/NO_PROXY 或未开启系统代理，直接走原生 `fetch`；
  * - 若开启系统代理（含 Windows 注册表 / macOS scutil / 环境变量），自动经代理转发；
- * - 若连接代理端口本身报错（例如代理软件刚退出但系统开关仍开启），自动平滑回退原生 `fetch`。
+ * - 若代理隧道发生瞬时抖动（如 ECONNRESET / 502 / CONNECT 超时），清理连接池后仍走代理重试 1 次，绝不盲目回退被墙直连；
+ * - 仅当本机代理端口本身拒绝连接（ECONNREFUSED，即代理软件已退出但系统代理开关未关）时，才平滑回退原生 `fetch`。
  */
 export async function proxyAwareFetch(
   inputUrl,
@@ -1042,10 +1061,26 @@ export async function proxyAwareFetch(
     try {
       res = await sendSingleProxiedHttpRequest(currentUrl, curInit, activeProxyUrl);
     } catch (err) {
-      if (fallbackDirect && err?.isProxyConnectError && !curInit?.signal?.aborted) {
+      if (!curInit?.signal?.aborted && isTransientProxyTunnelError(err)) {
+        clearProxyTunnelPool();
+        await new Promise((r) => setTimeout(r, 250));
+        if (!curInit?.signal?.aborted) {
+          try {
+            res = await sendSingleProxiedHttpRequest(currentUrl, curInit, activeProxyUrl);
+          } catch (retryErr) {
+            if (fallbackDirect && isLocalProxyUnreachableError(retryErr) && !curInit?.signal?.aborted) {
+              return directFetch(currentUrl.toString(), curInit);
+            }
+            throw retryErr;
+          }
+        } else {
+          throw err;
+        }
+      } else if (fallbackDirect && isLocalProxyUnreachableError(err) && !curInit?.signal?.aborted) {
         return directFetch(currentUrl.toString(), curInit);
+      } else {
+        throw err;
       }
-      throw err;
     }
 
     if (!REDIRECT_STATUSES.has(res.status)) {

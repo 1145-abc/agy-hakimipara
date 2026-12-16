@@ -579,9 +579,11 @@ function resolveActivePanelsForSubTabTrack(track) {
     const fact = document.getElementById('section-v2-factcheck');
     const qzone = document.getElementById('section-v2-qzone');
     const trpg = document.getElementById('section-v2-trpg');
+    const tabletop = document.getElementById('section-v2-tabletop');
     if (isSubTabElVisible(fact)) inner.push(fact);
     if (isSubTabElVisible(qzone)) inner.push(qzone);
     if (isSubTabElVisible(trpg)) inner.push(trpg);
+    if (isSubTabElVisible(tabletop)) inner.push(tabletop);
     return inner;
   }
   if (id === 'slangMainTabs') {
@@ -1451,7 +1453,7 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     window.syncOnboardingSectionVisibility();
   }
   if (page === 'social-v2' && typeof setV2MainTab === 'function') {
-    if (target === 'section-v2-factcheck' || target === 'section-v2-trpg' || target === 'section-v2-qzone') {
+    if (target === 'section-v2-factcheck' || target === 'section-v2-trpg' || target === 'section-v2-tabletop' || target === 'section-v2-qzone') {
       if (typeof setV2AddonTab === 'function') setV2AddonTab(target, { animate: false });
       setV2MainTab('addons', { animate: false });
     } else {
@@ -1461,10 +1463,12 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     const addonsNav = document.getElementById('v2AddonsSubTabs');
     const factSec = document.getElementById('section-v2-factcheck');
     const trpgSec = document.getElementById('section-v2-trpg');
+    const tabletopSec = document.getElementById('section-v2-tabletop');
     const qzoneSec = document.getElementById('section-v2-qzone');
     if (addonsNav) addonsNav.hidden = true;
     if (factSec) factSec.hidden = true;
     if (trpgSec) trpgSec.hidden = true;
+    if (tabletopSec) tabletopSec.hidden = true;
     if (qzoneSec) qzoneSec.hidden = true;
   }
   if (page === 'persona' && typeof setPersonaMainTab === 'function') {
@@ -2367,6 +2371,23 @@ function updateOverview(status, modeLabel) {
   const silent = status.roleMode === 'silent';
   const silentToggle = document.getElementById('silentToggle');
   if (silentToggle) silentToggle.checked = silent;
+  const silentSeg = document.getElementById('ovSilentSeg');
+  if (silentSeg) {
+    const mode = silent ? 'silent' : 'active';
+    silentSeg.querySelectorAll('[data-silent-mode]').forEach((btn) => {
+      const on = btn.getAttribute('data-silent-mode') === mode;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    if (typeof window.mountLiquidSegmented === 'function' && !silentSeg.__lgSeg) {
+      window.mountLiquidSegmented(silentSeg, {
+        itemSelector: '[data-silent-mode]',
+        activeClass: 'is-active',
+        onPick: (btn) => { if (btn && !btn.classList.contains('is-active')) btn.click(); },
+      });
+    }
+    silentSeg.__lgSeg?.sync?.();
+  }
   const silentStateText = document.getElementById('silentStateText');
   if (silentStateText) {
     silentStateText.textContent = silent ? '已静默' : '正常接话';
@@ -2407,20 +2428,26 @@ document.getElementById('refreshConsole').addEventListener('click', async functi
     showConsoleToast('🔄 正在重启插件后台…');
   }
   try {
+    let prevBootId = '';
     try {
-      await api('/api/restart?recycle=1', 'POST', {});
+      const r = await api('/api/restart?recycle=1', 'POST', {});
+      prevBootId = String(r?.previousBootId || '');
     } catch {}
-    await new Promise((r) => setTimeout(r, 1200));
+    await new Promise((r) => setTimeout(r, 750));
     let restarted = false;
-    for (let i = 0; i < 18; i += 1) {
+    for (let i = 0; i < 20; i += 1) {
       try {
-        const st = await api('/api/status');
-        if (st?.ok !== false) {
+        const [st, ver] = await Promise.all([
+          api('/api/status'),
+          prevBootId ? api('/api/system/version').catch(() => null) : Promise.resolve(null),
+        ]);
+        const rotated = !prevBootId || !ver?.bootId || (ver.bootId !== prevBootId && !ver.restarting);
+        if (st?.ok !== false && rotated) {
           restarted = true;
           break;
         }
       } catch {}
-      await new Promise((r) => setTimeout(r, 800));
+      await new Promise((r) => setTimeout(r, 700));
     }
     if (restarted) {
       if (typeof window.triggerPageCardCascade === 'function') {
@@ -2808,7 +2835,7 @@ searchInput.addEventListener('input', () => {
       const v2Panel = entry.target.closest('[data-v2-panel]');
       if (v2Panel && typeof setV2MainTab === 'function') {
         setV2MainTab(v2Panel.dataset.v2Panel);
-      } else if ((hostSec?.id === 'section-v2-factcheck' || hostSec?.id === 'section-v2-trpg' || hostSec?.id === 'section-v2-qzone') && typeof setV2MainTab === 'function') {
+      } else if ((hostSec?.id === 'section-v2-factcheck' || hostSec?.id === 'section-v2-trpg' || hostSec?.id === 'section-v2-tabletop' || hostSec?.id === 'section-v2-qzone') && typeof setV2MainTab === 'function') {
         setV2MainTab('addons');
       }
       if (hostSec && typeof window.revealSectionInSubTabs === 'function') {

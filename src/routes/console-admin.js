@@ -53,7 +53,8 @@ import {
   probeExternalChatModels,
   testExternalChatConnectivity,
 } from '../external-chat-backend.js';
-import { resolveNodeRuntimeExecutable } from '../runtime-paths.js';
+import { CODE_ROOT, resolveNodeRuntimeExecutable } from '../runtime-paths.js';
+import { PROCESS_BOOT_ID, readLiveSidecarGuardian, spawnReplacementBridgeDetached } from '../bridge-lifecycle.js';
 import { normalizeBiliConfig } from '../bili-client.js';
 import { getBeijingParts } from '../agy-daily-schedule.js';
 import { normalizeCompanionConfig } from '../companion-state.js';
@@ -74,7 +75,7 @@ import {
 import { manualDirCommand } from '../state-acl.mjs';
 import { SENSITIVE_RE } from '../sensitive.js';
 import { evaluateReplyGuard } from '../v2-hybrid-speedup.js';
-import { createSlangEntry, normalizeSlangScope, SLANG_STATUS } from '../slang-learner.js';
+import { createSlangAdminRoutes } from './slang-admin-routes.js';
 import { filterRealFriends } from '../contacts-filter.js';
 import { sendImageFile } from './image-response.js';
 
@@ -650,275 +651,11 @@ export function createConsoleAdminRoutes(ctx) {
       return true;
     }
 
-    // ── 黑话库管理 ────────────────────────────────────────────────────────
-    if (req.method === 'GET' && url.pathname === '/api/slang') {
-      const status = url.searchParams.get('status') || '';
-      const list = status ? ctx.slangEntries.filter((e) => e.status === status) : ctx.slangEntries;
-      sendJson({ entries: list, config: cfg.slang, writable: ctx.slangStoreWritable });
-      return true;
+    // ── 黑话库管理（委托至独立子模块 src/routes/slang-admin-routes.js） ────
+    if (!ctx._slangAdminHandler) {
+      ctx._slangAdminHandler = createSlangAdminRoutes(ctx);
     }
-
-    if (req.method === 'POST' && url.pathname === '/api/slang') {
-      const body = await readBody();
-      const content = String(body.content ?? '').trim();
-      if (!content) { sendJson({ ok: false, error: '黑话内容不能为空' }, 400); return true; }
-      if (ctx.slangEntries.some((e) => e.content === content && normalizeSlangScope(e.scope) === 'global')) {
-        sendJson({ ok: false, error: `黑话「${content}」已存在` }, 400);
-        return true;
-      }
-      const entry = createSlangEntry({
-        content,
-        meaning: String(body.meaning ?? '').trim(),
-        usage: String(body.usage ?? '').trim(),
-        example: String(body.example ?? '').trim(),
-        risk: String(body.risk ?? '').trim(),
-        sources: Array.isArray(body.sources) ? body.sources.map(String).filter(Boolean) : [],
-        status: body.status === SLANG_STATUS.CANDIDATE ? SLANG_STATUS.CANDIDATE : SLANG_STATUS.CONFIRMED,
-        source: 'manual',
-        evidence: Array.isArray(body.evidence) ? body.evidence : [],
-      });
-      ctx.slangEntries.push(entry);
-      ctx.saveSlangStore();
-      log(`控制台：新增黑话「${content}」`);
-      sendJson({ ok: true, entry });
-      return true;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/slang/clear') {
-      const body = await readBody();
-      const status = String(body.status ?? '').trim();
-      if (status && ![SLANG_STATUS.CANDIDATE, SLANG_STATUS.CONFIRMED, SLANG_STATUS.REJECTED].includes(status)) {
-        sendJson({ ok: false, error: `无效的 status：${status}，仅支持 candidate/confirmed/rejected 或留空全部删除` }, 400);
-        return true;
-      }
-      let removedCount = 0;
-      if (status) {
-        removedCount = ctx.slangEntries.filter((e) => e.status === status).length;
-        ctx.slangEntries = ctx.slangEntries.filter((e) => e.status !== status);
-      } else {
-        removedCount = ctx.slangEntries.length;
-        ctx.slangEntries = [];
-        ctx.slangWindows.clear();
-        ctx.slangExtractionCooldowns.clear();
-        ctx.slangSubmitTimes.clear();
-        ctx.slangResearchingIds.clear();
-      }
-      ctx.saveSlangStore();
-      log(`控制台：清空黑话 ${removedCount} 条${status ? `（${status}）` : ''}`);
-      sendJson({ ok: true, removedCount });
-      return true;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/slang/batch-delete') {
-      const body = await readBody();
-      const ids = Array.isArray(body.ids) ? body.ids.map(String).filter(Boolean) : [];
-      const status = String(body.status ?? '').trim();
-      if (ids.length) {
-        const idSet = new Set(ids);
-        const before = ctx.slangEntries.length;
-        ctx.slangEntries = ctx.slangEntries.filter((e) => !idSet.has(e.id));
-        const removedCount = before - ctx.slangEntries.length;
-        if (!removedCount) { sendJson({ ok: false, error: '没有匹配到要删除的黑话' }, 404); return true; }
-        ctx.saveSlangStore();
-        log(`控制台：批量删除黑话 ${removedCount} 条`);
-        sendJson({ ok: true, removedCount });
-        return true;
-      }
-      if (status && ![SLANG_STATUS.CANDIDATE, SLANG_STATUS.CONFIRMED, SLANG_STATUS.REJECTED].includes(status)) {
-        sendJson({ ok: false, error: `无效的 status：${status}` }, 400);
-        return true;
-      }
-      if (!status) { sendJson({ ok: false, error: '请提供 ids 或 status' }, 400); return true; }
-      const removedCount = ctx.slangEntries.filter((e) => e.status === status).length;
-      ctx.slangEntries = ctx.slangEntries.filter((e) => e.status !== status);
-      ctx.saveSlangStore();
-      log(`控制台：批量删除黑话 ${removedCount} 条（${status}）`);
-      sendJson({ ok: true, removedCount });
-      return true;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/slang/batch-confirm') {
-      const body = await readBody();
-      const ids = Array.isArray(body.ids) ? body.ids.map(String).filter(Boolean) : [];
-      if (!ids.length) { sendJson({ ok: false, error: '请选择要确认的黑话' }, 400); return true; }
-      let confirmedCount = 0;
-      let skippedCount = 0;
-      const skipped = [];
-      for (const id of ids) {
-        const idx = ctx.slangEntries.findIndex((e) => e.id === id);
-        if (idx < 0) { skippedCount++; skipped.push({ id, reason: '不存在' }); continue; }
-        const entry = ctx.slangEntries[idx];
-        if (entry.status !== SLANG_STATUS.CANDIDATE) { skippedCount++; skipped.push({ id, content: entry.content, reason: '不是候选' }); continue; }
-        if (!entry.meaning || !String(entry.meaning).trim()) { skippedCount++; skipped.push({ id, content: entry.content, reason: '缺少含义' }); continue; }
-        entry.status = SLANG_STATUS.CONFIRMED;
-        entry.updatedAt = new Date().toISOString();
-        confirmedCount++;
-      }
-      if (confirmedCount) ctx.saveSlangStore();
-      log(`控制台：批量确认黑话 ${confirmedCount} 条，跳过 ${skippedCount} 条`);
-      sendJson({ ok: true, confirmedCount, skippedCount, skipped: skipped.slice(0, 20) });
-      return true;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/slang/batch-reject') {
-      const body = await readBody();
-      const ids = Array.isArray(body.ids) ? body.ids.map(String).filter(Boolean) : [];
-      if (!ids.length) { sendJson({ ok: false, error: '请选择要拒绝的黑话' }, 400); return true; }
-      let rejectedCount = 0;
-      for (const id of ids) {
-        const idx = ctx.slangEntries.findIndex((e) => e.id === id);
-        if (idx < 0) continue;
-        const entry = ctx.slangEntries[idx];
-        if (entry.status === SLANG_STATUS.REJECTED) continue;
-        entry.status = SLANG_STATUS.REJECTED;
-        entry.updatedAt = new Date().toISOString();
-        rejectedCount++;
-      }
-      if (rejectedCount) ctx.saveSlangStore();
-      log(`控制台：批量拒绝黑话 ${rejectedCount} 条`);
-      sendJson({ ok: true, rejectedCount });
-      return true;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/slang/extract') {
-      if (cfg.slang?.enabled === false) { sendJson({ ok: false, error: '黑话学习已关闭（slang.enabled=false）' }, 400); return true; }
-      const body = await readBody();
-      const key = String(body.key ?? '').trim();
-      if (key && ctx.slangWindows.has(key)) {
-        ctx.queueSlangTask(() => ctx.runSlangExtraction(key));
-        sendJson({ ok: true, key });
-      } else {
-        const firstKey = ctx.slangWindows.keys().next().value;
-        if (!firstKey) { sendJson({ ok: false, error: '当前没有可学习消息窗口' }, 400); return true; }
-        ctx.queueSlangTask(() => ctx.runSlangExtraction(firstKey));
-        sendJson({ ok: true, key: firstKey });
-      }
-      return true;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/slang/research') {
-      if (cfg.slang?.enabled === false) { sendJson({ ok: false, error: '黑话学习已关闭（slang.enabled=false）' }, 400); return true; }
-      const body = await readBody();
-      const ids = Array.isArray(body.ids) ? body.ids.map(String) : [];
-      const candidates = ids.length
-        ? ctx.slangEntries.filter((e) => ids.includes(e.id) && e.status === SLANG_STATUS.CANDIDATE)
-        : ctx.slangEntries.filter((e) => e.status === SLANG_STATUS.CANDIDATE);
-      if (!candidates.length) { sendJson({ ok: false, error: '没有可研究的候选黑话' }, 400); return true; }
-      ctx.queueSlangTask(() => ctx.runSlangResearch(candidates));
-      sendJson({ ok: true, count: candidates.length });
-      return true;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/slang/config') {
-      const body = await readBody();
-      const oldPreset = cfg.slang?.learnerPreset;
-      const oldWorkspaceTitle = cfg.slang?.workspaceTitle;
-      const configFile = path.join(ROOT, 'config.json');
-      const file = readConfigObject(configFile);
-      const merged = { ...(file.slang ?? {}), ...body };
-      if (typeof merged.enabled === 'boolean') merged.enabled = merged.enabled;
-      else if (merged.enabled !== undefined) merged.enabled = merged.enabled === true;
-      if (merged.autoExtract !== undefined) merged.autoExtract = merged.autoExtract === true;
-      if (merged.extractMinMessages !== undefined) merged.extractMinMessages = Math.max(1, Math.round(Number(merged.extractMinMessages) || 1));
-      if (merged.extractCooldownMs !== undefined) merged.extractCooldownMs = Math.max(0, Math.round(Number(merged.extractCooldownMs) || 0));
-      if (merged.injectMax !== undefined) merged.injectMax = Math.min(30, Math.max(1, Math.round(Number(merged.injectMax) || 1)));
-      if (merged.autoResearch !== undefined) merged.autoResearch = merged.autoResearch === true;
-      if (merged.autoConfirm !== undefined) merged.autoConfirm = merged.autoConfirm === true;
-      if (merged.learnerPreset !== undefined) merged.learnerPreset = String(merged.learnerPreset ?? '').trim();
-      if (merged.workspaceTitle !== undefined) merged.workspaceTitle = String(merged.workspaceTitle ?? '').trim() || 'QQ 黑话学习';
-      if (body.inferenceThresholds !== undefined) {
-        const raw = Array.isArray(body.inferenceThresholds)
-          ? body.inferenceThresholds
-          : String(body.inferenceThresholds).split(/[,，\s]+/);
-        merged.inferenceThresholds = [...new Set(raw.map((n) => Math.max(1, Math.round(Number(n) || 1))))].sort((a, b) => a - b);
-        if (!merged.inferenceThresholds.length) merged.inferenceThresholds = [2, 4, 8];
-      }
-      file.slang = merged;
-      atomicWriteJson(configFile, file);
-      cfg.slang = { ...cfg.slang, ...merged };
-      if (body.learnerPreset !== undefined && String(body.learnerPreset ?? '').trim() !== String(oldPreset ?? '')) {
-        ctx.invalidateSlangLearnerSession();
-        log('黑话学习 preset 已变更，已重置学习会话');
-      } else if (body.workspaceTitle !== undefined && String(body.workspaceTitle ?? '').trim() !== String(oldWorkspaceTitle ?? '')) {
-        ctx.invalidateSlangLearnerSession();
-        log('黑话学习工作区名已变更，已重置学习会话');
-      }
-      log('控制台：黑话系统配置已更新');
-      sendJson({ ok: true, config: cfg.slang });
-      return true;
-    }
-
-    const slangMatch = url.pathname.match(/^\/api\/slang\/([^/]+)(?:\/(confirm|reject))?$/);
-    if (req.method === 'PATCH' && slangMatch && !slangMatch[2]) {
-      const id = slangMatch[1];
-      const idx = ctx.slangEntries.findIndex((e) => e.id === id);
-      if (idx < 0) { sendJson({ ok: false, error: '黑话不存在' }, 404); return true; }
-      const body = await readBody();
-      const entry = { ...ctx.slangEntries[idx] };
-      if (body.content !== undefined) entry.content = String(body.content ?? '').trim();
-      if (body.content !== undefined && ctx.slangEntries.some((e) => e.id !== id && e.content === entry.content
-          && normalizeSlangScope(e.scope) === normalizeSlangScope(entry.scope))) {
-        sendJson({ ok: false, error: `黑话「${entry.content}」已存在` }, 400);
-        return true;
-      }
-      if (body.meaning !== undefined) entry.meaning = String(body.meaning ?? '').trim();
-      if (body.usage !== undefined) entry.usage = String(body.usage ?? '').trim();
-      if (body.example !== undefined) entry.example = String(body.example ?? '').trim();
-      if (body.risk !== undefined) entry.risk = String(body.risk ?? '').trim();
-      if (body.sources !== undefined) entry.sources = Array.isArray(body.sources) ? body.sources.map(String).filter(Boolean).slice(0, 10) : [];
-      if (body.status !== undefined && [SLANG_STATUS.CANDIDATE, SLANG_STATUS.CONFIRMED, SLANG_STATUS.REJECTED].includes(body.status)) entry.status = body.status;
-      if (!entry.content) { sendJson({ ok: false, error: '黑话内容不能为空' }, 400); return true; }
-      entry.updatedAt = new Date().toISOString();
-      ctx.slangEntries[idx] = entry;
-      ctx.saveSlangStore();
-      log(`控制台：更新黑话「${entry.content}」`);
-      sendJson({ ok: true, entry });
-      return true;
-    }
-    if (req.method === 'POST' && slangMatch && slangMatch[2] === 'confirm') {
-      const id = slangMatch[1];
-      const idx = ctx.slangEntries.findIndex((e) => e.id === id);
-      if (idx < 0) { sendJson({ ok: false, error: '黑话不存在' }, 404); return true; }
-      const body = await readBody();
-      const entry = ctx.slangEntries[idx];
-      if (body.meaning !== undefined) entry.meaning = String(body.meaning ?? '').trim();
-      if (body.usage !== undefined) entry.usage = String(body.usage ?? '').trim();
-      if (body.example !== undefined) entry.example = String(body.example ?? '').trim();
-      if (body.risk !== undefined) entry.risk = String(body.risk ?? '').trim();
-      if (body.sources !== undefined) entry.sources = Array.isArray(body.sources) ? body.sources.map(String).filter(Boolean).slice(0, 10) : [];
-      if (!entry.meaning) {
-        sendJson({ ok: false, error: '请先填写含义再确认，否则不会注入 AI 上下文' }, 400);
-        return true;
-      }
-      entry.status = SLANG_STATUS.CONFIRMED;
-      entry.updatedAt = new Date().toISOString();
-      ctx.saveSlangStore();
-      log(`控制台：确认黑话「${entry.content}」`);
-      sendJson({ ok: true, entry });
-      return true;
-    }
-    if (req.method === 'POST' && slangMatch && slangMatch[2] === 'reject') {
-      const id = slangMatch[1];
-      const idx = ctx.slangEntries.findIndex((e) => e.id === id);
-      if (idx < 0) { sendJson({ ok: false, error: '黑话不存在' }, 404); return true; }
-      const entry = ctx.slangEntries[idx];
-      entry.status = SLANG_STATUS.REJECTED;
-      entry.updatedAt = new Date().toISOString();
-      ctx.saveSlangStore();
-      log(`控制台：拒绝黑话「${entry.content}」`);
-      sendJson({ ok: true, entry });
-      return true;
-    }
-    if (req.method === 'DELETE' && slangMatch && !slangMatch[2]) {
-      const id = slangMatch[1];
-      const idx = ctx.slangEntries.findIndex((e) => e.id === id);
-      if (idx < 0) { sendJson({ ok: false, error: '黑话不存在' }, 404); return true; }
-      const [removed] = ctx.slangEntries.splice(idx, 1);
-      ctx.saveSlangStore();
-      log(`控制台：删除黑话「${removed.content}」`);
-      sendJson({ ok: true, removed });
-      return true;
-    }
+    if (await ctx._slangAdminHandler(req, _res, url, { readBody, sendJson })) return true;
 
     // ── 白名单可视化编辑 ──────────────────────────────────────────────────
     if (url.pathname === '/api/whitelist/proactive-groups' && req.method === 'GET') {
@@ -1410,7 +1147,11 @@ export function createConsoleAdminRoutes(ctx) {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/restart') {
-      if (process.env.QQ_CAT_SIDECAR_MODE && url.searchParams.get('recycle') !== '1') {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      if (url.searchParams.get('inPlace') === '1') {
         try { ctx.saveState(); } catch {}
         try { ctx.saveSocialV2State({ immediate: true }); } catch {}
         try {
@@ -1431,20 +1172,57 @@ export function createConsoleAdminRoutes(ctx) {
         } catch (err) {
           log('控制台热重载提示:', err?.message ?? err);
         }
-        sendJson({ ok: true, message: '已在当前面板进程内完成热重载与重连！' });
+        sendJson({ ok: true, inPlace: true, bootId: PROCESS_BOOT_ID, message: '已在当前面板进程内完成热重载与重连！' });
         return true;
       }
-      sendJson({ ok: true, message: '正在重启桥接（若由守护窗口启动，5 秒后自动恢复）…' });
+      const noSelfSpawn = url.searchParams.get('noSelfSpawn') === '1';
+      const effStateDir = STATE_DIR || path.join(ROOT, 'state');
+      const hasLiveSidecar = Boolean(process.env.QQ_CAT_SIDECAR_MODE && readLiveSidecarGuardian(effStateDir).alive);
+      const isSupervised = process.env.QQ_CAT_SUPERVISED === '1';
+      const willSelfSpawn = !noSelfSpawn && !hasLiveSidecar && !process.env.ANTIGRAVITY_SIDECAR_WEB_PORT && !isSupervised;
+      const ownerState = globalThis.__qqCatBridgeOwnerState || null;
+      if (ownerState) ownerState.restarting = true;
+      sendJson({
+        ok: true,
+        restarting: true,
+        previousBootId: PROCESS_BOOT_ID,
+        selfRespawn: willSelfSpawn,
+        message: noSelfSpawn ? '正在平滑终止旧桥接进程以供新守护接管…' : '正在重启桥接后台进程，数秒内自动恢复…',
+      });
       setTimeout(async () => {
-        log('控制台：重启桥接');
+        log('控制台：重启桥接进程');
+        const preservedMcpJson = ownerState?.serializeLiveMcpClients?.() || '';
         try { await ctx.onebotLauncher?.stop?.(); } catch {}
         try { await ctx.wechatLauncher?.stop?.(); } catch {}
         try { ctx.wechatBot?.close?.(); } catch {}
+        try { globalThis.__qqCatGracefulStopSubsystems?.({ closeServers: true }); } catch {}
         try { ctx.saveState(); } catch (error) { log('重启前保存会话映射失败:', error?.message ?? error); }
         try { ctx.saveSocialV2State({ immediate: true }); } catch (error) { log('重启前保存二代会话状态失败:', error?.message ?? error); }
         ctx.releaseLock();
+        if (willSelfSpawn) {
+          try {
+            const codeDir = ctx.CODE_ROOT || CODE_ROOT;
+            const nextBridge = path.join(codeDir, 'src', 'bridge.js');
+            const nodeRuntime = resolveNodeRuntimeExecutable();
+            spawnReplacementBridgeDetached({
+              nextBridgePath: nextBridge,
+              dataDir: ROOT,
+              nodeRuntime,
+              spawnFn: ctx.spawnDetached || spawnDetached,
+              delayMs: 280,
+              extraEnv: {
+                QQ_CAT_OWNER_KIND: 'self-restart',
+                QQ_CAT_OWNER_PID: '0',
+                QQ_CAT_OWNER_PPID: '0',
+                QQ_CAT_ATTACHED_MCP_JSON: preservedMcpJson,
+              },
+            });
+          } catch (err) {
+            log('重启桥接自拉起失败:', err?.message ?? err);
+          }
+        }
         process.exit(0);
-      }, 500);
+      }, 120);
       return true;
     }
 

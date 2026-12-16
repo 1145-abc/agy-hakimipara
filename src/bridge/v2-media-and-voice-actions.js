@@ -14,6 +14,7 @@ import { safeFetchBuffer } from '../safe-fetch.js';
 import { getImageDimensions, mimeFromBuffer } from './media-pipeline.js';
 import { resolveAudioProcessing } from '../send-voice-lib.js';
 import { normalizeTtsConfig, stripTtsPerformanceMarkup, synthesizeSpeech } from '../tts-engine.js';
+import { createAutoVoiceAbortError } from './outbound-reply-pipeline.js';
 import {
   buildResearchPrompt,
   parseResearchJson,
@@ -91,6 +92,7 @@ export function createMediaAndVoiceActions(deps) {
     waitLearnerTurn,
     saveSlangStore,
     invalidateSlangLearnerSession,
+    ownerContext = null,
     randInt,
     appendActivity,
     log,
@@ -108,8 +110,10 @@ export function createMediaAndVoiceActions(deps) {
     const st = getSocialV2State(key);
     const display = label || `[语音 ${sent.detail}]`;
     const nowVoice = Date.now();
+    const activeScopeId = ownerContext?.isTargetKey?.(key) ? ownerContext.getActiveScopeId(key) : '';
     const entry = {
       messageId: sent.messageId ? String(sent.messageId) : null,
+      ...(activeScopeId ? { scopeId: activeScopeId } : {}),
       sender: '我',
       text: truncateText(display, 200),
       plain: truncateText(display, 200),
@@ -131,8 +135,11 @@ export function createMediaAndVoiceActions(deps) {
     if ((typeof isOwnerChatSessionKey === 'function' ? isOwnerChatSessionKey : isOwnerQqSessionKey)(key)) {
       onOwnerPrivateSentV2(key, st, [display]);
     }
+    if (ownerContext?.isTargetKey?.(key)) {
+      ownerContext.recordDeliveredText(key, [display]);
+    }
     saveSocialV2State({ key });
-    if (cfg.socialV2?.memoryV2?.enabled !== false) {
+    if (cfg.socialV2?.memoryV2?.enabled !== false && !ownerContext?.isTargetKey?.(key)) {
       sqliteMemory.recordEvent({
         scope: key,
         groupId: isGroupSessionKey(key) ? (parsePlatformKey(key)?.id || '') : '',
@@ -194,7 +201,7 @@ export function createMediaAndVoiceActions(deps) {
   const recentSpeakDedup = new Map();
   const SPEAK_DEDUP_WINDOW_MS = 30_000;
 
-  async function speakVoiceV2(key, text, { throughSeq = null, instructions = '' } = {}) {
+  async function speakVoiceV2(key, text, { throughSeq = null, instructions = '', signal = null, fetchImpl = undefined } = {}) {
     const liveState = typeof getState === 'function' ? getState() : state;
     const ttsCfg = normalizeTtsConfig(cfg.socialV2?.voice?.tts ?? {});
     if (!ttsCfg.enabled) {
@@ -272,6 +279,7 @@ export function createMediaAndVoiceActions(deps) {
     };
 
     try {
+      if (signal?.aborted) throw createAutoVoiceAbortError(signal);
       voiceBudgetCheck(key, vc);
       const cacheDir = path.join(STATE_DIR, 'voice-cache');
       const synth = await synthesizeSpeech({
@@ -280,9 +288,12 @@ export function createMediaAndVoiceActions(deps) {
         roleName: activeRoleName,
         instructions: safeInst,
         cacheDir,
+        ...(typeof fetchImpl === 'function' ? { fetchImpl } : {}),
+        signal,
         log,
       });
-      const sent = await sendVoiceV2(key, synth.filePath, { guard: true, audit: false });
+      if (signal?.aborted) throw createAutoVoiceAbortError(signal);
+      const sent = await sendVoiceV2(key, synth.filePath, { guard: true, audit: false, signal });
       voiceBudgetCommit(key);
       rememberSelfSentMessageId(key, sent.messageId);
       if (liveState.sessions?.[key]) {
@@ -315,8 +326,15 @@ export function createMediaAndVoiceActions(deps) {
       }
       return result;
     } catch (err) {
+      const isAborted = Boolean(
+        signal?.aborted
+        || err?.name === 'AbortError'
+        || err?.code === 'AUTO_VOICE_TIMEOUT'
+        || err?.code === 'AUTO_VOICE_ABORTED'
+        || err?.code === 'ABORT_ERR'
+      );
+      if (isAborted || !ttsCfg.fallbackToText) throw err;
       const reason = err?.message ?? String(err);
-      if (!ttsCfg.fallbackToText) throw err;
       log(`[tts] ${key} 语音合成/发送失败（${reason}），按兜底策略降级改发文字`);
       const fallbackMsg = cleanTextForTtsFallback(safeText);
       if (!fallbackMsg) throw err;
@@ -986,13 +1004,15 @@ export function createMediaAndVoiceActions(deps) {
       return { ok: false, skipped: 'tool_disabled' };
     }
     const parsed = parsePlatformKey(key);
-    if (!parsed || parsed.platform === 'wechat') {
-      return { ok: false, skipped: 'unsupported_platform' };
-    }
+    if (!parsed) return { ok: false, skipped: 'unsupported_platform' };
     const { kind, id, platform } = parsed;
-    const st = getSocialV2State(key);
     const targetBot = getBotForKey(key);
     if (!targetBot) return { ok: false, skipped: 'bot_unavailable' };
+    const isWhale4x = platform === 'wechat' && targetBot?.peerId === 'whale-wechat-4x';
+    if (platform === 'wechat' && !isWhale4x) {
+      return { ok: false, skipped: 'unsupported_platform' };
+    }
+    const st = getSocialV2State(key);
 
     let resolvedUid = '';
     let resolvedDisplayName = '';
@@ -1002,9 +1022,18 @@ export function createMediaAndVoiceActions(deps) {
         targetBot,
         groupId: id,
       });
-      if (!resolved.userId) return { ok: false, error: resolved.error || 'unresolved_target' };
-      if (typeof assertGroupMember === 'function') {
-        const memberErr = await assertGroupMember(id, resolved.userId, platform);
+      if (!resolved.userId && isWhale4x) {
+        const lastPeer = [...(st.unread || []), ...(st.recentMessages || [])].findLast((m) => m && !m.isSelf);
+        resolvedUid = String(lastPeer?.userId || id);
+        resolvedDisplayName = String((rawTarget && !/^(?:auto|back|1|true)$/i.test(rawTarget) ? rawTarget : lastPeer?.sender) || '').trim();
+      } else if (!resolved.userId) {
+        return { ok: false, error: resolved.error || 'unresolved_target' };
+      } else {
+        resolvedUid = resolved.userId;
+        resolvedDisplayName = resolved.displayName || '';
+      }
+      if (!isWhale4x && typeof assertGroupMember === 'function') {
+        const memberErr = await assertGroupMember(id, resolvedUid, platform);
         if (memberErr) return { ok: false, error: memberErr };
       }
       const pPoke = botPermissions.evaluate({
@@ -1015,8 +1044,6 @@ export function createMediaAndVoiceActions(deps) {
         commit: true,
       });
       if (!pPoke.allowed) return { ok: false, error: pPoke.reason };
-      resolvedUid = resolved.userId;
-      resolvedDisplayName = resolved.displayName || '';
     } else {
       resolvedUid = String(id);
     }

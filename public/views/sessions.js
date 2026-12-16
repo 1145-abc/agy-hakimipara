@@ -1808,15 +1808,47 @@ window.autoSaveModelSelection = function autoSaveModelSelection({ delayMs = 160 
     void saveModelAndEffortNow();
   }, Math.max(0, Number(delayMs) || 0));
 };
-document.getElementById('silentToggle')?.addEventListener('change', async function () {
-  const next = this.checked ? 'silent' : 'active';
-  this.disabled = true;
+const __ovSilentSeg = document.getElementById('ovSilentSeg');
+async function setOverviewSilentMode(next) {
+  const mode = next === 'silent' ? 'silent' : 'active';
+  const toggle = document.getElementById('silentToggle');
+  if (toggle) {
+    toggle.checked = mode === 'silent';
+    toggle.disabled = true;
+  }
+  if (__ovSilentSeg) {
+    __ovSilentSeg.classList.add('is-busy');
+    __ovSilentSeg.querySelectorAll('[data-silent-mode]').forEach((btn) => {
+      const on = btn.getAttribute('data-silent-mode') === mode;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    __ovSilentSeg.__lgSeg?.sync?.();
+  }
   try {
-    await api('/api/role-mode', 'POST', { mode: next });
+    await api('/api/role-mode', 'POST', { mode });
     await refresh();
   } finally {
-    this.disabled = false;
+    if (toggle) toggle.disabled = false;
+    if (__ovSilentSeg) __ovSilentSeg.classList.remove('is-busy');
   }
+}
+if (__ovSilentSeg) {
+  if (typeof window.mountLiquidSegmented === 'function' && !__ovSilentSeg.__lgSeg) {
+    window.mountLiquidSegmented(__ovSilentSeg, {
+      itemSelector: '[data-silent-mode]',
+      activeClass: 'is-active',
+      onPick: (btn) => { if (btn && !btn.classList.contains('is-active')) btn.click(); },
+    });
+  }
+  __ovSilentSeg.addEventListener('click', (e) => {
+    const btn = e.target?.closest?.('[data-silent-mode]');
+    if (!btn || btn.classList.contains('is-active')) return;
+    void setOverviewSilentMode(btn.getAttribute('data-silent-mode'));
+  });
+}
+document.getElementById('silentToggle')?.addEventListener('change', function () {
+  void setOverviewSilentMode(this.checked ? 'silent' : 'active');
 });
 document.getElementById('tsSend').addEventListener('click', async () => {
   const r = await api('/api/test-send', 'POST', {
@@ -1830,17 +1862,29 @@ document.getElementById('tsSend').addEventListener('click', async () => {
 document.getElementById('restartBtn').addEventListener('click', async () => {
   if (!(await uiConfirm('确定重启桥接？'))) return;
   const msgEl = document.getElementById('restartMsg');
-  const r = await api('/api/restart', 'POST', {});
-  msgEl.textContent = r.message || '正在重启…';
-  if (window.__CAT_MCP_APP__) {
-    setTimeout(() => { if (typeof refresh === 'function') void refresh(); }, 1200);
-    return;
+  let prevBootId = '';
+  try {
+    const r = await api('/api/restart?recycle=1', 'POST', {});
+    prevBootId = String(r?.previousBootId || '');
+    msgEl.textContent = r?.message || '正在重启…';
+  } catch {
+    msgEl.textContent = '正在重启…';
   }
-  for (let i = 0; i < 15; i += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+  await new Promise((resolve) => setTimeout(resolve, 750));
+  for (let i = 0; i < 20; i += 1) {
     try {
-      const st = await api('/api/status');
-      if (st && st.mode) {
+      const [st, ver] = await Promise.all([
+        api('/api/status'),
+        prevBootId ? api('/api/system/version').catch(() => null) : Promise.resolve(null),
+      ]);
+      const rotated = !prevBootId || !ver?.bootId || (ver.bootId !== prevBootId && !ver.restarting);
+      if (st && st.mode && rotated) {
+        if (window.__CAT_MCP_APP__) {
+          msgEl.textContent = '桥接已重启完成';
+          if (typeof refresh === 'function') await refresh();
+          if (typeof showConsoleToast === 'function') showConsoleToast('桥接后台已重启完成');
+          return;
+        }
         try {
           window.location.reload();
         } catch {
@@ -1849,6 +1893,7 @@ document.getElementById('restartBtn').addEventListener('click', async () => {
         return;
       }
     } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 750));
   }
 });
 document.getElementById('clearWsBtn').addEventListener('click', async () => {

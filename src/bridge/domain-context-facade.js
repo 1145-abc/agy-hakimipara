@@ -42,7 +42,7 @@ const DOMAIN_KEY_GROUPS = Object.freeze({
     'getBot', 'getWechatBot', 'getWechatLauncher', 'getBotForKey', 'onebotLauncher',
     'onebotHealth', 'wechatHealth', 'onebotHealthSnapshot', 'wechatHealthSnapshot',
     'biliClient', 'biliRuntime', 'douyinCdp', 'douyinWatch', 'qzoneClient',
-    'genericAdapter', 'desktopPetRuntime', 'chatWithDesktopPet', 'joinRequestManager',
+    'genericAdapter', 'whaleWechatAdapter', 'desktopPetRuntime', 'chatWithDesktopPet', 'joinRequestManager',
     'remoteTaskRunner',
   ]),
   security: Object.freeze([

@@ -25,6 +25,10 @@ import { classifyWakeVision } from '../async-vision-backfill.js';
 import { SENSITIVE_RE } from '../sensitive.js';
 import { looksLikeUnfinished } from '../v2-wait.js';
 import { sanitizeUntrustedText } from '../qq-model-view.js';
+import {
+  buildProviderMemoryBlock,
+  buildProviderPersonaBlock,
+} from '../owner-context.js';
 import { escapeCqText, sleep, withTimeout } from './bootstrap-fs-and-lock.js';
 
 // 仅使用桥接层判定的唤醒原因；关键词或消息正文不能自行抬高队列优先级。
@@ -107,6 +111,8 @@ export function createSendChainAndPromptQueue(deps) {
     roleHintForMode, resolveRoleAnchorText = () => '',
     convertExampleSpacesToComma,
     beforeAiTextSend = null,
+    retireSession,
+    ownerContext = null,
     appendActivity,
     log,
   } = deps;
@@ -684,7 +690,7 @@ export function createSendChainAndPromptQueue(deps) {
   }
 
   function startWakeInputs(key, reason, st, snapshotLimit) {
-    const recall = cfg.semanticAux?.enabled && cfg.semanticAux?.embeddingEnabled
+    const recall = !ownerContext?.isTargetKey?.(key) && cfg.semanticAux?.enabled && cfg.semanticAux?.embeddingEnabled
       && cfg.socialV2?.memoryV2?.enabled !== false && typeof sqliteMemory?.recallAsync === 'function';
     const hasMedia = st.unread?.some(m => m?.hasMedia);
     if (!recall && !hasMedia) return null;
@@ -727,7 +733,17 @@ export function createSendChainAndPromptQueue(deps) {
         items.shift();
         log(`队列满（${QUEUE_MAX}），丢弃最旧消息 (${key})`);
       }
-      items.push({ promptText, farewell: !!opts.farewell, silent: !!opts.silent, media: opts.media ?? [], wakeReason: opts.wakeReason, promptPreview: opts.promptPreview || '' });
+      items.push({
+        promptText,
+        farewell: !!opts.farewell,
+        silent: !!opts.silent,
+        media: opts.media ?? [],
+        wakeReason: opts.wakeReason,
+        promptPreview: opts.promptPreview || '',
+        ...(opts.eventId ? { eventId: opts.eventId } : {}),
+        ...(opts.userText !== undefined ? { userText: opts.userText } : {}),
+        ...(opts.selfUserId ? { selfUserId: opts.selfUserId } : {}),
+      });
       queued.set(key, items);
       return { ok: true, queued: true };
     }
@@ -761,6 +777,69 @@ export function createSendChainAndPromptQueue(deps) {
     let wakeTiming;
     let rotatedReason = pendingCarryoverReasons.get(key) || '';
     if (rotatedReason) pendingCarryoverReasons.delete(key);
+    let providerTurn = null;
+    if (ownerContext?.isTargetKey?.(key) && !opts.skipProvider) {
+      if (opts.isProviderContinuation) {
+        const activeTurn = ownerContext.getActiveTurn?.(key);
+        const latestCtx = activeTurn?.context || ownerContext.getLatestContext?.(key);
+        if (!latestCtx) {
+          return { ok: false, error: '外部角色续写上下文已失效' };
+        }
+        providerTurn = { active: true, ok: true, context: latestCtx, scopeChanged: false, turn: activeTurn || null };
+      } else {
+        providerTurn = await ownerContext.prepareTurnForPrompt(key, {
+          sessionId,
+          wakeReason: opts.wakeReason || '',
+          eventId: opts.eventId || '',
+          userText: opts.userText || '',
+          selfUserId: opts.selfUserId || '',
+        });
+        if (providerTurn.active && !providerTurn.ok) {
+          log(`[owner-context] ${key} 获取假面上下文失败（已阻止降级到其他人格）: ${providerTurn.error}`);
+          appendActivity(`${key} [owner-context] 假面上下文不可用，已安全中止本轮`);
+          if (!opts.silent) {
+            await reportTurnFailure(key, 'error', { message: '假面上下文暂不可用' }, true);
+          }
+          return { ok: false, error: providerTurn.error || '外部角色上下文不可用' };
+        }
+        if (providerTurn.active && providerTurn.ok && providerTurn.scopeChanged) {
+          const stSwitch = getSocialV2State(key);
+          if (stSwitch) {
+            stSwitch.carryoverSummary = '';
+            delete stSwitch._promptDietCursor;
+          }
+          social.silentContext?.delete?.(key);
+          social.pendingSummaries?.delete?.(key);
+          if (social.recentMessages?.has?.(key)) {
+            const curMsgId = opts.eventId ? String(opts.eventId) : '';
+            const curList = social.recentMessages.get(key) || [];
+            const kept = curMsgId ? curList.filter((m) => m && String(m.messageId || '') === curMsgId) : [];
+            if (kept.length > 0) social.recentMessages.set(key, kept);
+            else social.recentMessages.delete(key);
+          }
+          if (typeof elasticRollover?.clearPreWashedSummary === 'function') {
+            elasticRollover.clearPreWashedSummary(key);
+          }
+          if (isAgyBackend && typeof api.rotateSessionConversation === 'function') {
+            const rot = api.rotateSessionConversation(sessionId, 'provider_scope_switch');
+            if (rot?.rotated) {
+              rotatedReason = 'provider_scope_switch';
+            } else if (rot?.queued && typeof retireSession === 'function') {
+              retireSession(key);
+              sessionId = await ensureSession(key);
+              rotatedReason = 'provider_scope_switch';
+            }
+          } else if (typeof retireSession === 'function') {
+            retireSession(key);
+            sessionId = await ensureSession(key);
+            rotatedReason = 'provider_scope_switch';
+          }
+          if (providerTurn.turn) providerTurn.turn.sessionId = sessionId;
+          log(`[owner-context] ${key} 假面切换 -> ${providerTurn.context.scopeId}，已隔离旧会话与本地上下文`);
+        }
+      }
+    }
+    const providerActive = Boolean(providerTurn?.active && providerTurn.ok);
     const liveState = typeof getState === 'function' ? getState() : (typeof state !== 'undefined' ? state : { sessions: {} });
     if (typeof elasticRollover !== 'undefined' && elasticRollover && typeof isGroupSessionKey === 'function') {
       elasticRollover.touchGroupActivity(key, {
@@ -776,8 +855,14 @@ export function createSendChainAndPromptQueue(deps) {
       if (autoRot.rotated) {
         rotatedReason = autoRot.reason;
         const stPre = getSocialV2State(key);
+        const stPreForSummary = providerActive
+          ? {
+              ...stPre,
+              recentMessages: ownerContext.filterMessagesForScope(key, stPre.recentMessages, providerTurn.context.scopeId),
+            }
+          : stPre;
         const preWarmed = (typeof elasticRollover !== 'undefined' && elasticRollover)
-          ? elasticRollover.consumePreWashedSummary(key, stPre, {
+          ? elasticRollover.consumePreWashedSummary(key, stPreForSummary, {
               rotationEpoch: Number.isInteger(autoRot.rotationCount) ? autoRot.rotationCount - 1 : undefined,
               sanitize: typeof sanitizeUntrustedText === 'function' ? sanitizeUntrustedText : ((s) => String(s ?? '')),
             })
@@ -882,7 +967,8 @@ export function createSendChainAndPromptQueue(deps) {
         }
       }
       const wantRecallAsync = Boolean(
-        cfg.semanticAux?.enabled
+        !providerActive
+        && cfg.semanticAux?.enabled
         && cfg.semanticAux?.embeddingEnabled
         && cfg.socialV2?.memoryV2?.enabled !== false
         && typeof sqliteMemory?.recallAsync === 'function',
@@ -961,7 +1047,7 @@ export function createSendChainAndPromptQueue(deps) {
             : '请直接处理当前消息并一步收尾，无需额外等待。';
           const imgHint = preCachedImages.length
             ? (isClientLsVisionMode
-              ? ' 消息含图片或动图，请直接调已放行的 qq_get_message_images(key, messageId, token) 查看图像块，禁调 read_file 读本地缓存路径（以免触发客户端授权弹窗）。'
+              ? ' 消息含图片或动图，请先调 qq_get_message_images(key, messageId, token)；若返回 [Resource offloaded to ...]，该当前会话 media_* 已免弹窗预授权，必须立即调 read_file 读该会话下的 media_* 文件看图（多图也可传 imageIndex=1..N 逐张内联查看；仅禁调 read_file 读 media-cache 本地缓存路径）。'
               : ' 若快照含 preCachedImages，可直接 read_file(Path=filePath) 看图后一步回复，无需再调 qq_get_message_images。')
             : '';
           snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n以上消息已提供，无需重复查询；partial=true 时用 qq_get_unread_messages(afterSeq=readThroughSeq) 继续读取。${waitSnapGuide}${imgHint}收尾只确认你已处理的 readThroughSeq（本地 seq，非 QQ messageId），传给 qq_mark_read 或 qq_set_wake_config 的 throughSeq；新到消息留待处理。`;
@@ -973,7 +1059,7 @@ export function createSendChainAndPromptQueue(deps) {
       const shownRows = (wakeState.unread || []).filter(m => shownSeqs.has(m.seq) && !m.isSelf);
       const question = shownRows.findLast(m => /上午|下午|早上|昨天|前天|记得|之前|说过|答应|当时|上次/.test(m.plain || m.text)) || shownRows.at(-1);
       let episode = null;
-      if (cfg.socialV2?.memoryV2?.enabled !== false && cfg.socialV2?.memoryV2?.groupEpisodes !== false
+      if (!providerActive && cfg.socialV2?.memoryV2?.enabled !== false && cfg.socialV2?.memoryV2?.groupEpisodes !== false
           && question && typeof sqliteMemory?.episodes?.recall === 'function') {
         const hit = sqliteMemory.episodes.recall({
           key, query: question.plain || question.text || '', speaker: String(question.userId || ''),
@@ -983,6 +1069,7 @@ export function createSendChainAndPromptQueue(deps) {
       }
       dietMeta.episode = episode;
       promptText = buildWakePromptV2(key, opts.wakeReason, {
+        providerScopeContext: providerActive ? providerTurn.context : null,
         compactHistory: Boolean(cfg.socialV2?.fastPath?.simpleQuestionCompact === true
           && dietEligible && guidedWake && !activeSessionStats?.running && !episode?.explicit
           && canBudgetHistory(key, wakeState, wakeSnapshot, dietCursor, opts, getSelfUserId?.())),
@@ -1038,6 +1125,21 @@ export function createSendChainAndPromptQueue(deps) {
           livePromptPreview = summarizePromptForLivePreview(promptText);
         }
       }
+    } else if (providerActive && !opts.isProviderContinuation && !opts.isSilentSummary) {
+      if (!livePromptPreview && typeof summarizePromptForLivePreview === 'function') {
+        livePromptPreview = summarizePromptForLivePreview(promptText);
+      }
+      const personaBlock = buildProviderPersonaBlock(providerTurn.context);
+      const memoryBlock = buildProviderMemoryBlock(providerTurn.context);
+      const ctxBlock = (rotatedReason && !providerTurn.scopeChanged && typeof buildContextBlock === 'function')
+        ? buildContextBlock(key)
+        : '';
+      promptText = [
+        personaBlock,
+        memoryBlock,
+        ctxBlock ? `【前情对话接力】\n${ctxBlock}` : '',
+        promptText,
+      ].filter(Boolean).join('\n\n');
     } else if (!opts.silent) {
       if (!livePromptPreview && typeof summarizePromptForLivePreview === 'function') {
         livePromptPreview = summarizePromptForLivePreview(promptText);
@@ -1126,10 +1228,12 @@ export function createSendChainAndPromptQueue(deps) {
       });
     } catch (error) {
       if (opts.farewell) social.exitingSessions.delete(sessionId);
+      if (providerActive && !opts.isProviderContinuation) ownerContext?.clearActiveTurn?.(key);
       throw error;
     }
     if (!accepted.result.ok) {
       if (opts.farewell) social.exitingSessions.delete(sessionId);
+      if (providerActive && !opts.isProviderContinuation) ownerContext?.clearActiveTurn?.(key);
       const errText = `${accepted.result.error.code}: ${accepted.result.error.message}`;
       const safeErrText = shouldAuditKey(key) && SENSITIVE_RE.test(errText) ? '（含敏感信息，已隐藏）' : errText;
       await reportTurnFailure(key, 'error', { message: errText }, !opts.silent);
@@ -1215,7 +1319,14 @@ export function createSendChainAndPromptQueue(deps) {
     const curModeAfter = typeof getCurrentMode === 'function' ? getCurrentMode() : currentMode;
     if (accepted.result.value.command?.text && !opts.silent && curModeAfter !== 'reserved2') {
       if (opts.farewell) social.exitingSessions.delete(sessionId);
-      await auditAndSend(key, mdToPlain(accepted.result.value.command.text));
+      const plainCmd = mdToPlain(accepted.result.value.command.text);
+      const sentCmd = await auditAndSend(key, plainCmd);
+      if (sentCmd && lastSendSucceeded(key)) {
+        ownerContext?.recordDeliveredText?.(key, [plainCmd]);
+        ownerContext?.markTurnCompleted?.(key);
+      } else {
+        ownerContext?.clearActiveTurn?.(key);
+      }
     } else if (accepted.result.value.command?.text && opts.silent && opts.farewell) {
       social.exitingSessions.delete(sessionId);
     }

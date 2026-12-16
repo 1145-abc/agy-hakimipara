@@ -19,6 +19,16 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CODE_ROOT, ensureRuntimeInitialized, resolveDataDir, resolveNodeRuntimeExecutable } from '../../src/runtime-paths.js';
 import { readConsoleHtmlCached } from '../../src/console-template-assembler.js';
+import {
+  clearSidecarGuardianStamp,
+  computeBridgeCodeFingerprint,
+  evaluateSidecarBootBridgeAction,
+  isVerifiedBridgeLockPid,
+  probeBridgeVersionInfo,
+  readLiveSidecarGuardian,
+  recycleRunningBridge,
+  writeSidecarGuardianStamp,
+} from '../../src/bridge-lifecycle.js';
 
 function readBridgePort() {
   try {
@@ -371,21 +381,111 @@ function startImmortalSidecarProxy(sidecarPort, sidecarToken) {
   let managedChild = null;
   let shuttingDown = false;
   let bootPromise = null;
+  let initialBootPending = true;
+  let lastSpawnedFingerprint = '';
+  let fastRespawnTimer = null;
   const effectiveToken = String(sidecarToken || '').trim() || crypto.randomBytes(24).toString('hex');
 
-  const ensureBackendAlive = async () => {
+  const stampGuardianIfOwner = () => {
+    const stDir = path.join(resolveDataDir(), 'state');
+    const cur = readLiveSidecarGuardian(stDir);
+    if (!cur.alive || cur.pid === process.pid || (Number(process.ppid) > 1 && cur.ppid === Number(process.ppid))) {
+      writeSidecarGuardianStamp(stDir, {
+        pid: process.pid,
+        ppid: process.ppid,
+        codeRoot: CODE_ROOT,
+        sidecarPort,
+      });
+    }
+  };
+  stampGuardianIfOwner();
+
+  const ensureBackendAlive = async ({ checkDrift = false } = {}) => {
     const port = readBridgePort();
-    if (await isTcpPortOpen(port)) return port;
     if (shuttingDown) return port;
+    const portOpenNow = await isTcpPortOpen(port);
+    if (portOpenNow && !initialBootPending && !checkDrift) return port;
     if (bootPromise) return bootPromise;
 
     bootPromise = (async () => {
       try {
+        const curDir = resolveDataDir();
+        const stDir = path.join(curDir, 'state');
+        const diskFp = computeBridgeCodeFingerprint(CODE_ROOT);
+        const tok = readConsoleToken();
+        if (await isTcpPortOpen(port)) {
+          if (initialBootPending) {
+            initialBootPending = false;
+            const verInfo = await probeBridgeVersionInfo({ port, consoleToken: tok, timeoutMs: 1400 });
+            if (!verInfo || verInfo.ok !== true) {
+              const lockCheck = isVerifiedBridgeLockPid(curDir);
+              if (!lockCheck.verified && verInfo?.status !== 401 && verInfo?.status !== 403) {
+                return port;
+              }
+              writeSidecarGuardianStamp(stDir, { pid: process.pid, ppid: process.ppid, codeRoot: CODE_ROOT, sidecarPort });
+              await recycleRunningBridge({
+                port,
+                dataDir: curDir,
+                consoleToken: tok,
+                isPortOpenFn: isTcpPortOpen,
+                log: (m) => console.log(`[cat_studio] ${m}`),
+              });
+            } else {
+              let decision = evaluateSidecarBootBridgeAction({
+                diskCodeFingerprint: diskFp,
+                bridgeVersionInfo: verInfo,
+                sidecarPid: process.pid,
+                sidecarParentPid: process.ppid,
+              });
+              if (decision.action === 'keep' && decision.reason === 'peer_window_sidecar_alive') {
+                await new Promise((r) => setTimeout(r, 250));
+                decision = evaluateSidecarBootBridgeAction({
+                  diskCodeFingerprint: diskFp,
+                  bridgeVersionInfo: verInfo,
+                  sidecarPid: process.pid,
+                  sidecarParentPid: process.ppid,
+                });
+              }
+              if (decision.action === 'wait_restarting') {
+                for (let i = 0; i < 18; i += 1) {
+                  await new Promise((r) => setTimeout(r, 140));
+                  if (!(await isTcpPortOpen(port))) break;
+                }
+              } else if (decision.action === 'recycle') {
+                console.log(`[cat_studio] 检测到插件重载或旧桥接残留 (${decision.reason})，正在平滑重启 bridge.js…`);
+                writeSidecarGuardianStamp(stDir, { pid: process.pid, ppid: process.ppid, codeRoot: CODE_ROOT, sidecarPort });
+                await recycleRunningBridge({
+                  port,
+                  dataDir: curDir,
+                  consoleToken: tok,
+                  isPortOpenFn: isTcpPortOpen,
+                  log: (m) => console.log(`[cat_studio] ${m}`),
+                });
+              }
+            }
+          } else if (checkDrift) {
+            const installingDeps = fs.existsSync(path.join(CODE_ROOT, '.npm-install.lock'));
+            if (!installingDeps && managedChild && managedChild.exitCode === null && lastSpawnedFingerprint && diskFp && diskFp !== lastSpawnedFingerprint) {
+              console.log('[cat_studio] 检测到磁盘桥接代码指纹更新，正在热重启托管 bridge.js…');
+              await recycleRunningBridge({
+                port,
+                dataDir: curDir,
+                consoleToken: tok,
+                isPortOpenFn: isTcpPortOpen,
+                log: (m) => console.log(`[cat_studio] ${m}`),
+              });
+            }
+          }
+          if (await isTcpPortOpen(port)) return port;
+        }
+
+        initialBootPending = false;
+        if (shuttingDown) return port;
         if (!managedChild || managedChild.exitCode !== null) {
-          const curDir = resolveDataDir();
+          writeSidecarGuardianStamp(stDir, { pid: process.pid, ppid: process.ppid, codeRoot: CODE_ROOT, sidecarPort });
           const bridgeScript = path.join(CODE_ROOT, 'src', 'bridge.js');
           const nodeRuntime = resolveNodeRuntimeExecutable();
-          managedChild = spawn(nodeRuntime.command, [bridgeScript], {
+          const child = spawn(nodeRuntime.command, [bridgeScript], {
             cwd: curDir,
             env: {
               ...process.env,
@@ -393,12 +493,24 @@ function startImmortalSidecarProxy(sidecarPort, sidecarToken) {
               QQ_CAT_DATA_DIR: curDir,
               QQ_CAT_SIDECAR_MODE: '1',
               QQ_CAT_SIDECAR_TOKEN: effectiveToken,
+              QQ_CAT_OWNER_KIND: 'sidecar',
+              QQ_CAT_OWNER_PID: String(process.pid),
+              QQ_CAT_OWNER_PPID: String(process.ppid || 0),
             },
             stdio: ['ignore', 'inherit', 'inherit'],
             windowsHide: true,
           });
-          managedChild.on('exit', () => {
-            managedChild = null;
+          managedChild = child;
+          lastSpawnedFingerprint = diskFp;
+          child.on('exit', () => {
+            if (managedChild === child) managedChild = null;
+            if (!shuttingDown && !fastRespawnTimer) {
+              fastRespawnTimer = setTimeout(() => {
+                fastRespawnTimer = null;
+                if (!shuttingDown) void ensureBackendAlive();
+              }, 320);
+              fastRespawnTimer.unref?.();
+            }
           });
         }
         for (let i = 0; i < 30; i += 1) {
@@ -439,7 +551,10 @@ function startImmortalSidecarProxy(sidecarPort, sidecarToken) {
       cleanup();
       return;
     }
-    void ensureBackendAlive();
+    if (managedChild && managedChild.exitCode === null) {
+      stampGuardianIfOwner();
+    }
+    void ensureBackendAlive({ checkDrift: true });
   }, 5000);
   watchdog.unref?.();
 
@@ -449,7 +564,7 @@ function startImmortalSidecarProxy(sidecarPort, sidecarToken) {
     codeRoot: CODE_ROOT,
     readBridgePortFn: readBridgePort,
     readConsoleTokenFn: readConsoleToken,
-    ensureBackendAliveFn: ensureBackendAlive,
+    ensureBackendAliveFn: () => ensureBackendAlive(),
   });
 
   const proxyServer = http.createServer(requestHandler);
@@ -461,6 +576,11 @@ function startImmortalSidecarProxy(sidecarPort, sidecarToken) {
     if (shuttingDown) return;
     shuttingDown = true;
     clearInterval(watchdog);
+    if (fastRespawnTimer) {
+      clearTimeout(fastRespawnTimer);
+      fastRespawnTimer = null;
+    }
+    clearSidecarGuardianStamp(path.join(resolveDataDir(), 'state'), process.pid);
     if (managedChild && managedChild.exitCode === null) {
       try { managedChild.kill('SIGTERM'); } catch {}
     }

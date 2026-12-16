@@ -747,8 +747,11 @@ export async function executeCliTurnWithSlot(session, job, isRetryWithoutConvers
       finishInputSample(session, job, hadExistingConv);
       session.convTurns = (Number(session.convTurns) || 0) + 1;
       session.lastTurnEndedAt = Date.now();
+      const needSeedFlush = Boolean(this.stateFile && !this._stateFileSeeded);
       this._saveState();
-      if (this.stateFile && !this._stateFileSeeded) await this.flushStateAsync();
+      if (needSeedFlush) {
+        await this.flushStateAsync();
+      }
       this._emitLive({
         type: 'turn_end',
         sessionId,

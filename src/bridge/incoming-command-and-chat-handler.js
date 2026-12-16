@@ -1,5 +1,6 @@
 import { noteSimpleQuestion } from './simple-question-budget.js';
 import { loadMonitor } from '../load-monitor.js';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { applyVoiceTranscripts, observeSmartChimeIncoming } from '../group-enhancements.js';
@@ -166,12 +167,23 @@ export function createIncomingCommandAndChatHandler({
   scheduleWakeV2,
   warmIncomingMediaForWake = null,
   isPokeBlockedByOverride,
+  ownerContext = null,
   appendActivity,
   log,
 }) {
   // Reserve after authorization, before the first asynchronous lookup. A skipped
   // middle event must not release a successor ahead of its predecessor.
   const intake = new Map();
+  trpgStore?.tabletop?.setTimeoutNotifier?.(async ({ sessionKey, publicReply, reason }) => {
+    if (!sessionKey || !publicReply) return;
+    try {
+      await sendToQQ(sessionKey, publicReply, { ai: false });
+      if (getCurrentMode() === 'reserved2') {
+        recordSentMessagesV2(sessionKey, [publicReply], { skipTrpgLog: true });
+      }
+      appendActivity(`${sessionKey} [tabletop] ${reason === 'idle_timeout' ? '15分钟无操作自动散桌' : '桌游通知'}：${publicReply.slice(0, 60)}`);
+    } catch {}
+  });
   function reserve(ticket, key, event) {
     let lane = intake.get(key);
     if (!lane) {
@@ -623,6 +635,7 @@ export function createIncomingCommandAndChatHandler({
         markReadCalledKeys.delete(key);
         wakeConfigMissCount.delete(key);
         forgetAgentToken(key);
+        ownerContext?.resetSession?.(key);
         socialV2.conversations.delete(key);
         seenForwardIds.delete(key);
         sessionRegistry?.cleanupSession?.({ key, sessionId: old, preserveTransport: true });
@@ -712,7 +725,15 @@ export function createIncomingCommandAndChatHandler({
       feedSlangWindow(key, sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id), plainContent);
     }
 
-    const roleHint = currentRoleHint(key);
+    const useProvider = Boolean(ownerContext?.isTargetKey?.(key));
+    const roleHint = useProvider ? '' : currentRoleHint(key);
+    const providerDeliverMeta = useProvider
+      ? {
+          eventId: messageRef || '',
+          userText: plainContent || textContent || '',
+          selfUserId: event?.self_id != null ? String(event.self_id) : '',
+        }
+      : {};
     const modelContent = currentMode === 'closed-agent' && isOwner ? textContent : sanitizeUntrustedText(textContent);
     const senderDisplay = sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id);
     const promptText = (roleHint ? roleHint + '\n\n' : '')
@@ -764,6 +785,7 @@ export function createIncomingCommandAndChatHandler({
             '私聊即时回应',
             false,
             mediaList,
+            providerDeliverMeta,
           );
           log(`社交模式：${key} 私聊活跃中收到消息，即时投递`);
           return;
@@ -791,7 +813,7 @@ export function createIncomingCommandAndChatHandler({
       const activePrompt = `${roleHint ? roleHint + '\n\n' : ''}【群聊上下文】\n${buildContextBlock(key)}\n【当前消息】${currentLine}${mediaHintFor(key, messageRef, mediaList)}\n\n${replyInstruction}`;
       if (isOwner && kind === 'private') {
         log(`社交模式：管理员私聊触发，立即投递 ${key}`);
-        await deliverPrompt(key, activePrompt, { media: mediaList });
+        await deliverPrompt(key, activePrompt, { media: mediaList, ...providerDeliverMeta });
       } else {
         scheduleSocialReply(
           key,
@@ -801,13 +823,14 @@ export function createIncomingCommandAndChatHandler({
           '触发进入活跃',
           false,
           mediaList,
+          providerDeliverMeta,
         );
       }
       return;
     }
 
     if (!getDshReady()) await sendQueueHintOnce(key);
-    const result = await deliverPrompt(key, promptText, { media: mediaList });
+    const result = await deliverPrompt(key, promptText, { media: mediaList, ...providerDeliverMeta });
     if (result?.queued) {
       await sendQueueHintOnce(key);
       log(`推理引擎不可用，消息入队 (${key})`);
@@ -993,11 +1016,42 @@ export function createIncomingCommandAndChatHandler({
     const socialV2 = getSocialV2();
     const selfUserId = getSelfUserId();
 
+    const extractNonSelfMentions = () => {
+      const list = [];
+      if (!Array.isArray(event?.message)) return list;
+      const effSelf = String(event?.self_id ?? selfUserId ?? '').trim();
+      const stLocal = (currentMode === 'reserved2' && typeof getSocialV2State === 'function') ? getSocialV2State(key) : null;
+      for (const seg of event.message) {
+        if (seg?.type !== 'at') continue;
+        const qq = String(seg.data?.qq ?? '').trim();
+        if (!qq || qq.toLowerCase() === 'all' || (effSelf && qq === effSelf)) continue;
+        let nm = sanitizeDisplayName(seg.data?.name || String(seg.data?.text || '').replace(/^@/, '') || '');
+        if (!nm && stLocal) {
+          for (const pool of [stLocal.recentMessages, stLocal.unread]) {
+            const hit = Array.isArray(pool) ? pool.findLast((m) => m && String(m.userId ?? '') === qq && m.sender) : null;
+            if (hit) { nm = String(hit.sender); break; }
+          }
+        }
+        list.push({ userId: qq, name: nm });
+      }
+      return list;
+    };
+
+    const effSelfIdForBot = String(event?.self_id ?? selfUserId ?? '').trim();
+    const explicitAtSelfForBot = Boolean(effSelfIdForBot)
+      && Array.isArray(event?.message)
+      && event.message.some((seg) => seg?.type === 'at' && String(seg?.data?.qq ?? '') === effSelfIdForBot);
+    const senderIsListedBot = Boolean(event?.user_id && trpgStore?.isBotListed?.(key, event.user_id));
+
     let trpgCritEvent = null;
-    if (plainContent && (plainContent[0] === '.' || plainContent[0] === '。')) {
+    const canEnterTrpg = !senderIsListedBot
+      && plainContent
+      && (plainContent[0] === '.' || plainContent[0] === '。' || (explicitAtSelfForBot && /(?:^|\s)[.。]\S/.test(plainContent)));
+    if (canEnterTrpg) {
       const trpgSender = kind === 'group'
         ? (sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id))
         : (sanitizeDisplayName(event.sender?.nickname || event.sender?.card) || String(event.user_id));
+      const trpgMentions = extractNonSelfMentions();
       const trpgRes = handleTrpgCommand({
         text: plainContent,
         sessionKey: key,
@@ -1005,23 +1059,51 @@ export function createIncomingCommandAndChatHandler({
         senderName: trpgSender,
         store: trpgStore,
         config: cfg.socialV2?.trpg,
+        mentions: trpgMentions,
+        explicitAtSelf: explicitAtSelfForBot,
+        isOwner,
       });
       if (trpgRes.handled) {
+        if (trpgRes.groupCardUpdate && incomingChannel === 'qq') {
+          const gcu = trpgRes.groupCardUpdate;
+          void Promise.resolve(getBot?.()?.setGroupCard?.(Number(gcu.groupId), Number(gcu.userId), gcu.card)).catch(() => {});
+        }
         if (trpgRes.privateReply && event.user_id) {
           const privTarget = convKey('private', event.user_id, incomingChannel);
           if (privTarget === key) {
             await sendToQQ(key, trpgRes.privateReply, { ai: false }).catch(() => {});
-            if (currentMode === 'reserved2') recordSentMessagesV2(key, [trpgRes.privateReply]);
+            if (currentMode === 'reserved2') recordSentMessagesV2(key, [trpgRes.privateReply], { skipTrpgLog: true });
           } else {
             if (trpgRes.publicReply) {
               await sendToQQ(key, trpgRes.publicReply, { ai: false }).catch(() => {});
-              if (currentMode === 'reserved2') recordSentMessagesV2(key, [trpgRes.publicReply]);
+              if (currentMode === 'reserved2') recordSentMessagesV2(key, [trpgRes.publicReply], { skipTrpgLog: true });
             }
             await sendToQQ(privTarget, trpgRes.privateReply, { ai: false }).catch(() => {});
           }
         } else if (trpgRes.publicReply) {
           await sendToQQ(key, trpgRes.publicReply, { ai: false }).catch(() => {});
-          if (currentMode === 'reserved2') recordSentMessagesV2(key, [trpgRes.publicReply]);
+          if (currentMode === 'reserved2') recordSentMessagesV2(key, [trpgRes.publicReply], { skipTrpgLog: true });
+        }
+        if (trpgStore?.logs?.isRecording?.(key) && !/(?:^|\s)[.。]\s*log(?:\s|$)/i.test(plainContent)) {
+          const sheetWho = trpgStore.getSheet?.(key, event.user_id)?.customName || trpgSender;
+          trpgStore.logs.recordLine(key, {
+            sender: sheetWho,
+            userId: event.user_id,
+            text: plainContent,
+            isDice: true,
+            isBot: false,
+            nowMs: receivedAt,
+          });
+          if (trpgRes.publicReply) {
+            trpgStore.logs.recordLine(key, {
+              sender: (typeof getSelfDisplayName === 'function' && getSelfDisplayName()) || '骰娘',
+              userId: selfUserId || 'bot',
+              text: trpgRes.publicReply,
+              isDice: true,
+              isBot: true,
+              nowMs: receivedAt + 1,
+            });
+          }
         }
         appendActivity(`${key} [trpg] ${trpgSender} 执行骰娘指令：${plainContent.slice(0, 60)}`);
         if (currentMode === 'reserved2' && trpgRes.critEvent && cfg.socialV2?.trpg?.personaRoastOnCrit !== false && !socialV2.paused && !isGroupMutedNow(key)) {
@@ -1038,7 +1120,95 @@ export function createIncomingCommandAndChatHandler({
       }
     }
 
+    if (!senderIsListedBot && !trpgCritEvent && plainContent && trpgStore?.tabletop?.handleIncomingMessage) {
+      const ttSender = kind === 'group'
+        ? (sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id))
+        : (sanitizeDisplayName(event.sender?.nickname || event.sender?.card) || String(event.user_id));
+      const aiHostAvailable = Boolean(
+        currentMode === 'reserved2'
+        && cfg.socialV2?.tabletop?.aiHost !== false
+        && !socialV2.paused
+        && !(kind === 'group' && isGroupMutedNow(key))
+      );
+      const ttRes = trpgStore.tabletop.handleIncomingMessage({
+        text: plainContent,
+        sessionKey: key,
+        kind,
+        userId: event.user_id,
+        senderName: ttSender,
+        mentions: extractNonSelfMentions(),
+        isOwner,
+        config: cfg.socialV2?.tabletop,
+        aiHostAvailable,
+      });
+      if (ttRes?.handled) {
+        const pubTargetKey = ttRes.targetSessionKey || key;
+        const failedDealTargets = [];
+        if (Array.isArray(ttRes.privateReplies)) {
+          for (const pr of ttRes.privateReplies) {
+            if (!pr?.userId || !pr?.text) continue;
+            const privKey = convKey('private', pr.userId, incomingChannel);
+            let dmDelivered = false;
+            try {
+              const sentRes = await sendToQQ(privKey, pr.text, { ai: false });
+              dmDelivered = sentRes !== false && (typeof lastSendSucceeded === 'function' ? Boolean(lastSendSucceeded(privKey)) : true);
+            } catch {
+              dmDelivered = false;
+            }
+            if (dmDelivered && currentMode === 'reserved2' && privKey === key) {
+              recordSentMessagesV2(key, [pr.text], { skipTrpgLog: true });
+            }
+            if (!dmDelivered && pr.isDealCard && privKey !== pubTargetKey) {
+              failedDealTargets.push(pr.seatNo ? `[#${pr.seatNo} ${pr.name || pr.userId}]` : String(pr.name || pr.userId));
+            }
+          }
+        }
+        if (ttRes.publicReply) {
+          await sendToQQ(pubTargetKey, ttRes.publicReply, { ai: false }).catch(() => {});
+          if (currentMode === 'reserved2') {
+            recordSentMessagesV2(pubTargetKey, [ttRes.publicReply], { skipTrpgLog: true });
+          }
+        }
+        if (failedDealTargets.length > 0) {
+          const fallbackGuide = `⚠️ 检测到 ${failedDealTargets.join('、')} 私聊通道受限（非好友或临时会话拦截），底词未能主动送达！请直接私戳机器人发送「.查词」0-Token 秒领你的专属底词。`;
+          await sendToQQ(pubTargetKey, fallbackGuide, { ai: false }).catch(() => {});
+          if (currentMode === 'reserved2') {
+            recordSentMessagesV2(pubTargetKey, [fallbackGuide], { skipTrpgLog: true });
+          }
+        }
+        appendActivity(`${pubTargetKey} [tabletop] ${ttSender}：${plainContent.slice(0, 60)}`);
+        if (currentMode === 'reserved2') {
+          appendSocialV2Message(key, ttSender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, [], receivedAt);
+          if (ttRes.aiHostDirective) {
+            const hostNote = `[海龟汤汤主指令] ${ttRes.aiHostDirective}`;
+            appendSocialV2Message(key, '系统', hostNote, hostNote, false, false, null, [], null, []);
+            const hostSt = getSocialV2State(key);
+            hostSt.bootstrapSent = true;
+            saveSocialV2State({ key });
+            scheduleWakeV2(key, 'tabletop_host');
+          } else if (ttRes.publicReply && pubTargetKey === key) {
+            appendSocialV2Message(key, '桌游裁判', ttRes.publicReply, ttRes.publicReply, false, false, null, [], selfUserId, []);
+          }
+        }
+        return;
+      }
+    }
+
     if (ticket.recalled) return;
+    if (!trpgCritEvent && trpgStore?.logs?.isRecording?.(key) && plainContent) {
+      const rpSender = trpgStore.getSheet?.(key, event.user_id)?.customName
+        || (kind === 'group'
+          ? (sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id))
+          : (sanitizeDisplayName(event.sender?.nickname || event.sender?.card) || '私聊'));
+      trpgStore.logs.recordLine(key, {
+        sender: rpSender,
+        userId: event.user_id,
+        text: plainContent,
+        isDice: false,
+        isBot: false,
+        nowMs: receivedAt,
+      });
+    }
     if (currentMode === 'reserved2') {
       const sender = kind === 'group'
         ? (sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id))
@@ -1318,6 +1488,12 @@ export function createIncomingCommandAndChatHandler({
             directive,
             quotedTarget,
             targetMessageRefs,
+            hasMedia: targetHasMedia,
+            mediaFetched: false,
+            mediaOffloaded: false,
+            mediaReadInTurn: false,
+            turnActive: false,
+            deferredSave: null,
             at: Date.now(),
           });
           if (fcTrigger.mode === 'auto') {

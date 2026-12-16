@@ -266,6 +266,20 @@
     color-scheme: light;
   }
 
+  /* 通用按钮外观令牌（以 0-0-1 元素权重驱动默认 <button>，彻底避免高权重规则覆盖 .wp-card 等组件卡片按钮） */
+  html[data-theme-variant^="google-"] {
+    --btn-radius: 999px;
+    --btn-bg: var(--m3-surface-control);
+    --btn-bg-hover: var(--m3-surface-control-hover);
+    --btn-border: var(--border);
+    --btn-border-hover: var(--border-strong);
+    --btn-color: var(--text);
+    --btn-color-hover: var(--text-strong);
+    --btn-shadow: none;
+    --btn-font-weight: 500;
+    --btn-backdrop: none;
+  }
+
   /* 1. 关闭重型 WebGL/背景漂移/体积光与全部 backdrop-filter 模糊，消除合成器卡顿 */
   html[data-theme][data-theme-variant^="google-"] #lgWebglCanvas,
   html[data-theme][data-theme-variant^="google-"] .bg-decor,
@@ -517,21 +531,19 @@
     text-shadow: none;
   }
 
-  /* 5. Material 3 按钮体系（Filled Primary / Outlined / Tonal / Standard Icon） */
-  html[data-theme][data-theme-variant^="google-"] button,
+  /* 5. Material 3 按钮体系（通用 <button> 由上方 --btn-* 令牌在 0-0-1 权重自动驱动，不再以高权重挤压 .wp-card 等组件类） */
   html[data-theme][data-theme-variant^="google-"] .update-pill-btn {
-    border-radius: 999px;
-    background: var(--m3-surface-control);
-    border: 1px solid var(--border);
-    color: var(--text);
+    border-radius: var(--btn-radius);
+    background: var(--btn-bg);
+    border: 1px solid var(--btn-border);
+    color: var(--btn-color);
     box-shadow: none !important;
-    font-weight: 500;
+    font-weight: var(--btn-font-weight);
   }
-  html[data-theme][data-theme-variant^="google-"] button:hover:not(:disabled),
   html[data-theme][data-theme-variant^="google-"] .update-pill-btn:hover:not(:disabled) {
-    background: var(--m3-surface-control-hover);
-    border-color: var(--border-strong);
-    color: var(--text-strong);
+    background: var(--btn-bg-hover);
+    border-color: var(--btn-border-hover);
+    color: var(--btn-color-hover);
   }
   html[data-theme][data-theme-variant^="google-"] .icon-button {
     border-radius: 999px;
