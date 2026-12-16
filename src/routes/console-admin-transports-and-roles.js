@@ -96,7 +96,7 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
         },
         consolePort: ctx.boundBridgePort,
         reverseWsUrl: `ws://127.0.0.1:${ctx.boundBridgePort}${ob.reversePath}`,
-        presets: ONEBOT_PRESETS,
+        presets: ONEBOT_PRESETS.filter((p) => !p.hiddenInOnebotOnboarding),
         modes: ONEBOT_MODES,
         health: ctx.onebotHealthSnapshot(),
         self: bot?.selfInfo || (ctx.selfUserId ? { user_id: ctx.selfUserId, nickname: ctx.selfDisplayName } : null),
@@ -639,6 +639,7 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
         const raw = JSON.parse(fs.readFileSync(mapFile, 'utf8'));
         const entries = raw?.entries && typeof raw.entries === 'object' ? raw.entries : {};
         const ownerWx = typeof ctx.resolveOwnerWechatUid === 'function' ? String(ctx.resolveOwnerWechatUid() || '').trim() : '';
+        const rawOwnerCfg = String(cfg.wechat?.ownerWechatId || '').trim().toLowerCase();
         const out = [];
         const seen = new Set();
         for (const [scopedKey, item] of Object.entries(entries)) {
@@ -652,7 +653,17 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
           if (seen.has(sessionKey)) continue;
           seen.add(sessionKey);
           const idStr = String(id);
-          const isOwner = !isGroup && Boolean(ownerWx && ownerWx === idStr);
+          const itemWxid = String(item.wxid || item.key || '').trim().toLowerCase();
+          const itemWechatId = String(item.wechatId || '').trim().toLowerCase();
+          const isOwner = !isGroup && Boolean(
+            (ownerWx && ownerWx === idStr)
+            || (rawOwnerCfg && (
+              rawOwnerCfg === idStr.toLowerCase()
+              || (itemWxid && rawOwnerCfg === itemWxid)
+              || (itemWechatId && rawOwnerCfg === itemWechatId)
+              || rawOwnerCfg === name.toLowerCase()
+            )),
+          );
           const whitelisted = typeof ctx.allowed === 'function'
             ? Boolean(ctx.allowed(isGroup ? 'group' : 'private', idStr, cfg, 'wechat'))
             : false;

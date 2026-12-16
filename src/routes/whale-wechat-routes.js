@@ -91,12 +91,24 @@ export function createWhaleWeChatRoutes(ctx) {
           };
           needPersist = true;
         }
+        const hasOwnerPatch = typeof body?.ownerWechatId === 'string';
+        const nextOwnerWechatId = hasOwnerPatch
+          ? body.ownerWechatId.trim()
+          : String(prevWechat.ownerWechatId || '');
+        if (hasOwnerPatch && nextOwnerWechatId !== String(prevWechat.ownerWechatId || '')) {
+          needPersist = true;
+        }
         if (needPersist) {
           const nextWhale = normalizeWhaleWebhookConfig(patchWhale, prevWhale);
           if (nextWhale.inboundToken) ctx.rememberProtectedCredential?.(nextWhale.inboundToken);
+          const wechatPatch = {
+            ...prevWechat,
+            ...(hasOwnerPatch ? { ownerWechatId: nextOwnerWechatId } : {}),
+            whaleWebhook: nextWhale,
+          };
           const nextWechat = ctx.normalizeWechatConfig
-            ? ctx.normalizeWechatConfig({ ...prevWechat, whaleWebhook: nextWhale }, prevWechat)
-            : { ...prevWechat, whaleWebhook: nextWhale };
+            ? ctx.normalizeWechatConfig(wechatPatch, prevWechat)
+            : wechatPatch;
           const configFile = path.join(ctx.ROOT, 'config.json');
           const disk = ctx.readConfigObject(configFile);
           disk.wechat = nextWechat;
@@ -193,9 +205,15 @@ export function createWhaleWeChatRoutes(ctx) {
         ctx.rememberProtectedCredential?.(nextWhale.inboundToken);
       }
 
+      const hasOwnerWechatId = typeof body?.ownerWechatId === 'string';
+      const wechatPatch = {
+        ...prevWechat,
+        ...(hasOwnerWechatId ? { ownerWechatId: body.ownerWechatId.trim() } : {}),
+        whaleWebhook: nextWhale,
+      };
       const nextWechat = ctx.normalizeWechatConfig
-        ? ctx.normalizeWechatConfig({ ...prevWechat, whaleWebhook: nextWhale }, prevWechat)
-        : { ...prevWechat, whaleWebhook: nextWhale };
+        ? ctx.normalizeWechatConfig(wechatPatch, prevWechat)
+        : wechatPatch;
 
       const configFile = path.join(ctx.ROOT, 'config.json');
       const disk = ctx.readConfigObject(configFile);

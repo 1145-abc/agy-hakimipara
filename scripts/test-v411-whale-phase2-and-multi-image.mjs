@@ -45,7 +45,9 @@ import {
   normalizeWhaleWebhookConfig,
 } from '../src/whale-wechat-adapter.js';
 import { createWhaleWeChatRoutes } from '../src/routes/whale-wechat-routes.js';
+import { createConsoleAdminTransportsAndRolesRoutes } from '../src/routes/console-admin-transports-and-roles.js';
 import { normalizeWechatConfig } from '../src/bridge/bootstrap-fs-and-lock.js';
+import { ONEBOT_PRESETS } from '../src/onebot-client.js';
 import { resolveMcpToolRegistrationPolicy } from '../src/mcp-onebot-safe.js';
 import { buildMcpConsoleHtml } from '../src/mcp-console-app.js';
 
@@ -448,12 +450,25 @@ test('2. 连接层：外部微信 4.x 桥托管启动器（优选 Webrige 1.3.0.
       urlPath: '/api/wechat/whale/launcher/action',
       body: {
         action: 'start',
+        ownerWechatId: 'wxid_owner_top_4x',
         managedLauncher: { autoStart: true, zeroFocusSend: true },
       },
     });
     assert.equal(startRes.statusCode, 200);
     assert.equal(startRes.payload.ok, true);
     assert.equal(cfg.wechat.whaleWebhook.enabled, true, '一键托管启动应自动开启 4.x 网关');
+    assert.equal(cfg.wechat.ownerWechatId, 'wxid_owner_top_4x', '顶部 4.x 一键托管启动应同时持久化主人微信 ID');
+
+    const saveOwnerRes = await invokeRoute(routes, {
+      method: 'POST',
+      urlPath: '/api/wechat/whale/config',
+      body: {
+        enabled: true,
+        ownerWechatId: '800000001',
+      },
+    });
+    assert.equal(saveOwnerRes.statusCode, 200);
+    assert.equal(cfg.wechat.ownerWechatId, '800000001', '保存 4.x 网关配置应同步更新主人微信 ID');
     assert.equal(spawnedCalls.length, 1);
     assert.equal(spawnedCalls[0].opts.env.WHALE_BOT_TOKEN, secretToken);
     assert.equal(spawnedCalls[0].opts.env.WHALE_CONTROL_STDIN, '1');
@@ -485,20 +500,66 @@ test('2. 连接层：外部微信 4.x 桥托管启动器（优选 Webrige 1.3.0.
     await stopPromise;
     assert.equal(adapter.launcher.getStatus().running, false);
 
-    // 验证控制台 HTML 模板已挂载外部 4.x 桥托管启动器组件且不含彩色位图 emoji
+    // 验证控制台 HTML 模板已挂载外部 4.x 桥托管启动器组件、4.x 在上 3.9 在下、且移除 OneBot 启动器旧 3.9 按钮
     const html = buildMcpConsoleHtml();
     for (const requiredId of [
+      'wxWhaleBridgeDetails',
       'wxWhaleManagedLauncherBox',
       'wxWhaleLauncherBadge',
+      'wxWhalePrereqRepo',
       'wxWhaleInstallPath',
       'wxWhaleDetectBtn',
       'wxWhaleAutoStart',
       'wxWhaleZeroFocus',
       'wxWhaleLaunchStartBtn',
       'wxWhaleLauncherLogs',
+      'wxLegacy39BridgeDetails',
+      'wxDualWsUrl',
     ]) {
       assert.ok(html.includes(`id="${requiredId}"`), `控制台模板缺少 #${requiredId}`);
     }
+    assert.ok(html.includes('https://github.com/whalegirl12/whale_girl'), '必须保留前置桥软件仓库链接');
+    assert.equal(html.includes('id="obLauncherWechatBtn"'), false, 'OneBot 协议端后台守护区不应再保留 3.9 微信桥按钮');
+    assert.equal(html.includes('id="obWechatEnvBox"'), false, 'OneBot 协议端后台守护区不应再保留 3.9 微信环境框');
+    const idx4x = html.indexOf('id="wxWhaleManagedLauncherBox"');
+    const idxOwner = html.indexOf('id="wxDualOwnerId"');
+    const idxDisc = html.indexOf('id="wxDualDiscoveredBox"');
+    const idx39Drawer = html.indexOf('id="wxLegacy39BridgeDetails"');
+    const idx39Ws = html.indexOf('id="wxDualWsUrl"');
+    assert.ok(idx4x > 0 && idxOwner > idx4x, '主人微信 ID 应紧随顶部 4.x 配置区');
+    assert.ok(idxDisc > idxOwner && idx39Drawer > idxDisc && idx39Ws > idx39Drawer, '微信 4.x 链接方式必须位于上方，3.9 折叠区必须位于下方');
+
+    // 验证连接 OneBot 机器人可见预设与 GET /api/onebot/config 已排除微信 3.9，同时保留底层导出兼容
+    const raw39Preset = ONEBOT_PRESETS.find((p) => p.id === 'wechat-4x-local');
+    assert.equal(raw39Preset?.hiddenInOnebotOnboarding, true);
+    const visibleObPresets = ONEBOT_PRESETS.filter((p) => !p.hiddenInOnebotOnboarding);
+    assert.equal(visibleObPresets.some((p) => p.id === 'wechat-4x-local'), false, 'OneBot 接入预设列表不应暴露 3.9 微信桥');
+
+    const transportsRoute = createConsoleAdminTransportsAndRolesRoutes({
+      cfg,
+      ROOT: tmpDir,
+      STATE_DIR: path.join(tmpDir, 'state'),
+      boundBridgePort: 3120,
+      bot: { isConnected: false, selfInfo: null, peerImplementation: null },
+      api: {
+        refreshClientLsStatus: async () => ({ connected: false, address: '' }),
+        getLiveStatus: () => ({ backend: 'client-ls', binaryExists: false }),
+      },
+      onebotHealthSnapshot: () => ({ connected: false }),
+      wechatHealthSnapshot: () => ({ connected: false }),
+      normalizeWechatConfig,
+      whaleWechatAdapter: adapter,
+      readConfigObject: (f) => JSON.parse(fs.readFileSync(f, 'utf8')),
+      atomicWriteJson,
+      log: () => {},
+    });
+    const obCfgRes = await invokeRoute(transportsRoute, {
+      method: 'GET',
+      urlPath: '/api/onebot/config',
+    });
+    assert.equal(obCfgRes.statusCode, 200);
+    assert.ok(Array.isArray(obCfgRes.payload.presets) && obCfgRes.payload.presets.length >= 9);
+    assert.equal(obCfgRes.payload.presets.some((p) => p.id === 'wechat-4x-local'), false, '/api/onebot/config 不得下发微信 3.9 预设');
   } finally {
     rmTempDir(tmpDir);
   }

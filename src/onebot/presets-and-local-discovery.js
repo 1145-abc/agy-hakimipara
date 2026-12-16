@@ -159,6 +159,7 @@ export const ONEBOT_PRESETS = [
   },
   {
     id: 'wechat-4x-local',
+    hiddenInOnebotOnboarding: true,
     framework: '微信 3.9',
     badge: '仅支持 3.9 · 免Python',
     title: '微信 3.9 · 原生无障碍桥',
@@ -166,11 +167,9 @@ export const ONEBOT_PRESETS = [
     wsUrl: 'ws://127.0.0.1:3001',
     httpUrl: '',
     reversePath: '/onebot/v11/ws',
-    summary: '仅支持 Windows PC 微信 3.9.x 与 macOS 微信（基于内置 Node + 系统原生无障碍接口，免装 Python，强烈建议用小号测试）。注意：微信 4.X 所有接入功能均需注入/修改进程内存，违反腾讯用户协议并存在封号与合规风险，本插件不予支持。',
+    summary: '旧版 Windows PC 微信 3.9.x 原生无障碍兼容预设（已收拢至「微信通道」底部兼容折叠区）。',
     steps: [
-      '确认本机安装并登录 PC 版微信 3.9.x（WeChat.exe）或 macOS 微信；macOS 首次使用需在「系统设置 → 隐私与安全性 → 辅助功能」勾选当前宿主程序权限。',
-      '声明：微信 4.X（4.1/4.2）锁死了标准 UIA 网关，4.X 所有接入功能需注入内存，违反腾讯用户协议，本插件出于合规与账号安全底线不支持 4.X 内存注入/修改。',
-      '在下方「协议端后台静默托管」点击「💬 一键填入微信 3.9 本地桥」，保存顶部「反向 WebSocket」连接后点击「▶ 后台无窗启动」即可使用。',
+      '请前往接入向导「微信通道」分页，优先使用上方「微信 4.x / Docker 外部桥接」或展开底部「旧版 PC 微信 3.9 本地无障碍桥」。',
     ],
   },
   {

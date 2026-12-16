@@ -723,7 +723,7 @@ async function run() {
       body: { key: 'wechat:group:700001', targetUserId: '800000099' },
     });
     assert.equal(wxPokeRes.statusCode, 400);
-    assert.match(String(wxPokeRes.body?.error || ''), /微信通道暂不支持发送拍一拍/);
+    assert.match(String(wxPokeRes.body?.error || ''), /(?:微信|微信 3\.9 )通道暂不支持发送拍一拍/);
 
     // 6d. /api/socialV2/group-members 支持 qq:group:998877 前缀 key
     const grpMembersRes = await callJsonRoute(mediaHandler, {

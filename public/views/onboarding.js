@@ -373,7 +373,11 @@ function renderObPresets() {
   const grid = document.getElementById('obPresetGrid');
   if (!grid) return;
   grid.replaceChildren();
-  for (const p of obPresetsCache) {
+  const visiblePresets = obPresetsCache.filter((p) => p && !p.hiddenInOnebotOnboarding && p.id !== 'wechat-4x-local');
+  if (!visiblePresets.some((p) => p.id === obCurrentPresetId) && visiblePresets[0]) {
+    obCurrentPresetId = visiblePresets[0].id;
+  }
+  for (const p of visiblePresets) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'ob-preset-card' + (p.id === obCurrentPresetId ? ' active' : '');
@@ -389,7 +393,7 @@ function renderObPresets() {
     });
     grid.appendChild(btn);
   }
-  const active = obPresetsCache.find((x) => x.id === obCurrentPresetId) || obPresetsCache[0];
+  const active = visiblePresets.find((x) => x.id === obCurrentPresetId) || visiblePresets[0];
   if (active) renderObGuide(active);
 }
 
@@ -414,9 +418,11 @@ async function loadOnboardingConfig() {
     const [r, w] = await Promise.all([api('/api/onebot/config'), api('/api/whitelist')]);
     if (r && r.ok) {
       obBridgePort = Number(r.consolePort) || 3120;
-      obPresetsCache = Array.isArray(r.presets) ? r.presets : [];
+      obPresetsCache = (Array.isArray(r.presets) ? r.presets : []).filter(
+        (p) => p && !p.hiddenInOnebotOnboarding && p.id !== 'wechat-4x-local',
+      );
       const ob = r.onebot || {};
-      obCurrentPresetId = ob.preset || 'napcat-reverse';
+      obCurrentPresetId = (!ob.preset || ob.preset === 'wechat-4x-local') ? 'napcat-reverse' : ob.preset;
       document.getElementById('obWsUrl').value = ob.wsUrl || '';
       document.getElementById('obHttpUrl').value = ob.httpUrl || '';
       document.getElementById('obReversePath').value = ob.reversePath || '/onebot/v11/ws';
@@ -2513,63 +2519,6 @@ document.getElementById('obLauncherStopBtn')?.addEventListener('click', function
 document.getElementById('obLauncherRefreshBtn')?.addEventListener('click', () => void loadOneBotLauncherPanel({ fillForm: false }));
 document.getElementById('obLauncherClearLogBtn')?.addEventListener('click', function () { void runOneBotLauncherAction('clear_logs', this); });
 
-document.getElementById('obLauncherWechatBtn')?.addEventListener('click', async function () {
-  this.disabled = true;
-  const msgEl = document.getElementById('obLauncherMsg');
-  const envBox = document.getElementById('obWechatEnvBox');
-  if (msgEl) { msgEl.textContent = '正在探测本机 Node 与微信运行环境…'; msgEl.className = 'meta'; }
-  try {
-    const r = await api('/api/onebot/launcher/wechat-info');
-    if (!r?.ok) {
-      if (msgEl) { msgEl.textContent = '❌ ' + (r?.error || '获取微信桥配置失败'); msgEl.className = 'meta err'; }
-      return;
-    }
-    const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
-    const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = String(v); };
-    setChk('obLauncherEnabled', true);
-    setVal('obLauncherPath', r.executablePath || '');
-    setVal('obLauncherArgs', r.args || '');
-    setVal('obLauncherCwd', r.cwd || '');
-
-    obCurrentPresetId = 'wechat-4x-local';
-    if (obCurrentMode !== 'ws-reverse' && typeof syncObModeVisibility === 'function') {
-      syncObModeVisibility('ws-reverse', { animate: true });
-    }
-    if (typeof renderObPresets === 'function') renderObPresets();
-
-    const env = r.env || {};
-    if (envBox) {
-      envBox.hidden = false;
-      const nodeBadge = `✅ Node ${esc(env.nodeVersion || '22+')}（零 Python 依赖）`;
-      const engineLabel = env.nativeEngine === 'dotnet-uia'
-        ? 'Windows .NET UIA'
-        : (env.nativeEngine === 'macos-ax' ? 'macOS 辅助功能' : '不受支持的系统');
-      const engineBadge = env.nativeReady ? `✅ 原生驱动就绪 (${engineLabel})` : `⚠️ ${engineLabel} 未就绪`;
-      const wxBadge = env.wechatRunning
-        ? (env.wechatIs4x ? `⚠️ 检测到 ${esc(env.wechatProcess || '微信 4.x')}（不兼容）` : `✅ 已运行 ${esc(env.wechatProcess || '微信 3.9')}`)
-        : '⚠️ 未检测到运行中的桌面微信（需 3.9.x）';
-      let html = `<div><b>微信桥环境检测：</b>${nodeBadge} · ${engineBadge} · ${wxBadge}</div>`;
-      html += '<div class="apple-fg-amber" style="margin-top:4px">版本与合规说明：仅支持 Windows 微信 3.9.x（及 macOS 微信）；微信 4.X 所有接入功能需注入/修改进程内存，违反腾讯用户协议，本插件不予支持。</div>';
-      if (env.wechatIs4x) {
-        html += '<div style="margin-top:4px;color:var(--err)">⚠️ 当前运行的是微信 4.X（Weixin.exe），4.X 所有接入功能需注入内存且违反腾讯用户协议，纯无障碍无法读取消息；请改用微信 3.9.x 或企业微信官方接口。</div>';
-      } else if (r.platform === 'darwin') {
-        html += '<div style="margin-top:4px;color:var(--muted)">macOS 提示：若无法读取或发送微信消息，请在「系统设置 → 隐私与安全性 → 辅助功能」中授权当前客户端/Node 进程。</div>';
-      } else if (r.platform === 'win32') {
-        html += '<div style="margin-top:4px;color:var(--ok)">开箱即用：登录微信 3.9.x 后先保存顶部「反向 WebSocket」连接，再点「▶ 后台无窗启动」（可将常用群拖成独立窗体实现不抢焦点的后台回复）。</div>';
-      } else {
-        html += '<div style="margin-top:4px;color:var(--err)">微信桌面桥接仅支持 Windows 与 macOS 桌面环境。</div>';
-      }
-      envBox.innerHTML = html;
-    }
-    if (msgEl) { msgEl.textContent = '✅ 已填入微信 3.9 原生桥启动参数（微信 4.X 需注入内存且违反腾讯用户协议，本插件不支持）'; msgEl.className = 'meta ok'; }
-    showConsoleToast('已填入微信 3.9 本地桥参数');
-  } catch (err) {
-    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
-  } finally {
-    this.disabled = false;
-  }
-});
-
 function renderWechatDualPanel(data, { fillForm = false } = {}) {
   const cfg = data?.config || {};
   const health = data?.health || {};
@@ -2624,7 +2573,7 @@ function renderWechatDualPanel(data, { fillForm = false } = {}) {
       }).join('\n');
       logBox.scrollTop = logBox.scrollHeight;
     } else {
-      logBox.textContent = '暂无微信并发通道日志（点击「▶ 一键启动微信通道」即可与 QQ 同时在线）。';
+      logBox.textContent = '暂无微信 3.9 通道日志（点击「一键启动 3.9 通道」即可在后台接管输出）。';
     }
   }
 
@@ -2634,8 +2583,12 @@ function renderWechatDualPanel(data, { fillForm = false } = {}) {
   if (discBox && discList) {
     discBox.hidden = false;
     if (!discovered.length) {
-      if (discSum) discSum.textContent = st.running ? '尚未扫描到聊天（请确认桌面微信 3.9 已登录且未最小化托盘隐藏）' : '启动微信通道后自动扫描桌面微信左侧会话';
-      discList.innerHTML = '<div class="meta u-m-0">暂无已识别的微信群或好友，启动通道或收到一条消息后点「刷新」即可见。</div>';
+      if (discSum) {
+        discSum.textContent = (whale?.online || whale?.launcher?.running)
+          ? '4.x 桥已运行，点击上方「通知桥接同步联系人」或收到一条消息后即自动出现'
+          : (st.running ? '尚未扫描到聊天（请确认桌面微信 3.9 已登录且未最小化托盘隐藏）' : '同步微信 4.x 联系人或启动通道后自动展示会话列表');
+      }
+      discList.innerHTML = '<div class="meta u-m-0">暂无已识别的微信群或好友，启动 4.x 托管桥并同步联系人（或收到首条消息）后即可在此快速放行。</div>';
     } else {
       const wlCount = discovered.filter((c) => c.whitelisted).length;
       if (discSum) discSum.textContent = `共 ${discovered.length} 个会话 · 已放行 ${wlCount} 个`;
@@ -2719,6 +2672,7 @@ function renderWechatDualPanel(data, { fillForm = false } = {}) {
   }
 
   if (fillForm || !wxDualFormLoaded) {
+    const firstDualLoad = !wxDualFormLoaded;
     wxDualFormLoaded = true;
     const enabledEl = document.getElementById('wxDualEnabled');
     if (enabledEl) enabledEl.checked = cfg.enabled === true;
@@ -2730,6 +2684,10 @@ function renderWechatDualPanel(data, { fillForm = false } = {}) {
     if (watchEl && cfg.watch !== undefined) watchEl.value = String(cfg.watch || '');
     const ownerWxEl = document.getElementById('wxDualOwnerId');
     if (ownerWxEl && cfg.ownerWechatId !== undefined) ownerWxEl.value = String(cfg.ownerWechatId || '');
+    if (firstDualLoad && (cfg.enabled === true || health.connected || st.running)) {
+      const legacyDet = document.getElementById('wxLegacy39BridgeDetails');
+      if (legacyDet) legacyDet.open = true;
+    }
   }
   if (whale) {
     renderWhaleWechatPanel(whale, { fillForm });
@@ -3033,10 +2991,6 @@ function renderWhaleWechatPanel(whale, { fillForm = false } = {}) {
     if (autoEl) autoEl.checked = mCfg.autoStart === true;
     const zfEl = document.getElementById('wxWhaleZeroFocus');
     if (zfEl) zfEl.checked = mCfg.zeroFocusSend !== false;
-    if (firstLoad && (wCfg.enabled || whale.online || lSt.running || mCfg.autoStart)) {
-      const det = document.getElementById('wxWhaleBridgeDetails');
-      if (det) det.open = true;
-    }
   }
 }
 
@@ -3063,10 +3017,12 @@ async function runWhaleManagedLauncherAction(action, triggerBtn) {
   }
   try {
     const managedLauncher = collectWhaleManagedLauncherFormPayload();
+    const ownerWechatId = String(document.getElementById('wxDualOwnerId')?.value || '').trim();
     const r = await api('/api/wechat/whale/launcher/action', 'POST', {
       action,
       installPath: managedLauncher.installPath,
       managedLauncher,
+      ...(action === 'start' || action === 'restart' ? { ownerWechatId } : {}),
     });
     if (r?.generatedToken) {
       wxWhalePlainTokenCache = String(r.generatedToken);
@@ -3116,6 +3072,7 @@ async function saveWhaleWechatConfig({ regenerateToken = false } = {}) {
     bypassWhitelist: Boolean(document.getElementById('wxWhaleBypassWl')?.checked),
     dedicatedPort: rawPort ? Number(rawPort) : 0,
     dockerBindAll: Boolean(document.getElementById('wxWhaleDockerBindAll')?.checked),
+    ownerWechatId: String(document.getElementById('wxDualOwnerId')?.value || '').trim(),
     managedLauncher: collectWhaleManagedLauncherFormPayload(),
     regenerateToken: Boolean(regenerateToken),
   };
