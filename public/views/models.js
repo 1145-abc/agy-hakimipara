@@ -1054,23 +1054,6 @@ function syncLiquidEffortThumb({ immediate = false } = {}) {
 // 首帧立即预渲染液态玻璃思考强度滑块轨道，避免等待 CLI 模型列表期间空白
 renderModelStudioUI({ reason: 'init' });
 
-// Bind vendor filter tabs once
-document.querySelectorAll('#msVendorTabs [data-ms-vendor]').forEach((tabBtn) => {
-  tabBtn.addEventListener('click', () => {
-    msVendorFilter = tabBtn.dataset.msVendor || 'all';
-    document.querySelectorAll('#msVendorTabs [data-ms-vendor]').forEach((b) => {
-      b.classList.toggle('active', b === tabBtn);
-    });
-    renderModelStudioUI();
-    if (typeof window.staggerRevealCards === 'function') {
-      window.staggerRevealCards(
-        document.querySelectorAll('#msModelGrid .ms-model-card, #msEffortTrack'),
-        { baseDelay: 0, stepMs: 36, maxDelay: 380 }
-      );
-    }
-  });
-});
-
 let msGlobalModelState = { model: '', effort: 'medium', provider: 'antigravity' };
 let msSessionModelOverrides = {};
 let msSessionTargets = [];
@@ -1257,7 +1240,6 @@ function selectModelStudioScope(scopeKey, { animate = true } = {}) {
 
   const scopeBadge = document.getElementById('msScopeActiveBadge');
   const resetBtn = document.getElementById('msScopeResetGlobal');
-  const saveBtn = document.getElementById('dshEffortSave');
   const modelTextEl = document.getElementById('dshModelText');
   const effChipEl = document.getElementById('msActiveEffortChip');
 
@@ -1277,7 +1259,6 @@ function selectModelStudioScope(scopeKey, { animate = true } = {}) {
       scopeBadge.hidden = false;
     }
     if (resetBtn) resetBtn.hidden = !eff.isCustom;
-    if (saveBtn) saveBtn.textContent = '应用到此聊天';
   } else {
     if (scopeBadge) {
       scopeBadge.textContent = '全局默认';
@@ -1286,7 +1267,6 @@ function selectModelStudioScope(scopeKey, { animate = true } = {}) {
       scopeBadge.hidden = false;
     }
     if (resetBtn) resetBtn.hidden = true;
-    if (saveBtn) saveBtn.textContent = '应用全局模型与思考强度';
   }
 
   const parts = getModelDisplayParts(activeModel, activeEffort);
@@ -1450,8 +1430,8 @@ async function refreshDshModel(force = false, opts = {}) {
     populateDshModelSelect(models, r.model);
     updateLiveModelChip(r.model || '', normalizedEff);
 
-    document.getElementById('dshEffortNote').textContent = `已聚合 ${msFamilies.length} 款基座模型 · 选择后自动保存并热同步`;
-    document.getElementById('dshEffortSideEffect').textContent = '';
+    const sideEffectEl = document.getElementById('dshEffortSideEffect');
+    if (sideEffectEl) sideEffectEl.textContent = '';
 
     if (!opts.keepMsg && msgEl) {
       msgEl.textContent = force ? `已刷新模型库（${msFamilies.length} 款基座模型）` : '';

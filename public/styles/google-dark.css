@@ -554,10 +554,7 @@
     background: var(--m3-text-btn-hover) !important;
     color: var(--accent-hover);
   }
-  html[data-theme][data-theme-variant^="google-"] .primary,
-  html[data-theme][data-theme-variant^="google-"] #silentOn.active,
-  html[data-theme][data-theme-variant^="google-"] #silentOff.active,
-  html[data-theme][data-theme-variant^="google-"] .ms-vendor-tabs button.active {
+  html[data-theme][data-theme-variant^="google-"] .primary {
     background: var(--accent) !important;
     border: 1px solid transparent !important;
     color: var(--m3-on-primary) !important;
@@ -565,10 +562,7 @@
     text-shadow: none !important;
     box-shadow: none !important;
   }
-  html[data-theme][data-theme-variant^="google-"] .primary:hover:not(:disabled),
-  html[data-theme][data-theme-variant^="google-"] #silentOn.active:hover:not(:disabled),
-  html[data-theme][data-theme-variant^="google-"] #silentOff.active:hover:not(:disabled),
-  html[data-theme][data-theme-variant^="google-"] .ms-vendor-tabs button.active:hover:not(:disabled) {
+  html[data-theme][data-theme-variant^="google-"] .primary:hover:not(:disabled) {
     background: var(--accent-hover) !important;
     border-color: transparent !important;
     color: var(--m3-on-primary) !important;

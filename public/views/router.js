@@ -1203,7 +1203,7 @@ const consolePageAliases = {
   role: 'persona',
   mem: 'memory',
   v2: 'social-v2',
-  v1: 'social-v1',
+  v1: 'social-v2',
   bili: 'bilibili',
   dy: 'douyin',
   music: 'ncm',
@@ -1257,8 +1257,6 @@ function ensurePageBootLoaded(page) {
     if (typeof loadV2Config === 'function') void loadV2Config();
     if (typeof refreshV2Activity === 'function') void refreshV2Activity();
     if (typeof loadV2ToolLog === 'function') void loadV2ToolLog();
-  } else if (page === 'social-v1') {
-    if (typeof loadSocialForm === 'function') void loadSocialForm();
   } else if (page === 'slang') {
     if (typeof refreshSlang === 'function') void refreshSlang();
     if (typeof loadSlangConfig === 'function') void loadSlangConfig();
@@ -2359,13 +2357,6 @@ function updateOverview(status, modeLabel) {
     silentStateText.textContent = silent ? '已静默' : '正常接话';
     silentStateText.classList.toggle('is-silent', silent);
   }
-  for (const [id, active] of [['silentOn', silent], ['silentOff', !silent]]) {
-    const button = document.getElementById(id);
-    if (button) {
-      button.classList.toggle('active', active);
-      button.setAttribute('aria-pressed', String(active));
-    }
-  }
   renderSidebarServiceMonitor(status);
 }
 function setConnectionError(error) {
@@ -2420,7 +2411,7 @@ document.getElementById('refreshConsole').addEventListener('click', async functi
       if (typeof window.triggerPageCardCascade === 'function') {
         window.triggerPageCardCascade(currentConsolePage);
       }
-      const tasks = [refresh(), refreshSessions(), refreshSocialStatus(), refreshV2Activity(), refreshDshModel(false), refreshOverviewCostMetric({ force: true })];
+      const tasks = [refresh(), refreshSessions(), refreshV2Activity(), refreshDshModel(false), refreshOverviewCostMetric({ force: true })];
       if (currentConsolePage === 'persona') {
         tasks.push(refreshRoles({ force: true }));
         if (typeof refreshSharedMemory === 'function') tasks.push(refreshSharedMemory({ fillForm: false }));
@@ -2461,15 +2452,87 @@ document.querySelectorAll('input,select,textarea').forEach(input => {
     }
     input.setAttribute('aria-label', label.textContent.trim() + (siblings.length > 1 ? (siblings.indexOf(input) === 0 ? '（下限）' : '（上限）') : ''));
   } else {
-    const names = { consoleTokenInput: '新的控制台访问令牌', closedPreset: '封闭 Agent 预设', tsKind: '测试消息目标类型', sStateKey: '一代仿真会话', slangLimitCand: '候选词显示数量', slangLimitConfirmed: '已确认词显示数量', slangLimitRejected: '已拒绝词显示数量', dshModelSelect: '模型选择', dshEffortSelect: '思考强度', liveSessionFilter: '实时围观会话筛选', liveInjectSelect: '插话目标会话选择', liveInjectKey: '插话目标会话 key', liveInjectText: '管理员插话指令' };
+    const names = { consoleTokenInput: '新的控制台访问令牌', closedPreset: '封闭 Agent 预设', tsKind: '测试消息目标类型', slangLimitCand: '候选词显示数量', slangLimitConfirmed: '已确认词显示数量', slangLimitRejected: '已拒绝词显示数量', dshModelSelect: '模型选择', dshEffortSelect: '思考强度', liveSessionFilter: '实时围观会话筛选', liveInjectSelect: '插话目标会话选择', liveInjectKey: '插话目标会话 key', liveInjectText: '管理员插话指令' };
     input.setAttribute('aria-label', names[input.id] || input.placeholder || input.closest('section')?.querySelector('h2')?.textContent || '设置');
   }
 });
-const primaryActions = ['roleSet','roleCreate','socialSave','v2ConfigSave','v2ConfigSaveTop','secSave','consoleTokenSave','tsSend','slangAdd','slangConfigSave','slangModalDirectConfirm','dshEffortSave','liveInjectSend'];
+const primaryActions = ['roleSet','roleCreate','v2ConfigSave','v2ConfigSaveTop','secSave','consoleTokenSave','tsSend','slangAdd','slangConfigSave','slangModalDirectConfirm','liveInjectSend'];
 primaryActions.forEach(id => document.getElementById(id)?.classList.add('primary'));
 document.querySelectorAll('.meta[id$="Msg"], .meta[id$="Msg2"]').forEach(el => el.setAttribute('role','status'));
 document.getElementById('section-mode').querySelector('h2').dataset.note = '选择后即时生效';
 document.getElementById('section-activity').querySelector('h2').dataset.note = '每 3 秒自动同步';
+
+const CON_SEARCH_SYNONYMS = [
+  ['表情', '贴图 sticker emoji 斗图'],
+  ['颜文字', 'kaomoji 表情符号'],
+  ['静默', '静音 闭嘴 暂停 勿扰 silent'],
+  ['微信', 'wechat wx 并发通道'],
+  ['b站', 'bilibili 哔哩哔哩 b站视频'],
+  ['抖音', 'douyin 短视频 刷抖音'],
+  ['网易云', 'ncm 音乐 听歌 歌单'],
+  ['语音', 'tts asr sensevoice 声音 说话'],
+  ['生图', '画图 codex imagegen 绘图 形象'],
+  ['冒泡', '主动 插话 暖场 proactive'],
+  ['黑话', 'slang 梗 词库'],
+  ['白名单', '群聊 准入 好友 会话'],
+  ['模型', '思考 effort gemini claude'],
+  ['开发者', '调试 webhook 令牌 token 测试发送 dev'],
+];
+function buildSearchSynonyms(text) {
+  const low = String(text || '').toLowerCase();
+  if (!low) return '';
+  const extra = [];
+  for (const [k, syn] of CON_SEARCH_SYNONYMS) {
+    if (low.includes(k)) extra.push(syn);
+  }
+  return extra.join(' ');
+}
+function isDevModeActive() {
+  return document.documentElement?.dataset?.devMode === '1';
+}
+window.setConsoleDevMode = function setConsoleDevMode(enabled, opts = {}) {
+  const on = Boolean(enabled);
+  try { localStorage.setItem('hakimi_dev_mode', on ? '1' : '0'); } catch {}
+  if (document.documentElement) document.documentElement.dataset.devMode = on ? '1' : '0';
+  const toggleEl = document.getElementById('devModeToggle');
+  if (toggleEl && toggleEl.checked !== on) {
+    toggleEl.checked = on;
+    toggleEl.setAttribute('aria-checked', String(on));
+    window.__lgToggleEngine?.syncInput?.(toggleEl);
+  }
+  if (!on && typeof currentConsolePage === 'string') {
+    const jumpId = currentConsolePage === 'access' ? 'accessJumpNav' : (currentConsolePage === 'operations' ? 'opsJumpNav' : '');
+    if (jumpId) {
+      const jumpNav = document.getElementById(jumpId);
+      const activeBtn = jumpNav?.querySelector('.v2-main-tab.is-active');
+      if (activeBtn && activeBtn.dataset?.devOnly === '1') {
+        const fallback = currentConsolePage === 'access' ? 'section-remote-task' : 'section-doctor';
+        if (typeof window.revealSectionInSubTabs === 'function') window.revealSectionInSubTabs(currentConsolePage, fallback);
+      }
+      jumpNav?.__lgSeg?.sync?.({ immediate: true });
+    }
+  } else if (on && typeof currentConsolePage === 'string') {
+    const jumpId = currentConsolePage === 'access' ? 'accessJumpNav' : (currentConsolePage === 'operations' ? 'opsJumpNav' : '');
+    if (jumpId) document.getElementById(jumpId)?.__lgSeg?.sync?.({ immediate: true });
+  }
+  if (!opts.silent && typeof showConsoleToast === 'function') {
+    showConsoleToast(on ? '🔧 已开启开发者模式（已显示底层调试与参数）' : '已关闭开发者模式');
+  }
+  return on;
+};
+(function initConsoleDevMode() {
+  let saved = false;
+  try { saved = localStorage.getItem('hakimi_dev_mode') === '1'; } catch {}
+  if (document.documentElement) document.documentElement.dataset.devMode = saved ? '1' : '0';
+  const toggleEl = document.getElementById('devModeToggle');
+  if (toggleEl) {
+    toggleEl.checked = saved;
+    toggleEl.setAttribute('aria-checked', String(saved));
+    toggleEl.addEventListener('change', function () {
+      window.setConsoleDevMode(this.checked);
+    });
+  }
+})();
 
 const searchInput = document.getElementById('consoleSearch');
 const searchResults = document.getElementById('searchResults');
@@ -2478,14 +2541,33 @@ document.querySelectorAll('section[data-page]').forEach(section => {
   if (section.style.display === 'none') return;
   const page = section.dataset.page;
   const secTitle = section.querySelector('h2')?.textContent || section.querySelector('strong')?.textContent || page;
-  featureIndex.push({ page, label: secTitle, target: section });
+  const secDevOnly = Boolean(section.closest('[data-dev-only="1"]'));
+  featureIndex.push({
+    page,
+    label: secTitle,
+    target: section,
+    devOnly: secDevOnly,
+    synonyms: buildSearchSynonyms(secTitle),
+  });
   section.querySelectorAll('details.settings-group>summary,input,textarea,select').forEach(el => {
     const hid = el.closest('[hidden]');
     if (hid && hid !== section && !hid.hasAttribute('data-v2-panel') && !hid.classList.contains('mem-panel')) return;
     const det = el.closest('details.settings-group');
     if (det && (det.hidden || det.style.display === 'none')) return;
     let label = el.tagName === 'SUMMARY' ? el.textContent : (el.getAttribute('aria-label') || el.labels?.[0]?.textContent || el.placeholder);
-    if (label) featureIndex.push({ page, label: label.trim(), target: el });
+    if (!label) return;
+    const cleanLabel = label.trim();
+    const rawGroup = el.tagName !== 'SUMMARY' ? det?.querySelector(':scope > summary')?.textContent : '';
+    const groupLabel = rawGroup ? rawGroup.replace(/（[^）]*）/g, '').trim() : '';
+    const devOnly = Boolean(el.closest('[data-dev-only="1"]'));
+    featureIndex.push({
+      page,
+      label: cleanLabel,
+      groupLabel,
+      devOnly,
+      synonyms: buildSearchSynonyms(`${cleanLabel} ${groupLabel} ${secTitle}`),
+      target: el,
+    });
   });
 });
 const openUpdaterSearchBtn = document.getElementById('openUpdaterBtn');
@@ -2649,7 +2731,11 @@ searchInput.addEventListener('input', () => {
   const popCtrl = typeof window !== 'undefined' ? window.__lgPopover : null;
   if (popCtrl && typeof popCtrl.cancelClose === 'function') popCtrl.cancelClose(searchResults);
   searchResults.replaceChildren();
-  const staticHits = featureIndex.filter(entry => ((consolePages[entry.page]?.[0] || entry.page) + entry.label + (entry.target?.id || '')).toLowerCase().includes(query));
+  const staticHits = featureIndex.filter(entry => {
+    const pageTitle = consolePages[entry.page]?.[0] || entry.page;
+    const hay = `${pageTitle} ${entry.groupLabel || ''} ${entry.label} ${entry.synonyms || ''} ${entry.target?.id || ''}`.toLowerCase();
+    return hay.includes(query);
+  });
   const staticSections = staticHits.filter(entry => entry.target?.tagName === 'SECTION');
   const staticControls = staticHits.filter(entry => entry.target?.tagName !== 'SECTION');
   const dynHits = collectDynamicExtensionSearchMatches(query);
@@ -2664,13 +2750,16 @@ searchInput.addEventListener('input', () => {
     hl.setAttribute('aria-hidden', 'true');
     searchResults.append(hl);
   }
+  const devOn = isDevModeActive();
   matches.forEach((entry, idx) => {
     const button = document.createElement('button');
     button.type = 'button';
     if (idx === 0) button.classList.add('is-search-active');
     const title = document.createElement('span'); title.textContent = entry.label;
     const caption = document.createElement('small');
-    caption.textContent = entry.caption || (entry.openUpdaterModal ? '升级控制面板' : (consolePages[entry.page]?.[0] || entry.page));
+    const baseCap = entry.caption || (entry.openUpdaterModal ? '升级控制面板' : (consolePages[entry.page]?.[0] || entry.page));
+    const withGroup = entry.groupLabel && !entry.caption ? `${baseCap} · ${entry.groupLabel}` : baseCap;
+    caption.textContent = (entry.devOnly && !devOn) ? `${withGroup} · 需开启开发者模式` : withGroup;
     button.append(title,caption);
     button.addEventListener('click', () => {
       if (typeof entry.onSelect === 'function') {
@@ -2682,6 +2771,9 @@ searchInput.addEventListener('input', () => {
         closeConsoleSearch();
         openUpdaterSearchBtn.click();
         return;
+      }
+      if (entry.devOnly && !isDevModeActive() && typeof window.setConsoleDevMode === 'function') {
+        window.setConsoleDevMode(true);
       }
       const hostSec = entry.target.closest('section[id]');
       setConsolePage(entry.page, { target: hostSec ? hostSec.id : (entry.target.id || '') });
@@ -2705,11 +2797,14 @@ searchInput.addEventListener('input', () => {
         setSlangTab(panels[entry.target.closest('.slang-panel').id]);
       }
       closeConsoleSearch();
-      entry.target.scrollIntoView({ block:'center', behavior:'instant' });
+      const highlightEl = entry.target.closest('.setting-row, .wake-slider-item, .sc-slider-cell, .ov-cap-row, .lg-inset-row, .row') || entry.target;
+      highlightEl.scrollIntoView({ block:'center', behavior:'instant' });
       if (!entry.target.hasAttribute('tabindex') && !entry.target.matches('input,textarea,select,button,summary')) entry.target.tabIndex = -1;
       entry.target.focus({ preventScroll:true });
-      entry.target.classList.add('search-highlight');
-      setTimeout(() => entry.target.classList.remove('search-highlight'), 2000);
+      highlightEl.classList.remove('search-highlight');
+      void highlightEl.offsetWidth;
+      highlightEl.classList.add('search-highlight');
+      setTimeout(() => highlightEl.classList.remove('search-highlight'), 2000);
     });
     searchResults.append(button);
   });

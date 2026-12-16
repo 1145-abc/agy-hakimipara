@@ -1747,14 +1747,12 @@ document.getElementById('dshModelRefresh').addEventListener('click', async funct
 let __msAutoSaveTimer = 0;
 let __msSaveSeq = 0;
 async function saveModelAndEffortNow() {
-  const saveBtn = document.getElementById('dshEffortSave');
   const modelSel = document.getElementById('dshModelSelect');
   const model = modelSel ? modelSel.value.trim() : '';
   const effort = document.getElementById('dshEffortSelect')?.value || 'medium';
   const msg = document.getElementById('dshEffortMsg');
   const scopeKey = typeof msSelectedScopeKey === 'string' ? msSelectedScopeKey.trim() : '';
   const seq = ++__msSaveSeq;
-  if (saveBtn) saveBtn.disabled = true;
   if (msg) {
     msg.textContent = '自动保存中…';
     msg.className = 'meta';
@@ -1806,8 +1804,6 @@ async function saveModelAndEffortNow() {
       msg.textContent = '保存失败：' + (error?.message ?? error);
       msg.className = 'meta err';
     }
-  } finally {
-    if (seq === __msSaveSeq && saveBtn) saveBtn.disabled = false;
   }
 }
 window.autoSaveModelSelection = function autoSaveModelSelection({ delayMs = 160 } = {}) {
@@ -1822,10 +1818,6 @@ window.autoSaveModelSelection = function autoSaveModelSelection({ delayMs = 160 
     void saveModelAndEffortNow();
   }, Math.max(0, Number(delayMs) || 0));
 };
-document.getElementById('dshEffortSave')?.addEventListener('click', () => {
-  if (__msAutoSaveTimer) { clearTimeout(__msAutoSaveTimer); __msAutoSaveTimer = 0; }
-  void saveModelAndEffortNow();
-});
 document.getElementById('silentToggle')?.addEventListener('change', async function () {
   const next = this.checked ? 'silent' : 'active';
   this.disabled = true;
@@ -1836,8 +1828,6 @@ document.getElementById('silentToggle')?.addEventListener('change', async functi
     this.disabled = false;
   }
 });
-document.getElementById('silentOn')?.addEventListener('click', async () => { await api('/api/role-mode', 'POST', { mode: 'silent' }); refresh(); });
-document.getElementById('silentOff')?.addEventListener('click', async () => { await api('/api/role-mode', 'POST', { mode: 'active' }); refresh(); });
 document.getElementById('tsSend').addEventListener('click', async () => {
   const r = await api('/api/test-send', 'POST', {
     kind: document.getElementById('tsKind').value,

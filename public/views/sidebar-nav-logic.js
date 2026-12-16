@@ -19,7 +19,6 @@
     persona: 'daily',
     memory: 'daily',
     'social-v2': 'behavior',
-    'social-v1': 'behavior',
     slang: 'behavior',
     onboarding: 'channels',
     sessions: 'channels',

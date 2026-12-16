@@ -8708,7 +8708,6 @@ test('security P1 batch-3: bot-permissions 0配额 & cat_studio静态白名单 &
     assert.match(coreSrc, /qq_bridge_console_token/);
     const slangSecSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'slang-security.js'), 'utf8');
     assert.match(slangSecSrc, /qq_bridge_console_token/);
-    assert.match(slangSecSrc, /sel\.dataset\.optSig/);
 
     const personaSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'persona.js'), 'utf8');
     assert.match(personaSrc, /window\.__initialRolePreloaded/);

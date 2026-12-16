@@ -572,7 +572,7 @@ document.getElementById('biliPreviewBtn')?.addEventListener('click', async funct
   }
 });
 window.__allViewsBootstrapped = true;
-refresh(); refreshSocialStatus(); refreshDshModel();
+refresh(); refreshDshModel();
 if (typeof ensurePageBootLoaded === 'function') ensurePageBootLoaded(currentConsolePage);
 var periodicPollTimer = null;
 var usagePollTimer = null;

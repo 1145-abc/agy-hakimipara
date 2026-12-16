@@ -812,6 +812,15 @@ function collectWakeSlidersPayload(forceSyncMode = true) {
   const stickerProb = stickerSlider
     ? Math.min(1, Math.max(0, Number((Number(stickerSlider.value) / 100).toFixed(2))))
     : null;
+  const syncMergedStickerProb = stickerProb !== null && document.documentElement?.dataset?.devMode !== '1';
+  if (syncMergedStickerProb) {
+    const pctStr = String(Math.round(stickerProb * 100));
+    const privEl = document.getElementById('v2ScPrivStickerProb');
+    const grpEl = document.getElementById('v2ScGroupStickerProb');
+    if (privEl) privEl.value = pctStr;
+    if (grpEl) grpEl.value = pctStr;
+    syncSmartChimeSliderLabels();
+  }
   const concVal = concSlider && concSlider.value !== ''
     ? (() => {
         const raw = Number(concSlider.value);
@@ -831,6 +840,7 @@ function collectWakeSlidersPayload(forceSyncMode = true) {
         maxWakePerHour: hourLimit,
       },
       ...(stickerProb !== null ? { sticker: { sendProbability: stickerProb } } : {}),
+      ...(syncMergedStickerProb ? { smartChime: { privateAutoStickerProb: stickerProb, groupAutoStickerProb: stickerProb } } : {}),
       ...(concVal !== null ? { maxConcurrentTurns: concVal } : {}),
       activePreset: '',
       forceSyncSessions: forceSyncMode,
@@ -905,8 +915,15 @@ document.getElementById('v2HourLimitSlider')?.addEventListener('input', function
 document.getElementById('v2HourLimitSlider')?.addEventListener('change', scheduleWakeSlidersAutoSave);
 
 document.getElementById('v2StickerProbSlider')?.addEventListener('input', function () {
+  const pct = Math.max(0, Math.min(100, Math.round(Number(this.value) || 0)));
   const spInput = document.getElementById('v2StickerSendProb');
-  if (spInput) spInput.value = (Number(this.value) / 100).toFixed(2);
+  if (spInput) spInput.value = (pct / 100).toFixed(2);
+  if (document.documentElement?.dataset?.devMode !== '1') {
+    const privEl = document.getElementById('v2ScPrivStickerProb');
+    const grpEl = document.getElementById('v2ScGroupStickerProb');
+    if (privEl) privEl.value = String(pct);
+    if (grpEl) grpEl.value = String(pct);
+  }
   syncWakeSliderLabels();
   if (typeof updateV2PromptOverheadCard === 'function') updateV2PromptOverheadCard();
 });
@@ -2050,7 +2067,7 @@ async function runPeriodicConsolePoll() {
   if (document.hidden || pollBusy) return;
   pollBusy = true;
   try {
-    const tasks = [refresh(), refreshSocialStatus()];
+    const tasks = [refresh()];
     if (currentConsolePage === 'overview' && typeof refreshOverviewLivePreview === 'function') {
       tasks.push(refreshOverviewLivePreview());
     }

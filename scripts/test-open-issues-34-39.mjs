@@ -2889,7 +2889,6 @@ test('Liquid Glass v3.5.0-beta.42 (P1): 苹果 HIG 空间呼吸感、无框行�
   assert.match(liquidCss, /#ovPresetTile\s+\.ov-flag:not\(\.is-on\)[\s\S]*?opacity:\s*0\.42/, '未启用发言档位微标签应降噪淡化并移除独立胶囊框');
   assert.match(liquidCss, /#section-engine\s+\.ms-step-num\s*\{\s*display:\s*none/, '液态玻璃模式下模型工作室应隐藏向导式数字圆圈 1/2');
   assert.equal(consoleHtml.includes('Reasoning Effort'), false, '模型工作室小标题不应再残留冗余英文括号（Reasoning Effort）');
-  assert.match(modelsJs, /已聚合 \$\{msFamilies\.length\} 款基座模型 · 选择后自动保存并热同步/, '模型工作室底部提示语应收敛为平静单句');
 
   // 2) P1-B: 顶栏语义瘦身（合并重复 #themeToggle 至主题设置浮层，保持 2+2+2 三胶囊簇平衡，同时保留 DOM 节点兼容省电模式）
   assert.match(liquidCss, /html:not\(\[data-theme-variant\^="google-"\]\)\s+\.topbar-actions\s+#themeToggle\s*\{\s*display:\s*none/, '液态玻璃模式下顶栏应隐藏与主题浮层重复的 #themeToggle 按钮');

@@ -535,13 +535,6 @@ function detectOverviewPresetLabel(c) {
   return '日常均衡';
 }
 
-function setOvFlag(id, label, isOn) {
-  const el = document.getElementById(id);
-  if (!el) return;
-  el.classList.toggle('is-on', Boolean(isOn));
-  el.title = `${label}：${isOn ? '已开启' : '已关闭'}`;
-}
-
 function renderOverviewPresetTile(cfg, paused, extra = {}) {
   const nameEl = document.getElementById('ovPresetName');
   const dotEl = document.getElementById('ovPresetDot');
@@ -583,13 +576,6 @@ function renderOverviewPresetTile(cfg, paused, extra = {}) {
     toolsEl.textContent = total > 0 ? `工具 ${onCount}/${total}` : '工具 —';
     toolsEl.title = total > 0 ? `已开启 ${onCount} / ${total} 个工具` : '';
   }
-
-  setOvFlag('ovFlagSticker', '表情包', stkOn);
-  setOvFlag('ovFlagKaomoji', '颜文字', kmOn);
-  setOvFlag('ovFlagTts', '语音', ttsOn);
-  setOvFlag('ovFlagProactive', '主动冒泡', paOn);
-  setOvFlag('ovFlagSlang', '黑话学习', slangOn);
-  setOvFlag('ovFlagWait', '5分蹲守', waitOn);
 
   const capPairs = [
     ['表情包', stkOn],
@@ -806,10 +792,147 @@ function renderOverviewChannelsTile(status, douyinData, ncmData) {
 
   const activeCount = [biliTone, dyTone, wcTone, ncmTone].filter((t) => t !== 'is-idle').length;
   if (sumEl) sumEl.textContent = activeCount > 0 ? `${activeCount} / 4 活跃` : '均空闲';
+  const chSubEl = document.getElementById('ovCapSubChannels');
+  if (chSubEl) {
+    const names = [];
+    if (biliTone !== 'is-idle') names.push('B站');
+    if (dyTone !== 'is-idle') names.push('抖音');
+    if (wcTone !== 'is-idle') names.push('微信');
+    if (ncmTone !== 'is-idle') names.push('网易云');
+    chSubEl.textContent = names.length ? `已连：${names.join(' · ')}` : '微信 / B站 / 抖音 / 网易云（均空闲）';
+  }
 }
 
+function setOvCapSwitch(id, checked) {
+  const el = document.getElementById(id);
+  if (!el || el.__ovSaving) return;
+  const next = Boolean(checked);
+  if (el.checked !== next) {
+    el.checked = next;
+    el.setAttribute('aria-checked', String(next));
+    window.__lgToggleEngine?.syncInput?.(el);
+  }
+}
+
+function renderOverviewCapabilitiesCard(cfg, slangCfg) {
+  if (!document.getElementById('ovCapabilitiesGrid')) return;
+  const c = (cfg && typeof cfg === 'object') ? cfg : {};
+  const sc = (slangCfg && typeof slangCfg === 'object') ? slangCfg : {};
+  const stkOn = c.sticker?.enabled !== false;
+  const stkPct = Math.round(Math.min(1, Math.max(0, Number(c.sticker?.sendProbability ?? 1))) * 100);
+  setOvCapSwitch('ovCapToggleSticker', stkOn);
+  const stkSub = document.getElementById('ovCapSubSticker');
+  if (stkSub) stkSub.textContent = stkOn ? `已开启 · 频率 ${stkPct}%` : '已关闭';
+
+  const kmOn = c.kaomoji?.enabled === true;
+  const kmPct = Math.round(Math.min(1, Math.max(0, Number(c.kaomoji?.sendProbability ?? 0.3))) * 100);
+  setOvCapSwitch('ovCapToggleKaomoji', kmOn);
+  const kmSub = document.getElementById('ovCapSubKaomoji');
+  if (kmSub) kmSub.textContent = kmOn ? `已开启 · 频率 ${kmPct}%` : '已关闭';
+
+  const ttsOn = c.voice?.tts?.enabled === true;
+  const ttsEngine = String(c.voice?.tts?.engine || 'edge');
+  setOvCapSwitch('ovCapToggleTts', ttsOn);
+  const ttsSub = document.getElementById('ovCapSubTts');
+  if (ttsSub) ttsSub.textContent = ttsOn ? `已开启 · ${ttsEngine}` : '已关闭';
+
+  const paOn = c.proactive?.enabled === true;
+  const paMin = Math.max(1, Math.round((Number(c.proactive?.checkIntervalMinMs) || 1800000) / 60000));
+  const paMax = Math.max(paMin, Math.round((Number(c.proactive?.checkIntervalMaxMs) || 5400000) / 60000));
+  setOvCapSwitch('ovCapToggleProactive', paOn);
+  const paSub = document.getElementById('ovCapSubProactive');
+  if (paSub) paSub.textContent = paOn ? `已开启 · 每 ${paMin}~${paMax} 分` : '已关闭';
+
+  const slangOn = Boolean(sc.enabled !== false && (sc.autoExtract || sc.autoResearch));
+  setOvCapSwitch('ovCapToggleSlang', slangOn);
+  const slangSub = document.getElementById('ovCapSubSlang');
+  if (slangSub) slangSub.textContent = slangOn ? '已开启 · 自动学习群聊黑话' : '已关闭';
+}
+
+(function bindOverviewCapabilitiesToggles() {
+  const specs = [
+    { id: 'ovCapToggleSticker', label: '表情包', syncEl: 'v2StickerEnabled', makeBody: (on) => ({ sticker: { enabled: on }, activePreset: '' }) },
+    { id: 'ovCapToggleKaomoji', label: '颜文字', syncEl: 'kaomojiEnabled', makeBody: (on) => ({ kaomoji: { enabled: on }, activePreset: '' }) },
+    { id: 'ovCapToggleTts', label: '语音合成', syncEl: 'v2TtsEnabled', makeBody: (on) => ({ voice: { tts: { enabled: on } }, activePreset: '' }) },
+    { id: 'ovCapToggleProactive', label: '主动冒泡', syncEl: 'v2ProactiveEnabled', makeBody: (on) => ({ proactive: { enabled: on }, activePreset: '' }) },
+  ];
+  for (const s of specs) {
+    const el = document.getElementById(s.id);
+    if (!el || el.__ovBound) continue;
+    el.__ovBound = true;
+    el.addEventListener('change', async function () {
+      const on = Boolean(this.checked);
+      this.__ovSaving = true;
+      this.disabled = true;
+      try {
+        const r = await api('/api/socialV2/config', 'POST', s.makeBody(on));
+        if (!r || !r.ok) throw new Error(r?.error || '保存失败');
+        if (r.config) __ovLastSocialV2Config = r.config;
+        const formEl = document.getElementById(s.syncEl);
+        if (formEl) formEl.checked = on;
+        renderOverviewPresetTile(__ovLastSocialV2Config, Boolean(lastKnownStatus?.socialV2Paused), {
+          slang: __ovLastSocialV2Slang,
+          wakeHourly: __ovLastWakeHourly,
+        });
+        renderOverviewCapabilitiesCard(__ovLastSocialV2Config, __ovLastSocialV2Slang);
+        if (typeof renderV2FeatureHub === 'function') renderV2FeatureHub();
+        if (typeof showConsoleToast === 'function') {
+          showConsoleToast(`${on ? '✅ 已开启' : '⏸ 已关闭'}「${s.label}」`);
+        }
+      } catch (err) {
+        this.checked = !on;
+        this.setAttribute('aria-checked', String(!on));
+        window.__lgToggleEngine?.syncInput?.(this);
+        if (typeof showConsoleToast === 'function') {
+          showConsoleToast('❌ 切换失败：' + (err?.message ?? err));
+        }
+      } finally {
+        this.__ovSaving = false;
+        this.disabled = false;
+      }
+    });
+  }
+  const slangEl = document.getElementById('ovCapToggleSlang');
+  if (slangEl && !slangEl.__ovBound) {
+    slangEl.__ovBound = true;
+    slangEl.addEventListener('change', async function () {
+      const on = Boolean(this.checked);
+      this.__ovSaving = true;
+      this.disabled = true;
+      try {
+        const r = await api('/api/slang/config', 'POST', { enabled: on, autoExtract: on, autoResearch: on });
+        if (!r || !r.ok) throw new Error(r?.error || '保存失败');
+        __ovLastSocialV2Slang = { ...(__ovLastSocialV2Slang || {}), ...(r.config || { enabled: on, autoExtract: on, autoResearch: on }) };
+        for (const [fid, val] of [['slangEnabled', on], ['slangAutoExtract', on], ['slangAutoResearch', on]]) {
+          const fe = document.getElementById(fid);
+          if (fe) fe.checked = val;
+        }
+        if (typeof window.syncV2HubSlangCfg === 'function') window.syncV2HubSlangCfg(__ovLastSocialV2Slang);
+        renderOverviewPresetTile(__ovLastSocialV2Config, Boolean(lastKnownStatus?.socialV2Paused), {
+          slang: __ovLastSocialV2Slang,
+          wakeHourly: __ovLastWakeHourly,
+        });
+        renderOverviewCapabilitiesCard(__ovLastSocialV2Config, __ovLastSocialV2Slang);
+        if (typeof showConsoleToast === 'function') {
+          showConsoleToast(`${on ? '✅ 已开启' : '⏸ 已关闭'}「黑话学习」`);
+        }
+      } catch (err) {
+        this.checked = !on;
+        this.setAttribute('aria-checked', String(!on));
+        window.__lgToggleEngine?.syncInput?.(this);
+        if (typeof showConsoleToast === 'function') {
+          showConsoleToast('❌ 切换失败：' + (err?.message ?? err));
+        }
+      } finally {
+        this.__ovSaving = false;
+        this.disabled = false;
+      }
+    });
+  }
+})();
+
 async function refreshOverviewExtras(status, { force = false } = {}) {
-  const hasTiles = document.getElementById('ovPresetTile') || document.getElementById('ovChannelsTile') || document.getElementById('ovMemoryTile');
+  const hasTiles = document.getElementById('ovPresetTile') || document.getElementById('ovChannelsTile') || document.getElementById('ovMemoryTile') || document.getElementById('ovCapabilitiesGrid');
   if (!hasTiles) return;
   const paused = Boolean(status?.socialV2Paused);
   if (__ovLastSocialV2Config) {
@@ -817,6 +940,7 @@ async function refreshOverviewExtras(status, { force = false } = {}) {
       slang: __ovLastSocialV2Slang,
       wakeHourly: __ovLastWakeHourly,
     });
+    renderOverviewCapabilitiesCard(__ovLastSocialV2Config, __ovLastSocialV2Slang);
   }
   renderOverviewMemoryTile(__ovLastMemOverview);
   renderOverviewChannelsTile(status, __ovLastDouyinStatus, __ovLastNcmStatus);
@@ -841,6 +965,7 @@ async function refreshOverviewExtras(status, { force = false } = {}) {
         slang: __ovLastSocialV2Slang,
         wakeHourly: __ovLastWakeHourly,
       });
+      renderOverviewCapabilitiesCard(__ovLastSocialV2Config, __ovLastSocialV2Slang);
       renderClientLsSpeedupPanel(lastKnownStatus?.observability?.clientLsSpeedup || null, __ovLastSocialV2Config);
     }
     if (dySettled.status === 'fulfilled' && dySettled.value?.ok) {
@@ -1242,6 +1367,7 @@ if (typeof window !== 'undefined' && window.HakimiViews && typeof window.HakimiV
       renderClientLsSpeedupPanel,
       renderFfmpegCapabilityStatus,
       renderOverviewPresetTile,
+      renderOverviewCapabilitiesCard,
       renderOverviewMemoryTile,
       renderOverviewChannelsTile,
       refreshOverviewExtras,

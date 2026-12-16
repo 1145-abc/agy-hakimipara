@@ -130,7 +130,7 @@
         </div>
       </details>
     </section>
-<section id="section-reference" data-page="reference" class="card span-all" style="display:none">
+<section id="section-reference" data-page="reference" class="card span-all" data-dev-only="1" style="display:none">
       <h2>隔离沙箱 MCP 工具清单</h2>
       <div class="meta">由插件内置的隔离沙箱 MCP 服务提供给 Antigravity CLI 猫猫会话，PreToolUse 守卫硬拦截一切非白名单宿主机工具。</div>
       <table>
@@ -161,8 +161,8 @@
       <button type="button" class="v2-main-tab" data-jump-target="section-join-requests" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M16 11h6"/></svg>入群与好友审批</button>
       <button type="button" class="v2-main-tab" data-jump-target="section-bot-permissions" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.8-3.4 8-8 9-4.6-1-8-4.2-8-9V6z"/><path d="m9 12 2 2 4-4"/></svg>22 项动作权限</button>
       <button type="button" class="v2-main-tab" data-jump-target="section-security" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="10.5" width="15" height="10" rx="2.2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></svg>拦截与钩子</button>
-      <button type="button" class="v2-main-tab" data-jump-target="section-token" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 3-9.6 9.6M15.5 8.5l2.5 2.5M18.5 5.5 21 8"/></svg>控制台令牌</button>
-      <button type="button" class="v2-main-tab" data-jump-target="section-generic-channel" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v5M15 3v5"/><path d="M6 8h12v3.5a6 6 0 0 1-12 0Z"/><path d="M12 17.5V21"/></svg>通用桥接</button>
+      <button type="button" class="v2-main-tab" data-jump-target="section-token" data-dev-only="1" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 3-9.6 9.6M15.5 8.5l2.5 2.5M18.5 5.5 21 8"/></svg>控制台令牌</button>
+      <button type="button" class="v2-main-tab" data-jump-target="section-generic-channel" data-dev-only="1" role="tab" aria-selected="false"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v5M15 3v5"/><path d="M6 8h12v3.5a6 6 0 0 1-12 0Z"/><path d="M12 17.5V21"/></svg>通用桥接</button>
     </div>
     <section id="section-remote-task" data-page="access" class="card span-all">
       <div class="card-head-unified">
@@ -377,8 +377,6 @@
         <div class="row u-no-shrink silent-ctrl-row">
           <span class="silent-state-label" id="silentStateText">正常接话</span>
           <label class="v2-switch" title="切换静默模式"><input type="checkbox" role="switch" id="silentToggle" aria-label="切换静默模式"><span></span></label>
-          <button id="silentOn" class="small" hidden>开启静默</button>
-          <button id="silentOff" class="small" hidden>恢复正常</button>
         </div>
       </div>
     </section>
@@ -432,12 +430,6 @@
 
           <div class="ms-config-grid">
           <div class="ms-model-studio-body">
-            <div class="ms-vendor-tabs ms-vendor-sidebar" id="msVendorTabs" hidden>
-              <button type="button" data-ms-vendor="all" class="active">全部</button>
-              <button type="button" data-ms-vendor="gemini"><img class="ms-vendor-logo" src="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cdefs%3E%3CclipPath%20id%3D%22g%22%3E%3Cpath%20d%3D%22M12%201C12.35%206.8%2017.2%2011.65%2023%2012C17.2%2012.35%2012.35%2017.2%2012%2023C11.65%2017.2%206.8%2012.35%201%2012C6.8%2011.65%2011.65%206.8%2012%201Z%22%2F%3E%3C%2FclipPath%3E%3CradialGradient%20id%3D%22gr%22%20cx%3D%22.5%22%20cy%3D%22.08%22%20r%3D%22.65%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23EA4335%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23EA4335%22%20stop-opacity%3D%220%22%2F%3E%3C%2FradialGradient%3E%3CradialGradient%20id%3D%22gy%22%20cx%3D%22.08%22%20cy%3D%22.5%22%20r%3D%22.65%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23FBBC04%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23FBBC04%22%20stop-opacity%3D%220%22%2F%3E%3C%2FradialGradient%3E%3CradialGradient%20id%3D%22gg%22%20cx%3D%22.5%22%20cy%3D%22.92%22%20r%3D%22.65%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%2334A853%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%2334A853%22%20stop-opacity%3D%220%22%2F%3E%3C%2FradialGradient%3E%3CradialGradient%20id%3D%22gb%22%20cx%3D%22.92%22%20cy%3D%22.5%22%20r%3D%22.65%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%234285F4%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%234285F4%22%20stop-opacity%3D%220%22%2F%3E%3C%2FradialGradient%3E%3C%2Fdefs%3E%3Cg%20clip-path%3D%22url(%23g)%22%3E%3Crect%20width%3D%2224%22%20height%3D%2224%22%20fill%3D%22%234285F4%22%2F%3E%3Crect%20width%3D%2224%22%20height%3D%2224%22%20fill%3D%22url(%23gy)%22%2F%3E%3Crect%20width%3D%2224%22%20height%3D%2224%22%20fill%3D%22url(%23gg)%22%2F%3E%3Crect%20width%3D%2224%22%20height%3D%2224%22%20fill%3D%22url(%23gr)%22%2F%3E%3Crect%20width%3D%2224%22%20height%3D%2224%22%20fill%3D%22url(%23gb)%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E" alt="" aria-hidden="true"><span>Gemini</span></button>
-              <button type="button" data-ms-vendor="claude"><img class="ms-vendor-logo" src="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23D97757%22%20stroke-width%3D%221.9%22%20stroke-linecap%3D%22round%22%3E%3Cpath%20d%3D%22M12%202.2V8.2M12%2015.8V21.8M2.2%2012H8.2M15.8%2012H21.8M5.1%205.1L9.3%209.3M14.7%2014.7L18.9%2018.9M18.9%205.1L14.7%209.3M9.3%2014.7L5.1%2018.9M8.3%203.1L10.5%208.5M13.5%2015.5L15.7%2020.9M20.9%208.3L15.5%2010.5M8.5%2013.5L3.1%2015.7M15.7%203.1L13.5%208.5M10.5%2015.5L8.3%2020.9M20.9%2015.7L15.5%2013.5M8.5%2010.5L3.1%208.3%22%2F%3E%3C%2Fsvg%3E" alt="" aria-hidden="true"><span>Claude</span></button>
-              <button type="button" data-ms-vendor="other">◎ 其他</button>
-            </div>
             <div id="msModelGrid" class="ms-model-rows" role="radiogroup" aria-label="选择基座模型"><div class="skeleton-list" aria-hidden="true" style="grid-column:1 / -1"><div class="skeleton-line is-tall is-full"></div><div class="skeleton-line is-mid"></div></div></div>
           </div>
 
@@ -456,12 +448,6 @@
           <input type="hidden" id="dshModelSelect" value="">
           <input type="hidden" id="dshEffortSelect" value="">
 
-          <div class="ms-save-row">
-            <div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0;flex:1 1 auto">
-              <button id="dshEffortSave" type="button" class="primary" hidden>应用全局模型与思考程度</button>
-              <span class="meta u-m-0" id="dshEffortNote" style="font-size:11px;opacity:0.82"></span>
-            </div>
-          </div>
           <div class="meta" id="dshEffortSideEffect" style="margin-top:2px;font-size:11px"></div>
 
           <details class="settings-group ms-engine-details" id="obAgyEngineDetails">
@@ -634,7 +620,7 @@
         <span class="meta" id="stateDirMsg"></span>
       </div>
     </section>
-<section id="section-token" data-page="access" class="card span-all">
+<section id="section-token" data-page="access" class="card span-all" data-dev-only="1">
       <div class="card-head-unified">
         <div>
           <h2>开发者：本机控制台访问令牌</h2>
@@ -650,7 +636,7 @@
       </div>
       <div class="meta u-mt-6" id="consoleTokenMsg"></div>
     </section>
-<section id="section-generic-channel" data-page="access" class="card span-all">
+<section id="section-generic-channel" data-page="access" class="card span-all" data-dev-only="1">
       <div class="card-head-unified">
         <div>
           <h2>开发者：通用桥接接口（Webhook / WebSocket）</h2>
@@ -727,7 +713,7 @@
   -d '{"channelId":"demo-room","threadId":"t1","senderName":"小明","text":"晚上吃啥？","isGroup":true}'</pre>
       </div>
     </section>
-<section id="section-test-send" data-page="operations" class="card span-all">
+<section id="section-test-send" data-page="operations" class="card span-all" data-dev-only="1">
       <div class="card-head-unified">
         <div>
           <h2>测试发送</h2>
@@ -761,6 +747,15 @@
         </div>
       </div>
       <div class="setting-list u-mt-8">
+        <div class="setting-row">
+          <div class="setting-row-info">
+            <span class="setting-row-title">开发者模式</span>
+            <div class="setting-row-desc">开启后显示极速链路耗时、Webhook/令牌、测试发送与底层微调参数。</div>
+          </div>
+          <div class="setting-row-ctrl">
+            <label class="v2-switch" title="切换开发者模式"><input type="checkbox" role="switch" id="devModeToggle" aria-label="开发者模式"><span></span></label>
+          </div>
+        </div>
         <div class="setting-row">
           <div class="setting-row-info">
             <span class="setting-row-title">插件版本与在线升级</span>

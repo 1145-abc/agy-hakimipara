@@ -128,7 +128,7 @@ test('Issue #57.2: switching built-in scene presets preserves Persona kaomoji pr
 test('Issue #57.3 & PR #58.2: overview & social-v2 preset cards accurately reflect manual fine-tuning ("")', () => {
   const routerSrc = (fs.readFileSync(path.join(ROOT, 'public', 'views', 'router.js'), 'utf8') + '\n' + fs.readFileSync(path.join(ROOT, 'public', 'views', 'overview-dashboard.js'), 'utf8'));
   const startIdx = routerSrc.indexOf('let __ovLastMemOverview = null;');
-  const endIdx = routerSrc.indexOf('function setOvFlag(');
+  const endIdx = routerSrc.indexOf('function renderOverviewPresetTile(');
   assert.ok(startIdx >= 0 && endIdx > startIdx, 'located overview preset functions in router.js');
 
   const ovNameEl = { textContent: '日常均衡' };

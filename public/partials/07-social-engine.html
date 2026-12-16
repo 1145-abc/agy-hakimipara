@@ -1,105 +1,3 @@
-<section id="section-social-v1" data-page="social-v1" class="card span-all">
-      <h2>一代仿真模式</h2>
-      <div class="meta" id="socialStatus">加载中…</div>
-
-      <div class="row u-mt-10">
-        <label class="u-flex-1">普通消息触发概率（观望期）</label><input class="u-w-80" type="number" id="sTrigger" step="0.05" min="0" max="1">
-      </div>
-      <div class="row">
-        <label class="u-flex-1">活跃检测间隔（秒）</label>
-        <input class="u-w-70" type="number" id="sCheckMin" min="5"> ~
-        <input class="u-w-70" type="number" id="sCheckMax" min="5">
-      </div>
-      <div class="row">
-        <label class="u-flex-1">活跃回复延迟（秒）</label>
-        <input class="u-w-70" type="number" id="sActiveDelayMin" min="0"> ~
-        <input class="u-w-70" type="number" id="sActiveDelayMax" min="0">
-      </div>
-      <details class="settings-group"><summary>群聊活跃超时主动退出</summary><div class="settings-content">
-      <div class="row">
-        <label class="u-flex-1">启用</label><input class="u-w-auto" type="checkbox" id="sActiveDurationEnabled">
-      </div>
-      <div class="row">
-        <label class="u-flex-1">活跃最长持续时间（分）</label>
-        <input class="u-w-70" type="number" id="sActiveDurationMin" min="1"> ~
-        <input class="u-w-70" type="number" id="sActiveDurationMax" min="1">
-      </div>
-      <div class="meta">从进入群聊活跃那一刻起随机取一个时长；到点后即使群里还在聊，也会提示 AI 说一句收尾话并回到观望。私聊不自动退场。</div>
-
-      <div class="row">
-        <label class="u-flex-1">冷场窗口（分）</label><input class="u-w-80" type="number" id="sIdleWindow" min="1">
-      </div>
-      <div class="row">
-        <label class="u-flex-1">冷场试探概率</label><input class="u-w-80" type="number" id="sIdleRetry" step="0.05" min="0" max="1">
-      </div>
-      <div class="row">
-        <label class="u-flex-1">试探等待窗口（分）</label><input class="u-w-80" type="number" id="sIdleWait" min="1">
-      </div>
-      <div class="row">
-        <label class="u-flex-1">普通消息沉默概率</label><input class="u-w-80" type="number" id="sSkipProb" step="0.05" min="0" max="1">
-      </div>
-      <div class="row">
-        <label class="u-flex-1">抬杠时退让概率</label><input class="u-w-80" type="number" id="sSurrenderProb" step="0.05" min="0" max="1">
-      </div>
-      <div class="row">
-        <label class="u-flex-1">附带上下文条数</label><input class="u-w-80" type="number" id="sContextWindow" min="1" max="100">
-      </div>
-      <div class="row">
-        <label class="u-flex-1">单条消息长度上限（字）</label><input class="u-w-80" type="number" id="sMaxChars" min="1">
-      </div>
-
-      </div></details>
-<details class="settings-group"><summary>分条发送（按空格分句）</summary><div class="settings-content">
-      <div class="meta u-mb-8">AI 用空格表示“分成下一条消息”；中英文/数字之间的空格也会被当成分条信号，不想分条就不要加空格、用标点连接。单条只做安全长度上限，不再限制条数。</div>
-      <div class="row">
-        <label class="u-flex-1">启用分条发送</label><input class="u-w-auto" type="checkbox" id="sBurstEnabled">
-      </div>
-      <div class="row">
-        <label class="u-flex-1">条间间隔（毫秒）</label>
-        <input class="u-w-70" type="number" id="sBurstIntervalMin" min="0"> ~
-        <input class="u-w-70" type="number" id="sBurstIntervalMax" min="0">
-      </div>
-      <div class="row">
-        <label class="u-flex-1">长间隔概率</label><input class="u-w-80" type="number" id="sLongGapProb" step="0.05" min="0" max="1">
-      </div>
-      <div class="row">
-        <label class="u-flex-1">长间隔范围（毫秒）</label>
-        <input class="u-w-70" type="number" id="sLongGapMin" min="0"> ~
-        <input class="u-w-70" type="number" id="sLongGapMax" min="0">
-      </div>
-      <label>必回关键词（逗号分隔）</label>
-      <input type="text" id="sKeywords" placeholder="哈基米, 小猫, 猫猫, 在吗">
-
-      </div></details>
-<details class="settings-group"><summary>主动开话题（观望期第三种触发）</summary><div class="settings-content">
-      <div class="row">
-        <label class="u-flex-1">启用主动开话题</label><input class="u-w-auto" type="checkbox" id="sProactiveEnabled">
-      </div>
-      <div class="row">
-        <label class="u-flex-1">群安静多久判定（分）</label><input class="u-w-80" type="number" id="sProactiveIdle" min="1">
-      </div>
-      <div class="row">
-        <label class="u-flex-1">判定间隔（分）</label>
-        <input class="u-w-70" type="number" id="sProactiveCheckMin" min="1"> ~
-        <input class="u-w-70" type="number" id="sProactiveCheckMax" min="1">
-      </div>
-      <div class="row">
-        <label class="u-flex-1">判定成功概率</label><input class="u-w-80" type="number" id="sProactiveProb" step="0.05" min="0" max="1">
-      </div>
-
-</div></details>
-<div class="save-bar">      <div class="row u-mt-10">
-        <button id="socialSave">保存社交配置</button>
-        <button id="socialFlush">立刻投喂摘要</button>
-        <span class="meta" id="socialMsg"></span>
-      </div>
-      <div class="row u-mt-10">
-        <select class="u-flex-1" id="sStateKey"><option value="">选择会话</option></select>
-        <button id="sStateActive" class="small">设为活跃</button>
-        <button id="sStateIdle" class="small">设为观望</button>
-      </div>
-      <div class="meta">一代仿真模式状态机：观望期按“明确点名 / 小概率”触发进入活跃；活跃期每 10~20 秒批量查看新消息并回应；群聊活跃超过随机上限会主动提示 AI 收尾退场；冷场后大概率回观望、小概率让 AI 试探一句。可手动强制切换状态。</div>
-    </div></section>
 <section id="section-social-v2" data-page="social-v2" class="card span-all">
       <div class="v2-head-bar">
         <h2>发言模式</h2>
@@ -246,7 +144,7 @@
           </div>
           <div class="wake-slider-item">
             <div class="wake-slider-head">
-              <label class="u-m-0-bold" for="v2StickerProbSlider">表情包发送概率（网关硬控）</label>
+              <label class="u-m-0-bold" for="v2StickerProbSlider">表情包发送频率</label>
               <strong class="u-accent" id="v2StickerProbSliderVal">100%（不限，按语境自主发）</strong>
             </div>
             <input type="range" id="v2StickerProbSlider" class="lg-slider" min="0" max="100" step="5" value="100">
@@ -328,7 +226,7 @@
               <div class="sc-slider-caption">群聊简短回复（≤字数上限）用 TTS 发语音条的概率。</div>
             </div>
 
-            <div class="sc-slider-cell">
+            <div class="sc-slider-cell" data-dev-only="1">
               <div class="sc-slider-top">
                 <label for="v2ScPrivStickerProb">私聊主动发表情包概率</label>
                 <strong class="sc-slider-val" id="v2ScPrivStickerProbVal">25%</strong>
@@ -337,7 +235,7 @@
               <div class="sc-slider-caption">私聊回复未附带表情时，额外配一张表情包的概率。</div>
             </div>
 
-            <div class="sc-slider-cell">
+            <div class="sc-slider-cell" data-dev-only="1">
               <div class="sc-slider-top">
                 <label for="v2ScGroupStickerProb">群聊主动发表情包概率</label>
                 <strong class="sc-slider-val" id="v2ScGroupStickerProbVal">20%</strong>
@@ -1078,7 +976,7 @@
           </div>
         </details>
 
-        <details class="settings-group">
+        <details class="settings-group" data-dev-only="1">
           <summary>防抢话静默窗口参数</summary>
           <div class="settings-content">
             <div class="row">
@@ -1170,7 +1068,7 @@
           </div>
         </details>
 
-        <details class="settings-group">
+        <details class="settings-group" data-dev-only="1">
           <summary>上下文窗口参数</summary>
           <div class="settings-content">
             <div class="row">
@@ -1253,7 +1151,7 @@
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="trpgDice"> <span><b>qq_roll_dice / qq_trpg_sheet</b><span class="meta">AI KP/DM 带团真随机掷骰与玩家人物卡/先攻表工具</span></span></label>
       </div>
 
-      <details class="settings-group" hidden><summary>语音库与语音发送（调试）</summary><div class="settings-content">
+      <details class="settings-group" data-dev-only="1"><summary>语音库与语音发送（调试）</summary><div class="settings-content">
       <div class="meta u-mb-8">
         语音库目录：<code>audio/</code>（改 <code>socialV2.voice.dir</code> 可换）。把音频文件丢进去即可被 AI 用 <code>qq_send_voice</code> 发出；
         本面板用于调试与试发 —— 试发走的是与 AI 通道相同的解析/校验/限流路径（<code>/api/voice/send</code>），只是由你在控制台触发。
@@ -1273,7 +1171,7 @@
       </div>
       </div></details>
 
-      <details class="settings-group" hidden><summary>用户反馈上报参数</summary><div class="settings-content">
+      <details class="settings-group" data-dev-only="1"><summary>用户反馈上报参数</summary><div class="settings-content">
       <div class="row">
         <label class="u-flex-1">反馈最大长度</label><input class="u-w-90" type="number" id="v2FeedbackMaxLength" min="1">
         <label class="u-flex-1">错误级通知 owner</label><input class="u-w-auto" type="checkbox" id="v2FeedbackNotifyOwner">

@@ -4618,10 +4618,6 @@ button.sess-detail-chevron {
   margin: 0 8px;
   font-weight: 600;
 }
-#dshEffortNote {
-  font-size: 11.5px;
-  margin-top: 6px;
-}
 button.ms-scope-item:hover:not(:disabled),
 button.ms-scope-item.is-active:hover:not(:disabled) {
   z-index: 2;
