@@ -889,7 +889,7 @@ async function loadAgyStudioConfig() {
     const baseEl = document.getElementById('studioApiBaseUrl');
     if (baseEl) baseEl.value = c.apiBaseUrl || '';
     const modelEl = document.getElementById('studioModel');
-    if (modelEl) modelEl.value = c.model || 'gpt-image-1';
+    if (modelEl) modelEl.value = c.model || 'gpt-image-2.6-flare';
     const keyEl = document.getElementById('studioApiKey');
     if (keyEl) {
       keyEl.value = '';
@@ -1052,7 +1052,7 @@ document.getElementById('studioSaveCfgBtn')?.addEventListener('click', async fun
       provider: document.getElementById('studioProvider')?.value || 'agy-native',
       proactiveStrategy: document.getElementById('studioProactiveStrategy')?.value || 'on_request',
       apiBaseUrl: document.getElementById('studioApiBaseUrl')?.value?.trim() || '',
-      model: document.getElementById('studioModel')?.value?.trim() || 'gpt-image-1',
+      model: document.getElementById('studioModel')?.value?.trim() || 'gpt-image-2.6-flare',
       comfyuiBaseUrl: document.getElementById('studioComfyBaseUrl')?.value?.trim() || 'http://127.0.0.1:8188',
       comfyuiCheckpoint: document.getElementById('studioComfyCheckpoint')?.value?.trim() || '',
       comfyuiSteps: Number(document.getElementById('studioComfySteps')?.value || 20),

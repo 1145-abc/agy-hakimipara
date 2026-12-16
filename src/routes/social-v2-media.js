@@ -490,7 +490,7 @@ export function createSocialV2MediaRoutes(ctx) {
           }
         }
         const useComfyUiStudio = studioCfg?.provider === 'comfyui' && Boolean(studioCfg.comfyuiBaseUrl);
-        const useOpenAiStudio = studioCfg?.provider === 'openai-compat' && Boolean(studioCfg.apiBaseUrl && studioCfg.apiKey);
+        const useOpenAiStudio = studioCfg?.provider === 'openai-compat' && Boolean(studioCfg.apiKey);
         const genRes = useComfyUiStudio
           ? await generateImageViaComfyUi({
               baseUrl: studioCfg.comfyuiBaseUrl,
@@ -509,12 +509,12 @@ export function createSocialV2MediaRoutes(ctx) {
             ? await generateImageViaOpenAiCompat({
                 baseUrl: studioCfg.apiBaseUrl,
                 authToken: studioCfg.apiKey,
-                model: studioCfg.model || 'gpt-image-1',
+                model: studioCfg.model || 'gpt-image-2.6-flare',
                 prompt: promptText,
                 referenceImages: refBuffers,
                 shape: String(body.shape || '1:1 square').trim(),
                 outputDir: path.join(ctx.ROOT, 'cat-workspace', 'codex-out'),
-                timeoutMs: 90_000,
+                timeoutMs: 160_000,
               })
             : await generateImageWithCodex({
                 prompt: promptText,

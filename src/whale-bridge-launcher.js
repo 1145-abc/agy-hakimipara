@@ -887,6 +887,10 @@ export function createWhaleBridgeLauncher({
       features: {
         stickers: mCfg.stickersEnabled !== false,
         pat: true,
+        vision: true,
+      },
+      vision: {
+        enabled: true,
       },
       sticker: {
         dir: stickerOutboxDir,

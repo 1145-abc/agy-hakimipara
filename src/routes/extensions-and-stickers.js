@@ -1423,7 +1423,7 @@ export function createExtensionsAndStickersRoutes(ctx) {
           fs.mkdirSync(outDir, { recursive: true });
 
           const useComfyUi = studioCfg?.provider === 'comfyui' && Boolean(studioCfg.comfyuiBaseUrl);
-          const useOpenAi = studioCfg?.provider === 'openai-compat' && Boolean(studioCfg.apiBaseUrl && studioCfg.apiKey);
+          const useOpenAi = studioCfg?.provider === 'openai-compat' && Boolean(studioCfg.apiKey);
           let engineLabel = 'Codex';
           let genRes;
           if (typeof extractImageImpl === 'function') {
@@ -1457,12 +1457,12 @@ export function createExtensionsAndStickersRoutes(ctx) {
             genRes = await generateImageViaOpenAiCompat({
               baseUrl: studioCfg.apiBaseUrl,
               authToken: studioCfg.apiKey,
-              model: studioCfg.model || 'gpt-image-1',
+              model: studioCfg.model || 'gpt-image-2.6-flare',
               prompt: promptUsed,
               referenceImages,
               shape: '3:4 portrait',
               outputDir: outDir,
-              timeoutMs: 90_000,
+              timeoutMs: 160_000,
             });
           } else {
             try {

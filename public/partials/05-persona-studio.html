@@ -481,10 +481,11 @@
           </div>
           <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px">
             <div id="studioOpenAiFields" class="row u-flex-1-min240" style="gap:8px;flex-wrap:wrap;align-items:center" hidden>
-              <input type="text" id="studioApiBaseUrl" placeholder="兼容接口 Base URL，如 https://api.openai.com/v1" style="flex:1;min-width:220px" aria-label="生图 Base URL">
+              <input type="text" id="studioApiBaseUrl" placeholder="Base URL（留空默认 https://api.openai.com/v1）" style="flex:1;min-width:220px" aria-label="生图 Base URL">
               <input type="password" id="studioApiKey" placeholder="API Key（留空保持原密钥不变）" autocomplete="off" style="flex:1;min-width:190px" aria-label="生图 API Key">
-              <input type="text" id="studioModel" list="studioOpenAiModelsList" placeholder="模型名，如 gpt-image-1" style="width:170px" aria-label="生图模型名">
+              <input type="text" id="studioModel" list="studioOpenAiModelsList" placeholder="模型名，如 gpt-image-2.6-flare" style="width:175px" aria-label="生图模型名">
               <datalist id="studioOpenAiModelsList">
+                <option value="gpt-image-2.6-flare"></option>
                 <option value="gpt-image-1"></option>
                 <option value="dall-e-3"></option>
                 <option value="flux-1.1-pro"></option>

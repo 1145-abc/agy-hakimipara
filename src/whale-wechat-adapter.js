@@ -50,7 +50,7 @@ const FRIEND_ID_BASE = 800_000_001;
 const HEARTBEAT_ONLINE_TTL_MS = 45_000;
 const LOOPBACK_VISION_GRACE_MS = 95_000;
 const MAX_SEEN_MSG_IDS = 1200;
-const MAX_VISION_IMAGE_BYTES = 6 * 1024 * 1024;
+const MAX_VISION_IMAGE_BYTES = 12 * 1024 * 1024;
 const MAX_STICKER_STAGE_BYTES = 20 * 1024 * 1024;
 const STICKER_JOB_TTL_MS = 15 * 60_000;
 const OUTBOX_ITEM_TTL_MS = 20 * 60_000;
@@ -1448,7 +1448,93 @@ export function createWhaleWeChatAdapter({
     }
   }
 
-  async function processInboundMessage(body, wCfg) {
+  function extractVisionImageCandidate(item, { isLoopback = false } = {}) {
+    if (!item) return { ok: false, code: 'invalid_image', error: '缺少 image 数据' };
+    if (typeof item === 'string') {
+      const trimmed = item.trim();
+      if (!trimmed) return { ok: false, code: 'invalid_image', error: '缺少 image base64 数据' };
+      const stripped = trimmed
+        .replace(/^base64:\/\//i, '')
+        .replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '')
+        .replace(/\s+/g, '');
+      const buf = Buffer.from(stripped, 'base64');
+      if (!buf.length || buf.length > MAX_VISION_IMAGE_BYTES) {
+        return { ok: false, status: 413, code: 'image_too_large', error: '图片体积超出 12MB 限制' };
+      }
+      const fmt = detectImageFormatFromBytes(buf);
+      if (!fmt) {
+        return { ok: false, status: 400, code: 'unsupported_format', error: '仅支持 PNG/JPEG/GIF/WebP 图片' };
+      }
+      return { ok: true, buf, fmt };
+    }
+    if (typeof item !== 'object') {
+      return { ok: false, status: 400, code: 'invalid_image', error: '无效的 image 字段类型' };
+    }
+    const rawB64 = String(
+      item.image ?? item.image_base64 ?? item.imageBase64 ?? item.base64 ?? item.data ?? '',
+    ).trim();
+    if (rawB64) {
+      return extractVisionImageCandidate(rawB64, { isLoopback });
+    }
+    const rawLocalPath = isLoopback
+      ? String(item.image_path ?? item.imagePath ?? item.file_path ?? item.filePath ?? item.path ?? '').trim()
+      : '';
+    if (rawLocalPath && !rawLocalPath.includes('\0') && /\.(?:png|jpe?g|gif|webp)$/i.test(rawLocalPath)) {
+      try {
+        const resolved = /^file:\/\//i.test(rawLocalPath) ? fileURLToPath(rawLocalPath) : path.resolve(rawLocalPath);
+        const lst = fs.lstatSync(resolved);
+        if (!lst.isFile() || lst.isSymbolicLink()) {
+          return { ok: false, status: 400, code: 'invalid_image_path', error: '本地图片文件不存在或非普通文件' };
+        }
+        if (lst.size <= 0 || lst.size > MAX_VISION_IMAGE_BYTES) {
+          return { ok: false, status: 413, code: 'image_too_large', error: '图片体积超出 12MB 限制' };
+        }
+        const buf = fs.readFileSync(resolved);
+        const fmt = detectImageFormatFromBytes(buf);
+        if (!fmt) {
+          return { ok: false, status: 400, code: 'unsupported_format', error: '仅支持 PNG/JPEG/GIF/WebP 图片' };
+        }
+        return { ok: true, buf, fmt };
+      } catch {
+        return { ok: false, status: 400, code: 'invalid_image_path', error: '读取本地微信临时图片失败' };
+      }
+    }
+    return { ok: false, status: 400, code: 'invalid_image', error: '缺少 image base64 数据' };
+  }
+
+  function extractInboundWebhookImages(body, { isLoopback = false, maxCount = 3 } = {}) {
+    if (!body || typeof body !== 'object') return [];
+    const candidates = [];
+    const directB64 = body.image ?? body.image_base64 ?? body.imageBase64;
+    const directPath = body.image_path ?? body.imagePath;
+    if (directB64 || directPath) {
+      candidates.push({ image: directB64, image_path: directPath });
+    }
+    for (const listField of [body.images, body.media]) {
+      if (!Array.isArray(listField)) continue;
+      for (const entry of listField) {
+        if (candidates.length >= maxCount) break;
+        if (typeof entry === 'string') {
+          if (/\.(?:png|jpe?g|gif|webp)$/i.test(entry) && (entry.includes('/') || entry.includes('\\'))) {
+            candidates.push({ image_path: entry });
+          } else {
+            candidates.push(entry);
+          }
+        } else if (entry && typeof entry === 'object') {
+          candidates.push(entry);
+        }
+      }
+    }
+    const out = [];
+    for (const cand of candidates) {
+      if (out.length >= maxCount) break;
+      const parsed = extractVisionImageCandidate(cand, { isLoopback });
+      if (parsed.ok) out.push(parsed);
+    }
+    return out;
+  }
+
+  async function processInboundMessage(body, wCfg, { isLoopback = false } = {}) {
     const cfg = getCfg() || {};
     const socialV2 = getSocialV2();
     const rawChatId = String(body.chat_id ?? body.chatId ?? '').trim();
@@ -1474,7 +1560,8 @@ export function createWhaleWeChatAdapter({
       .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
       .trim();
     const isPat = body.pat === true;
-    const effectiveText = rawText || (isPat ? '[拍了拍你]' : '');
+    const inboundImages = extractInboundWebhookImages(body, { isLoopback, maxCount: 3 });
+    let effectiveText = rawText || (inboundImages.length > 0 ? '[图片]' : (isPat ? '[拍了拍你]' : ''));
     if (!effectiveText) {
       return { status: 200, payload: { ok: true, action: 'ignore', reply: '', bubbles: [], reason: 'empty_text' } };
     }
@@ -1578,6 +1665,64 @@ export function createWhaleWeChatAdapter({
       || isPat
       || nameCalled;
 
+    if (isGroup && !isAddressed) {
+      let ignoreReason = '';
+      if (wCfg.groupRequireAt !== false) {
+        if (!(wCfg.freeChatChance > 0 && Math.random() < wCfg.freeChatChance)) {
+          ignoreReason = 'group_require_at';
+        }
+      }
+      if (!ignoreReason && silenceJudge && typeof silenceJudge.evaluate === 'function') {
+        const sj = silenceJudge.evaluate({
+          text: effectiveText,
+          isPrivate: false,
+          isDirectAt: false,
+          isNameMention: false,
+        });
+        if (sj?.shouldSilence) {
+          ignoreReason = 'silence_judge';
+        }
+      }
+      if (ignoreReason) {
+        recordConversationHistory({
+          sessionKey,
+          isGroup,
+          groupNumId,
+          senderNumId,
+          senderName: isOwnerPrivate ? '主人' : senderName,
+          text: effectiveText,
+          isOwner: isOwnerSpeaker,
+          isDirectToBot: false,
+          isSelf: false,
+        });
+        if (msgId) rememberMsgId(msgId);
+        return { status: 200, payload: { ok: true, action: 'ignore', reply: '', bubbles: [], reason: ignoreReason } };
+      }
+    }
+
+    if (inboundImages.length > 0 && typeof describeImageFn === 'function') {
+      const descs = [];
+      for (const img of inboundImages) {
+        try {
+          const desc = await describeImageFn({
+            base64: img.buf.toString('base64'),
+            mimeType: img.fmt.mime,
+            prompt: rawText && !/^\[(?:图片|动画表情|表情)\]$/.test(rawText)
+              ? `用户附带文字「${rawText.slice(0, 120)}」，请客观描述这张微信图片或表情包的主体、情绪与文字细节。`
+              : '简短描述这张微信图片或表情包的主体、情绪和文字，看不清请直说。',
+            sha256: createHash('sha256').update(img.buf).digest('hex'),
+          });
+          const cleanDesc = String(desc || '').trim().slice(0, 600);
+          if (cleanDesc) descs.push(cleanDesc);
+        } catch {}
+      }
+      if (descs.length > 0) {
+        const visionBlock = descs.map((d, idx) => (descs.length > 1 ? `[图片${idx + 1}: ${d}]` : `[图片: ${d}]`)).join(' ');
+        effectiveText = (!rawText || /^\[(?:图片|动画表情|表情)\]$/.test(rawText))
+          ? visionBlock
+          : `${rawText} ${visionBlock}`;
+      }
+    }
     recordConversationHistory({
       sessionKey,
       isGroup,
@@ -1592,27 +1737,6 @@ export function createWhaleWeChatAdapter({
 
     if (isOwnerPrivate && typeof onOwnerCrossChannelBubble === 'function') {
       try { onOwnerCrossChannelBubble(sessionKey, 'in', effectiveText); } catch {}
-    }
-
-    if (isGroup && !isAddressed) {
-      if (wCfg.groupRequireAt !== false) {
-        if (!(wCfg.freeChatChance > 0 && Math.random() < wCfg.freeChatChance)) {
-          if (msgId) rememberMsgId(msgId);
-          return { status: 200, payload: { ok: true, action: 'ignore', reply: '', bubbles: [], reason: 'group_require_at' } };
-        }
-      }
-      if (silenceJudge && typeof silenceJudge.evaluate === 'function') {
-        const sj = silenceJudge.evaluate({
-          text: effectiveText,
-          isPrivate: false,
-          isDirectAt: false,
-          isNameMention: false,
-        });
-        if (sj?.shouldSilence) {
-          if (msgId) rememberMsgId(msgId);
-          return { status: 200, payload: { ok: true, action: 'ignore', reply: '', bubbles: [], reason: 'silence_judge' } };
-        }
-      }
     }
 
     if (!getDshReady() || typeof waitLearnerTurn !== 'function') {
@@ -1995,31 +2119,22 @@ export function createWhaleWeChatAdapter({
     }
   }
 
-  async function handleVisionRequest(body) {
+  async function handleVisionRequest(body, { isLoopback = false } = {}) {
     const now = Date.now();
     while (visionRateTimestamps.length > 0 && now - visionRateTimestamps[0] > 60_000) {
       visionRateTimestamps.shift();
     }
-    if (visionRateTimestamps.length >= 20) {
+    if (visionRateTimestamps.length >= 45) {
       return { status: 429, payload: { ok: false, code: 'rate_limited', error: '识图请求过于频繁' } };
     }
-    const rawB64 = String(body?.image ?? '').replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '').trim();
-    if (!rawB64) {
-      return { status: 400, payload: { ok: false, code: 'invalid_image', error: '缺少 image base64 数据' } };
+    const parsedImg = extractVisionImageCandidate(body, { isLoopback });
+    if (!parsedImg.ok) {
+      return {
+        status: parsedImg.status || 400,
+        payload: { ok: false, code: parsedImg.code || 'invalid_image', error: parsedImg.error || '无效图片数据' },
+      };
     }
-    let buf;
-    try {
-      buf = Buffer.from(rawB64, 'base64');
-    } catch {
-      return { status: 400, payload: { ok: false, code: 'invalid_base64', error: '无效的 base64 编码' } };
-    }
-    if (!buf.length || buf.length > MAX_VISION_IMAGE_BYTES) {
-      return { status: 413, payload: { ok: false, code: 'image_too_large', error: '图片体积超出 6MB 限制' } };
-    }
-    const fmt = detectImageFormatFromBytes(buf);
-    if (!fmt) {
-      return { status: 400, payload: { ok: false, code: 'unsupported_format', error: '仅支持 PNG/JPEG/GIF/WebP 图片' } };
-    }
+    const { buf, fmt } = parsedImg;
     visionRateTimestamps.push(now);
 
     if (typeof describeImageFn !== 'function') {
@@ -2037,7 +2152,16 @@ export function createWhaleWeChatAdapter({
       if (!text) {
         return { status: 200, payload: { ok: false, code: 'vision_empty_content', error: '视觉模型未返回描述' } };
       }
-      return { status: 200, payload: { ok: true, text } };
+      return {
+        status: 200,
+        payload: {
+          ok: true,
+          text,
+          description: text,
+          caption: text,
+          result: text,
+        },
+      };
     } catch (err) {
       return { status: 200, payload: { ok: false, code: 'vision_error', error: String(err?.message ?? err).slice(0, 160) } };
     }
@@ -2253,8 +2377,8 @@ export function createWhaleWeChatAdapter({
         sendJson({ ok: false, error: auth.error }, auth.status || 401);
         return true;
       }
-      const body = await readBody();
-      const outcome = await processInboundMessage(body, wCfg);
+      const body = await readBody({ maxBytes: 18_000_000 });
+      const outcome = await processInboundMessage(body, wCfg, { isLoopback });
       sendJson(outcome.payload, outcome.status || 200, { safeError: true });
       return true;
     }
@@ -2266,8 +2390,8 @@ export function createWhaleWeChatAdapter({
         sendJson({ ok: false, error: auth.error }, auth.status || 401);
         return true;
       }
-      const body = await readBody({ maxBytes: 9_000_000 });
-      const outcome = await handleVisionRequest(body);
+      const body = await readBody({ maxBytes: 18_000_000 });
+      const outcome = await handleVisionRequest(body, { isLoopback });
       sendJson(outcome.payload, outcome.status || 200, { safeError: true });
       return true;
     }

@@ -185,6 +185,8 @@ export async function executeClientLsTurnMethod(session, job) {
         model: turnModel,
         promptText: promptForLs,
         guidedWake: job.guidedWake === true,
+        rawEnvelope: job.rawEnvelope === true,
+        ...(job.registerSandbox !== undefined ? { registerSandbox: Boolean(job.registerSandbox) } : {}),
         timeoutMs: this.turnTimeoutMs,
         maxThinkingMs: this.maxThinkingMs,
         maxThinkingChars: this.maxThinkingChars,

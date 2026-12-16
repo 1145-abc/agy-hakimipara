@@ -1421,7 +1421,7 @@ async function main() {
     sanitizeRoleName, getRoleInjectMaxChars: () => roleInjectMaxChars, genericChannelLocks, genericWakeCounter,
     learnerSessions, learnerCollectors, waitLearnerTurn: (...a) => waitLearnerTurn(...a),
     ensureChatModel: (...a) => ensureChatModel(...a), getStickerImageData, readStickerImageBuffer,
-    getVisibleStickerEntries, getStickerEntries: () => stickerEntries, semanticAux, sanitizeDisplayName,
+    getVisibleStickerEntries, getStickerEntries: () => stickerEntries, toModelMedia, semanticAux, sanitizeDisplayName,
     sanitizeUntrustedText, hasKnownTokenFragment, redactKnownTokensOnly, rememberProtectedCredential,
     appendActivity, log,
   });

@@ -2201,6 +2201,8 @@ export class AgyApiClient {
         enqueuedAt: Date.now(),
         wakeTiming: payload.wakeTiming,
         guidedWake: payload.guidedWake === true,
+        rawEnvelope: payload.rawEnvelope === true,
+        ...(payload.registerSandbox !== undefined ? { registerSandbox: Boolean(payload.registerSandbox) } : {}),
       });
       session.updatedAt = Date.now();
       this._drainSessionQueue(sessionId);
