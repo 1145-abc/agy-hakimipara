@@ -792,15 +792,6 @@ function renderOverviewChannelsTile(status, douyinData, ncmData) {
 
   const activeCount = [biliTone, dyTone, wcTone, ncmTone].filter((t) => t !== 'is-idle').length;
   if (sumEl) sumEl.textContent = activeCount > 0 ? `${activeCount} / 4 活跃` : '均空闲';
-  const chSubEl = document.getElementById('ovCapSubChannels');
-  if (chSubEl) {
-    const names = [];
-    if (biliTone !== 'is-idle') names.push('B站');
-    if (dyTone !== 'is-idle') names.push('抖音');
-    if (wcTone !== 'is-idle') names.push('微信');
-    if (ncmTone !== 'is-idle') names.push('网易云');
-    chSubEl.textContent = names.length ? `已连：${names.join(' · ')}` : '微信 / B站 / 抖音 / 网易云（均空闲）';
-  }
 }
 
 function setOvCapSwitch(id, checked) {
@@ -847,6 +838,21 @@ function renderOverviewCapabilitiesCard(cfg, slangCfg) {
   setOvCapSwitch('ovCapToggleSlang', slangOn);
   const slangSub = document.getElementById('ovCapSubSlang');
   if (slangSub) slangSub.textContent = slangOn ? '已开启 · 自动学习群聊黑话' : '已关闭';
+
+  const ownerPaOn = c.proactive?.ownerPrivateEnabled === true;
+  setOvCapSwitch('ovCapToggleProactiveOwner', ownerPaOn);
+  const ownerPaSub = document.getElementById('ovCapSubProactiveOwner');
+  if (ownerPaSub) ownerPaSub.textContent = ownerPaOn ? '已开启 · 主人私聊冷场搭话' : '已关闭';
+
+  const fcOn = c.factCheck?.enabled === true;
+  setOvCapSwitch('ovCapToggleFactCheck', fcOn);
+  const fcSub = document.getElementById('ovCapSubFactCheck');
+  if (fcSub) fcSub.textContent = fcOn ? '已开启 · 联网核验辟谣' : '已关闭';
+
+  const burstOn = c.send?.burstEnabled === true;
+  setOvCapSwitch('ovCapToggleBurst', burstOn);
+  const burstSub = document.getElementById('ovCapSubBurst');
+  if (burstSub) burstSub.textContent = burstOn ? '已开启 · 拟人分条发送' : '已关闭';
 }
 
 (function bindOverviewCapabilitiesToggles() {
@@ -854,7 +860,10 @@ function renderOverviewCapabilitiesCard(cfg, slangCfg) {
     { id: 'ovCapToggleSticker', label: '表情包', syncEl: 'v2StickerEnabled', makeBody: (on) => ({ sticker: { enabled: on }, activePreset: '' }) },
     { id: 'ovCapToggleKaomoji', label: '颜文字', syncEl: 'kaomojiEnabled', makeBody: (on) => ({ kaomoji: { enabled: on }, activePreset: '' }) },
     { id: 'ovCapToggleTts', label: '语音合成', syncEl: 'v2TtsEnabled', makeBody: (on) => ({ voice: { tts: { enabled: on } }, activePreset: '' }) },
-    { id: 'ovCapToggleProactive', label: '主动冒泡', syncEl: 'v2ProactiveEnabled', makeBody: (on) => ({ proactive: { enabled: on }, activePreset: '' }) },
+    { id: 'ovCapToggleProactive', label: '群聊冒泡', syncEl: 'v2ProactiveEnabled', makeBody: (on) => ({ proactive: { enabled: on }, activePreset: '' }) },
+    { id: 'ovCapToggleProactiveOwner', label: '私聊主动搭话', syncEl: 'v2ProactiveOwnerPrivate', makeBody: (on) => ({ proactive: { ownerPrivateEnabled: on }, activePreset: '' }) },
+    { id: 'ovCapToggleFactCheck', label: '基米求真', syncEl: 'v2FcEnabled', makeBody: (on) => ({ factCheck: { enabled: on }, activePreset: '' }) },
+    { id: 'ovCapToggleBurst', label: '多条连发', syncEl: 'v2BurstEnabled', makeBody: (on) => ({ send: { burstEnabled: on }, activePreset: '' }) },
   ];
   for (const s of specs) {
     const el = document.getElementById(s.id);
