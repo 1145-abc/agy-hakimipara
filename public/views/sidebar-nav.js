@@ -312,14 +312,10 @@
       var enabledIds = enabledCapsules.map(getCapsuleId);
       var vis = logic.computeModuleVisibility(enabledIds, {
         mode: state.mode,
-        maxVisible: logic.MAX_VISIBLE_CAPSULES,
-        expanded: Boolean(state.expandedByModule[modId]),
+        maxVisible: 99,
+        expanded: true,
         activeId: state.activeView,
       });
-
-      if (vis.autoExpandedForActive) {
-        state.expandedByModule[modId] = true;
-      }
 
       var shownSet = new Set(vis.shownIds);
       var canReorder = vis.shownIds.length >= 2;
@@ -333,19 +329,7 @@
       });
 
       var expandBtn = ensureExpandButton(groupEl);
-      if (state.mode === 'list' && vis.hasOverflow) {
-        expandBtn.hidden = false;
-        expandBtn.setAttribute('aria-expanded', String(vis.isExpanded));
-        expandBtn.classList.toggle('is-expanded', vis.isExpanded);
-        var labelEl = expandBtn.querySelector('.nav-expand-label');
-        if (labelEl) {
-          labelEl.textContent = vis.isExpanded
-            ? '收起多余胶囊'
-            : '展开更多 (+' + vis.hiddenCount + ')';
-        }
-      } else {
-        expandBtn.hidden = true;
-      }
+      if (expandBtn) expandBtn.hidden = true;
 
       if (state.mode === 'drawer') {
         var isCurrentDrawer = modId === state.activeDrawerModule;
@@ -359,7 +343,7 @@
       var countBadge = groupEl.querySelector('.nav-label-count');
       if (countBadge) {
         countBadge.textContent = String(enabledCapsules.length);
-        countBadge.hidden = enabledCapsules.length <= logic.MAX_VISIBLE_CAPSULES;
+        countBadge.hidden = true;
       }
     });
 
