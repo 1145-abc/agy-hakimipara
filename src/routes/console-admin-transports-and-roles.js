@@ -699,7 +699,10 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
         ok: true,
         config: safeWxCfg,
         health: snap,
-        whale: ctx.whaleWechatAdapter ? ctx.whaleWechatAdapter.getStatus({ consolePort }) : null,
+        whale: ctx.whaleWechatAdapter ? {
+          ...ctx.whaleWechatAdapter.getStatus({ consolePort }),
+          ...(ctx.whaleWechatAdapter.launcher ? { logs: ctx.whaleWechatAdapter.launcher.getLogs(100) } : {}),
+        } : null,
         status: ctx.wechatLauncher ? ctx.wechatLauncher.getStatus() : { running: false, pid: null, logCount: 0 },
         logs: ctx.wechatLauncher ? ctx.wechatLauncher.getLogs(120) : [],
         env: envInfo,

@@ -123,7 +123,7 @@ export function isSilentMarker(text) {
   return /^\s*\[SILENT\]\s*$/i.test(String(text ?? '').trim());
 }
 
-const SEND_TOOL_RE = /^mcp__(?:onebot|onebot-safe)__qq_(send_group_message|send_private_message|reply|send_burst|send_message|send_sticker|send_self_image|send_generated_image|send_web_image|codex_generate_image|speak|send_voice|share_music)$/;
+const SEND_TOOL_RE = /^mcp__(?:onebot|onebot-safe)__(?:qq_(?:send_group_message|send_private_message|reply|send_burst|send_message|send_sticker|send_self_image|send_generated_image|send_web_image|codex_generate_image|speak|send_voice|share_music)|wechat_(?:pat|send_file))$/;
 export function isSendToolName(name) {
   return SEND_TOOL_RE.test(String(name ?? ''));
 }

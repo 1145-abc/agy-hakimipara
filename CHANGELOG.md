@@ -12,6 +12,12 @@
 
 ## v4.1.1-beta.3 (2026-12-15)
 
+### 外部微信 4.x 桥托管启动器、Phase 2 出站闭环与多图看图防落盘修复
+- **外部微信 4.x 桥接托管启动器（`src/whale-bridge-launcher.js` / `public/partials/02-onboarding.html` / `public/views/onboarding.js`）**：只读自动扫描 `Webrige`（`wechatauto 1.3.0.2`）与 `whale_girl`（`1.2.10`），在 `<STATE_DIR>/whale-bridge-managed/` 下零侵入生成沙盒配置（默认 `WEBRIGE_UIA_ONLY = False` 后台零抢焦点发送），支持退出码 `7` 自动热拉起与脱敏运行日志环。
+- **微信 4.x Phase 2 出站队列与虚拟 OneBot 传输层（`src/whale-wechat-adapter.js`）**：补齐 `/api/stickers/{gate,pending,claim,ack,cancel}`、`/api/reminders/{due,ack}`、`/api/care{/due,/sent,}`、`/api/pat/ack` 与 `/api/wechat/whale/bridge-actions/{due,ack}`，并通过 `asOneBotTransport()` 无缝接入主桥多通道分发。
+- **防空头承诺护栏与微信专属 MCP 工具（`src/empty-promise-guard.js` / `src/onebot-mcp/extended-agent-tools.js`）**：拦截有口头承诺却漏调工具的空回复并触发单轮自动补救；新增 `wechat_pat`（微信拍一拍）与 `wechat_send_file`（受 `cat-workspace` / `brain` / `media-cache` 真实路径沙盒与敏感审计保护）。
+- **多图 MCP 内联预算与落盘看图放行（`src/media-normalize.js` / `src/client-ls-runner.js` `#68`）**：`qq_get_message_images` 引入 `120 KB` 总内联字节预算、零依赖纯 Node PNG 降采样兜底（`shrinkPngInPureNode`）与 `imageIndex` 单图高清放大；同步合入 `main` `#68` 允许当前会话对 MCP 卸载临时媒体 `media_*` 条件调用 `read_file`。
+
 ### 海豹核心（SealDice）兼容 0-Token 跑团骰娘底座
 - **海豹格式 JSON / YAML 牌堆引擎（`src/trpg-deck.js`）**：支持 `.draw` / `.draw keys` / `.draw list` / `.draw reload`，完整兼容 `::权重::` / `[::权重::]`、不放回子牌堆 `{牌组}` 与放回引用 `{%牌组}` / `#{DRAW-牌组}`、`_` 前缀隐藏子牌堆、`[1d6]` 内联骰表达式与 `{$t玩家}` 占位符；内置塔罗牌、今日运势、今天吃什么、调查线索牌堆，支持控制台可视化热导入与网页试抽。
 - **跨群多角色卡与自动群名片同步（`src/trpg-dice.js`）**：新增 `.pc`（`new` / `tag` / `load` / `save` / `list` / `show` / `del` / `unbind`）跨群角色卡实时血量/理智同步、`.st export` 标准导卡备份串导出、以及 `.sn`（`coc` / `dnd` / `auto` / `off` / 自定义模板）属性变动自动联动 OneBot `setGroupCard`。

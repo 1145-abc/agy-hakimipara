@@ -233,6 +233,73 @@ if (cfg.socialV2?.tools?.getForwardMsg !== false) {
     }
   );
   }
+
+  // ── 微信 4.x 原生拍一拍与工作区文件投递工具（净室实现） ─────────────────────
+  if (cfg.socialV2?.tools?.sendPoke !== false) {
+    server.tool(
+      'wechat_pat',
+      '在微信 4.x 会话中发送微信「拍一拍」（群聊或私聊）。群聊可传 targetUserId 指定要拍的群友昵称（省略则自动回拍最近发言人）；单拍不发文字时推荐顺带传 throughSeq 一步完成已读收尾。',
+      {
+        key: z.string().describe('微信会话 key，格式 wechat:group:ID 或 wechat:private:ID'),
+        token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+        targetUserId: z.union([z.string(), z.number()]).optional().describe('可选：群聊要拍的群友微信昵称（兼容 targetName 别名；省略则自动回拍最近发言人）'),
+        throughSeq: z.union([z.number(), z.string()]).optional().describe('可选：顺带确认已读的水位 readThroughSeq，单拍不说话时一步收尾'),
+      },
+      async ({ key, token, targetUserId, throughSeq }) => {
+        try {
+          const data = await agentApi('/api/socialV2/send-poke', {
+            method: 'POST',
+            body: JSON.stringify({
+              key,
+              targetUserId: targetUserId != null ? String(targetUserId) : '',
+              ...(throughSeq !== undefined && throughSeq !== null && String(throughSeq).trim() !== ''
+                ? { throughSeq: Number.isFinite(Number(throughSeq)) ? Number(throughSeq) : throughSeq }
+                : {}),
+            }),
+            headers: { 'x-agent-token': token },
+            timeoutMs: 60000,
+          });
+          return { content: [{ type: 'text', text: serializeModelData(data) }] };
+        } catch (error) {
+          return { content: [{ type: 'text', text: `微信拍一拍失败：${error?.message ?? error}` }], isError: true };
+        }
+      },
+    );
+  }
+
+  if (cfg.socialV2?.tools?.sendGeneratedImage !== false) {
+    server.tool(
+      'wechat_send_file',
+      '向当前微信 4.x 会话发送受控安全目录内的本地文件或高清原图（仅限 cat-workspace/、生图目录 brain/ 或 media-cache/ 下的非敏感文件，最大 25MB）。可选附带 caption 简短说明与 throughSeq 一步标已读收尾。',
+      {
+        key: z.string().describe('微信会话 key，格式 wechat:group:ID 或 wechat:private:ID'),
+        token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+        filePath: z.string().min(1).max(600).describe('待发送文件本地路径（支持 cat-workspace/ 相对路径或受控目录绝对路径）'),
+        fileName: z.string().max(96).optional().describe('可选：发到微信时展示的文件名'),
+        caption: z.string().max(300).optional().describe('可选：随文件一起发出的简短说明文字'),
+        throughSeq: z.union([z.number(), z.string()]).optional().describe('可选：传入快照 readThroughSeq 一步标已读收尾'),
+      },
+      async ({ key, token, filePath, fileName, caption, throughSeq }) => {
+        try {
+          const body = { key, filePath: String(filePath || '').trim() };
+          if (fileName) body.fileName = String(fileName).trim();
+          if (caption) body.caption = String(caption).trim();
+          if (throughSeq !== undefined && throughSeq !== null && String(throughSeq).trim() !== '') {
+            body.throughSeq = Number.isFinite(Number(throughSeq)) ? Number(throughSeq) : throughSeq;
+          }
+          const data = await agentApi('/api/socialV2/wechat-send-file', {
+            method: 'POST',
+            body: JSON.stringify(body),
+            headers: { 'x-agent-token': token },
+            timeoutMs: 120000,
+          });
+          return { content: [{ type: 'text', text: serializeModelData(data) }] };
+        } catch (error) {
+          return { content: [{ type: 'text', text: `发送微信文件失败：${error?.message ?? error}` }], isError: true };
+        }
+      },
+    );
+  }
 }
 
 export function registerScheduleNcmAndAdminTools({

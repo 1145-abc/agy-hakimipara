@@ -1,0 +1,993 @@
+/**
+ * 外部微信 4.x 桥接软件（whale_girl / Webrige）本机自动探测与无窗托管启动器
+ * (src/whale-bridge-launcher.js)
+ *
+ * 净室（Clean-Room）进程级外部托管实现，零外部仓库代码复制：
+ * 1. 用户自行在电脑安装独立的 `whale_girl` 或 `Webrige` 发行包；
+ * 2. 本模块只读扫描常见安装目录与卸载注册表项，识别其内置的 Python 运行时、bridge 模块入口与
+ *    wechatauto 驱动版本（如 Webrige 自带的 1.3.0.2 支持微信 4.2.0.53）；
+ * 3. 在哈基米自己的 `<STATE_DIR>/whale-bridge-managed/` 隔离沙箱内生成桥接 `config.json` 与净室引导脚本，
+ *    绝不修改用户原软件安装目录中的任何文件；
+ * 4. 通过 `WHALE_BOT_URL` 与 `WHALE_BOT_TOKEN` 环境变量直拉外部 Python `bridge` 进程连入哈基米网关，
+ *    绕过外部软件自带的启动器外壳与命名管道，完整保留零焦点后台发送（bg_sender）、表情包、图片/文件发送与语音转写，
+ *    并对退出码 7（微信重启/切号）与意外退出提供自动退避自愈及脱敏实时日志。
+ */
+
+import { spawn, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const MAX_LOG_LINES = 300;
+const CRASH_WINDOW_MS = 120_000;
+const MAX_CRASHES_IN_WINDOW = 5;
+const EXIT_WECHAT_RESTART = 7;
+const WEBRIGE_INNO_APP_ID = '{6FC1C8AC-DD8B-445D-8F32-F75F11A322B0}_is1';
+
+export const DEFAULT_WHALE_MANAGED_LAUNCHER_CONFIG = Object.freeze({
+  autoStart: false,
+  autoRestart: true,
+  installDir: '',
+  installPath: '',
+  preferredFlavor: 'auto', // 'auto' | 'webrige' | 'whale_girl'
+  account: '',
+  dbDir: '',
+  backgroundSend: true,
+  zeroFocusSend: true,
+  stickersEnabled: true,
+  voiceEnabled: true,
+});
+
+export function normalizeWhaleManagedLauncherConfig(raw = {}, existing = DEFAULT_WHALE_MANAGED_LAUNCHER_CONFIG) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const prev = existing && typeof existing === 'object' && !Array.isArray(existing)
+    ? existing
+    : DEFAULT_WHALE_MANAGED_LAUNCHER_CONFIG;
+  const pickBool = (k, def) => (src[k] !== undefined ? Boolean(src[k]) : (prev[k] !== undefined ? Boolean(prev[k]) : def));
+  const pickStr = (k, maxLen = 400) => String(src[k] !== undefined ? src[k] : (prev[k] ?? ''))
+    .replace(/[\r\n\0]/g, '')
+    .trim()
+    .slice(0, maxLen);
+  const rawInstallDir = src.installDir !== undefined
+    ? src.installDir
+    : (src.installPath !== undefined ? src.installPath : (prev.installDir ?? prev.installPath ?? ''));
+  const installDir = String(rawInstallDir).replace(/[\r\n\0]/g, '').trim().slice(0, 520);
+  const backgroundSend = src.backgroundSend !== undefined
+    ? Boolean(src.backgroundSend)
+    : (src.zeroFocusSend !== undefined
+      ? Boolean(src.zeroFocusSend)
+      : (prev.backgroundSend !== undefined ? Boolean(prev.backgroundSend) : (prev.zeroFocusSend !== undefined ? Boolean(prev.zeroFocusSend) : true)));
+  const stickersEnabled = src.stickersEnabled !== undefined
+    ? Boolean(src.stickersEnabled)
+    : (src.enableSticker !== undefined ? Boolean(src.enableSticker) : (prev.stickersEnabled !== undefined ? Boolean(prev.stickersEnabled) : true));
+  const voiceEnabled = src.voiceEnabled !== undefined
+    ? Boolean(src.voiceEnabled)
+    : (src.enableVoice !== undefined ? Boolean(src.enableVoice) : (prev.voiceEnabled !== undefined ? Boolean(prev.voiceEnabled) : true));
+  const rawFlavor = pickStr('preferredFlavor', 32).toLowerCase();
+  const preferredFlavor = ['auto', 'webrige', 'whale_girl'].includes(rawFlavor) ? rawFlavor : 'auto';
+  return {
+    autoStart: pickBool('autoStart', false),
+    autoRestart: pickBool('autoRestart', true),
+    installDir,
+    installPath: installDir,
+    preferredFlavor,
+    account: pickStr('account', 96),
+    dbDir: pickStr('dbDir', 520),
+    backgroundSend,
+    zeroFocusSend: backgroundSend,
+    stickersEnabled,
+    voiceEnabled,
+  };
+}
+
+function compareSemverLike(a = '', b = '') {
+  const pa = String(a || '').split(/[^0-9]+/).filter(Boolean).map(Number);
+  const pb = String(b || '').split(/[^0-9]+/).filter(Boolean).map(Number);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i += 1) {
+    const va = pa[i] || 0;
+    const vb = pb[i] || 0;
+    if (va !== vb) return va - vb;
+  }
+  return 0;
+}
+
+function isExecutableFile(p) {
+  if (!p) return false;
+  try {
+    const st = fs.statSync(p);
+    return st.isFile() && st.size > 0;
+  } catch {
+    return false;
+  }
+}
+
+function readDriverVersionFromMetadataFile(metaFile) {
+  try {
+    if (!fs.existsSync(metaFile)) return '';
+    const raw = fs.readFileSync(metaFile, 'utf8');
+    const m = /^Version:\s*([0-9][0-9A-Za-z._-]*)/m.exec(raw);
+    return m ? String(m[1]).trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+function probeWechatAutoDriverVersion(installRoot, pythonExe) {
+  const candidates = [];
+  if (pythonExe) {
+    const pyDir = path.dirname(pythonExe);
+    candidates.push(
+      path.join(pyDir, 'Lib', 'site-packages'),
+      path.join(path.dirname(pyDir), 'lib'),
+    );
+  }
+  if (installRoot) {
+    const vendorMeta = path.join(installRoot, 'vendor', 'wechatauto', 'dist-info', 'METADATA');
+    const directVer = readDriverVersionFromMetadataFile(vendorMeta);
+    if (directVer) return directVer;
+    candidates.push(
+      path.join(installRoot, 'runtime', 'python', 'Lib', 'site-packages'),
+      path.join(installRoot, 'python', 'Lib', 'site-packages'),
+    );
+  }
+  for (const spDir of candidates) {
+    try {
+      if (!fs.existsSync(spDir)) continue;
+      const entries = fs.readdirSync(spDir);
+      for (const name of entries) {
+        if (/^wechatauto(?:[-_]replica)?-.*\.dist-info$/i.test(name)) {
+          const ver = readDriverVersionFromMetadataFile(path.join(spDir, name, 'METADATA'));
+          if (ver) return ver;
+        }
+        if (/^python\d+\.\d+$/i.test(name)) {
+          const nestedSp = path.join(spDir, name, 'site-packages');
+          if (fs.existsSync(nestedSp)) {
+            for (const sub of fs.readdirSync(nestedSp)) {
+              if (/^wechatauto(?:[-_]replica)?-.*\.dist-info$/i.test(sub)) {
+                const ver = readDriverVersionFromMetadataFile(path.join(nestedSp, sub, 'METADATA'));
+                if (ver) return ver;
+              }
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+  return '';
+}
+
+/**
+ * 只读检查某个目录是否是有效的 `whale_girl` 或 `Webrige` 安装目录。
+ */
+export function inspectExternalBridgeDir(rawDir) {
+  const clean = String(rawDir || '').trim().replace(/^["']+|["']+$/g, '');
+  if (!clean) return null;
+  let root = path.resolve(clean);
+  try {
+    const st = fs.statSync(root);
+    if (st.isFile()) {
+      root = path.dirname(root);
+    } else if (!st.isDirectory()) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+
+  // 若用户直接填到了 .../bridge 子目录或 .../runtime/python 子目录，自动向上归一到软件根目录
+  if (path.basename(root).toLowerCase() === 'bridge' && fs.existsSync(path.join(root, '__main__.py'))) {
+    root = path.dirname(root);
+  } else if (
+    path.basename(root).toLowerCase() === 'python'
+    && (fs.existsSync(path.join(path.dirname(root), 'bridge', '__main__.py'))
+      || fs.existsSync(path.join(path.dirname(path.dirname(root)), 'bridge', '__main__.py')))
+  ) {
+    root = fs.existsSync(path.join(path.dirname(root), 'bridge', '__main__.py'))
+      ? path.dirname(root)
+      : path.dirname(path.dirname(root));
+  }
+
+  let bridgeParentDir = '';
+  if (fs.existsSync(path.join(root, 'bridge', '__main__.py')) && fs.existsSync(path.join(root, 'bridge', 'engine.py'))) {
+    bridgeParentDir = root;
+  } else if (
+    fs.existsSync(path.join(root, 'transport-source', 'bridge', '__main__.py'))
+    && fs.existsSync(path.join(root, 'transport-source', 'bridge', 'engine.py'))
+  ) {
+    bridgeParentDir = path.join(root, 'transport-source');
+  }
+  if (!bridgeParentDir) return null;
+
+  const isWebrige = Boolean(
+    fs.existsSync(path.join(root, 'Webrige.exe'))
+    || fs.existsSync(path.join(root, 'webrige.py'))
+    || fs.existsSync(path.join(root, 'bridge_entry.py'))
+    || fs.existsSync(path.join(root, 'python', 'python.exe'))
+    || fs.existsSync(path.join(root, 'python', 'bin', 'python3')),
+  );
+  const isWhaleGirl = Boolean(
+    fs.existsSync(path.join(root, 'WhaleLauncher.exe'))
+    || fs.existsSync(path.join(root, 'WhaleGirl.exe'))
+    || fs.existsSync(path.join(root, 'runtime', 'python', 'python.exe'))
+    || fs.existsSync(path.join(root, 'runtime', 'python', 'bin', 'python3')),
+  );
+
+  const pythonCandidates = [
+    path.join(root, 'python', 'python.exe'),
+    path.join(root, 'runtime', 'python', 'python.exe'),
+    path.join(root, 'python', 'bin', 'python3'),
+    path.join(root, 'python', 'bin', 'python'),
+    path.join(root, 'runtime', 'python', 'bin', 'python3'),
+    path.join(root, 'runtime', 'python', 'bin', 'python'),
+    path.join(root, '.venv', 'Scripts', 'python.exe'),
+    path.join(root, 'venv', 'Scripts', 'python.exe'),
+    path.join(root, '.venv', 'bin', 'python3'),
+    path.join(root, '.venv', 'bin', 'python'),
+  ];
+  const pythonExe = pythonCandidates.find(isExecutableFile) || '';
+  if (!pythonExe) return null;
+
+  const flavor = isWebrige && !isWhaleGirl
+    ? 'webrige'
+    : (isWhaleGirl && !isWebrige ? 'whale_girl' : (pythonExe.includes(`${path.sep}runtime${path.sep}`) ? 'whale_girl' : 'webrige'));
+  const wechatautoVersion = probeWechatAutoDriverVersion(root, pythonExe);
+  const hasBgSender = fs.existsSync(path.join(bridgeParentDir, 'bridge', 'bg_sender.py'));
+  const hasStickerMixin = fs.existsSync(path.join(bridgeParentDir, 'bridge', 'sticker_mixin.py'));
+  const hasVoiceMixin = fs.existsSync(path.join(bridgeParentDir, 'bridge', 'voice_mixin.py'));
+
+  return {
+    ok: true,
+    flavor,
+    label: flavor === 'webrige' ? 'Webrige' : 'whale_girl',
+    installRoot: root,
+    bridgeParentDir,
+    bridgePkgDir: path.join(bridgeParentDir, 'bridge'),
+    pythonExe,
+    wechatautoVersion: wechatautoVersion || '',
+    driverVersion: wechatautoVersion || '',
+    capabilities: {
+      bgSender: hasBgSender,
+      stickers: hasStickerMixin,
+      voice: hasVoiceMixin,
+    },
+    id: createHash('sha256').update(`${flavor}:${root}`).digest('hex').slice(0, 10),
+  };
+}
+
+function queryWindowsUninstallLocations() {
+  if (process.platform !== 'win32') return [];
+  const found = [];
+  const regRoots = [
+    'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+    'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+    'HKLM\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+  ];
+  for (const base of regRoots) {
+    try {
+      const exactKey = `${base}\\${WEBRIGE_INNO_APP_ID}`;
+      const out = execFileSync('reg', ['query', exactKey, '/v', 'InstallLocation'], {
+        encoding: 'utf8',
+        timeout: 1200,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      const m = /InstallLocation\s+REG_SZ\s+(.+)/i.exec(out);
+      if (m?.[1]?.trim()) found.push(m[1].trim());
+    } catch {}
+  }
+  return found;
+}
+
+/**
+ * 扫描本机已安装的 `whale_girl` / `Webrige` 目录列表。
+ */
+export function detectExternalWechatBridges({
+  customDir = '',
+  preferredFlavor = 'auto',
+  extraSearchDirs = [],
+  includeSystemScan = true,
+} = {}) {
+  const rawCandidates = [];
+  const seenResolved = new Set();
+  const pushCandidate = (p) => {
+    const s = String(p || '').trim();
+    if (!s) return;
+    rawCandidates.push(s);
+  };
+
+  if (customDir) pushCandidate(customDir);
+  for (const d of (Array.isArray(extraSearchDirs) ? extraSearchDirs : [])) pushCandidate(d);
+
+  if (includeSystemScan) {
+    const home = os.homedir();
+    const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+    const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+    const programFilesX86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+
+    for (const regDir of queryWindowsUninstallLocations()) pushCandidate(regDir);
+
+    const standardParents = [
+      path.join(localAppData, 'Programs'),
+      localAppData,
+      programFiles,
+      programFilesX86,
+      home,
+      path.join(home, 'Desktop'),
+      path.join(home, 'Downloads'),
+      path.join(home, 'Documents'),
+    ];
+    const directNames = ['Webrige', 'webrige', 'whale-girl', 'whale_girl', 'WhaleGirl', 'whale-girl-win'];
+    for (const parent of standardParents) {
+      for (const dn of directNames) {
+        pushCandidate(path.join(parent, dn));
+      }
+      try {
+        if (fs.existsSync(parent)) {
+          for (const entry of fs.readdirSync(parent)) {
+            if (/^(?:whale[-_]?girl|webrige)/i.test(entry)) {
+              pushCandidate(path.join(parent, entry));
+            }
+          }
+        }
+      } catch {}
+    }
+
+    if (process.platform === 'win32') {
+      for (const drive of ['C:', 'D:', 'E:', 'F:', 'G:']) {
+        const driveRoot = `${drive}\\`;
+        try {
+          if (!fs.existsSync(driveRoot)) continue;
+          for (const entry of fs.readdirSync(driveRoot)) {
+            if (/^(?:whale[-_]?girl|webrige)/i.test(entry)) {
+              pushCandidate(path.join(driveRoot, entry));
+            }
+          }
+          for (const sub of ['Programs', 'Tools', 'Softwares', 'AI']) {
+            const subDir = path.join(driveRoot, sub);
+            if (!fs.existsSync(subDir)) continue;
+            for (const entry of fs.readdirSync(subDir)) {
+              if (/^(?:whale[-_]?girl|webrige)/i.test(entry)) {
+                pushCandidate(path.join(subDir, entry));
+              }
+            }
+          }
+        } catch {}
+      }
+    }
+  }
+
+  const detected = [];
+  const normalizedCustom = customDir ? path.resolve(String(customDir).trim()) : '';
+  for (const cand of rawCandidates) {
+    const info = inspectExternalBridgeDir(cand);
+    if (!info) continue;
+    const realKey = info.installRoot.toLowerCase();
+    if (seenResolved.has(realKey)) continue;
+    seenResolved.add(realKey);
+    info.isCustomMatch = Boolean(
+      normalizedCustom && (info.installRoot === normalizedCustom || normalizedCustom.startsWith(info.installRoot + path.sep)),
+    );
+    detected.push(info);
+  }
+
+  detected.sort((a, b) => {
+    if (a.isCustomMatch !== b.isCustomMatch) return a.isCustomMatch ? -1 : 1;
+    if (preferredFlavor && preferredFlavor !== 'auto') {
+      const aPref = a.flavor === preferredFlavor;
+      const bPref = b.flavor === preferredFlavor;
+      if (aPref !== bPref) return aPref ? -1 : 1;
+    }
+    const verCmp = compareSemverLike(b.wechatautoVersion, a.wechatautoVersion);
+    if (verCmp !== 0) return verCmp;
+    if (a.flavor !== b.flavor) return a.flavor === 'webrige' ? -1 : 1;
+    return a.installRoot.localeCompare(b.installRoot);
+  });
+
+  return detected;
+}
+
+/**
+ * 生成 100% 净室的哈基米托管引导脚本：
+ * - 不触碰用户原安装目录，把配置与日志全部重定向到哈基米 `<STATE_DIR>/whale-bridge-managed/`；
+ * - 即使托管的是 `Webrige` 安装目录，也直接拉起其完整 `bridge` 包并保持 `WEBRIGE_UIA_ONLY = False`（解锁零焦点后台发送、表情包与提醒能力）；
+ * - 启动轻量级辅助轮询线程对接哈基米 `/api/wechat/whale/bridge-actions/{due,ack}`，支持 `wechat_send_file` 发送任意文档/图片及异步 `wechat_pat` 拍一拍。
+ */
+export function buildHakimiBridgeBootstrapPy() {
+  return `#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""AGY Hakimi Clean-Room Managed Bootstrap for External WeChat 4.x Bridge."""
+import json
+import os
+import sys
+import threading
+import time
+import urllib.request
+
+def _bootstrap():
+    install_root = os.environ.get("HAKIMI_INSTALL_ROOT", "").strip()
+    bridge_parent = os.environ.get("HAKIMI_BRIDGE_PARENT", "").strip() or install_root
+    managed_root = os.environ.get("HAKIMI_MANAGED_ROOT", "").strip()
+    bot_url = os.environ.get("WHALE_BOT_URL", "").strip()
+    bot_token = os.environ.get("WHALE_BOT_TOKEN", "").strip()
+    bg_send_on = os.environ.get("HAKIMI_BG_SEND", "1").strip() != "0"
+
+    if not bridge_parent or not managed_root:
+        sys.stderr.write("[hakimi-boot] missing HAKIMI_BRIDGE_PARENT or HAKIMI_MANAGED_ROOT\\n")
+        sys.exit(2)
+
+    for p in (os.path.join(bridge_parent, "bridge"), bridge_parent, install_root):
+        if p and os.path.isdir(p) and p not in sys.path:
+            sys.path.insert(0, p)
+    examples_dir = os.path.join(install_root, "examples")
+    if os.path.isdir(examples_dir) and examples_dir not in sys.path:
+        sys.path.append(examples_dir)
+    vendor_dir = os.path.join(install_root, "vendor")
+    if os.path.isdir(vendor_dir) and vendor_dir not in sys.path:
+        sys.path.insert(0, vendor_dir)
+
+    data_dir = os.path.join(managed_root, "data")
+    os.makedirs(data_dir, exist_ok=True)
+    cfg_path = os.path.join(data_dir, "config.json")
+    with open(cfg_path, "r", encoding="utf-8") as f:
+        managed_cfg = json.load(f)
+
+    import bridge.config as bcfg
+    import bridge.log as blog
+    import bridge.engine as bengine
+    import bridge.app as bapp
+
+    bcfg.ROOT = managed_root
+    bengine.ROOT = managed_root
+    bengine.CONFIG_PATH = cfg_path
+    bcfg.configure(managed_root, managed_cfg)
+    blog.configure(os.path.join(data_dir, "bridge.log"))
+    if hasattr(bengine, "G"):
+        setattr(bengine.G, "WEBRIGE_UIA_ONLY", not bg_send_on)
+    if hasattr(bengine, "reload_config"):
+        bengine.reload_config(managed_cfg)
+
+    base_api = bot_url.split("/webhook/wechat")[0].rstrip("/") if "/webhook/wechat" in bot_url else ""
+    if base_api:
+        t = threading.Thread(
+            target=_aux_action_poller,
+            args=(base_api, bot_token, bengine),
+            name="hakimi-aux-outbox",
+            daemon=True,
+        )
+        t.start()
+
+    bapp.main()
+
+def _http_json(url, token, payload=None):
+    headers = {
+        "x-whale-bridge": "1",
+        "accept": "application/json",
+    }
+    if token:
+        headers["x-bot-token"] = token
+    data = None
+    method = "GET"
+    if payload is not None:
+        method = "POST"
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers["content-type"] = "application/json; charset=utf-8"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+        return json.loads(raw) if raw.strip() else {}
+
+def _aux_action_poller(base_api, token, bengine):
+    due_url = base_api + "/api/wechat/whale/bridge-actions/due"
+    ack_url = base_api + "/api/wechat/whale/bridge-actions/ack"
+    while True:
+        time.sleep(2.2)
+        try:
+            g = getattr(bengine, "G", None)
+            rt = getattr(g, "RUNTIME", None) if g is not None else None
+            if rt is None:
+                continue
+            res = _http_json(due_url, token, None)
+            items = res.get("items") if isinstance(res, dict) else None
+            if not items:
+                continue
+            ui_lock = getattr(g, "UI_LOCK", None)
+            for item in items:
+                act_id = str(item.get("id") or "").strip()
+                kind = str(item.get("kind") or "").strip()
+                chat = str(item.get("chat") or "").strip()
+                wxid = str(item.get("chatUsername") or "").strip()
+                if not act_id:
+                    continue
+                ok = False
+                err_msg = ""
+                try:
+                    if kind == "send_file":
+                        fpath = str(item.get("path") or "").strip()
+                        if not fpath or not os.path.isfile(fpath):
+                            raise RuntimeError("file_not_found")
+                        gui = getattr(rt, "gui", None)
+                        if gui is None or not hasattr(gui, "send_file"):
+                            raise RuntimeError("gui_send_file_unavailable")
+                        who = chat or wxid
+                        if ui_lock is not None:
+                            with ui_lock:
+                                sent_res = gui.send_file(fpath, who) if who else gui.send_file(fpath)
+                        else:
+                            sent_res = gui.send_file(fpath, who) if who else gui.send_file(fpath)
+                        ok = bool(sent_res is not False)
+                        if not ok:
+                            err_msg = "send_file_returned_false"
+                    elif kind == "pat":
+                        pat_id = str(item.get("patId") or act_id).strip()
+                        if hasattr(rt, "send_pat"):
+                            ok = bool(rt.send_pat(chat or wxid, wxid, pat_id))
+                            if not ok:
+                                err_msg = "send_pat_returned_false"
+                        else:
+                            err_msg = "send_pat_unavailable"
+                    else:
+                        err_msg = "unknown_action_kind"
+                except Exception as exc:
+                    ok = False
+                    err_msg = str(exc)[:180]
+                try:
+                    _http_json(ack_url, token, {"id": act_id, "ok": ok, "error": err_msg})
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+if __name__ == "__main__":
+    _bootstrap()
+`;
+}
+
+export function createWhaleBridgeLauncher({
+  stateDir,
+  getWhaleConfig = () => ({}),
+  getWechatConfig = () => ({}),
+  getOwnerWxids = () => [],
+  getBotEndpointUrl = () => '',
+  redactText = (s) => String(s || ''),
+  extraSearchDirs = [],
+  includeSystemScan = true,
+  spawnImpl = spawn,
+  log = () => {},
+} = {}) {
+  const managedRoot = path.resolve(stateDir, 'whale-bridge-managed');
+  const managedDataDir = path.join(managedRoot, 'data');
+  const managedConfigFile = path.join(managedDataDir, 'config.json');
+  const stickerOutboxDir = path.join(managedRoot, 'stickers-outbox');
+  const fileOutboxDir = path.join(managedRoot, 'files-outbox');
+  const bootScriptPath = path.join(managedRoot, 'hakimi_bridge_boot.py');
+
+  let child = null;
+  let desiredRunning = false;
+  let stoppingPromise = null;
+  let restartTimer = null;
+  let crashTimestamps = [];
+  let activeInstall = null;
+  let status = {
+    running: false,
+    pid: null,
+    startedAt: null,
+    lastExitAt: null,
+    lastExitCode: null,
+    lastSignal: null,
+    lastError: '',
+    restartCount: 0,
+    wechatRestartRecoveries: 0,
+  };
+  const logRing = [];
+
+  function pushLog(stream, line) {
+    const clean = redactText(String(line ?? '').replace(/\r$/, '')).slice(0, 800);
+    if (!clean.trim()) return;
+    logRing.push({
+      ts: Date.now(),
+      stream,
+      text: clean,
+    });
+    if (logRing.length > MAX_LOG_LINES) {
+      logRing.splice(0, logRing.length - MAX_LOG_LINES);
+    }
+  }
+
+  function clearRestartTimer() {
+    if (restartTimer) {
+      clearTimeout(restartTimer);
+      restartTimer = null;
+    }
+  }
+
+  function ensureManagedDirs() {
+    fs.mkdirSync(managedDataDir, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(stickerOutboxDir, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(fileOutboxDir, { recursive: true, mode: 0o700 });
+  }
+
+  function readManagedLauncherCfg() {
+    const wCfg = getWhaleConfig() || {};
+    return normalizeWhaleManagedLauncherConfig(wCfg.managedLauncher);
+  }
+
+  function detectInstallations({ customDir = '' } = {}) {
+    const mCfg = readManagedLauncherCfg();
+    const effCustom = String(customDir || mCfg.installDir || '').trim();
+    return detectExternalWechatBridges({
+      customDir: effCustom,
+      preferredFlavor: mCfg.preferredFlavor,
+      extraSearchDirs,
+      includeSystemScan,
+    });
+  }
+
+  function writeManagedBridgeFiles(selectedInstall, wCfg, mCfg) {
+    ensureManagedDirs();
+    const wxCfg = getWechatConfig() || {};
+    const selfName = String(wxCfg.selfName || '微信哈基米').trim() || '微信哈基米';
+    const ownerWxids = (Array.isArray(getOwnerWxids()) ? getOwnerWxids() : [])
+      .map((x) => String(x || '').trim())
+      .filter(Boolean);
+
+    const bridgeCfgPayload = {
+      gateway: {
+        wechat: {
+          enabled: true,
+          inboundToken: String(wCfg.inboundToken || ''),
+        },
+      },
+      persona: {
+        name: selfName,
+        aliases: [selfName],
+        master: {
+          wxids: ownerWxids,
+        },
+      },
+      wechat: {
+        account: mCfg.account || '',
+        dbDir: mCfg.dbDir || '',
+        accountGuard: Boolean(mCfg.account),
+        backgroundSend: mCfg.backgroundSend !== false,
+        bgSend: {
+          enabled: mCfg.backgroundSend !== false,
+          fallback: true,
+        },
+        keyboardFallback: true,
+        pipelineWorkers: 4,
+        lowBatteryPercent: 0,
+      },
+      chat: {
+        messageSettleMs: 1100,
+        groupMaxBatchWaitMs: 4200,
+      },
+      care: {
+        enabled: true,
+        quietAfterMinutes: 20,
+      },
+      features: {
+        stickers: mCfg.stickersEnabled !== false,
+        pat: true,
+      },
+      sticker: {
+        dir: stickerOutboxDir,
+        collectReceived: false,
+      },
+      voice: {
+        enabled: mCfg.voiceEnabled !== false,
+      },
+    };
+
+    fs.writeFileSync(managedConfigFile, `${JSON.stringify(bridgeCfgPayload, null, 2)}\n`, {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    fs.writeFileSync(bootScriptPath, buildHakimiBridgeBootstrapPy(), {
+      encoding: 'utf8',
+      mode: 0o700,
+    });
+    return { managedConfigFile, bootScriptPath, selectedInstall };
+  }
+
+  function attachStreamLines(readable, streamName) {
+    if (!readable) return;
+    let buf = '';
+    readable.setEncoding?.('utf8');
+    readable.on('data', (chunk) => {
+      buf += String(chunk);
+      const parts = buf.split(/\n/);
+      buf = parts.pop() ?? '';
+      for (const line of parts) pushLog(streamName, line);
+    });
+    readable.on('end', () => {
+      if (buf) {
+        pushLog(streamName, buf);
+        buf = '';
+      }
+    });
+  }
+
+  async function start({ manual = false, consolePort = 3120 } = {}) {
+    clearRestartTimer();
+    const wCfg = getWhaleConfig() || {};
+    const mCfg = readManagedLauncherCfg();
+
+    if (!wCfg.enabled) {
+      status.lastError = '请先勾选启用「微信 4.x / Docker Webhook 兼容网关」后再启动托管桥';
+      return { ok: false, error: status.lastError, status: getStatus() };
+    }
+    if (!wCfg.inboundToken || String(wCfg.inboundToken).length < 12) {
+      status.lastError = '网关尚未生成有效桥接鉴权令牌（inboundToken），请先保存一次网关配置';
+      return { ok: false, error: status.lastError, status: getStatus() };
+    }
+    if (child && status.running) {
+      return { ok: true, alreadyRunning: true, status: getStatus() };
+    }
+
+    const candidates = detectInstallations();
+    if (mCfg.installDir && !candidates.some((c) => c.isCustomMatch)) {
+      const inspected = inspectExternalBridgeDir(mCfg.installDir);
+      if (!inspected) {
+        status.lastError = `指定的安装目录无效（未找到内置 Python 与 bridge 模块）：${mCfg.installDir}`;
+        return { ok: false, error: status.lastError, status: getStatus() };
+      }
+      candidates.unshift(inspected);
+    }
+    const chosen = candidates[0] || null;
+    if (!chosen) {
+      status.lastError = '未在本机自动探测到 whale_girl 或 Webrige 安装目录，请先安装其中任意一款软件或手动填入其目录路径';
+      return { ok: false, error: status.lastError, status: getStatus() };
+    }
+
+    const botUrl = String(getBotEndpointUrl({ consolePort }) || '').trim();
+    if (!botUrl) {
+      status.lastError = '无法解析本机 WHALE_BOT_URL 接入地址';
+      return { ok: false, error: status.lastError, status: getStatus() };
+    }
+
+    if (manual) crashTimestamps = [];
+    desiredRunning = true;
+    activeInstall = chosen;
+    writeManagedBridgeFiles(chosen, wCfg, mCfg);
+
+    let proc;
+    try {
+      proc = spawnImpl(chosen.pythonExe, ['-u', bootScriptPath], {
+        cwd: managedRoot,
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: {
+          ...process.env,
+          PYTHONIOENCODING: 'utf-8',
+          PYTHONUTF8: '1',
+          WHALE_BOT_URL: botUrl,
+          WHALE_BOT_TOKEN: String(wCfg.inboundToken),
+          WHALE_DATA_HOME: managedDataDir,
+          WHALE_CONTROL_STDIN: '1',
+          HAKIMI_INSTALL_ROOT: chosen.installRoot,
+          HAKIMI_BRIDGE_PARENT: chosen.bridgeParentDir,
+          HAKIMI_MANAGED_ROOT: managedRoot,
+          HAKIMI_BG_SEND: mCfg.backgroundSend !== false ? '1' : '0',
+        },
+      });
+    } catch (err) {
+      status.running = false;
+      status.pid = null;
+      status.lastError = `启动外部微信 4.x 桥失败: ${err?.message ?? err}`;
+      pushLog('sys', status.lastError);
+      log(`[whale-launcher] ${status.lastError}`);
+      return { ok: false, error: status.lastError, status: getStatus() };
+    }
+
+    child = proc;
+    status.running = true;
+    status.pid = proc.pid ?? null;
+    status.startedAt = Date.now();
+    status.lastError = '';
+    const verNote = chosen.wechatautoVersion ? ` · wechatauto ${chosen.wechatautoVersion}` : '';
+    pushLog('sys', `已托管拉起 ${chosen.label} 微信 4.x 桥 (PID=${proc.pid ?? '?'}${verNote}) -> ${botUrl}`);
+    log(`[whale-launcher] 已后台托管拉起 ${chosen.label} (PID=${proc.pid ?? '?'}${verNote}, dir=${chosen.installRoot})`);
+
+    attachStreamLines(proc.stdout, 'out');
+    attachStreamLines(proc.stderr, 'err');
+
+    proc.on('error', (err) => {
+      status.lastError = `进程运行错误: ${err?.message ?? err}`;
+      pushLog('err', status.lastError);
+      log(`[whale-launcher] ${status.lastError}`);
+    });
+
+    proc.on('exit', (code, signal) => {
+      if (child === proc) child = null;
+      status.running = false;
+      status.pid = null;
+      status.lastExitAt = Date.now();
+      status.lastExitCode = code;
+      status.lastSignal = signal || null;
+      pushLog('sys', `外部微信 4.x 桥已退出 (code=${code ?? 'null'}, signal=${signal ?? 'none'})`);
+
+      const latestWhaleCfg = getWhaleConfig() || {};
+      const latestManagedCfg = readManagedLauncherCfg();
+      if (!desiredRunning || !latestWhaleCfg.enabled || latestManagedCfg.autoRestart === false) {
+        return;
+      }
+
+      // 退出码 7 为外部桥检测到微信重启或切换账号的主动重连信号，不计入崩溃熔断
+      if (code === EXIT_WECHAT_RESTART) {
+        status.wechatRestartRecoveries += 1;
+        pushLog('sys', '检测到微信客户端重启/切号信号 (exit=7)，2.5s 后自动重连微信 4.x 桥…');
+        clearRestartTimer();
+        restartTimer = setTimeout(() => {
+          restartTimer = null;
+          if (desiredRunning) void start({ manual: false, consolePort });
+        }, 2500);
+        restartTimer.unref?.();
+        return;
+      }
+
+      const now = Date.now();
+      crashTimestamps = crashTimestamps.filter((t) => now - t < CRASH_WINDOW_MS);
+      crashTimestamps.push(now);
+      if (crashTimestamps.length > MAX_CRASHES_IN_WINDOW) {
+        desiredRunning = false;
+        status.lastError = '外部微信 4.x 桥在 2 分钟内连续退出超过 5 次，已暂停自动重启（请确认桌面微信 4.x 已登录且版本受支持）';
+        pushLog('err', status.lastError);
+        log(`[whale-launcher] ${status.lastError}`);
+        return;
+      }
+
+      const delayMs = Math.min(20_000, 2000 * crashTimestamps.length);
+      status.restartCount += 1;
+      pushLog('sys', `将在 ${Math.round(delayMs / 1000)}s 后自动重启微信 4.x 桥（第 ${status.restartCount} 次）…`);
+      clearRestartTimer();
+      restartTimer = setTimeout(() => {
+        restartTimer = null;
+        if (desiredRunning) void start({ manual: false, consolePort });
+      }, delayMs);
+      restartTimer.unref?.();
+    });
+
+    return { ok: true, selectedInstall: chosen, status: getStatus() };
+  }
+
+  async function stop() {
+    desiredRunning = false;
+    clearRestartTimer();
+    if (!child) {
+      status.running = false;
+      status.pid = null;
+      return { ok: true, alreadyStopped: true, status: getStatus() };
+    }
+    if (stoppingPromise) return stoppingPromise;
+
+    const proc = child;
+    const pid = proc.pid;
+    pushLog('sys', `正在平滑关闭托管微信 4.x 桥 (PID=${pid ?? '?'})…`);
+
+    stoppingPromise = new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        stoppingPromise = null;
+        status.running = false;
+        status.pid = null;
+        resolve({ ok: true, status: getStatus() });
+      };
+
+      proc.once('exit', finish);
+
+      try {
+        if (proc.stdin && !proc.stdin.destroyed) {
+          proc.stdin.write('{"type":"shutdown"}\n');
+          proc.stdin.end();
+        }
+      } catch {}
+
+      const killFallback = setTimeout(() => {
+        if (settled) return;
+        try {
+          if (process.platform === 'win32' && pid) {
+            const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+              windowsHide: true,
+              stdio: 'ignore',
+            });
+            killer.on('error', () => {
+              try { proc.kill(); } catch {}
+            });
+          } else {
+            proc.kill('SIGTERM');
+          }
+        } catch {}
+      }, 1800);
+      killFallback.unref?.();
+
+      const hardDeadline = setTimeout(() => {
+        if (!settled) {
+          try { proc.kill('SIGKILL'); } catch {}
+          finish();
+        }
+      }, 4500);
+      hardDeadline.unref?.();
+    });
+
+    return stoppingPromise;
+  }
+
+  async function restart({ consolePort = 3120 } = {}) {
+    await stop();
+    crashTimestamps = [];
+    return start({ manual: true, consolePort });
+  }
+
+  function clearLogs() {
+    logRing.length = 0;
+    return { ok: true };
+  }
+
+  function getLogs(maxLines = 160) {
+    const lim = Math.max(1, Math.min(MAX_LOG_LINES, Number(maxLines) || 160));
+    return logRing.slice(-lim);
+  }
+
+  function detect({ customPath = '', customDir = '' } = {}) {
+    const candidates = detectInstallations({ customDir: String(customPath || customDir || '').trim() });
+    return {
+      ok: candidates.length > 0,
+      preferred: candidates[0] || null,
+      candidates,
+    };
+  }
+
+  function getStatus({ includeLogs = true, probeInstalls = false } = {}) {
+    ensureManagedDirs();
+    const mCfg = readManagedLauncherCfg();
+    const detectedList = probeInstalls ? detectInstallations() : (activeInstall ? [activeInstall] : []);
+    const currentInst = activeInstall || detectedList[0] || null;
+    return {
+      config: mCfg,
+      running: Boolean(child && status.running),
+      pid: status.pid,
+      startedAt: status.startedAt,
+      lastExitAt: status.lastExitAt,
+      lastExitCode: status.lastExitCode,
+      lastSignal: status.lastSignal,
+      lastError: status.lastError,
+      restartCount: status.restartCount,
+      wechatRestartRecoveries: status.wechatRestartRecoveries,
+      activeInstall: currentInst,
+      activeFlavor: currentInst?.flavor || '',
+      activeDriverVersion: currentInst?.wechatautoVersion || '',
+      activeInstallRoot: currentInst?.installRoot || '',
+      activePythonExe: currentInst?.pythonExe || '',
+      managedStateDir: managedRoot,
+      ...(probeInstalls ? {
+        detectedInstalls: detectedList,
+        detected: { ok: detectedList.length > 0, preferred: detectedList[0] || null, candidates: detectedList },
+      } : {}),
+      managedDirs: {
+        stickerOutboxDir,
+        fileOutboxDir,
+      },
+      logCount: logRing.length,
+      ...(includeLogs ? { logs: getLogs(160) } : {}),
+    };
+  }
+
+  return {
+    managedRoot,
+    stickerOutboxDir,
+    fileOutboxDir,
+    detect,
+    detectInstallations,
+    inspectExternalBridgeDir,
+    start,
+    stop,
+    restart,
+    clearLogs,
+    getLogs,
+    getStatus,
+  };
+}

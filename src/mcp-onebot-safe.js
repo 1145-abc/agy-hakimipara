@@ -262,6 +262,8 @@ const TOOL_CONFIG_FLAGS = {
   qq_compose_music: 'composeMusic',
   bili_read_video: 'biliReadVideo',
   bili_search_videos: 'biliSearchVideos',
+  wechat_pat: 'sendPoke',
+  wechat_send_file: 'sendGeneratedImage',
 };
 const disabledTools = [];
 // 别名必须同时出现在 schema 与规范化入口中，否则 Zod 会先把它丢弃。
@@ -275,7 +277,9 @@ const TOOL_ARGUMENT_ALIASES = {
   },
   qq_get_message_detail: { key: ['target'], messageId: ['id', 'msgId', 'seq'] },
   qq_get_forward_msg: { key: ['target'], id: ['forwardId', 'messageId', 'msgId'] },
-  qq_get_message_images: { key: ['target'], messageId: ['id', 'msgId', 'seq'] },
+  qq_get_message_images: { key: ['target'], messageId: ['id', 'msgId', 'seq'], imageIndex: ['index'] },
+  wechat_pat: { key: ['target'], targetUserId: ['targetName', 'userId', 'uid', 'to'], throughSeq: ['readThroughSeq', 'seq'] },
+  wechat_send_file: { key: ['target'], filePath: ['path', 'file'], throughSeq: ['readThroughSeq', 'seq'] },
   qq_get_message_video: { key: ['target'], messageId: ['id', 'msgId', 'seq'] },
   qq_get_message_audio: { key: ['target'], messageId: ['id', 'msgId', 'seq'] },
   qq_react_emoji: { key: ['target'], messageId: ['id', 'msgId', 'seq'] },
@@ -452,6 +456,8 @@ const GROUP_ACTION_TOOL_CATEGORY = new Map([
   ['qq_reminder_add', 'reminder'],
   ['qq_reminder_remove', 'reminder'],
   ['qq_send_poke', 'poke'],
+  ['wechat_pat', 'poke'],
+  ['wechat_send_file', 'imageGen'],
   ['qq_collect_sticker', 'stickerOp'],
   ['qq_sticker_note', 'stickerOp'],
   ['qq_set_sticker_remark', 'stickerOp'],
@@ -503,7 +509,9 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
   qq_get_history_context: '按历史 eventId 还原前后对话上下文，或按 beforeId 向前翻页。',
   qq_get_message_detail: '按 messageId 或 seq 查看单条消息的发送者、引用与正文摘要。',
   qq_get_group_members: '查询当前群成员列表（userId、昵称、群名片）。',
-  qq_get_message_images: '查看消息中的图片或表情（动图自动拼网格返回图像块）。',
+  qq_get_message_images: '查看消息中的图片或表情（多图自动总体积预算压缩防落盘；可选传 imageIndex=1..N 单张放大高清细看）。',
+  wechat_pat: '在微信 4.x 会话发送拍一拍（群聊可传 targetUserId 填昵称，传 throughSeq 一步收尾）。',
+  wechat_send_file: '向微信 4.x 会话发送 cat-workspace/ 或生图目录下的本地文件/图片（支持 caption 与 throughSeq）。',
   qq_get_message_video: '提取消息短视频（默认返回受控 mp4 filePath 供 read_file 原生观看，或 mode="grid" 看九宫格）。',
   qq_get_message_audio: '提取消息语音转写及受控音频 filePath（供 read_file 原生收听）。',
   qq_get_forward_msg: '读取合并转发聊天记录及其中包含的图片。',
@@ -690,6 +698,7 @@ const BOOT_REMOTE_TASK_ACTIVE = detectDefaultRemoteTaskActive(cfg);
 const BOOT_GROUP_ADMIN_ACTIVE = detectDefaultGroupAdminActive();
 const BOOT_QZONE_ACTIVE = detectDefaultQzoneActive(cfg);
 const BOOT_COMPOSER_ACTIVE = detectDefaultComposerActive();
+const BOOT_WHALE_WECHAT_ACTIVE = Boolean(cfg?.wechat?.whaleWebhook?.enabled === true);
 
 export function resolveMcpToolRegistrationPolicy(name, {
   selfKey = SELF_KEY,
@@ -708,6 +717,7 @@ export function resolveMcpToolRegistrationPolicy(name, {
   groupAdminActive = BOOT_GROUP_ADMIN_ACTIVE,
   qzoneActive = BOOT_QZONE_ACTIVE,
   composerActive = BOOT_COMPOSER_ACTIVE,
+  whaleWechatActive = BOOT_WHALE_WECHAT_ACTIVE,
 } = {}) {
   const normSelf = canonicalKey(selfKey) || String(selfKey || '').trim().toLowerCase();
   const normProfile = String(mcpProfile || '').trim().toLowerCase();
@@ -741,6 +751,14 @@ export function resolveMcpToolRegistrationPolicy(name, {
   }
   if (name === 'qq_compose_music' && !composerActive) {
     return { allowed: false, reason: 'composerPhysicalOff', profile: effectiveProfile };
+  }
+  if (String(name || '').startsWith('wechat_')) {
+    if (normSelf && !normSelf.startsWith('wechat:')) {
+      return { allowed: false, reason: 'wechatOnlySession', profile: effectiveProfile };
+    }
+    if (effectiveProfile === 'client_ls_slim' && !normSelf && !whaleWechatActive) {
+      return { allowed: false, reason: 'clientLsSlimWechatIdle', profile: effectiveProfile };
+    }
   }
 
   if ((isGroupSelf || forceGroupProfile) && effectiveProfile !== 'full') {
@@ -822,7 +840,7 @@ export const registeredTools = new Map();
     const declared = rest.length >= 2 ? rest[rest.length - 2] : undefined;
     // MCP SDK 先校验入参，再进入 guarded。只为有确定会话目标的工具按进程绑定调整
     // 输入契约，不能用 .default(令牌)，否则 tools/list 会暴露它。无 key 的群管工具不适用。
-    const sessionTokenRequired = name.startsWith('qq_') && declared?.token && !declared.token.isOptional()
+    const sessionTokenRequired = (name.startsWith('qq_') || name.startsWith('wechat_')) && declared?.token && !declared.token.isOptional()
       && ((declared.key && !declared.key.isOptional())
         || (name === 'qq_send_burst' && declared.groupId && !declared.groupId.isOptional()));
     const boundTargetKey = SHARED_MEMORY_KEY_TOOLS.has(name)
@@ -1250,15 +1268,17 @@ if (cfg.socialV2?.tools?.recallMessage !== false) {
 if (cfg.socialV2?.tools?.getImages !== false) {
   server.tool(
     'qq_get_message_images',
-    '获取指定 QQ 消息中的图片/表情，并直接以图像内容返回给模型（视觉模型可“看懂”）。当消息文本里出现 [图片]、[表情] 或 hasMedia=true 时调用。支持一条消息里的多张图片/表情；二代模式下必须携带会话令牌。**动图（GIF/动态表情）会被桥接抽帧拼成多格图再给你**：说明里会写「动图 N 帧/…s，已抽 X 帧拼成 A×B 网格，行优先 左上→右下」——按格子顺序理解动作即可，不要把它当成一张九宫格照片；没有这类说明就是静态图。体积过大的图会被自动缩放/重编码，说明里会给出原始尺寸与体积；如果真的压不到可用体积，返回里会直接写明原因（例如「超过上限」），此时如实告诉对方你看不到，不要编造画面。',
+    '获取指定消息中的图片/表情，并直接以图像内容返回给模型（视觉模型可“看懂”）。当消息文本里出现 [图片]、[表情] 或 hasMedia=true 时调用。支持一条消息里的多张图片/表情（多图会自动按总体积预算紧凑压缩，防止客户端响应过大被截断落盘；若多图中某张小字细节需放大细看，可传 imageIndex=1..N 单独高清查看第 N 张）；二代模式下必须携带会话令牌。**动图（GIF/动态表情）会被桥接抽帧拼成多格图再给你**：说明里会写「动图 N 帧/…s，已抽 X 帧拼成 A×B 网格，行优先 左上→右下」——按格子顺序理解动作即可，不要把它当成一张九宫格照片。',
     {
       key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       messageId: z.union([z.number(), z.string()]).describe('要查看的消息 id（QQ 消息 id 可为负数；二代也可用本地 seq）'),
+      imageIndex: z.number().int().min(0).max(20).optional().describe('可选：当一条消息含多张图且某张细节字太小时，传 1..N 单独放大查看第 N 张高清图；不传默认一次返回全部图片'),
       token: z.string().optional().describe('二代会话令牌（reserved2 下必填，见唤醒提示中的【会话令牌】）')
     },
-    async ({ key, messageId, token }) => {
+    async ({ key, messageId, imageIndex, token }) => {
       try {
         const q = new URLSearchParams({ key, messageId: String(messageId) });
+        if (imageIndex !== undefined && imageIndex !== null) q.set('imageIndex', String(imageIndex));
         const data = await agentApi(`/api/images/message?${q.toString()}`, {
           headers: token ? { 'x-agent-token': token } : {},
           timeoutMs: 180000
@@ -1285,7 +1305,10 @@ if (cfg.socialV2?.tools?.getImages !== false) {
           });
         }
         if (textParts.length) {
-          let headerText = `消息 ${messageId} 的媒体内容（${images.length} 项）：\n${textParts.join('\n')}`;
+          const zoomNote = (Number(data?.totalImages) > 1 && !data?.selectedIndex)
+            ? `\n（注：本条共 ${data.totalImages} 张图，已按内联防落盘预算紧凑压缩；若某张图中文字细节看不清，可单独调 qq_get_message_images 传 imageIndex=1..${data.totalImages} 放大重看该张）`
+            : '';
+          let headerText = `消息 ${messageId} 的媒体内容（${images.length}${Number(data?.totalImages) > images.length ? '/' + data.totalImages : ''} 项）：\n${textParts.join('\n')}${zoomNote}`;
           if (data?.selfReferenceImage?.data) {
             headerText += '\n\n【本人设定对照】最后一张是你本人的形象设定图（本会话仅附带一次，零重复消耗），若群友发的图与你高度相似请直接自然认出。';
           }
