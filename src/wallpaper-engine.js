@@ -1707,8 +1707,12 @@ export function bundleWebWallpaperHtml(item, { maxTotalBytes = 18 * 1024 * 1024 
   if (!item || item.kind !== 'web' || !item._fs?.primaryAbs) {
     throw new Error('该条目不是有效的 Web 网页壁纸');
   }
-  const projectDir = item._fs.projectDir;
-  const entryAbs = item._fs.primaryAbs;
+  const projectDir = item._fs.projectDir && fs.existsSync(item._fs.projectDir)
+    ? fs.realpathSync(item._fs.projectDir)
+    : item._fs.projectDir;
+  const entryAbs = fs.existsSync(item._fs.primaryAbs)
+    ? fs.realpathSync(item._fs.primaryAbs)
+    : item._fs.primaryAbs;
   const entryDir = path.dirname(entryAbs);
   let html = fs.readFileSync(entryAbs, 'utf8').replace(/^\uFEFF/, '');
   let usedBytes = Buffer.byteLength(html, 'utf8');

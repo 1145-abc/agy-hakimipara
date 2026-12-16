@@ -1,5 +1,14 @@
 # Changelog
 
+## v4.1.5 (2026-12-17)
+
+### Web 壁纸 MCP 分块防断连、长期记忆原地归档与摘要保鲜、辅助会话归档闭环及液态玻璃交互与性能优化
+- **Web 壁纸 MCP 超帧熔断与分块加载加固（PR #74 / #76，`src/mcp-console-app.js` / `src/routes/wallpaper-routes.js` / `src/wallpaper-engine.js` / `public/views/wallpaper-prism.js`）**：为 `qq_cat_api_proxy` 新增 3 MiB 单帧硬熔断守卫，`/api/ui-prefs/wallpaper/web-bundle` 支持 384 KiB 分块传输与超大包静态预览平滑降级，修复内嵌 MCP 模式下大体积 Web 壁纸击穿 JSON-RPC 行长上限导致侧边栏断连消失的问题；同步支持含空格/中文 URI 路径解码、CSS/JS 原文安全内联与独立 `Audio` 静音音量联动。
+- **壁纸弹窗基线对齐与动图防重播（`public/styles/base.css` / `public/styles/liquid-glass.css` / `public/views/wallpaper-prism.js`）**：修正全站弹窗与表单行 `label` / `.meta` 垂直基线对齐及「轮播间隔」折行；壁纸列表结构未变时原地同步选中态且 URL 未变时不重赋 `img.src`，消除点击底栏静音/音量导致 GIF 从首帧重播的问题。
+- **长期记忆原地归档零跳动、全站滚动保位与画像摘要自动保鲜（`public/views/core.js` / `public/views/memory*.js` / `src/memory/`）**：新增 `withPreservedScroll` 与 `handleDetailFactAction` 原地 DOM 归档/恢复/删除，解决第三列位移与滚动条重置及窄屏 `.mem-sidebar-pane` 叠层；画像表增量迁移 `summary_source` / `relation_source` 字段区分 AI 生成与手动编辑，支持随最新偏好与梗自动刷新公开/私聊摘要并严格保护人工修改。
+- **Antigravity 2.41+ `semantic-aux` 辅助会话沙盒归档闭环（`src/bridge/aux-runtime-wiring.js` / `src/client-ls-runner.js`）**：为 `semantic-aux` 补齐 `rawEnvelope` / `registerSandbox` 沙盒标记，并在 `SendUserCascadeMessage` 非 404 异常分支补齐 `rearchiveDeferredAfterStop()`，消除侧边栏「运行中」会话残留与群聊协议前缀污染。
+- **横向切页去残影、液态玻璃底部 Dock 防跳动与 GPU 降载优化（`public/views/router.js` / `public/views/liquid-glass.js` / `public/views/social-v2-proactive-and-groups.js`）**：移除横向切页 `.lg-tab-pop-exit` 双页叠画；修复切换动态壁纸后 WebGL 画布残留、底部 Dock 字重变化与缩放过冲引起的点击跳动（补齐 `scrollbar-gutter: stable` 与 `overflow: clip`）；跳过无固定透镜面板时的空跑 WebGL FBO 与滚动期聚光灯重绘，并加固跨平台 TTS 缓存清理与 Windows UTF-8 单测稳定性。
+
 ## v4.1.4 (2026-12-17)
 
 ### 控制台界面全面重构瘦身、液态玻璃滑块交互升级、空间日程/TTS/微信 4.x 修复与主人私聊外部扩展
