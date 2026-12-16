@@ -961,7 +961,7 @@ export function createSendChainAndPromptQueue(deps) {
             : '请直接处理当前消息并一步收尾，无需额外等待。';
           const imgHint = preCachedImages.length
             ? (isClientLsVisionMode
-              ? ' 消息含图片或动图，请直接调已放行的 qq_get_message_images(key, messageId, token) 查看图像块，禁调 read_file 读本地缓存路径（以免触发客户端授权弹窗）。'
+              ? ' 消息含图片或动图，请先调 qq_get_message_images(key, messageId, token)；若返回 [Resource offloaded to ...]，再调 read_file 读该会话下的 media_* 文件看图（禁调 read_file 读 media-cache 本地缓存路径）。'
               : ' 若快照含 preCachedImages，可直接 read_file(Path=filePath) 看图后一步回复，无需再调 qq_get_message_images。')
             : '';
           snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n以上消息已提供，无需重复查询；partial=true 时用 qq_get_unread_messages(afterSeq=readThroughSeq) 继续读取。${waitSnapGuide}${imgHint}收尾只确认你已处理的 readThroughSeq（本地 seq，非 QQ messageId），传给 qq_mark_read 或 qq_set_wake_config 的 throughSeq；新到消息留待处理。`;
