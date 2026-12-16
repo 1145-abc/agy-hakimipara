@@ -1205,9 +1205,12 @@ const consolePageAliases = {
   v2: 'social-v2',
   v1: 'social-v2',
   bili: 'bilibili',
+  wx: 'wechat',
+  weixin: 'wechat',
   dy: 'douyin',
   music: 'ncm',
   netease: 'ncm',
+  settings: 'operations',
   store: 'market',
   plugins: 'market',
 };
@@ -1249,6 +1252,8 @@ function ensurePageBootLoaded(page) {
     if (typeof refreshSharedMemory === 'function') void refreshSharedMemory({ fillForm: true });
   } else if (page === 'bilibili') {
     if (typeof refreshBiliAdmin === 'function') void refreshBiliAdmin({ fillForm: true });
+  } else if (page === 'wechat') {
+    if (typeof loadWechatDualPanel === 'function') void loadWechatDualPanel({ fillForm: true });
   } else if (page === 'ncm') {
     if (typeof refreshNcmAdmin === 'function') void refreshNcmAdmin({ fillForm: true });
   } else if (page === 'sessions') {
@@ -1473,10 +1478,31 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     }
   }
   syncLiquidBottomDock(page);
+  const sessTopBar = document.getElementById('sessionsTopSwitch');
+  if (sessTopBar) {
+    const showSessTop = page === 'sessions' || page === 'access';
+    sessTopBar.hidden = !showSessTop;
+    if (showSessTop) {
+      sessTopBar.querySelectorAll('[data-view]').forEach((b) => {
+        const on = b.dataset.view === page;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-selected', String(on));
+      });
+      if (!sessTopBar.__lgSeg && typeof window.mountLiquidSegmented === 'function') {
+        window.mountLiquidSegmented(sessTopBar, {
+          itemSelector: '[data-view]',
+          activeClass: 'is-active',
+          onPick: (btn) => { if (btn && btn.dataset?.view) setConsolePage(btn.dataset.view, { focus: true }); },
+        });
+      }
+      sessTopBar.__lgSeg?.sync?.({ immediate: false });
+    }
+  }
+  const primaryNavPage = page === 'access' ? 'sessions' : page;
   let activePrimaryNavBtn = null;
   const primaryNavRoot = document.getElementById('mainNav');
   (primaryNavRoot && typeof primaryNavRoot.querySelectorAll === 'function' ? primaryNavRoot.querySelectorAll('[data-view]') : []).forEach(button => {
-    const selected = button.dataset.view === page;
+    const selected = button.dataset.view === primaryNavPage;
     button.classList.toggle('active', selected);
     if (selected) {
       button.setAttribute('aria-current', 'page');
@@ -1504,7 +1530,7 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     }
   }
   if (typeof window.onConsolePageChangedForSidebar === 'function') {
-    window.onConsolePageChangedForSidebar(page);
+    window.onConsolePageChangedForSidebar(primaryNavPage);
   }
   const bc = document.getElementById('breadcrumbPage');
   const pageTitleText = isExtPage

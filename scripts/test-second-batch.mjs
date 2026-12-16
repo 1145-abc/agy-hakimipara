@@ -511,7 +511,7 @@ test('Web UI 模块化拆分：4 个 public/styles/*.css 与 15 个 public/views
   assert.match(baseCssSrc, /\.slang-table\b/, 'base.css 必须包含 .slang-table 固定列宽样式');
   assert.ok(html.includes('id="overviewLivePreviewList"') && html.includes('id="ovLiveBadge"'), 'console.html 总览必须包含实时监控预览容器 #overviewLivePreviewList 与状态标签 #ovLiveBadge');
   assert.ok(html.includes('id="ovPresetTile"') && html.includes('id="ovChannelsTile"') && html.includes('id="ovActivityInline"'), 'console.html 总览必须包含发言档位卡片 #ovPresetTile、扩展频道卡片 #ovChannelsTile 与副行活跃度小字 #ovActivityInline');
-  assert.ok(html.includes('id="section-onboarding-wechat-dual" data-page="onboarding"') && html.includes('id="wxDualWsUrl"') && html.includes('data-target="section-onboarding-wechat-dual"'), 'console.html 微信卡片须位于 onboarding 页并包含接入地址展示与总览直达链接');
+  assert.ok(html.includes('id="section-onboarding-wechat-dual" data-page="wechat"') && html.includes('id="wxDualWsUrl"') && html.includes('id="ovChWechatChip" data-view="wechat"'), 'console.html 微信卡片须位于独立 wechat 页并包含接入地址展示与总览直达链接');
   assert.ok(baseCssSrc.includes('--radius-xs:') && baseCssSrc.includes('--radius-sm:') && baseCssSrc.includes('--radius-md:') && baseCssSrc.includes('--radius-lg:') && baseCssSrc.includes('pre.console-log-pre'), 'base.css 必须定义 4 档圆角 Token 与主题化日志块样式 .console-log-pre');
   assert.ok(baseCssSrc.includes('.skeleton-line') && baseCssSrc.includes('.empty-state-icon') && html.includes('class="skeleton-list"'), 'base.css 与 console.html 必须包含骨架屏占位与升级后的空状态结构');
   assert.ok(html.includes('id="obJumpNav"') && html.includes('id="opsJumpNav"') && html.includes('id="slangMainTabs"') && html.includes('id="memMainTabs"'), 'console.html 必须包含长页面跳卡导航与黑话/长期记忆液态滑块');

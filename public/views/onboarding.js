@@ -15,14 +15,13 @@ function syncOnboardingSectionVisibility() {
   const statusSec = document.getElementById('section-onboarding-status');
   const connectSec = document.getElementById('section-onboarding-step2');
   const launcherSec = document.getElementById('section-onboarding-launcher');
-  const wechatSec = document.getElementById('section-onboarding-wechat-dual');
   const checkSec = document.getElementById('section-onboarding-checklist');
   const jumpNav = document.getElementById('obJumpNav');
   const editBtn = document.getElementById('obStatusEditBtn');
 
   // 严禁跨页泄漏：非 onboarding 页时强制保持全部 onboarding 卡片隐藏！
   if (!onPage) {
-    for (const el of [jumpNav, statusSec, connectSec, launcherSec, wechatSec, checkSec]) {
+    for (const el of [jumpNav, statusSec, connectSec, launcherSec, checkSec]) {
       if (el) el.hidden = true;
     }
     return;
@@ -44,7 +43,6 @@ function syncOnboardingSectionVisibility() {
   const showConnect = tab === 'section-onboarding-step2' || (tab === 'section-onboarding-status' && (!liveConnected || obEditExpanded));
   if (connectSec) connectSec.hidden = !showConnect;
   if (launcherSec) launcherSec.hidden = tab !== 'section-onboarding-launcher';
-  if (wechatSec) wechatSec.hidden = tab !== 'section-onboarding-wechat-dual';
   if (checkSec) checkSec.hidden = !(tab === 'section-onboarding-checklist' || (tab === 'section-onboarding-status' && liveConnected && !obEditExpanded));
 
   if (editBtn) {
@@ -55,14 +53,14 @@ function syncOnboardingSectionVisibility() {
 window.syncOnboardingSectionVisibility = syncOnboardingSectionVisibility;
 
 window.setOnboardingSubTab = function (targetId, { animate = true } = {}) {
-  const obOrder = ['section-onboarding-status', 'section-onboarding-step2', 'section-onboarding-launcher', 'section-onboarding-wechat-dual', 'section-onboarding-checklist'];
+  const obOrder = ['section-onboarding-status', 'section-onboarding-step2', 'section-onboarding-launcher', 'section-onboarding-checklist'];
   const prevTab = obActiveJumpTarget || 'section-onboarding-status';
   const nextTab = targetId || 'section-onboarding-status';
   const onObPage = typeof currentConsolePage === 'string' && currentConsolePage === 'onboarding';
   const motion = typeof window.resolveTabDirection === 'function'
     ? window.resolveTabDirection(obOrder, prevTab, nextTab)
     : { dir: 1, span: 1, changed: prevTab !== nextTab };
-  const managed = ['section-onboarding-step2', 'section-onboarding-launcher', 'section-onboarding-wechat-dual', 'section-onboarding-checklist']
+  const managed = ['section-onboarding-step2', 'section-onboarding-launcher', 'section-onboarding-checklist']
     .map((id) => document.getElementById(id))
     .filter(Boolean);
   const prevVisible = managed.filter((el) => !el.hidden);

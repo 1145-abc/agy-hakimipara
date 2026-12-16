@@ -6704,7 +6704,24 @@ html[data-dev-mode="1"] :is(section[data-dev-only="1"] > .card-head-unified h2, 
   .search-highlight { animation: none; }
 }
 
-/* ── 运行总览 · 核心能力快捷开关卡片 ──────────────────────────────────────── */
+/* ── 运行总览 · 核心能力快捷开关卡片 & 页顶分段切换条 ──────────────────── */
+.hub-top-switch {
+  display: inline-flex;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 0 12px;
+  padding: 3.5px;
+  gap: 3px;
+}
+.hub-top-switch[hidden] { display: none !important; }
+.hub-top-switch .v2-main-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5.5px 13px;
+  font-size: 12.5px;
+  min-height: 30px;
+}
 section#section-overview-capabilities.card { padding: 14px 18px; border-radius: 20px; }
 .ov-cap-head {
   display: flex;

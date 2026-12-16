@@ -752,6 +752,10 @@ function renderOverviewChannelsTile(status, douyinData, ncmData) {
     }
   }
   setOvChannelRowState('ovChWechatChip', 'ovChWechatDot', 'ovChWechatDetail', '微信', wcText, wcTone, wcTip);
+  const navWx = document.getElementById('navWechatBadge');
+  if (navWx) {
+    navWx.textContent = wc.enabled ? (wc.connected ? '已连' : '待连') : '未连';
+  }
 
   let ncmText = '未登录';
   let ncmTip = '未扫码登录';
