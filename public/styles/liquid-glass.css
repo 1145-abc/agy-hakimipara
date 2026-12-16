@@ -6927,3 +6927,32 @@ html[data-optics-preset="crystal"][data-theme="dark"]:not([data-theme-variant^="
   color: var(--text-strong);
   white-space: nowrap;
 }
+#v2SpeedPills.v2-main-tabs {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  padding: 3px;
+  gap: 2px;
+  margin: 0;
+}
+#section-social-v2 #v2SpeedPills.v2-main-tabs button.v2-speed-pill,
+#section-social-v2 #v2SpeedPills.v2-main-tabs button.v2-speed-pill:hover:not(:disabled),
+#section-social-v2 #v2SpeedPills.v2-main-tabs button.v2-speed-pill.is-active {
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  padding: 4.5px 11px;
+  min-height: 28px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+#section-social-v2 #v2SpeedPills.v2-main-tabs button.v2-speed-pill:hover:not(:disabled) {
+  color: var(--text-strong);
+}
+#section-social-v2 #v2SpeedPills.v2-main-tabs button.v2-speed-pill.is-active {
+  color: var(--accent, #2563eb) !important;
+  font-weight: 640;
+}
+[data-theme="dark"] #section-social-v2 #v2SpeedPills.v2-main-tabs button.v2-speed-pill.is-active {
+  color: #9ec5ff !important;
+}

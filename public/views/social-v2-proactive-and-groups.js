@@ -2263,6 +2263,21 @@ const V2_REPLY_SPEED_PRESETS = {
   },
 };
 
+function ensureV2SpeedPillsSegmented() {
+  const bar = document.getElementById('v2SpeedPills');
+  if (!bar) return null;
+  if (!bar.__lgSeg && typeof mountLiquidSegmented === 'function') {
+    mountLiquidSegmented(bar, {
+      itemSelector: '[data-v2-speed-preset]',
+      activeClass: 'is-active',
+      onPick: (btn) => {
+        if (btn && !btn.classList.contains('is-active')) btn.click();
+      },
+    });
+  }
+  return bar;
+}
+
 function syncV2ReplySpeedPills(wakeCfg = {}, sendCfg = {}) {
   const longProb = Number(sendCfg.longGapProbability ?? 0);
   const maxGap = Number(sendCfg.burstIntervalMaxMs ?? 750);
@@ -2274,15 +2289,25 @@ function syncV2ReplySpeedPills(wakeCfg = {}, sendCfg = {}) {
   document.querySelectorAll('[data-v2-speed-preset]').forEach((btn) => {
     const on = btn.dataset.v2SpeedPreset === activeKey;
     btn.classList.toggle('is-active', on);
+    btn.setAttribute('aria-selected', String(on));
     btn.setAttribute('aria-pressed', String(on));
   });
   const noteEl = document.getElementById('v2ReplySpeedNote');
   if (noteEl && activeKey && V2_REPLY_SPEED_PRESETS[activeKey]) {
     noteEl.textContent = `当前生效：${V2_REPLY_SPEED_PRESETS[activeKey].summary}`;
   }
+  const segBar = ensureV2SpeedPillsSegmented();
+  if (segBar?.__lgSeg) {
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => segBar.__lgSeg?.sync?.({ immediate: false }));
+    } else {
+      segBar.__lgSeg.sync({ immediate: false });
+    }
+  }
 }
 
 let v2SpeedPresetApplying = false;
+ensureV2SpeedPillsSegmented();
 document.getElementById('v2ReplySpeedBar')?.addEventListener('click', async (ev) => {
   const btn = ev.target?.closest?.('[data-v2-speed-preset]');
   if (!btn || v2SpeedPresetApplying) return;
@@ -2293,8 +2318,10 @@ document.getElementById('v2ReplySpeedBar')?.addEventListener('click', async (ev)
   document.querySelectorAll('[data-v2-speed-preset]').forEach((el) => {
     const on = el === btn;
     el.classList.toggle('is-active', on);
+    el.setAttribute('aria-selected', String(on));
     el.setAttribute('aria-pressed', String(on));
   });
+  ensureV2SpeedPillsSegmented()?.__lgSeg?.sync?.();
   const noteEl = document.getElementById('v2ReplySpeedNote');
   if (noteEl) noteEl.textContent = `当前生效：${preset.summary}`;
   try {
