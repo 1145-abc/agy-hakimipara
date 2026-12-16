@@ -176,15 +176,6 @@
         </div>
 
         <div id="v2SmartChimeSection" class="sc-section-wrap">
-          <label class="sc-asr-card u-pointer" id="v2SmartChimeAsrCard" for="v2AutoAsrEnabled" title="对方发来语音条时，自动通过 QQ 转写 / 本地 SenseVoice 识别成文字，再判断唤醒与回复。">
-            <div class="sc-asr-info">
-              <div class="sc-asr-title">收到 QQ 语音自动听懂转文字（SenseVoice ASR）</div>
-            </div>
-            <div class="sc-asr-ctrl">
-              <input type="checkbox" id="v2AutoAsrEnabled" checked>
-            </div>
-          </label>
-
           <div class="sc-sliders-card" id="v2SmartChimeSlidersCard">
             <div class="sc-slider-cell" title="未被 @ 或叫名字时，开启新话题插话的概率。">
               <div class="sc-slider-top">
@@ -236,8 +227,16 @@
           </div>
 
           <details class="settings-group" id="v2SmartChimeRhythmDetails">
-            <summary>插话冷却、连聊上限与夜间静默（高级数字参数）</summary>
+            <summary>语音转文字、插话冷却与夜间静默（高级参数）</summary>
             <div class="settings-content">
+          <label class="sc-asr-card u-pointer u-mb-8" id="v2SmartChimeAsrCard" for="v2AutoAsrEnabled" title="对方发来语音条时，自动通过 QQ 转写 / 本地 SenseVoice 识别成文字，再判断唤醒与回复。">
+            <div class="sc-asr-info">
+              <div class="sc-asr-title">收到 QQ 语音自动听懂转文字（SenseVoice ASR）</div>
+            </div>
+            <div class="sc-asr-ctrl">
+              <input type="checkbox" id="v2AutoAsrEnabled" checked>
+            </div>
+          </label>
           <div class="sc-rhythm-card" id="v2SmartChimeRhythmCard">
             <div class="sc-rhythm-field">
               <label for="v2ScCooldownSec">插话冷却 (秒)</label>
