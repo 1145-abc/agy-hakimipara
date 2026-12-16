@@ -88,6 +88,7 @@ export function createSocialV2Persistence({
         preSleepWaitAccumMs: st.preSleepWaitAccumMs || 0,
         lastUnreadSeq: st.lastUnreadSeq || 0,
         lastReadThroughSeq: st.lastReadThroughSeq || 0,
+        ...(st.providerScopeId ? { providerScopeId: String(st.providerScopeId) } : {}),
         activeTopics: Array.isArray(st.activeTopics) ? st.activeTopics.slice(-50) : [],
         pendingThoughts: Array.isArray(st.pendingThoughts) ? st.pendingThoughts.slice(-50) : [],
         mutedUntil: st.mutedUntil > Date.now() ? st.mutedUntil : 0,
@@ -395,6 +396,7 @@ export function createSocialV2Persistence({
             lastReadThroughSeq: Number.isSafeInteger(val.lastReadThroughSeq) && val.lastReadThroughSeq >= 0
               ? Math.min(val.lastReadThroughSeq, Number(val.lastUnreadSeq) || 0)
               : 0,
+            providerScopeId: typeof val.providerScopeId === 'string' ? val.providerScopeId : '',
             modelSeenSeqs: new Set(),
             activeTopics: Array.isArray(val.activeTopics) ? val.activeTopics : [],
             pendingThoughts: Array.isArray(val.pendingThoughts) ? val.pendingThoughts : [],

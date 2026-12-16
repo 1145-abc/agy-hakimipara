@@ -61,6 +61,7 @@ export function createSnapshotAndNoticesRuntime({
   suggestQuietMsV2,
   isLiftBanEvent,
   shouldWelcomeGroupSession,
+  ownerContext = null,
   appendActivity,
   log,
 }) {
@@ -183,11 +184,16 @@ export function createSnapshotAndNoticesRuntime({
     const recentLimit = Number(cfg.socialV2?.context?.recentLimit) || 100;
     const list = Array.isArray(messages) ? messages : [];
     const msgIds = Array.isArray(messages?.messageIds) ? messages.messageIds : [];
+    const activeScopeId = ownerContext?.isTargetKey?.(key) ? ownerContext.getActiveScopeId(key) : '';
+    const deliveredTexts = [];
     for (let i = 0; i < list.length; i++) {
+      const rawStr = String(list[i] ?? '').trim();
+      if (rawStr) deliveredTexts.push(rawStr);
       const msgText = redactKnownTokensOnly(String(list[i] ?? '')).slice(0, 200);
       const msgIdStr = msgIds[i] != null ? String(msgIds[i]) : null;
       st.recentMessages.push({
         ...(msgIdStr ? { messageId: msgIdStr } : {}),
+        ...(activeScopeId ? { scopeId: activeScopeId } : {}),
         sender: '我',
         text: msgText,
         plain: msgText,
@@ -211,6 +217,9 @@ export function createSnapshotAndNoticesRuntime({
           nowMs: now + i,
         });
       }
+    }
+    if (deliveredTexts.length > 0 && ownerContext?.isTargetKey?.(key)) {
+      ownerContext.recordDeliveredText(key, deliveredTexts);
     }
     if (st.recentMessages.length > recentLimit) st.recentMessages.splice(0, st.recentMessages.length - recentLimit);
     st.preSleepWaitSatisfiedAt = 0;
@@ -258,7 +267,8 @@ export function createSnapshotAndNoticesRuntime({
       trpgStore.tabletop.settleSolvedSoup(key);
     }
     saveSocialV2State({ key });
-    if (cfg.socialV2?.memoryV2?.enabled !== false) {
+    const skipLocalLongTermMemory = Boolean(ownerContext?.isTargetKey?.(key));
+    if (!skipLocalLongTermMemory && cfg.socialV2?.memoryV2?.enabled !== false) {
       for (const m of list) {
         sqliteMemory.recordEvent({
           scope: key,
@@ -283,7 +293,8 @@ export function createSnapshotAndNoticesRuntime({
       });
     }
     if (
-      list.length > 0
+      !skipLocalLongTermMemory
+      && list.length > 0
       && cfg.socialV2?.memoryV2?.enabled !== false
       && cfg.socialV2?.affection?.enabled !== false
       && cfg.socialV2?.affection?.llmEvalEnabled !== false
@@ -753,7 +764,10 @@ export function createSnapshotAndNoticesRuntime({
     }
     if (v2ToolEnabled('getRecent') && maxRecent > 0) {
       const unread = new Set(st.unread.map((m) => m.seq));
-      let recentCandidates = st.recentMessages
+      const baseRecent = ownerContext?.isTargetKey?.(key)
+        ? ownerContext.filterMessagesForScope(key, st.recentMessages)
+        : st.recentMessages;
+      let recentCandidates = baseRecent
         .filter((m) => (!Number.isSafeInteger(m.seq) || !unread.has(m.seq))
           && (!minRecentAfterSeq || (Number.isSafeInteger(m.seq) && m.seq > minRecentAfterSeq)));
       const deltaSeen = (!minRecentAfterSeq && opts?.deltaSeenSeqs instanceof Set && opts.deltaSeenSeqs.size > 0)

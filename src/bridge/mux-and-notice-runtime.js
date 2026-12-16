@@ -131,6 +131,7 @@ export function createMuxAndNoticeRuntime({
   defaultWakeConfigV2,
   replayPendingWakeReasonsV2,
   onOwnerProactiveTurnEndedV2,
+  ownerContext = null,
   onOwnerRawSleepTagV2,
   isSilentMarker,
   isSocialEnabled,
@@ -204,6 +205,7 @@ export function createMuxAndNoticeRuntime({
     handleLegacyOrFallbackTurnEnd,
     handleMuxControlRequestFrame,
   } = createMuxPendingAndNoticeHelpers({
+    ownerContext,
     APPROVE_WORDS,
     REJECT_WORDS,
     SILENT_MARKER,
@@ -681,6 +683,8 @@ export function createMuxAndNoticeRuntime({
             const { ended } = trackTurnEvent(frame.sessionId, frame.event);
             if (ended) {
               let keepPendingRoamCover = false;
+              let isSilentTurn = false;
+              let continuingLookup = false;
               try {
               const streamSt = fastStreamStates.get(frame.sessionId) || null;
               const endedTurnId = String(frame.event?.data?.turnId || streamSt?.turnId || activeTurnIds.get(frame.sessionId) || '');
@@ -692,7 +696,7 @@ export function createMuxAndNoticeRuntime({
                 await streamSt.chain.catch(() => {});
               }
               const silentQueueNow = social.silentTurns.get(frame.sessionId) ?? [];
-              const isSilentTurn = silentQueueNow.length > 0;
+              isSilentTurn = silentQueueNow.length > 0;
               let fastEnvelopeHandled = false;
               let fastEnvelopeMatched = false;
               let fastSilentPreBlocked = false;
@@ -765,7 +769,43 @@ export function createMuxAndNoticeRuntime({
                     if (!hostLookupUsedKeys.has(canonFastKey)) {
                       hostLookupUsedKeys.add(canonFastKey);
                       const lookupAt = Date.now();
-                      const lkp = await runAsyncHostLookupForSession(key, fastEnv, stFast);
+                      let lkp;
+                      if (ownerContext?.isTargetKey?.(key)) {
+                        const lType = String(fastEnv.lookupType || 'memory').trim().toLowerCase();
+                        const q = String(fastEnv.query || '').trim().slice(0, 80);
+                        const activeScopeId = ownerContext.getActiveScopeId(key);
+                        const lines = [];
+                        if (lType === 'history') {
+                          const kw = q.toLowerCase();
+                          const scoped = ownerContext.filterMessagesForScope(key, stFast.recentMessages, activeScopeId);
+                          for (const m of scoped.slice(-20).reverse()) {
+                            const txt = sanitizeUntrustedText(String(m?.plain || m?.text || '')).replace(/\s+/g, ' ').trim().slice(0, 110);
+                            if (!txt) continue;
+                            if (kw && !txt.toLowerCase().includes(kw)) continue;
+                            const who = m.isSelf ? '我' : sanitizeUntrustedText(String(m.sender || '对方')).slice(0, 20);
+                            lines.push(`- ${who}: ${txt}`);
+                            if (lines.length >= 6) break;
+                          }
+                        }
+                        const bodyText = lType === 'history'
+                          ? (lines.length ? lines.reverse().join('\n') : '（当前假面短期对话内未检索到匹配记录）')
+                          : '（当前主人私聊已启用 外部角色适配，本地长期记忆检索已隔离；请直接使用提示词上方注入的【外部记忆】作答）';
+                        const seqHint = String(readThroughSeqV2(stFast));
+                        lkp = {
+                          lookupType: lType,
+                          query: q,
+                          hitCount: lines.length,
+                          bodyText,
+                          continuationPrompt: [
+                            `<lookup-result type="${lType}" query="${q.replace(/"/g, "'")}" hits="${lines.length}">`,
+                            bodyText,
+                            '</lookup-result>',
+                            `以上为宿主在当前假面作用域内的检索结果（本轮查询配额已用完，严禁再次输出 <lookup/>）。请立即单轮输出 <cat-reply seq="${seqHint}">回复正文</cat-reply> 或 <cat-silent seq="${seqHint}"/> 结束本回合！`,
+                          ].join('\n'),
+                        };
+                      } else {
+                        lkp = await runAsyncHostLookupForSession(key, fastEnv, stFast);
+                      }
                       const prevLease = activeTurnReadOnlyLeases.get(canonFastKey);
                       if (prevLease) {
                         activeTurnReadOnlyLeases.set(canonFastKey, { ...prevLease, expiresAt: Date.now() + 90_000 });
@@ -778,6 +818,7 @@ export function createMuxAndNoticeRuntime({
                       pendingSendToolCalls.delete(frame.sessionId);
                       toolCallNames.delete(frame.sessionId);
                       keepPendingRoamCover = true;
+                      continuingLookup = true;
                       log(`[reserved2] 🔍 宿主只读代查 <lookup type="${lkp.lookupType}" query="${lkp.query}"/> (${key}, 来源=${lkp.source || 'local'}, 命中 ${lkp.hitCount} 条)，投递二轮单飞续写`);
                       void deliverPrompt(key, lkp.continuationPrompt, {
                         silent: true,
@@ -786,6 +827,7 @@ export function createMuxAndNoticeRuntime({
                           timing: wakeTiming && { ...wakeTiming, originalEnqueuedAt: wakeTiming.enqueuedAt,
                             lookupAt, lookupDoneAt: Date.now() },
                         } : undefined,
+                        isProviderContinuation: true,
                         promptPreview: `[lookup:${lkp.lookupType}] ${lkp.query || '(近期记忆)'}`,
                       }).catch((lkpErr) => {
                         clearPendingRoamCover(key);
@@ -1054,11 +1096,14 @@ export function createMuxAndNoticeRuntime({
                                   }
                                   const delays = computeGapsV2(bubbles, 'auto', undefined, undefined, { ...sendCfg, adaptiveShortGap: sendCfg.adaptiveShortGap !== false });
                                   const useFastRet = sendCfg.fastReturnAfterFirst !== false;
+                                  const trackTail = useFastRet && (bubbles.length > 1 || shouldSendFastSticker) && ownerContext?.isTargetKey?.(key);
+                                  if (trackTail) ownerContext.beginTailDelivery(key);
                                   let firstFastEmitted = false;
                                   const deferredTailLive = [];
                                   if (clock && bubbles.length) clock.readyAt ??= Date.now();
                                   const sentFast = await sendMessagesV2(key, bubbles, delays, actualReplyId, null, {
                                     returnAfterFirst: useFastRet,
+                                    onTailFinish: trackTail ? () => ownerContext.finishTailDelivery(key) : undefined,
                                     onFirstBubbleSent: (at) => { fastReplyFirstSentAt = at; },
                                     onTailBubbleSent: (msg, msgIdStr) => {
                                       const single = [msg];
@@ -1118,7 +1163,8 @@ export function createMuxAndNoticeRuntime({
                                 }
                               }
                               if (
-                                (fastEnv.affectionDelta !== undefined || fastEnv.affectionTrustDelta !== undefined || fastEnv.affectionIntimacyDelta !== undefined)
+                                !ownerContext?.isTargetKey?.(key)
+                                && (fastEnv.affectionDelta !== undefined || fastEnv.affectionTrustDelta !== undefined || fastEnv.affectionIntimacyDelta !== undefined)
                                 && typeof sqliteMemory?.applyAffectionDelta === 'function'
                               ) {
                                 try {
@@ -1200,9 +1246,12 @@ export function createMuxAndNoticeRuntime({
                   const cStats = api.getSessionContextStats(frame.sessionId);
                   const effCgPost = resolveEffectiveContextGuard(cfg.agy?.contextGuard, key);
                   if (cStats?.exists && effCgPost.enabled) {
+                    const stForPreWash = ownerContext?.isTargetKey?.(key)
+                      ? { ...st, recentMessages: ownerContext.filterMessagesForScope(key, st.recentMessages) }
+                      : st;
                     const scheduledPreWash = elasticRollover.maybeSchedulePreWash({
                       key,
-                      st,
+                      st: stForPreWash,
                       convTurns: Number(cStats.convTurns) || 0,
                       maxTurnsPerConv: effCgPost.maxTurnsPerConv,
                       rotationCount: Number(cStats.rotationCount) || 0,
@@ -1351,6 +1400,10 @@ export function createMuxAndNoticeRuntime({
               });
               } finally {
                 if (!keepPendingRoamCover && key) clearPendingRoamCover(key);
+                if (key && !isSilentTurn && !continuingLookup && ownerContext?.isTargetKey?.(key)) {
+                  if (ended.reason?.kind === 'completed') ownerContext.markTurnCompleted(key);
+                  else ownerContext.clearActiveTurn(key);
+                }
               }
             }
           } else {

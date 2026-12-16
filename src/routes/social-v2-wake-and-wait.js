@@ -1059,6 +1059,7 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
         }
         delete ctx.state.sessionPolicies[key];
         ctx.forgetAgentToken(key);
+        ctx.ownerContext?.resetSession?.(key);
         ctx.socialV2.conversations.delete(key);
         ctx.seenForwardIds.delete(key);
       }
@@ -1929,6 +1930,10 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
     if (req.method === 'POST' && url.pathname === '/api/socialV2/affection-adjust') {
       const body = await readBody();
       const key = String(body?.key ?? '').trim();
+      if (ctx.ownerContext?.isTargetKey?.(key)) {
+        sendJson({ ok: false, error: '主人私聊已使用 外部角色，禁止本地记忆或好感度双写' }, 403);
+        return true;
+      }
       if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return true; }
       if (req.headers['x-agent-token'] && !ctx.agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return true; }
       if (req.headers['x-agent-token'] && !ctx.v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return true; }

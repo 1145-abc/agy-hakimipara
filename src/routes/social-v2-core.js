@@ -67,6 +67,10 @@ import {
 } from '../music-client.js';
 import { normalizeIdentityLinks } from '../identity-links.js';
 import { executeOneBotPoke, resolveGroupPokeTargetUid } from '../onebot-client.js';
+import {
+  buildProviderMemoryBlock,
+  buildProviderPersonaBlock,
+} from '../owner-context.js';
 
 
 /**
@@ -103,9 +107,23 @@ export function createSocialV2CoreRoutes(ctx) {
       if (req.headers['x-agent-token'] && !ctx.v2ToolEnabled('getPrompt')) { sendJson({ ok: false, error: '工具未启用：qq_get_prompt' }, 403); return true; }
       const st = ctx.getSocialV2State(key);
       const roleState = ctx.readRoleState();
-      const effectiveRole = typeof ctx.resolveSessionRole === 'function'
-        ? ctx.resolveSessionRole(key)
-        : (roleState.role ?? null);
+      const providerActive = Boolean(ctx.ownerContext?.isTargetKey?.(key));
+      const providerCtx = providerActive ? ctx.ownerContext.getLatestContext(key) : null;
+      const effectiveRole = providerActive
+        ? (providerCtx?.name || 'Provider')
+        : (typeof ctx.resolveSessionRole === 'function'
+          ? ctx.resolveSessionRole(key)
+          : (roleState.role ?? null));
+      const effectiveRoleHint = providerActive
+        ? (providerCtx ? buildProviderPersonaBlock(providerCtx) : '')
+        : (ctx.currentMode === 'reserved2' ? ctx.currentRoleHintV2(key) : ctx.currentRoleHint(key));
+      const effectiveMemory = providerActive
+        ? (providerCtx ? buildProviderMemoryBlock(providerCtx) : '')
+        : ctx.formatMemoryV2(st);
+      const scopedStForPart = providerActive && providerCtx
+        ? { ...st, recentMessages: ctx.ownerContext.filterMessagesForScope(key, st.recentMessages, providerCtx.scopeId) }
+        : st;
+      const effectiveParticipation = ctx.formatParticipationV2(scopedStForPart, key);
       const selfInfo = {
         nickname: ctx.selfDisplayName || null,
         userId: ctx.selfUserId || null,
@@ -120,7 +138,7 @@ export function createSocialV2CoreRoutes(ctx) {
           self: selfInfo,
           role: {
             name: effectiveRole,
-            hint: ctx.currentMode === 'reserved2' ? ctx.currentRoleHintV2(key) : ctx.currentRoleHint(key),
+            hint: effectiveRoleHint,
           },
         });
         return true;
@@ -131,8 +149,8 @@ export function createSocialV2CoreRoutes(ctx) {
           key,
           section: 'memory',
           time: new Date().toISOString(),
-          memory: ctx.formatMemoryV2(st),
-          participation: ctx.formatParticipationV2(st, key),
+          memory: effectiveMemory,
+          participation: effectiveParticipation,
         });
         return true;
       }
@@ -231,7 +249,7 @@ export function createSocialV2CoreRoutes(ctx) {
         time: new Date().toISOString(),
         // 机器人自己的身份：agent 需要它才能把「@樰」对到自己身上（issue #29）。
         self: selfInfo,
-        role: { name: effectiveRole, hint: ctx.currentMode === 'reserved2' ? ctx.currentRoleHintV2(key) : ctx.currentRoleHint(key) },
+        role: { name: effectiveRole, hint: effectiveRoleHint },
         recommended: ctx.cfg.socialV2?.provideRecommendations === false ? null : {
           wake: ctx.cfg.socialV2?.wake ?? {},
           send: ctx.cfg.socialV2?.send ?? {},
@@ -241,11 +259,11 @@ export function createSocialV2CoreRoutes(ctx) {
         enabledTools,
         replyTiming: ctx.replyTimingV2(st),
         unreadCount: st.unread.length,
-        recentCount: st.recentMessages.length,
+        recentCount: scopedStForPart.recentMessages.length,
         currentWakeConfig: st.wakeConfig,
         wakeSafety: ctx.computeWakeSafetyV2(st.wakeConfig),
-        memory: ctx.formatMemoryV2(st),
-        participation: ctx.formatParticipationV2(st, key),
+        memory: effectiveMemory,
+        participation: effectiveParticipation,
         slang: {
           enabled: ctx.cfg.slang?.enabled !== false,
           entries: slangList,
@@ -491,6 +509,8 @@ export function createSocialV2CoreRoutes(ctx) {
         if (stBurst.sendTimes.length > 500) stBurst.sendTimes = stBurst.sendTimes.slice(-500);
         const delaysB = ctx.computeGapsV2(messages, 'auto', undefined, undefined, sendCfgB);
         const useFastRetB = sendCfgB.fastReturnAfterFirst !== false;
+        const providerTailBurst = Boolean(useFastRetB && messages.length > 1 && ctx.ownerContext?.isTargetKey?.(key));
+        if (providerTailBurst) ctx.ownerContext.beginTailDelivery(key);
         let firstSentAtB = 0;
         const sentBurst = await ctx.sendMessagesV2(key, messages, delaysB, null, null, {
           onFirstBubbleSent: (at) => { firstSentAtB = at; },
@@ -505,6 +525,11 @@ export function createSocialV2CoreRoutes(ctx) {
             if (idx >= 0) stBurst.sendTimes.splice(idx, 1);
             ctx.saveSocialV2State({ key });
           },
+          ...(providerTailBurst ? {
+            onTailFinish: () => {
+              ctx.ownerContext.finishTailDelivery(key);
+            },
+          } : {}),
         });
         ctx.recordSentMessagesV2(key, sentBurst);
         const queuedTailB = sentBurst?.tailScheduled ? (Number(sentBurst.queuedTailCount) || 0) : 0;
@@ -775,6 +800,9 @@ export function createSocialV2CoreRoutes(ctx) {
           }
         }
         if (!sentMessages) {
+          const hasTailMsg = Boolean(useFastReturn && messages.length >= 1 && (messages.length > 1 || shouldSendSticker));
+          const providerTailMsg = Boolean(hasTailMsg && ctx.ownerContext?.isTargetKey?.(key));
+          if (providerTailMsg) ctx.ownerContext.beginTailDelivery(key);
           sentMessages = await ctx.sendMessagesV2(key, messages, delays, actualReplyToMessageId, atUserId, {
             returnAfterFirst: useFastReturn,
             onFirstBubbleSent: (at) => { firstSentAt = at; },
@@ -795,6 +823,11 @@ export function createSocialV2CoreRoutes(ctx) {
                 } catch (sErr) {
                   ctx.log(`[reserved2] qq_send_message 附带表情 ${effectiveStickerId} 发送失败: ${sErr?.message ?? sErr}`);
                 }
+              },
+            } : {}),
+            ...(providerTailMsg ? {
+              onTailFinish: () => {
+                ctx.ownerContext.finishTailDelivery(key);
               },
             } : {}),
           });
@@ -857,7 +890,8 @@ export function createSocialV2CoreRoutes(ctx) {
 
         let affectionApplied = null;
         if (
-          sentMessages.length > 0
+          !ctx.ownerContext?.isTargetKey?.(key)
+          && sentMessages.length > 0
           && hasInlineAffection
           && typeof ctx.sqliteMemory?.applyAffectionDelta === 'function'
         ) {

@@ -447,6 +447,7 @@ export function createWakeSchedulerRuntime({
   ensureWakeableV2,
   isIdleAgyGroup,
   prewarmSessionForWake,
+  ownerContext = null,
   prewarmWakeInputs,
   scheduleOwnerProactiveV2,
   clearOwnerAlarmTimers,
@@ -567,6 +568,7 @@ export function createWakeSchedulerRuntime({
   let speculativePrebuildBuilds = 0;
 
   function prebuildWakePromptBundleV2(key, reason, stInput = null) {
+    if (ownerContext?.isTargetKey?.(key)) return null;
     if (cfg.socialV2?.fastPath?.enabled === false || cfg.socialV2?.fastPath?.speculativePromptPrebuild === false) {
       return null;
     }

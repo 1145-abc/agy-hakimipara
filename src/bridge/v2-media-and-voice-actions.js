@@ -91,6 +91,7 @@ export function createMediaAndVoiceActions(deps) {
     waitLearnerTurn,
     saveSlangStore,
     invalidateSlangLearnerSession,
+    ownerContext = null,
     randInt,
     appendActivity,
     log,
@@ -108,8 +109,10 @@ export function createMediaAndVoiceActions(deps) {
     const st = getSocialV2State(key);
     const display = label || `[语音 ${sent.detail}]`;
     const nowVoice = Date.now();
+    const activeScopeId = ownerContext?.isTargetKey?.(key) ? ownerContext.getActiveScopeId(key) : '';
     const entry = {
       messageId: sent.messageId ? String(sent.messageId) : null,
+      ...(activeScopeId ? { scopeId: activeScopeId } : {}),
       sender: '我',
       text: truncateText(display, 200),
       plain: truncateText(display, 200),
@@ -131,8 +134,11 @@ export function createMediaAndVoiceActions(deps) {
     if ((typeof isOwnerChatSessionKey === 'function' ? isOwnerChatSessionKey : isOwnerQqSessionKey)(key)) {
       onOwnerPrivateSentV2(key, st, [display]);
     }
+    if (ownerContext?.isTargetKey?.(key)) {
+      ownerContext.recordDeliveredText(key, [display]);
+    }
     saveSocialV2State({ key });
-    if (cfg.socialV2?.memoryV2?.enabled !== false) {
+    if (cfg.socialV2?.memoryV2?.enabled !== false && !ownerContext?.isTargetKey?.(key)) {
       sqliteMemory.recordEvent({
         scope: key,
         groupId: isGroupSessionKey(key) ? (parsePlatformKey(key)?.id || '') : '',

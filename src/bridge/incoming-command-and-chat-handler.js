@@ -167,6 +167,7 @@ export function createIncomingCommandAndChatHandler({
   scheduleWakeV2,
   warmIncomingMediaForWake = null,
   isPokeBlockedByOverride,
+  ownerContext = null,
   appendActivity,
   log,
 }) {
@@ -634,6 +635,7 @@ export function createIncomingCommandAndChatHandler({
         markReadCalledKeys.delete(key);
         wakeConfigMissCount.delete(key);
         forgetAgentToken(key);
+        ownerContext?.resetSession?.(key);
         socialV2.conversations.delete(key);
         seenForwardIds.delete(key);
         sessionRegistry?.cleanupSession?.({ key, sessionId: old, preserveTransport: true });
@@ -723,7 +725,15 @@ export function createIncomingCommandAndChatHandler({
       feedSlangWindow(key, sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id), plainContent);
     }
 
-    const roleHint = currentRoleHint(key);
+    const useProvider = Boolean(ownerContext?.isTargetKey?.(key));
+    const roleHint = useProvider ? '' : currentRoleHint(key);
+    const providerDeliverMeta = useProvider
+      ? {
+          eventId: messageRef || '',
+          userText: plainContent || textContent || '',
+          selfUserId: event?.self_id != null ? String(event.self_id) : '',
+        }
+      : {};
     const modelContent = currentMode === 'closed-agent' && isOwner ? textContent : sanitizeUntrustedText(textContent);
     const senderDisplay = sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id);
     const promptText = (roleHint ? roleHint + '\n\n' : '')
@@ -775,6 +785,7 @@ export function createIncomingCommandAndChatHandler({
             '私聊即时回应',
             false,
             mediaList,
+            providerDeliverMeta,
           );
           log(`社交模式：${key} 私聊活跃中收到消息，即时投递`);
           return;
@@ -802,7 +813,7 @@ export function createIncomingCommandAndChatHandler({
       const activePrompt = `${roleHint ? roleHint + '\n\n' : ''}【群聊上下文】\n${buildContextBlock(key)}\n【当前消息】${currentLine}${mediaHintFor(key, messageRef, mediaList)}\n\n${replyInstruction}`;
       if (isOwner && kind === 'private') {
         log(`社交模式：管理员私聊触发，立即投递 ${key}`);
-        await deliverPrompt(key, activePrompt, { media: mediaList });
+        await deliverPrompt(key, activePrompt, { media: mediaList, ...providerDeliverMeta });
       } else {
         scheduleSocialReply(
           key,
@@ -812,13 +823,14 @@ export function createIncomingCommandAndChatHandler({
           '触发进入活跃',
           false,
           mediaList,
+          providerDeliverMeta,
         );
       }
       return;
     }
 
     if (!getDshReady()) await sendQueueHintOnce(key);
-    const result = await deliverPrompt(key, promptText, { media: mediaList });
+    const result = await deliverPrompt(key, promptText, { media: mediaList, ...providerDeliverMeta });
     if (result?.queued) {
       await sendQueueHintOnce(key);
       log(`推理引擎不可用，消息入队 (${key})`);

@@ -21,6 +21,7 @@ import { SENSITIVE_RE } from '../sensitive.js';
 const HARD_PROOF_OR_CODE_RE = /(?:证明|推导|微积分|矩阵|定理|方程|复杂度|源码|编译|报错|stack\s*trace|function\s*\(|```|\$\$|\\frac|\\int|\\sum)/i;
 
 export function createMuxPendingAndNoticeHelpers({
+  ownerContext,
   APPROVE_WORDS,
   REJECT_WORDS,
   SILENT_MARKER,
@@ -576,6 +577,7 @@ export function createMuxPendingAndNoticeHelpers({
         appendActivity(`${key} [reserved2] 私聊兜底回复：${cleanedPrivate.slice(0, 80)}${cleanedPrivate.length > 80 ? '…' : ''}`);
         await sendToQQ(key, cleanedPrivate, { ai: true });
         if (lastSendSucceeded(key)) {
+          ownerContext?.recordDeliveredText?.(key, [cleanedPrivate]);
           acknowledgeMessagesV2(pst, snapSeq);
           recordSentMessagesV2(key, [cleanedPrivate]);
           saveSocialV2State({ key });
@@ -616,9 +618,11 @@ export function createMuxPendingAndNoticeHelpers({
         log(`agent 回复 (${key}) ${plain.length} 字 → ${messages.length} 条`);
         appendActivity(`${key} agent 回复：${messages[0].slice(0, 80)}${messages.length > 1 ? '（分' + messages.length + '条）' : ''}${messages[0].length > 80 ? '…' : ''}`);
         if (messages.length > 1) {
-          await sendBurstToQQ(key, messages, cfg.social);
+          const delivered = await sendBurstToQQ(key, messages, cfg.social);
+          if (delivered?.length) ownerContext?.recordDeliveredText?.(key, delivered);
         } else {
           await sendToQQ(key, messages[0], { ai: true });
+          if (lastSendSucceeded(key)) ownerContext?.recordDeliveredText?.(key, [messages[0]]);
         }
         const st = socialState(key);
         if (isFarewell) {
@@ -639,6 +643,7 @@ export function createMuxPendingAndNoticeHelpers({
         log(`agent 回复 (${key}) ${plain.length} 字`);
         appendActivity(`${key} agent 回复：${plain.slice(0, 80)}${plain.length > 80 ? '…' : ''}`);
         await sendToQQ(key, plain, { ai: true });
+        if (lastSendSucceeded(key)) ownerContext?.recordDeliveredText?.(key, [plain]);
       }
     } else if (ended.reason.kind === 'error') {
       clearPendingRoamCover(key);

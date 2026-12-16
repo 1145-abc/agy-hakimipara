@@ -514,23 +514,33 @@ export function createBurstAndV2Sender({
         ? { key, plan, floor: Math.max(350, Math.ceil(Number(cfg.sendDelayMs ?? 300))), queued: false, expedite: null }
         : null;
       const tailStep = firstStep.then(() => runInActiveSendChain(activeKey, async () => {
-        if (firstError) return;
-        for (let i = 1; i < messages.length; i++) {
-          const gap = i - 1 < delays.length ? Number(delays[i - 1]) : 0;
-          if (gap > 0) await waitTailGap(tail, i - 1, gap);
-          try {
-            const msgIdStr = await sendSingleBubble(messages[i], i);
-            await opts?.onTailBubbleSent?.(messages[i], msgIdStr, i);
-          } catch (error) {
-            handleSendFailure(error);
-            await opts?.onTailBubbleFailed?.(error, messages[i], i);
+        try {
+          if (firstError) return;
+          for (let i = 1; i < messages.length; i++) {
+            const gap = i - 1 < delays.length ? Number(delays[i - 1]) : 0;
+            if (gap > 0) await waitTailGap(tail, i - 1, gap);
+            try {
+              const msgIdStr = await sendSingleBubble(messages[i], i);
+              await opts?.onTailBubbleSent?.(messages[i], msgIdStr, i);
+            } catch (error) {
+              handleSendFailure(error);
+              await opts?.onTailBubbleFailed?.(error, messages[i], i);
+            }
           }
-        }
-        if (typeof opts?.afterTail === 'function') {
-          try {
-            await opts.afterTail();
-          } catch (error) {
-            log(`QQ 尾随动作失败 (${key}):`, error?.message ?? error);
+          if (typeof opts?.afterTail === 'function') {
+            try {
+              await opts.afterTail();
+            } catch (error) {
+              log(`QQ 尾随动作失败 (${key}):`, error?.message ?? error);
+            }
+          }
+        } finally {
+          if (typeof opts?.onTailFinish === 'function') {
+            try {
+              await opts.onTailFinish();
+            } catch (error) {
+              log(`QQ 尾随完成回调失败 (${key}):`, error?.message ?? error);
+            }
           }
         }
       }));
