@@ -471,8 +471,10 @@ async function main() {
     log,
   });
   await extensionManager.init();
+  const provider = await loadOwnerProvider(ROOT, STATE_DIR, rememberProtectedCredential, log);
   extensionManager.startWatch();
   globalThis.__qqCatStopExtensions = () => {
+    void provider?.close();
     try { extensionManager.close?.(); } catch {}
     try { extensionManager.stopWatch(); } catch {}
   };
@@ -569,22 +571,11 @@ async function main() {
     return Boolean(ownerMid && sessionKey === `bili-dm:${ownerMid}`);
   }
 
-  const provider = await loadOwnerProvider(ROOT, STATE_DIR, rememberProtectedCredential, log);
-  if (provider) {
-    const stopExtensions = globalThis.__qqCatStopExtensions;
-    globalThis.__qqCatStopExtensions = () => {
-      void provider.close();
-      stopExtensions();
-    };
-  }
   const ownerContext = createOwnerContext({
-    provider,
-    getCfg: () => cfg,
-    getSelfUserId: () => selfUserId,
-    isOwnerQqSessionKey,
+    provider, isOwnerQqSessionKey, log,
+    getCfg: () => cfg, getSelfUserId: () => selfUserId,
     getSocialV2State: (k) => getSocialV2State(k),
     saveSocialV2State: (...a) => saveSocialV2State(...a),
-    log,
   });
   if (ownerContext.isEnabled()) {
     log('[owner-context] 检测到独立上下文扩展，已为主人 QQ 私聊启用 外部角色适配（群聊与非主人会话保持原样）');
