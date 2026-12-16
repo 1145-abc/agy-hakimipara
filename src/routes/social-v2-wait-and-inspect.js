@@ -27,6 +27,7 @@ import {
   normalizeSlangScope,
   SLANG_STATUS,
 } from '../slang-learner.js';
+import { HIGH_RISK_SLANG_RE } from '../slang-packs.js';
 import { evaluateStickerTurnGate, filterStickerEntries, formatStickerList, stickerForScope } from '../sticker-lib.js';
 import {
   DEFAULT_TTS_CONFIG,
@@ -53,6 +54,8 @@ import {
 
 const PRE_SEND_IMAGE_ERR_RE = /(?:找不到|不存在|缺失|损坏|为空|目录之外|禁止访问|未配置|未设置|未选中|未启用|无法读取|空图|不支持|格式|不能为空|下载.*失败|网络图片.*失败|Codex.*失败|未生成|unsafe|invalid|unsupported|ENOTFOUND|ECONNREFUSED)/i;
 const AMBIGUOUS_SEND_ERR_RE = /(?:超时|timeout|timed?\s*out|ETIMEDOUT|AbortError|ONEBOT_RECONFIGURED|ONEBOT_RESET|ONEBOT_CLOSED|WebSocket 已断开|已断开|socket|ECONNRESET|EPIPE)/i;
+/** 多图同条消息紧凑内联原始字节总预算（78 KB raw ≈ 104 KB base64），留足余量防止触发 Antigravity 客户端 ~145 KB 截断落盘。 */
+export const MULTI_IMAGE_INLINE_MCP_BYTES = 78 * 1024;
 
 function shouldRollbackImageQuota(err, { qqSendStarted = false } = {}) {
   // 还在下载、校验或生成素材（尚未实际进入 QQ 发送调用）时发生的任何失败/超时都必须释放本次预占。
@@ -644,8 +647,9 @@ export function createWaitAndInspectRoutes(ctx) {
       try {
         const visualMedia = media.filter((m) => m.kind !== 'video' && m.kind !== 'audio');
         const videoMedia = media.filter((m) => m.kind === 'video').slice(0, 2);
+        const fwdInlineBudget = visualMedia.length > 1 ? MULTI_IMAGE_INLINE_MCP_BYTES : DEFAULT_INLINE_MCP_TOTAL_BYTES;
         const images = visualMedia.length
-          ? await ctx.fetchMediaData(visualMedia, { sessionKey: canonKey || key, maxTotalModelBytes: DEFAULT_INLINE_MCP_TOTAL_BYTES })
+          ? await ctx.fetchMediaData(visualMedia, { sessionKey: canonKey || key, maxTotalModelBytes: fwdInlineBudget })
           : [];
         const videos = [];
         if (videoMedia.length) {
@@ -993,9 +997,11 @@ export function createWaitAndInspectRoutes(ctx) {
       const body = await readBody();
       const rawKey = String(body.key ?? '').trim();
       const key = typeof ctx.canonicalV2Key === 'function' ? (ctx.canonicalV2Key(rawKey) || rawKey) : rawKey;
-      const token = String(body.token ?? '').trim();
       const content = ctx.redactKnownTokensOnly(String(body.content ?? '')).trim();
       const context = ctx.redactKnownTokensOnly(String(body.context ?? '')).trim();
+      const meaning = ctx.redactKnownTokensOnly(String(body.meaning ?? '')).trim().slice(0, 260);
+      const usage = ctx.redactKnownTokensOnly(String(body.usage ?? '')).trim().slice(0, 140);
+      const example = ctx.redactKnownTokensOnly(String(body.example ?? '')).trim().slice(0, 160);
       if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return true; }
       if (req.headers['x-agent-token'] && !ctx.agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return true; }
       if (req.headers['x-agent-token'] && !ctx.v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return true; }
@@ -1006,6 +1012,13 @@ export function createWaitAndInspectRoutes(ctx) {
       if (!ctx.allowSlangSubmit(key)) { sendJson({ ok: false, error: '黑话提交过于频繁，请稍后再试' }, 429); return true; }
       const scope = ctx.canonicalV2Key(key);
       if (!scope) { sendJson({ ok: false, error: 'key 格式无效' }, 400); return true; }
+      const combinedText = `${content}\n${meaning}\n${usage}\n${example}`;
+      const canAutoConfirmDirect = Boolean(
+        ctx.cfg.slang?.autoConfirm === true
+        && meaning
+        && !SENSITIVE_RE.test(combinedText)
+        && !HIGH_RISK_SLANG_RE.test(`${content}\n${meaning}`),
+      );
       const existing = ctx.slangEntries.find((e) => e.content === content && normalizeSlangScope(e.scope) === scope);
       if (existing) {
         if (existing.status === SLANG_STATUS.CONFIRMED) {
@@ -1021,11 +1034,24 @@ export function createWaitAndInspectRoutes(ctx) {
         if (context) {
           existing.evidence = mergeEvidence(existing.evidence, [{ key, sender: 'AI提交', text: context.slice(0, 200), time: Date.now() }]);
         }
+        if (meaning && !existing.meaning) existing.meaning = meaning;
+        if (usage && !existing.usage) existing.usage = usage;
+        if (example && !existing.example) existing.example = example;
+        if (canAutoConfirmDirect) {
+          existing.meaning = meaning;
+          existing.status = SLANG_STATUS.CONFIRMED;
+        }
         existing.updatedAt = new Date().toISOString();
         ctx.saveSlangStore();
+        if (existing.status === SLANG_STATUS.CONFIRMED) {
+          ctx.log(`[reserved2] AI 提交黑话「${content}」(${key}) 已自动免审转正入库`);
+          sendJson({ ok: true, duplicate: true, autoConfirmed: true, status: 'confirmed', entry: ctx.publicSlangEntry(existing) });
+          return true;
+        }
         {
           const thresholds = Array.isArray(ctx.cfg.slang?.inferenceThresholds) ? ctx.cfg.slang.inferenceThresholds.map(Number).filter(Boolean) : [2, 4, 8];
-          if (thresholds.includes(existing.count) && existing.count > (Number(existing.lastInferenceCount) || 0)) {
+          const hitThreshold = ctx.cfg.slang?.autoConfirm === true || thresholds.includes(existing.count);
+          if (hitThreshold && existing.count > (Number(existing.lastInferenceCount) || 0)) {
             ctx.maybeQueueSlangResearch([existing]);
           }
         }
@@ -1035,18 +1061,23 @@ export function createWaitAndInspectRoutes(ctx) {
       }
       const entry = createSlangEntry({
         content,
+        meaning,
+        usage,
+        example,
         source: 'ai',
-        status: SLANG_STATUS.CANDIDATE,
+        status: canAutoConfirmDirect ? SLANG_STATUS.CONFIRMED : SLANG_STATUS.CANDIDATE,
         // 归属到提交它的那个会话：黑话的含义/语境来自该群聊天记录，不该注入别的会话。
         scope,
         evidence: context ? [{ key, sender: 'AI提交', text: context.slice(0, 200), time: Date.now() }] : []
       });
       ctx.slangEntries.push(entry);
       ctx.saveSlangStore();
-      ctx.maybeQueueSlangResearch([entry]);
-      ctx.log(`[reserved2] AI 提交黑话候选「${content}」(${key})`);
-      ctx.appendActivity(`${key} [reserved2] AI 提交黑话候选：${content}${context ? '（附语境）' : ''}`);
-      sendJson({ ok: true, entry: ctx.publicSlangEntry(entry) });
+      if (entry.status !== SLANG_STATUS.CONFIRMED) {
+        ctx.maybeQueueSlangResearch([entry]);
+      }
+      ctx.log(`[reserved2] AI 提交黑话${entry.status === SLANG_STATUS.CONFIRMED ? '并免审自动转正' : '候选'}「${content}」(${key})`);
+      ctx.appendActivity(`${key} [reserved2] AI 提交黑话${entry.status === SLANG_STATUS.CONFIRMED ? '（免审入库）' : '候选'}：${content}${context ? '（附语境）' : ''}`);
+      sendJson({ ok: true, autoConfirmed: entry.status === SLANG_STATUS.CONFIRMED, status: entry.status, entry: ctx.publicSlangEntry(entry) });
       return true;
     }
     if (req.method === 'POST' && url.pathname === '/api/authorize/read') {
@@ -1153,9 +1184,10 @@ export function createWaitAndInspectRoutes(ctx) {
         return true;
       }
       const targetMedia = selectedIndex !== null ? [visualMedia[selectedIndex - 1]] : visualMedia;
-      const inlineByteBudget = selectedIndex !== null || visualMedia.length <= 1
-        ? 126 * 1024
-        : DEFAULT_INLINE_MCP_TOTAL_BYTES;
+      const isMultiInlineBatch = selectedIndex === null && visualMedia.length > 1;
+      const inlineByteBudget = isMultiInlineBatch
+        ? MULTI_IMAGE_INLINE_MCP_BYTES
+        : 126 * 1024;
       try {
         const images = await ctx.fetchMediaData(targetMedia, {
           sessionKey: target.key,
@@ -1169,13 +1201,13 @@ export function createWaitAndInspectRoutes(ctx) {
           ? v2State.recentMessages.filter((m) => m && !m.isSelf).slice(-3).map((m) => String(m.plain || m.text || '')).join('\n')
           : '';
         let selfReferenceImage = null;
-        if (typeof ctx.getSelfAvatarThumbForSession === 'function' && usedRawBytes < 112 * 1024) {
+        if (!isMultiInlineBatch && typeof ctx.getSelfAvatarThumbForSession === 'function' && usedRawBytes < 96 * 1024) {
           try {
             const candidateThumb = await ctx.getSelfAvatarThumbForSession(target.key, images, recentMsgText);
             const thumbRawBytes = typeof candidateThumb?.data === 'string'
               ? Math.ceil((candidateThumb.data.length * 3) / 4)
               : 0;
-            if (candidateThumb && usedRawBytes + thumbRawBytes <= 130 * 1024) {
+            if (candidateThumb && usedRawBytes + thumbRawBytes <= 112 * 1024) {
               selfReferenceImage = candidateThumb;
             }
           } catch {}

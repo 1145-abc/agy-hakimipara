@@ -873,28 +873,31 @@ export async function normalizeImageForModel(buf, mimeType, opts = {}) {
       return { ok: false, error: `动图 ${(bytes / 1024 / 1024).toFixed(2)}MB 无法压缩（${run.ok ? '输出仍超限' : run.error}）` };
     }
 
-    // action === 'shrink' 或 gif-static 兜底：静态图降采样 + 重编码，最多试四轮（多图紧凑预算下自动回退白底 JPEG）。
+    // action === 'shrink' 或 gif-static 兜底：静态图降采样 + 重编码，最多试五轮（多图紧凑预算下自动回退白底高压缩 JPEG）。
     const baseOutExt = info.format === 'gif' ? '.png' : pickOutputExt(info);
     let edge = maxLongEdge;
     let lastError = '';
-    const minEdgeFloor = maxBytes <= 96 * 1024 ? 192 : 320;
-    for (let attempt = 0; attempt < 4; attempt += 1) {
+    const isTightMultiBudget = maxBytes <= 48 * 1024;
+    const minEdgeFloor = isTightMultiBudget ? 160 : (maxBytes <= 96 * 1024 ? 192 : 320);
+    const maxAttempts = isTightMultiBudget ? 5 : 4;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       const forceTightJpeg = baseOutExt === '.png' && info.format !== 'gif' && maxBytes <= 96 * 1024 && attempt >= 1;
       const outExt = forceTightJpeg ? '.jpg' : baseOutExt;
       const scale = Math.min(1, edge / Math.max(info.width, info.height));
       const width = Math.max(2, Math.round(info.width * scale) & ~1);
       const height = Math.max(2, Math.round(info.height * scale) & ~1);
       const outFile = path.join(dir, `out-${attempt}${outExt}`);
+      const jpegQ = String((isTightMultiBudget ? 5 : 3) + attempt * 3);
       const args = forceTightJpeg
         ? [
             '-v', 'error', '-y', '-i', inFile,
             '-filter_complex', `color=white:s=${width}x${height}:d=1[bg];[0:v]scale=${width}:${height}:flags=lanczos[fg];[bg][fg]overlay=format=auto,format=yuv420p[out]`,
-            '-map', '[out]', '-frames:v', '1', '-q:v', String(4 + attempt * 3), outFile,
+            '-map', '[out]', '-frames:v', '1', '-q:v', String((isTightMultiBudget ? 6 : 4) + attempt * 3), outFile,
           ]
         : [
             '-v', 'error', '-y', '-i', inFile,
             '-vf', `scale=${width}:${height}:flags=lanczos`,
-            ...(outExt === '.jpg' ? ['-q:v', String(3 + attempt * 3)] : []),
+            ...(outExt === '.jpg' ? ['-q:v', jpegQ] : []),
             outFile,
           ];
       const run = await runFfmpeg(ffmpeg, args, { timeoutMs: opts.timeoutMs, errFile });
@@ -914,7 +917,7 @@ export async function normalizeImageForModel(buf, mimeType, opts = {}) {
       lastError = '压缩后仍超限';
       edge = Math.max(minEdgeFloor, Math.round(edge * 0.68));
     }
-    // 压不动或无 ffmpeg：GIF 走内置首帧解码；PNG 走内置纯 Node 降采样兜底。
+    // 压不动或无 ffmpeg：GIF 走内置首帧解码；PNG 走内置纯 Node 降采样；macOS JPEG/WebP 走系统原生 sips 兜底。
     if (info.format === 'gif') {
       const fallbackPng = decodeGifFirstFrameToPng(buf, { maxLongEdge: minEdgeFloor, maxBytes });
       if (fallbackPng && fallbackPng.buffer.length <= maxBytes) {
@@ -936,6 +939,28 @@ export async function normalizeImageForModel(buf, mimeType, opts = {}) {
           mimeType: 'image/png',
           note: `原图 ${info.width}×${info.height} ${(bytes / 1024).toFixed(0)}KB → ${purePng.width}×${purePng.height} ${(purePng.buffer.length / 1024).toFixed(0)}KB`,
         };
+      }
+    }
+    if (!opts.ffmpegPath && process.platform === 'darwin' && fs.existsSync('/usr/bin/sips')) {
+      let sipsEdge = Math.min(maxLongEdge, isTightMultiBudget ? 560 : 800);
+      for (let sAttempt = 0; sAttempt < 4; sAttempt += 1) {
+        const sipsOut = path.join(dir, `sips-${sAttempt}.jpg`);
+        const sipsQ = String(Math.max(25, (isTightMultiBudget ? 58 : 72) - sAttempt * 12));
+        const sRun = await runFfmpeg('/usr/bin/sips', [
+          '-Z', String(sipsEdge), '-s', 'format', 'jpeg', '-s', 'formatOptions', sipsQ, inFile, '--out', sipsOut,
+        ], { timeoutMs: opts.timeoutMs });
+        if (!sRun.ok) break;
+        const sOut = readIfExists(sipsOut);
+        if (sOut && sOut.length <= maxBytes) {
+          const sInfo = sniffImage(sOut);
+          return {
+            ok: true,
+            buffer: sOut,
+            mimeType: 'image/jpeg',
+            note: `原图 ${info.width}×${info.height} ${(bytes / 1024).toFixed(0)}KB → ${sInfo?.width || sipsEdge}×${sInfo?.height || sipsEdge} ${(sOut.length / 1024).toFixed(0)}KB`,
+          };
+        }
+        sipsEdge = Math.max(minEdgeFloor, Math.round(sipsEdge * 0.68));
       }
     }
     const sha8 = createHash('sha256').update(buf).digest('hex').slice(0, 8);

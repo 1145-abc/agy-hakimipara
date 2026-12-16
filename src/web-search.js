@@ -21,6 +21,7 @@
 // - key 永远不写日志、不进错误信息、不进返回结果。
 // - 响应体有大小上限；请求有总超时；查询词在 MCP 层已清洗。
 // - Bing 走 safe-fetch（SSRF 防护 + 多地址故障切换）。
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -319,7 +320,7 @@ export async function deepseekSearch(query, config = defaultConfig) {
       'anthropic-version': DEFAULT_API_VERSION,
       'content-type': 'application/json',
       accept: 'application/json',
-      'user-agent': 'agy-hakimi-web-search/4.1.2'
+      'user-agent': 'agy-hakimi-web-search/4.1.3'
     },
     body,
     timeoutMs: config.timeoutMs || DEFAULT_TIMEOUT_MS
@@ -603,6 +604,159 @@ export async function webImageSearch(query, { maxResults = 6, fetchImpl = safeFe
   imageSearchCache.set(cacheKey, { at: Date.now(), value });
   if (imageSearchCache.size > CACHE_MAX_ENTRIES) {
     for (const k of [...imageSearchCache.keys()].slice(0, imageSearchCache.size - CACHE_MAX_ENTRIES)) imageSearchCache.delete(k);
+  }
+  return value;
+}
+
+const memeLookupCache = new Map();
+
+export function clearMemeLookupCache() {
+  memeLookupCache.clear();
+}
+
+/**
+ * 清洗待联网查梗/快查的查询词：剔除 CQ 码、B站/QQ 装扮表情标签（如 `[夏川玥玥收藏集_晕了]`、`[妮莉安表情包_哭哭]`）与控制字符。
+ */
+export function sanitizeMemeLookupTerm(rawQuery) {
+  let q = String(rawQuery ?? '')
+    .replace(/\[CQ:[^\]]*\]/gi, ' ')
+    .replace(/\[[^\[\]\n]{1,24}(?:收藏集|表情包|装扮|动态表情)_[^\[\]\n]{1,16}\]/g, ' ')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (q.length > 80) q = q.slice(0, 80).trim();
+  return q;
+}
+
+async function fetchZhWikiSearchSnippets(term, { limit = 2, fetchImpl = safeFetch } = {}) {
+  const clean = String(term ?? '').trim();
+  if (!clean) return [];
+  try {
+    const u = new URL('https://zh.wikipedia.org/w/api.php');
+    u.searchParams.set('action', 'query');
+    u.searchParams.set('list', 'search');
+    u.searchParams.set('srsearch', clean);
+    u.searchParams.set('utf8', '1');
+    u.searchParams.set('format', 'json');
+    u.searchParams.set('srlimit', String(Math.max(1, Math.min(4, limit))));
+    const res = await fetchImpl(u.toString(), 196000, { allowPorts: [80, 443] });
+    if (!res || res.statusCode < 200 || res.statusCode >= 300) return [];
+    const parsed = JSON.parse(String(res.body || '{}'));
+    const hits = Array.isArray(parsed?.query?.search) ? parsed.query.search : [];
+    const out = [];
+    for (const item of hits) {
+      const title = decodeEntities(item?.title || '').slice(0, 120);
+      const snippet = decodeEntities(item?.snippet || '').slice(0, 320);
+      if (!title && !snippet) continue;
+      out.push({
+        title: title ? `维基百科：${title}` : '维基百科词条',
+        url: `https://zh.wikipedia.org/wiki/${encodeURIComponent(String(item?.title || clean).replace(/\s+/g, '_'))}`,
+        ...(snippet ? { snippet } : {}),
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 面向宿主 `<lookup type="web|slang" .../>` 与控制台「联网查梗直入库」的极速联网检索（默认 5.5s 超时保护 + 5 分钟 LRU 缓存）。
+ */
+export async function lookupMemeOnline(query, {
+  mode = 'slang',
+  maxResults = 4,
+  root = process.cwd(),
+  searchFn = null,
+  fetchImpl = safeFetch,
+  timeoutMs = 5500,
+} = {}) {
+  const cleanTerm = sanitizeMemeLookupTerm(query);
+  if (!cleanTerm) {
+    return { ok: false, query: '', searchQuery: '', provider: 'none', results: [], error: '查询词为空' };
+  }
+  const normMode = mode === 'web' ? 'web' : 'slang';
+  const limit = Math.max(1, Math.min(8, Math.round(Number(maxResults) || 4)));
+  const cacheHash = crypto.createHash('sha1').update(`${normMode}|${cleanTerm}|${limit}`).digest('hex').slice(0, 20);
+  if (!searchFn) {
+    const cached = memeLookupCache.get(cacheHash);
+    if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.value;
+  }
+
+  const searchQuery = (normMode === 'slang' && !/(?:什么梗|啥意思|什么意思|出自|来源|黑话|百科)/.test(cleanTerm))
+    ? `${cleanTerm} 是什么梗 意思`
+    : cleanTerm;
+
+  const effTimeout = Math.max(800, Math.min(15000, Math.round(Number(timeoutMs) || 5500)));
+  const runSearch = typeof searchFn === 'function'
+    ? () => Promise.resolve(searchFn(searchQuery, { root, maxResults: limit, mode: normMode, rawTerm: cleanTerm }))
+    : () => webSearch(searchQuery, {
+        root,
+        config: {
+          maxResults: limit,
+          timeoutMs: Math.max(5000, effTimeout),
+        },
+      });
+
+  const runWithDeadline = (promise, fallbackVal) => Promise.race([
+    promise,
+    new Promise((resolve) => {
+      const t = setTimeout(() => resolve(fallbackVal), effTimeout);
+      t.unref?.();
+    }),
+  ]);
+
+  let primaryError = '';
+  const [webOut, wikiHits] = await Promise.all([
+    runWithDeadline(
+      runSearch().catch((err) => {
+        primaryError = String(err?.message ?? err ?? '联网检索失败').slice(0, 180);
+        return null;
+      }),
+      null,
+    ),
+    (!searchFn && normMode === 'slang')
+      ? runWithDeadline(fetchZhWikiSearchSnippets(cleanTerm, { limit: 2, fetchImpl }), [])
+      : Promise.resolve([]),
+  ]);
+
+  const rawWebList = Array.isArray(webOut)
+    ? webOut
+    : (Array.isArray(webOut?.results) ? webOut.results : []);
+  const seen = new Set();
+  const mergedResults = [];
+  for (const item of [...rawWebList, ...(Array.isArray(wikiHits) ? wikiHits : [])]) {
+    if (!item || typeof item !== 'object') continue;
+    const title = String(item.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 160);
+    const snippet = String(item.snippet ?? item.description ?? '').replace(/\s+/g, ' ').trim().slice(0, 360);
+    const url = normalizeSearchUrl(item.url) || '';
+    const dedupeKey = url || `${title}|${snippet.slice(0, 60)}`;
+    if (!dedupeKey || seen.has(dedupeKey) || (!title && !snippet)) continue;
+    seen.add(dedupeKey);
+    mergedResults.push({
+      title: title || cleanTerm,
+      ...(url ? { url } : {}),
+      ...(snippet ? { snippet } : {}),
+    });
+    if (mergedResults.length >= limit) break;
+  }
+
+  const value = {
+    ok: mergedResults.length > 0,
+    query: cleanTerm,
+    searchQuery,
+    provider: webOut?.provider || (wikiHits?.length ? 'zh-wikipedia' : 'web'),
+    results: mergedResults,
+    ...(!mergedResults.length && primaryError ? { error: primaryError } : {}),
+  };
+
+  if (!searchFn && mergedResults.length > 0) {
+    memeLookupCache.set(cacheHash, { at: Date.now(), value });
+    if (memeLookupCache.size > CACHE_MAX_ENTRIES) {
+      for (const k of [...memeLookupCache.keys()].slice(0, memeLookupCache.size - CACHE_MAX_ENTRIES)) {
+        memeLookupCache.delete(k);
+      }
+    }
   }
   return value;
 }

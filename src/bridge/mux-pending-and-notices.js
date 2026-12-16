@@ -2,19 +2,23 @@
  * 多路复用挂起问答/撤回通知/学习会话流式分发与回退投递辅助模块
  * (src/bridge/mux-pending-and-notices.js)
  */
+import crypto from 'node:crypto';
 import { createTurnCollector } from '../turn-collector.js';
 import { mdToPlain } from '../md-to-plain.js';
 import { sanitizeUntrustedText } from '../qq-model-view.js';
 import { parsePlatformKey, isPrivateSessionKey } from '../platform-key.js';
 import {
   evaluateReplyGuard,
-  executeHostLookup,
+  executeHostLookupAsync,
   sanitizeInterceptPreview,
   notifyInterceptedReply,
 } from '../v2-hybrid-speedup.js';
 import { SLANG_STATUS, slangScopeVisible } from '../slang-learner.js';
 import { detectEmptyToolPromise, buildEmptyPromiseNudgePrompt } from '../empty-promise-guard.js';
+import { lookupMemeOnline, sanitizeMemeLookupTerm } from '../web-search.js';
 import { SENSITIVE_RE } from '../sensitive.js';
+
+const HARD_PROOF_OR_CODE_RE = /(?:证明|推导|微积分|矩阵|定理|方程|复杂度|源码|编译|报错|stack\s*trace|function\s*\(|```|\$\$|\\frac|\\int|\\sum)/i;
 
 export function createMuxPendingAndNoticeHelpers({
   APPROVE_WORDS,
@@ -76,6 +80,7 @@ export function createMuxPendingAndNoticeHelpers({
   resetThinkingGuardWakeConfig,
   isInternalSummaryOutput,
   interceptOwnerCooldowns,
+  webLookupFn = null,
   appendActivity,
   log,
 }) {
@@ -262,7 +267,25 @@ export function createMuxPendingAndNoticeHelpers({
       .map((x) => x.e);
   }
 
-  function handleInlineHostLookup({ sessionKey, lookupEnv } = {}) {
+  async function runAsyncHostLookupForSession(key, lookupEnv, stFast = null) {
+    const cfg = getCfg() || {};
+    const st = stFast || getSocialV2State(key);
+    const effWebLookupFn = typeof webLookupFn === 'function'
+      ? webLookupFn
+      : (q, opts) => lookupMemeOnline(q, { ...opts, root: cfg.rootDir || process.cwd() });
+    return executeHostLookupAsync({
+      lookupEnv,
+      key,
+      readThroughSeq: readThroughSeqV2(st),
+      sqliteMemory,
+      querySlangFn: queryConfirmedSlangForLookup,
+      webLookupFn: effWebLookupFn,
+      onlineSlangFallback: cfg.slang?.onlineLookup !== false,
+      sanitize: sanitizeUntrustedText,
+    });
+  }
+
+  async function handleInlineHostLookup({ sessionKey, lookupEnv } = {}) {
     const cfg = getCfg();
     const socialV2 = getSocialV2();
     const key = String(sessionKey || '').trim();
@@ -277,24 +300,18 @@ export function createMuxPendingAndNoticeHelpers({
     }
     hostLookupUsedKeys.add(canonFastKey);
     const stFast = getSocialV2State(key);
-    const lkp = executeHostLookup({
-      lookupEnv,
-      key,
-      readThroughSeq: readThroughSeqV2(stFast),
-      sqliteMemory,
-      querySlangFn: queryConfirmedSlangForLookup,
-      sanitize: sanitizeUntrustedText,
-    });
+    const lkp = await runAsyncHostLookupForSession(key, lookupEnv, stFast);
     const prevLease = activeTurnReadOnlyLeases.get(canonFastKey);
     if (prevLease) {
       activeTurnReadOnlyLeases.set(canonFastKey, { ...prevLease, expiresAt: Date.now() + 90_000 });
     }
-    log(`[reserved2] ⚡ 同栈原位代查 <lookup type="${lkp.lookupType}" query="${lkp.query}"/> (${key}, 命中 ${lkp.hitCount} 条)，0 拆建热续写二跳`);
+    log(`[reserved2] ⚡ 同栈原位代查 <lookup type="${lkp.lookupType}" query="${lkp.query}"/> (${key}, 来源=${lkp.source || 'local'}, 命中 ${lkp.hitCount} 条)，0 拆建热续写二跳`);
     return {
       handled: true,
       lookupType: lkp.lookupType,
       query: lkp.query,
       hitCount: lkp.hitCount,
+      source: lkp.source || 'local',
       continuationPrompt: lkp.continuationPrompt,
     };
   }
@@ -629,15 +646,76 @@ export function createMuxPendingAndNoticeHelpers({
         || /单步思考超过防卡死上限/.test(String(ended.reason?.message || ended.reason?.error?.message || ''));
       if (isThinkingGuard) {
         log(`🛡️ 触发防长思考熔断 (${key})：${ended.reason?.message || ended.reason?.error?.message || ''}`);
-        appendActivity(`${key} 🛡️ 防长思考熔断：思考过长已中止，自动脱身`);
         if (currentMode === 'reserved2') {
+          const stRescue = key ? getSocialV2State(key) : null;
+          const lastHumanMsg = stRescue
+            ? ([...(Array.isArray(stRescue.unread) ? stRescue.unread : []), ...(Array.isArray(stRescue.recentMessages) ? stRescue.recentMessages : [])]
+                .filter((m) => m && !m.isSelf)
+                .at(-1))
+            : null;
+          const rawLastText = String(lastHumanMsg?.plain || lastHumanMsg?.text || '').trim();
+          const cleanMemeQuery = sanitizeMemeLookupTerm(rawLastText);
+          const isCasualShortMsg = Boolean(
+            cleanMemeQuery.length >= 2
+            && cleanMemeQuery.length <= 90
+            && !HARD_PROOF_OR_CODE_RE.test(rawLastText),
+          );
+          const canonRescueKey = key ? (canonicalV2Key(key) || key) : '';
+          if (
+            isCasualShortMsg
+            && canonRescueKey
+            && cfg.slang?.onlineLookup !== false
+            && !sendToolSucceeded
+            && !shouldBlockSilentReply(key)
+            && !socialV2.paused
+            && v2SessionAllowed(key)
+            && !hostLookupUsedKeys.has(canonRescueKey)
+          ) {
+            hostLookupUsedKeys.add(canonRescueKey);
+            appendActivity(`${key} 🔍 防长思考自动转联网查梗救援：${cleanMemeQuery.slice(0, 36)}`);
+            try {
+              const lkp = await runAsyncHostLookupForSession(
+                key,
+                { lookupType: 'slang', query: cleanMemeQuery },
+                stRescue,
+              );
+              const rescuePrompt = [
+                `【防卡死极速接梗救援】上一轮你在内部思考拆解「${cleanMemeQuery}」耗时过长已被宿主中断。严禁在 thinking 中反复拆字硬猜！宿主已自动为你检索该词条/梗的背景：`,
+                lkp.continuationPrompt,
+                '请勿长考（思考控制在 2 句以内），若看懂了梗就自然俏皮接一句，若仍不确定也可坦率装傻或反问群友是什么新梗（绝不要说“CPU烧了”或“硬核证明”）！',
+              ].join('\n\n');
+              pendingWakeKeys.add(key);
+              armPendingWakeLease(key);
+              const prevLease = activeTurnReadOnlyLeases.get(canonRescueKey);
+              if (prevLease) {
+                activeTurnReadOnlyLeases.set(canonRescueKey, { ...prevLease, expiresAt: Date.now() + 90_000 });
+              }
+              log(`[reserved2] 🚀 触发防长思考联网查梗救援 (${key}, query="${cleanMemeQuery}", hits=${lkp.hitCount})`);
+              void deliverPrompt(key, rescuePrompt, {
+                silent: true,
+                promptPreview: `[thinking-guard-meme-rescue] ${cleanMemeQuery.slice(0, 36)}`,
+              }).catch((rescueErr) => {
+                pendingWakeKeys.delete(key);
+                disarmPendingWakeLease(key);
+                resetThinkingGuardWakeConfig(key);
+                log(`[reserved2] 防长思考联网查梗救援投递失败 (${key}): ${rescueErr?.message ?? rescueErr}`);
+              });
+              return;
+            } catch (rescueLookupErr) {
+              log(`[reserved2] 防长思考联网查梗异常 (${key}): ${rescueLookupErr?.message ?? rescueLookupErr}`);
+            }
+          }
+          appendActivity(`${key} 🛡️ 防长思考熔断：思考过长已中止，自动脱身`);
           resetThinkingGuardWakeConfig(key);
           if (!sendToolSucceeded && !shouldBlockSilentReply(key) && !socialV2.paused) {
-            const bailoutMsg = '差点被这道难题把 CPU 想冒烟了…这种硬核证明还是交给人类科学家吧，本猫不推了！';
+            const bailoutMsg = isCasualShortMsg
+              ? '喵？这串暗号有点超纲了，快给本猫科普一下是什么新梗～'
+              : '差点被这道难题把 CPU 想冒烟了…这种硬核证明还是交给人类科学家吧，本猫不推了！';
             await sendToQQ(key, bailoutMsg, { ai: true }).catch(() => {});
             recordSentMessagesV2(key, [bailoutMsg]);
           }
         } else if (!sendToolSucceeded && !shouldBlockSilentReply(key)) {
+          appendActivity(`${key} 🛡️ 防长思考熔断：思考过长已中止，自动脱身`);
           await sendToQQ(key, '差点把脑子想冒烟了，这道硬核证明本猫不硬推啦～', { ai: true }).catch(() => {});
         }
       } else {
@@ -752,6 +830,7 @@ export function createMuxPendingAndNoticeHelpers({
     handleRecallNotice,
     registerPending,
     queryConfirmedSlangForLookup,
+    runAsyncHostLookupForSession,
     handleInlineHostLookup,
     handleLearnerSessionEvent,
     handleTurnPostWakeSettlement,

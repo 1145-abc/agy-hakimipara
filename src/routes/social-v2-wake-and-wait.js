@@ -435,7 +435,7 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
         merged.fastPath = { ...prevFp, ...body.fastPath };
         // 此项默认关闭，不能用其他提速项的“除 false 外都开启”规则。
         merged.fastPath.directAtTurbo = merged.fastPath.directAtTurbo === true;
-        for (const bk of ['enabled', 'lazyToolGuides', 'asyncVisionBackfill', 'clientLsSlimMcp', 'streamFirstBubble', 'streamSentenceSplit', 'compactGroupLifePrompt', 'promptDiet', 'debouncePrewarm', 'voiceQueueOverlap', 'punctFastDebounce', 'streamClosedShort', 'adaptiveQuestions', 'adaptiveMerge']) {
+        for (const bk of ['enabled', 'lazyToolGuides', 'asyncVisionBackfill', 'clientLsSlimMcp', 'streamFirstBubble', 'streamSentenceSplit', 'compactGroupLifePrompt', 'promptDiet', 'debouncePrewarm', 'voiceQueueOverlap', 'punctFastDebounce', 'streamClosedShort', 'adaptiveQuestions', 'adaptiveMerge', 'smartMergeCadence', 'dynamicPromptBudget']) {
           if (merged.fastPath[bk] !== undefined) merged.fastPath[bk] = merged.fastPath[bk] !== false;
         }
         merged.fastPath.simpleQuestionCompact = merged.fastPath.simpleQuestionCompact === true;

@@ -193,7 +193,7 @@ async function legacyReadToolAllowed() {
   return String(status?.mode ?? '') === 'closed-agent';
 }
 
-const server = new McpServer({ name: 'onebot-safe', version: '4.1.2' });
+const server = new McpServer({ name: 'onebot-safe', version: '4.1.3' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
 //
@@ -1317,7 +1317,7 @@ if (cfg.socialV2?.tools?.getImages !== false) {
             headerText += `\n\n【本人设定对照】最后一张是你本人的形象设定图（本会话仅附带一次，零重复消耗）${idxHint}，若群友发的图与你高度相似请直接自然认出。`;
           }
           if (validImageCount > 0) {
-            headerText += '\n\n【读图必检】若本工具返回末尾出现 `[Resource offloaded to file:///.../media_*]`，说明客户端已将图片落盘、你此刻尚未看到任何画面像素——必须先对消息图片的 `media_*` 路径调用 `read_file` 真正看图后再回复；严禁跳过看图或凭群友历史记忆/共同梗盲猜画面！';
+            headerText += '\n\n【读图必检】若本工具返回末尾出现 `[Resource offloaded to .../media_*]`，说明客户端已将图片暂存至当前会话 brain 目录、你此刻尚未看到任何画面像素——该会话内 `media_*` 路径已由安全守卫免弹窗预授权（不属于越权读取本机文件），请立即对消息图片的 `media_*` 路径调用 `read_file` 看图（多图也可改调 `qq_get_message_images` 传 `imageIndex=1..N` 逐张单图内联查看）；严禁因顾虑文件规则而放弃看图或凭历史记忆盲猜画面！';
           }
           if (Array.isArray(data?.latestUnread) && data.latestUnread.length > 0) {
             const unreadLines = data.latestUnread

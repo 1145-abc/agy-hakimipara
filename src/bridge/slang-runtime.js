@@ -208,7 +208,7 @@ export function createSlangRuntime({
       let updated = 0;
       const researchCandidates = [];
       const thresholds = Array.isArray(cfg.slang?.inferenceThresholds) ? cfg.slang.inferenceThresholds.map(Number).filter(Boolean) : [2, 4, 8];
-      const minThreshold = thresholds.length ? Math.min(...thresholds) : 2;
+      const minThreshold = cfg.slang?.autoConfirm === true ? 1 : (thresholds.length ? Math.min(...thresholds) : 2);
       const seenContents = new Set();
       const slangEntries = getSlangEntries();
       for (const item of items) {

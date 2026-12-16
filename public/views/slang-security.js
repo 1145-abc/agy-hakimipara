@@ -406,12 +406,33 @@ function renderSlangPanel(opts) {
   updateSlangSelectAll(status);
 }
 
+var slangPacksCache = [];
+
+function renderSlangBuiltinPacks() {
+  const row = document.getElementById('slangBuiltinPackRow');
+  if (!row) return;
+  if (!Array.isArray(slangPacksCache) || !slangPacksCache.length) {
+    row.innerHTML = '<span class="meta">内置精选梗库加载中…</span>';
+    return;
+  }
+  const packIcon = '<svg class="lg-sf-ico" style="width:13px;height:13px;vertical-align:-2px;margin-right:4px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>';
+  row.innerHTML = slangPacksCache.map((p) => {
+    const installed = Number(p.installedCount) || 0;
+    const total = Number(p.count) || 0;
+    const allIn = total > 0 && installed >= total;
+    const badge = allIn ? `已入库 ${total}` : `${installed}/${total} 条`;
+    return `<button type="button" class="small" data-slang-pack-id="${esc(p.id)}" title="${esc(p.description || '')}（示例：${esc((p.sampleTerms || []).join('、'))}）">${packIcon}${esc(p.name)} <span class="meta">(${esc(badge)})</span></button>`;
+  }).join('');
+}
+
 async function refreshSlang() {
   try {
     const r = await api('/api/slang');
     slangEntriesCache = r.entries || [];
+    if (Array.isArray(r.packs)) slangPacksCache = r.packs;
     __slangCacheEpoch += 1;
     __slangRenderedSig = { candidate: '', confirmed: '', rejected: '' };
+    renderSlangBuiltinPacks();
     renderSlangPanel({ force: true });
   } catch (e) {
     const box = document.getElementById('slangCandidateList');
@@ -595,6 +616,10 @@ document.getElementById('slangResearch').addEventListener('click', async () => {
 function loadSlangConfig() {
   api('/api/slang').then(r => {
     const c = r.config || {};
+    if (Array.isArray(r.packs)) {
+      slangPacksCache = r.packs;
+      renderSlangBuiltinPacks();
+    }
     document.getElementById('slangEnabled').checked = c.enabled === true;
     const autoExtEl = document.getElementById('slangAutoExtract');
     if (autoExtEl) autoExtEl.checked = c.autoExtract === true;
@@ -607,6 +632,8 @@ function loadSlangConfig() {
     document.getElementById('slangAutoResearch').checked = c.autoResearch === true;
     const autoConfirmEl = document.getElementById('slangAutoConfirm');
     if (autoConfirmEl) autoConfirmEl.checked = c.autoConfirm === true;
+    const onlineLookupEl = document.getElementById('slangOnlineLookup');
+    if (onlineLookupEl) onlineLookupEl.checked = c.onlineLookup !== false;
     if (typeof window.syncV2HubSlangCfg === 'function') window.syncV2HubSlangCfg(c);
     else if (typeof v2HubSlangCfg !== 'undefined') {
       v2HubSlangCfg = c;
@@ -627,11 +654,155 @@ document.getElementById('slangConfigSave').addEventListener('click', async () =>
     workspaceTitle: document.getElementById('slangWorkspaceTitle').value.trim(),
     autoResearch: document.getElementById('slangAutoResearch').checked,
     autoConfirm: document.getElementById('slangAutoConfirm')?.checked === true,
+    onlineLookup: document.getElementById('slangOnlineLookup') ? document.getElementById('slangOnlineLookup').checked : true,
   });
   const msg = document.getElementById('slangConfigMsg');
-  msg.textContent = r.ok ? '✅ 已保存' : ('❌ ' + (r.error || '失败'));
+  msg.textContent = r.ok ? '已保存黑话参数' : ('保存失败：' + (r.error || '未知错误'));
   msg.className = r.ok ? 'meta ok' : 'meta err';
   if (r.ok) loadSlangConfig();
+});
+
+async function runSlangPackImport(packId, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api('/api/slang/import', 'POST', { packId, autoEnableSlang: true });
+    if (!r || !r.ok) {
+      setSlangMsg('导入失败：' + (r?.error || '请稍后重试'), false);
+      return;
+    }
+    if (Array.isArray(r.packs)) slangPacksCache = r.packs;
+    const autoNote = r.autoEnabled ? '（已自动开启黑话注入）' : '';
+    setSlangMsg(`已导入${r.source || '精选梗库'}：新增 ${r.added || 0} 条，更新 ${r.updated || 0} 条，跳过已有 ${r.skippedDuplicate || 0} 条${autoNote}`, true);
+    setSlangTab('confirmed', { animate: false });
+    loadSlangConfig();
+    refreshSlang();
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+document.getElementById('slangBuiltinPackRow')?.addEventListener('click', (ev) => {
+  const btn = ev.target?.closest?.('[data-slang-pack-id]');
+  if (!btn) return;
+  runSlangPackImport(btn.dataset.slangPackId, btn);
+});
+
+document.getElementById('slangImportAllPacksBtn')?.addEventListener('click', (ev) => {
+  runSlangPackImport('all', ev.currentTarget);
+});
+
+document.getElementById('slangEnableFullAutoBtn')?.addEventListener('click', async (ev) => {
+  const btn = ev.currentTarget;
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api('/api/slang/config', 'POST', {
+      enabled: true,
+      autoExtract: true,
+      autoResearch: true,
+      autoConfirm: true,
+      onlineLookup: true,
+      inferenceThresholds: [1, 3, 6],
+    });
+    setSlangMsg(r?.ok ? '已开启全自动学梗免审批 + 遇陌生梗自动联网秒查模式' : ('开启失败：' + (r?.error || '未知错误')), Boolean(r?.ok));
+    if (r?.ok) loadSlangConfig();
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+async function handleOnlineSlangQuickLookup(saveDirectly, btn) {
+  const input = document.getElementById('slangOnlineLookupTerm');
+  const term = String(input?.value || '').trim();
+  if (!term) {
+    uiAlert('请先输入要联网查询的新梗或黑话词条');
+    return;
+  }
+  if (btn) btn.disabled = true;
+  setSlangMsg(`正在联网检索「${term}」的梗释义…`, true);
+  try {
+    const r = await api('/api/slang/lookup-online', 'POST', { term, save: saveDirectly });
+    if (!r || !r.ok) {
+      setSlangMsg(r?.error || '暂未检索到明确梗释义，可在下方手动添加', false);
+      return;
+    }
+    if (saveDirectly && r.saved) {
+      if (input) input.value = '';
+      setSlangMsg(`联网查梗成功：「${r.term}」已直接免审入库（${(r.suggestedMeaning || '').slice(0, 60)}）`, true);
+      setSlangTab('confirmed', { animate: false });
+      loadSlangConfig();
+      refreshSlang();
+    } else {
+      const cEl = document.getElementById('slangContent');
+      const mEl = document.getElementById('slangMeaning');
+      if (cEl) cEl.value = r.term || term;
+      if (mEl) mEl.value = r.suggestedMeaning || '';
+      setSlangMsg(`已检索到「${r.term}」参考释义并填入下方表单，可核对微调后点添加入库`, true);
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+document.getElementById('slangOnlineLookupSaveBtn')?.addEventListener('click', (ev) => {
+  handleOnlineSlangQuickLookup(true, ev.currentTarget);
+});
+document.getElementById('slangOnlineLookupPreviewBtn')?.addEventListener('click', (ev) => {
+  handleOnlineSlangQuickLookup(false, ev.currentTarget);
+});
+
+document.getElementById('slangBatchImportFile')?.addEventListener('change', (ev) => {
+  const file = ev.target?.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const area = document.getElementById('slangBatchImportText');
+    if (area) area.value = String(reader.result || '');
+  };
+  reader.readAsText(file, 'utf-8');
+});
+
+document.getElementById('slangBatchImportSubmitBtn')?.addEventListener('click', async (ev) => {
+  const area = document.getElementById('slangBatchImportText');
+  const rawText = String(area?.value || '').trim();
+  if (!rawText) {
+    uiAlert('请先粘贴或选择要导入的梗库文本 / JSON 内容');
+    return;
+  }
+  const overwrite = document.getElementById('slangBatchImportOverwrite')?.checked === true;
+  const btn = ev.currentTarget;
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api('/api/slang/import', 'POST', { rawText, overwrite, autoEnableSlang: true });
+    if (!r || !r.ok) {
+      setSlangMsg('批量导入失败：' + (r?.error || '未解析出有效词条'), false);
+      return;
+    }
+    if (area) area.value = '';
+    setSlangMsg(`批量导入完成：新增 ${r.added || 0} 条，更新 ${r.updated || 0} 条，跳过重复 ${r.skippedDuplicate || 0} 条`, true);
+    setSlangTab('confirmed', { animate: false });
+    loadSlangConfig();
+    refreshSlang();
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+document.getElementById('slangExportJsonBtn')?.addEventListener('click', async () => {
+  const r = await api('/api/slang/export?status=confirmed');
+  if (!r || !r.ok) {
+    setSlangMsg('导出失败：' + (r?.error || '未知错误'), false);
+    return;
+  }
+  const blob = new Blob([JSON.stringify({ entries: r.entries || [] }, null, 2)], { type: 'application/json;charset=utf-8' });
+  const dlUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = dlUrl;
+  a.download = `hakimi-slang-pack-${new Date().toISOString().slice(0, 10)}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(dlUrl), 1500);
+  setSlangMsg(`已导出 ${r.count || 0} 条已确认梗词条 JSON`, true);
 });
 
 function loadSecurity() {

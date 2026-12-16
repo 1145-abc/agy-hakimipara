@@ -238,6 +238,8 @@ export function createUsageAndSystemRoutes(ctx) {
           directAtTurbo: fp.directAtTurbo === true,
           adaptiveQuestions: fp.adaptiveQuestions !== false,
           adaptiveMerge: fp.adaptiveMerge !== false,
+          smartMergeCadence: fp.smartMergeCadence !== false,
+          dynamicPromptBudget: fp.dynamicPromptBudget !== false,
           streamClosedShort: fp.streamClosedShort !== false,
           voiceQueueOverlap: fp.voiceQueueOverlap !== false,
           lazyToolGuides: fp.lazyToolGuides !== false,

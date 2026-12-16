@@ -1,5 +1,15 @@
 # Changelog
 
+## v4.1.3 (2026-12-16)
+
+### 精选梗库免审导入、遇陌生新梗自动联网秒查、防“CPU烧了”长考救援、全量 Bug 修复与五刀消息提速
+- **内置精选热梗包一键免审导入与多格式批量导入导出（`src/slang-packs.js` / `src/routes/slang-admin-routes.js` / `public/views/slang-security.js`）**：内置 5 大精选零毒化热梗包（哈基米与猫猫热梗、二次元/B站/V圈与装扮收藏集标签、游戏/二游抽卡/电竞黑话、当代互联网生活热梗、群聊高频缩写，含「哈基米、南北绿豆、叮咚鸡、大狗叫、阿西噶、曼波」等 60+ 高频词条），支持控制台一键免审批直接入库生效；同时支持 JSON 数组、JSON 键值映射表、TSV/CSV、Markdown 列表及 `词条：含义` 纯文本粘贴或文件批量导入与 JSON 导出，并自动过敏感凭据与高危词硬护栏。
+- **遇陌生新梗自动联网秒查与防“CPU烧了”长考熔断救援（`src/web-search.js` / `src/v2-hybrid-speedup.js` / `src/bridge/mux-pending-and-notices.js` / `src/whale-wechat-adapter.js`）**：扩展宿主 `<lookup type="web" query="..."/>` 极速联网代查，并在 `<lookup type="slang" query="..."/>` 本地词库未命中时自动回退公开网页与百科检索（`slang.onlineLookup` 默认开启），打通 Client-LS、AGY CLI、OpenAI/Gemini 外部 API、QQ 与微信 4.x 全通道；自动剥离 `[夏川玥玥收藏集_晕了]`、`[妮莉安表情包_哭哭]` 等装扮表情转写标签提取纯净查梗词，并在短句日常接梗意外触发防长思考熔断（`thinkingGuardTripped`）时自动转为「联网查梗 + 单轮极速接梗续写」，告别群友玩梗对暗号时回复“CPU 想冒烟了”。
+- **零审批自动学梗流水线与控制台快捷台（`src/bridge/slang-runtime.js` / `src/routes/social-v2-wait-and-inspect.js` / `public/partials/08-access-ops-market.html`）**：开启 `autoConfirm` 时将候选提取研究门槛降至 `1` 次，支持 `qq_slang_submit` 附安全释义免审直转 `confirmed`，并在控制台「黑话词库」页新增「一键开启全自动学梗免审批」与「联网查梗并直接入库」快捷面板。
+- **多图消息防落盘紧凑预算与读图“左右互搏”死锁根治（`src/routes/social-v2-wait-and-inspect.js` / `src/media-normalize.js` / `cat-workspace/.agents/plugins/qq-cat-runtime/guard-hook.mjs` / `cat-workspace/AGENTS.md`）**：同条消息含 2 张及以上图片时将内联总原始字节预算收紧至 `78 KB`（约 `104 KB` Base64）并跳过额外附带 `selfReferenceImage`（防止 2 张图膨胀为 3 张突破客户端 `~145 KB` 截断线），同时加强紧凑压缩档位并补齐 macOS GUI 最小 `PATH` 下 Homebrew `ffmpeg` 自动发现与系统 `/usr/bin/sips` 零依赖兜底；在 `guard-hook.mjs` 中原生兼容 `file` URI 形态的落盘 `media_*` / `output.txt` 读取，并在 `AGENTS.md` 与 `qq_get_message_images` 返回头中明确标注当前会话 `media_*` 已免弹窗预授权及 `imageIndex=1..N` 逐张内联兜底，彻底消除“多图落盘 + 禁读本机文件”左右互搏。
+- **全量巡检 Bug 清零、五刀端到端消息提速与双端跑团/桌游同权**：修复微信 4.x `streamFirstBubble` 默认值与掩码丢失、含手账/表情/拍一拍标签时流式首泡重复发送、微信 `/reset` 与 `/new` 未旋转底层 AI 会话、`get_group_member_list` 跨群泄露私聊好友及数字 ID/原始 `wxid` 白名单双兼容，并为 `WhaleWeChatIdStore` 加装 `1.5s` `statSync` 节流缓存与紧凑 JSON 持久化；落地微信首泡流式直出 + 托管桥防抖降至 `380ms/1800ms`、外部多模态单回合直通内联图片 + 非直通 `Promise.all` 并发识图、Client-LS 深度思考期动态延长首泡冲刺 + 落盘后零 RPC 轮询、`smartMergeCadence` 路由保真及微信 KV-Cache 静态前缀稳定化；同时为微信 4.x 补齐 0-Token 海豹 TRPG（含 `.rh` 暗骰私发）与短局桌游（含 AI 汤主 `【汤底揭晓】` 自动收桌）免 `@` 同权运行。
+- **反“屎山”四大核心模块职责拆分与 29 项 CI 行数硬护栏（`scripts/check-all.mjs`）**：将 `client-ls-runner.js`（`2801 -> 1392` 行）、`whale-wechat-adapter.js`（`3111 -> 2132` 行）、`trpg-dice.js`（`3057 -> 2030` 行）与 `console-admin.js`（`1985 -> 1721` 行）拆出 6 个高内聚子模块，并将 CI 物理行数硬预算扩容收紧至 29 项、回归测试套件扩容至 93 组。
+
 ## v4.1.2 (2026-12-16)
 
 ### 正式版全量合入：人格集市与角色共创、外部微信 4.x 双桥闭环、OpenAI 生图与代理防撞墙加固、海豹跑团与短局桌游

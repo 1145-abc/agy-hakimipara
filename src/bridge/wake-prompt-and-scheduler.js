@@ -624,7 +624,7 @@ export function createWakePromptAndScheduler(deps) {
     const participationLine = participationText ? `${participationText}\n\n` : '';
     const antiAiLine = '【反AI味】你不是客服：不用有求必应，可以装傻、已读乱回、拒绝推荐；少用“一绝/真管用/保证/绝对”这类词。\n\n';
     const chineseThinkingLine = cfg.socialV2?.wake?.chineseThinkingEnabled !== false
-      ? '【思考语言】你的内部思考过程（thinking / reasoning）请始终使用简洁的简体中文，不要用英文长段推理。\n\n'
+      ? '【思考语言】内部思考（thinking）请用极简简体中文（勿用英文长段推理）；遇到不熟悉的网络热梗、空耳谐音连招或时效词，**严禁在思考里反复拆字硬猜耗尽预算**，直接单轮输出 `<lookup type="web" query="词条 是什么梗"/>`（或 `type="slang"`）由宿主秒查；消息中的 `[XXX收藏集_动作]` / `[XXX表情包_情绪]` 是动态装扮表情标签，按其表达的情绪自然互动即可。\n\n'
       : '';
     const stickerCfg = cfg.socialV2?.sticker ?? {};
     const stickerGate = stickerCfg.enabled !== false
@@ -815,13 +815,13 @@ export function createWakePromptAndScheduler(deps) {
       ? '除上方首回复 `purpose="reply"` 短静默防抢话外，严禁在收尾阶段调用 `qq_wait_for_messages` 长等待蹲守'
       : '**严禁调用 `qq_wait_for_messages` 蹲守**';
     const preSleepLine = directText
-      ? '【文字回复】普通对话直接输出一组标签，由宿主代发并标读。需要检索可用 <lookup type="memory|history|wiki|slang" query="关键词"/>。已用工具发送或标读后仅输出「。」。\n\n'
+      ? '【文字回复】普通对话直接输出一组标签，由宿主代发并标读。需要查旧账或不懂的新梗/实时词可用 <lookup type="memory|history|wiki|slang|web" query="关键词"/>。已用工具发送或标读后仅输出「。」。\n\n'
       : preSleepEnabled
       ? `【沉睡前强制等待】这是决定潜水收尾时的步骤，不是首回复的前置条件。除非对方明确说“不聊了/晚安/下了/拜拜”等结束语，否则每次设置潜水/下一次唤醒前，必须先调用 qq_wait_for_messages(timeoutMs=${preSleepMs}) 完成一次沉睡前观察；回复前 purpose="reply" 的短静默不能代替这次完整观察。若 ${preSleepDurationLabel}内没人说话，返回 preSleepWaitSatisfied=true，可以设置下一次唤醒并沉睡；若期间有人发新消息，先查看返回的 newMessages——判断不需要你参与就可以直接沉睡，若你选择参与回复，则下次想睡时需要重新等待观察窗口。\n\n`
       : (fastTagEnabled && turnRoPolicy.enforceTextReadOnly
-        ? `【零写工具极速安全协议】本轮为群聊只读安全回合（已按最小权限锁定 qq_send_message 等发消息写工具）：① 发言必须**单轮直出** \`<cat-reply seq="快照readThroughSeq"${fastStickerAttrDesc} reply="可选引用messageId">短句1||短句2</cat-reply>\`（单条直接写正文，多条用 \`||\` 分隔）由宿主代发；② 决定潜水直出 \`<cat-silent seq="快照readThroughSeq"/>\`；③ 若确需翻查过往聊天/记忆/黑话，可单轮输出 \`<lookup type="memory|history|wiki|slang" query="关键词"/>\` 由宿主只读代查（严禁调用 \`qq_wait_for_messages\` 蹲守或输出行动总结）！\n\n`
+        ? `【零写工具极速安全协议】本轮为群聊只读安全回合（已按最小权限锁定 qq_send_message 等发消息写工具）：① 发言必须**单轮直出** \`<cat-reply seq="快照readThroughSeq"${fastStickerAttrDesc} reply="可选引用messageId">短句1||短句2</cat-reply>\`（单条直接写正文，多条用 \`||\` 分隔）由宿主代发；② 决定潜水直出 \`<cat-silent seq="快照readThroughSeq"/>\`；③ 遇到过往聊天/记忆或看不懂的新梗/黑话/实时信息，立即单轮输出 \`<lookup type="memory|history|wiki|slang|web" query="关键词"/>\` 由宿主只读/联网代查（严禁长考硬猜、调用 \`qq_wait_for_messages\` 蹲守或输出行动总结）！\n\n`
         : (fastTagEnabled
-          ? `【一步极速省流协议】① 无需看图/查旧账等工具时，强烈优先**零工具单轮直出** \`<cat-reply seq="快照readThroughSeq"${fastStickerAttrDesc} reply="可选引用messageId">短句1||短句2</cat-reply>\`（单条直接写正文，多条用 \`||\` 分隔）或静默潜水 \`<cat-silent seq="快照readThroughSeq"/>\`（需查旧账可输出 \`<lookup type="memory|history" query="关键词"/>\`），省去工具往返秒回！② 若已调用工具或需高级参数，也可在 \`qq_send_message\` 中传入 \`throughSeq\`${stickerStepDesc}，或调 \`qq_mark_read(throughSeq)\` 结束（${waitForbidClause}，且调过发送工具后**严禁再输出 \`<cat-reply>\` 或行动总结**）！\n\n`
+          ? `【一步极速省流协议】① 无需看图/查旧账等工具时，强烈优先**零工具单轮直出** \`<cat-reply seq="快照readThroughSeq"${fastStickerAttrDesc} reply="可选引用messageId">短句1||短句2</cat-reply>\`（单条直接写正文，多条用 \`||\` 分隔）或静默潜水 \`<cat-silent seq="快照readThroughSeq"/>\`（需查旧账或不懂的新梗/实时词可输出 \`<lookup type="memory|history|slang|web" query="关键词"/>\`），省去工具往返秒回！② 若已调用工具或需高级参数，也可在 \`qq_send_message\` 中传入 \`throughSeq\`${stickerStepDesc}，或调 \`qq_mark_read(throughSeq)\` 结束（${waitForbidClause}，且调过发送工具后**严禁再输出 \`<cat-reply>\` 或行动总结**）！\n\n`
           : `【一步极速省流协议】① 发言时必须在 \`qq_send_message\` 中直接传入 \`throughSeq\`（取下方快照的 \`readThroughSeq\`）${stickerStepDesc}，严禁发完后再单独调 \`qq_mark_read\`！② 决定不发言潜水时，直接调 1 次 \`qq_mark_read(throughSeq)\` 即可结束回合（${waitForbidClause}）！③ 工具收尾完成后立即停止输出，**严禁在普通文本中输出任何行动总结或状态汇报**！\n\n`));
     const lastAiMin = st.lastAiReplyAt ? Math.max(0, Math.round((Date.now() - Number(st.lastAiReplyAt)) / 60000)) : null;
     const statusBits = [`未读 ${(st.unread || []).length} 条`];

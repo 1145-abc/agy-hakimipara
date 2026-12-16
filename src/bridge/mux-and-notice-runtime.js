@@ -140,6 +140,7 @@ export function createMuxAndNoticeRuntime({
   cleanupOrphanLearnerSession,
   resetThinkingGuardWakeConfig,
   isInternalSummaryOutput = isDefaultInternalSummaryOutput,
+  webLookupFn = null,
   onStreamFinally,
   sleep,
   appendActivity,
@@ -196,6 +197,7 @@ export function createMuxAndNoticeRuntime({
     handleRecallNotice,
     registerPending,
     queryConfirmedSlangForLookup,
+    runAsyncHostLookupForSession,
     handleInlineHostLookup,
     handleLearnerSessionEvent,
     handleTurnPostWakeSettlement,
@@ -261,6 +263,7 @@ export function createMuxAndNoticeRuntime({
     resetThinkingGuardWakeConfig,
     isInternalSummaryOutput,
     interceptOwnerCooldowns,
+    webLookupFn,
     appendActivity,
     log,
   });
@@ -762,14 +765,7 @@ export function createMuxAndNoticeRuntime({
                     if (!hostLookupUsedKeys.has(canonFastKey)) {
                       hostLookupUsedKeys.add(canonFastKey);
                       const lookupAt = Date.now();
-                      const lkp = executeHostLookup({
-                        lookupEnv: fastEnv,
-                        key,
-                        readThroughSeq: readThroughSeqV2(stFast),
-                        sqliteMemory,
-                        querySlangFn: queryConfirmedSlangForLookup,
-                        sanitize: sanitizeUntrustedText,
-                      });
+                      const lkp = await runAsyncHostLookupForSession(key, fastEnv, stFast);
                       const prevLease = activeTurnReadOnlyLeases.get(canonFastKey);
                       if (prevLease) {
                         activeTurnReadOnlyLeases.set(canonFastKey, { ...prevLease, expiresAt: Date.now() + 90_000 });
@@ -782,7 +778,7 @@ export function createMuxAndNoticeRuntime({
                       pendingSendToolCalls.delete(frame.sessionId);
                       toolCallNames.delete(frame.sessionId);
                       keepPendingRoamCover = true;
-                      log(`[reserved2] 🔍 宿主只读代查 <lookup type="${lkp.lookupType}" query="${lkp.query}"/> (${key}, 命中 ${lkp.hitCount} 条)，投递二轮单飞续写`);
+                      log(`[reserved2] 🔍 宿主只读代查 <lookup type="${lkp.lookupType}" query="${lkp.query}"/> (${key}, 来源=${lkp.source || 'local'}, 命中 ${lkp.hitCount} 条)，投递二轮单飞续写`);
                       void deliverPrompt(key, lkp.continuationPrompt, {
                         silent: true,
                         lookupContinuation: priority && priority !== 'background' ? {

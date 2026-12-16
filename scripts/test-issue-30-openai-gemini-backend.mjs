@@ -174,7 +174,7 @@ try {
     });
     assert.ok(sysPrompt.includes('<cat-reply seq="42">'));
     assert.ok(sysPrompt.includes('<cat-silent seq="42"/>'));
-    assert.ok(sysPrompt.includes('<lookup type="memory|history|wiki|slang"'));
+    assert.ok(sysPrompt.includes('<lookup type="memory|history|wiki|slang|web"'));
 
     const sysAfterLookup = buildExternalSystemInstruction({
       promptText: `${wakePrompt}\n<lookup-result type="memory">主人喜欢吃火锅</lookup-result>`,

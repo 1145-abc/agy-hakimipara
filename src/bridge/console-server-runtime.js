@@ -1558,6 +1558,8 @@ export function startConsoleServerRuntime(deps) {
           || url.pathname === '/api/slang/clear'
           || url.pathname === '/api/slang/extract'
           || url.pathname === '/api/slang/research'
+          || url.pathname === '/api/slang/import'
+          || url.pathname === '/api/slang/lookup-online'
           || url.pathname.startsWith('/api/slang/batch-')
           || url.pathname === '/api/socialV2/slang/submit')) ? '黑话库'
           : (!getStickerStoreWritable() && (url.pathname === '/api/stickers/sync'

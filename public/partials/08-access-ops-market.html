@@ -1,7 +1,40 @@
 <section id="section-slang" data-page="slang" class="card span-all">
       <h2>黑话词库</h2>
-      <div class="meta">自动从群聊提炼新梗候选并联网考证，人工确认后注入聊天上下文供猫猫自然运用。<span class="apple-help-tip" tabindex="0" role="note" aria-label="查看黑话学习流程" data-tip="猫猫也可通过 qq_slang_submit 提交陌生词；候选词支持批量联网考证，审核确认后才会写入黑话词库生效。">?</span></div>
+      <div class="meta">自动从群聊提炼新梗候选并联网考证，支持一键导入精选热梗包、遇陌生新梗实时联网秒查与全自动免审入库。<span class="apple-help-tip" tabindex="0" role="note" aria-label="查看黑话学习流程" data-tip="内置精选梗库导入后直接生效无需审批；开启不懂自动联网查梗后，遇到未收录热梗也会实时检索接梗，不再卡死长考。">?</span></div>
       <div class="slang-quick v2-hub-grid" id="slangQuickSwitches"></div>
+
+      <div class="lg-inset-group u-mt-10" id="slangStarterPacksCard">
+        <div class="lg-inset-row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <strong style="font-size:13px">精选热梗库直导与免审批快捷台</strong>
+            <span class="meta">导入即确认生效（零人工审批），含哈基米叮咚鸡南北绿豆及二次元游戏抽象热梗</span>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" id="slangEnableFullAutoBtn" class="small">一键开启全自动学梗免审批</button>
+            <button type="button" id="slangImportAllPacksBtn" class="small">一键导入全部精选梗库</button>
+            <button type="button" id="slangExportJsonBtn" class="small">导出词库 JSON</button>
+          </div>
+        </div>
+        <div class="lg-inset-row" id="slangBuiltinPackRow" style="gap:8px;flex-wrap:wrap"></div>
+        <div class="lg-inset-row" style="gap:8px;flex-wrap:wrap;align-items:center">
+          <input class="u-flex-1" type="text" id="slangOnlineLookupTerm" placeholder="输入看不懂的新梗或黑话（如：叮咚鸡 / 南北绿豆），实时联网查释义并直接免审入库">
+          <button type="button" id="slangOnlineLookupSaveBtn" class="small">联网查梗并直接入库</button>
+          <button type="button" id="slangOnlineLookupPreviewBtn" class="small">仅查释义填入下方</button>
+        </div>
+        <details style="padding:4px 2px 2px">
+          <summary class="meta" style="cursor:pointer;user-select:none">批量粘贴或导入外部梗库文件（支持 JSON / 每行「词条：含义」 / Markdown / TSV）</summary>
+          <div style="margin-top:8px;display:flex;flex-direction:column;gap:8px">
+            <textarea id="slangBatchImportText" rows="4" style="width:100%;resize:vertical;font-family:var(--font-mono,monospace);font-size:12px" placeholder="支持直接粘贴每行一条「词条：含义」（如 叮咚鸡：空耳谐音梗，常与哈基米南北绿豆连用）或 JSON 数组 [{&quot;content&quot;:&quot;...&quot;,&quot;meaning&quot;:&quot;...&quot;}]"></textarea>
+            <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between">
+              <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+                <input type="file" id="slangBatchImportFile" accept=".json,.txt,.md,.csv,.tsv" style="max-width:240px;font-size:12px">
+                <label class="meta" style="display:inline-flex;align-items:center;gap:4px"><input class="u-w-auto" type="checkbox" id="slangBatchImportOverwrite"> 覆盖同名已有词条</label>
+              </div>
+              <button type="button" id="slangBatchImportSubmitBtn" class="small">解析并免审导入词库</button>
+            </div>
+          </div>
+        </details>
+      </div>
 
       <div class="slang-tabs v2-main-tabs" id="slangMainTabs" role="tablist" aria-label="黑话词库状态分组">
         <button type="button" class="slang-tab v2-main-tab active is-active" data-slang-tab="candidate" role="tab" aria-selected="true">候选词</button>
@@ -122,6 +155,9 @@
         </div>
         <div class="row">
           <label class="u-flex-1">研究通过自动确认生效（全自动入库）</label><input class="u-w-auto" type="checkbox" id="slangAutoConfirm">
+        </div>
+        <div class="row">
+          <label class="u-flex-1">遇到未收录新梗自动联网查释义（防长考卡死接梗）</label><input class="u-w-auto" type="checkbox" id="slangOnlineLookup" checked>
         </div>
         <div class="row u-mt-8">
           <button id="slangConfigSave" class="small">保存黑话参数</button>
@@ -946,4 +982,4 @@
       </section>
       <div class="overview-footnote" data-page="overview"><span id="accessSummary">正在读取访问范围…</span><button class="text-button" data-view="sessions">管理访问范围 →</button></div>
       <section class="card ext-capsule-page span-all" id="extCapsulePage" data-page="__ext__" hidden></section>
-      <footer class="page-footer"><span>AGY哈基米控制台 <b id="footerVerBadge">v4.1.2</b> · 作者：Bilibili 陆嘉静 · <button type="button" class="text-button" id="footerFeedbackBtn" style="padding:0;font-size:inherit">交流反馈 QQ 群：1139415109</button></span><span id="lastUpdated">等待首次同步</span></footer>
+      <footer class="page-footer"><span>AGY哈基米控制台 <b id="footerVerBadge">v4.1.3</b> · 作者：Bilibili 陆嘉静 · <button type="button" class="text-button" id="footerFeedbackBtn" style="padding:0;font-size:inherit">交流反馈 QQ 群：1139415109</button></span><span id="lastUpdated">等待首次同步</span></footer>

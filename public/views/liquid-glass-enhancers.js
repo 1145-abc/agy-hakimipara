@@ -1073,7 +1073,7 @@
     { sectionId: "section-v2-trpg", saveBtnIds: ["v2TrpgSaveBtn"] },
     { sectionId: "section-v2-tabletop", saveBtnIds: ["v2TabletopSaveBtn"] },
     { sectionId: "section-v2-qzone", saveBtnIds: ["qzSaveConfigBtn"] },
-    { sectionId: "section-slang", saveBtnIds: ["slangConfigSave"], allowIds: ["slangEnabled", "slangAutoExtract", "slangAutoResearch", "slangAutoConfirm"] },
+    { sectionId: "section-slang", saveBtnIds: ["slangConfigSave"], allowIds: ["slangEnabled", "slangAutoExtract", "slangAutoResearch", "slangAutoConfirm", "slangOnlineLookup"] },
     { sectionId: "section-remote-task", saveBtnIds: ["rtSaveBtn"], denyIds: ["rtEnabled"] },
     { sectionId: "section-join-requests", saveBtnIds: ["jrSaveBtn"], denyPrefix: "jrFilter" },
     { sectionId: "section-bot-permissions", saveBtnIds: ["permSaveBtn"], denyPrefix: "permGroup" },

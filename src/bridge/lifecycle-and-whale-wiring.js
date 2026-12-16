@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { isExternalChatBackendMode } from '../external-chat-backend.js';
 import { createWhaleWeChatAdapter } from '../whale-wechat-adapter.js';
 import {
   DESKTOP_PET_SESSION_KEY,
@@ -149,6 +150,7 @@ export function createWhaleWeChatBridgeInstance({
   agyDailySchedule,
   silenceJudge,
   reminderStore,
+  trpgStore = null,
   wechatHealth,
   wechatEntityIds,
   sessionTransportMap,
@@ -176,6 +178,7 @@ export function createWhaleWeChatBridgeInstance({
   readStickerImageBuffer,
   getVisibleStickerEntries,
   getStickerEntries,
+  confirmedSlangListV2 = null,
   toModelMedia = null,
   semanticAux,
   sanitizeDisplayName,
@@ -259,6 +262,7 @@ export function createWhaleWeChatBridgeInstance({
     agyDailySchedule,
     silenceJudge,
     reminderStore,
+    trpgStore,
     wechatHealth,
     wechatEntityIds,
     sessionTransportMap,
@@ -295,6 +299,31 @@ export function createWhaleWeChatBridgeInstance({
       .slice(0, 8)
       .map((e) => `${e.id}(${e.desc || e.localNote || '表情'})`)
       .join('、'),
+    querySlangFn: typeof confirmedSlangListV2 === 'function'
+      ? (q, sc) => confirmedSlangListV2(sc, { query: q, limit: 6 })
+      : null,
+    canDirectInlineImagesFn: () => {
+      const c = getCfg() || {};
+      return isExternalChatBackendMode(c.agy?.backendMode) && c.agy?.externalApi?.visionEnabled !== false;
+    },
+    stageInboundImageFn: async ({ buf, base64, mimeType, sha256 }) => {
+      const rawBuf = Buffer.isBuffer(buf)
+        ? buf
+        : (base64 ? Buffer.from(String(base64).trim(), 'base64') : null);
+      if (!rawBuf || !rawBuf.length) return '';
+      let normBuf = rawBuf;
+      let normMime = mimeType || 'image/png';
+      if (typeof toModelMedia === 'function') {
+        try {
+          const prep = await toModelMedia(rawBuf, normMime, '微信识图');
+          if (prep?.ok && Buffer.isBuffer(prep.buffer) && prep.buffer.length > 0) {
+            normBuf = prep.buffer;
+            normMime = prep.mimeType || normMime;
+          }
+        } catch {}
+      }
+      return stageWhaleVisionMediaCacheFile(normBuf, normMime, sha256);
+    },
     describeImageFn: async ({ base64, mimeType, prompt, sha256 }) => {
       const cleanB64 = String(base64 || '').trim();
       if (!cleanB64) return '';

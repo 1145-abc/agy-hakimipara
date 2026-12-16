@@ -207,6 +207,21 @@ function isDirectChildInAnyDir(dirs, candidate) {
   });
 }
 
+function normalizeLocalPathOrFileUrl(rawPath) {
+  if (typeof rawPath !== 'string') return '';
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.includes('\0')) return '';
+  if (/^file:[\\/]{2}/i.test(trimmed)) {
+    try {
+      const converted = fileURLToPath(trimmed);
+      return converted && !converted.includes('\0') ? converted : '';
+    } catch {
+      return '';
+    }
+  }
+  return trimmed;
+}
+
 function isAllowedCatAvatarFile(candidate) {
   const base = path.basename(candidate);
   if (!ALLOWED_CAT_AVATAR_FILE_RE.test(base)) return false;
@@ -214,9 +229,8 @@ function isAllowedCatAvatarFile(candidate) {
 }
 
 function isAllowedStudioRefImagePath(rawPath) {
-  if (typeof rawPath !== 'string') return false;
-  const trimmed = rawPath.trim();
-  if (!trimmed || trimmed.includes('\0')) return false;
+  const trimmed = normalizeLocalPathOrFileUrl(rawPath);
+  if (!trimmed) return false;
   const resolved = path.resolve(trimmed);
   if (!ALLOWED_GEN_IMG_EXT_RE.test(resolved)) return false;
   const refImageDirs = getAllowedStateSubdirs('ref-images');
@@ -237,9 +251,8 @@ function isAllowedStudioRefImagePath(rawPath) {
 }
 
 function isAllowedGenerateImageRef(rawPath, currentConvId = '') {
-  if (typeof rawPath !== 'string') return false;
-  const trimmed = rawPath.trim();
-  if (!trimmed || trimmed.includes('\0')) return false;
+  const trimmed = normalizeLocalPathOrFileUrl(rawPath);
+  if (!trimmed) return false;
   const resolved = path.resolve(trimmed);
   if (!ALLOWED_GEN_IMG_EXT_RE.test(resolved)) return false;
   const brainRoots = getBrainRoots();
@@ -274,9 +287,8 @@ const SCHEMA_READ_TOOLS = new Set([
 const ALLOWED_SCHEMA_REL_RE = /^(?:qq-cat-runtime_|agy-hakimipara_|antigravity-qq-cat_)?(onebot|onebot-host|web-search-safe)\/[^/\\]+\.(json|md)$/i;
 
 function isAllowedMcpSchemaPath(rawPath) {
-  if (typeof rawPath !== 'string') return false;
-  const trimmed = rawPath.trim();
-  if (!trimmed || trimmed.includes('\0')) return false;
+  const trimmed = normalizeLocalPathOrFileUrl(rawPath);
+  if (!trimmed) return false;
 
   const mcpRoots = getMcpRoots();
   const resolved = path.resolve(trimmed);
@@ -302,7 +314,7 @@ function isAllowedMcpSchemaPath(rawPath) {
   return true;
 }
 
-const ALLOWED_OFFLOADED_MEDIA_RE = /^(?:[0-9a-f-]+\/\.system_generated\/steps\/\d+\/media_\d+|[0-9a-f-]+\/[^/\\]+)\.(png|jpe?g|webp|gif)$/i;
+const ALLOWED_OFFLOADED_MEDIA_RE = /^(?:[0-9a-f-]+\/\.system_generated\/steps\/\d+\/(?:media_\d+\.(?:png|jpe?g|webp|gif)|(?:output|mcp_output)\.(?:txt|json))|[0-9a-f-]+\/[^/\\]+\.(?:png|jpe?g|webp|gif))$/i;
 const ALLOWED_NATIVE_MEDIA_FILE_RE = /^(?:(?:vid|aud)_[0-9a-f]{12,40}(?:_s\d+_t\d+)?\.(?:mp4|webm|mov|mp3|wav|m4a|ogg|aac)|img_[0-9a-f]{12,40}\.(?:png|jpe?g|webp|gif))$/i;
 
 function getAllowedMediaCacheDirs() {
@@ -310,9 +322,8 @@ function getAllowedMediaCacheDirs() {
 }
 
 function isAllowedNativeMediaCachePath(rawPath) {
-  if (typeof rawPath !== 'string') return false;
-  const trimmed = rawPath.trim();
-  if (!trimmed || trimmed.includes('\0')) return false;
+  const trimmed = normalizeLocalPathOrFileUrl(rawPath);
+  if (!trimmed) return false;
 
   const cacheDirs = getAllowedMediaCacheDirs();
   const resolved = path.resolve(trimmed);
@@ -340,9 +351,8 @@ function isAllowedNativeMediaCachePath(rawPath) {
 }
 
 function isAllowedOffloadedMediaPath(rawPath, currentConvId = '') {
-  if (typeof rawPath !== 'string') return false;
-  const trimmed = rawPath.trim();
-  if (!trimmed || trimmed.includes('\0')) return false;
+  const trimmed = normalizeLocalPathOrFileUrl(rawPath);
+  if (!trimmed) return false;
 
   const brainRoots = getBrainRoots();
   const resolved = path.resolve(trimmed);

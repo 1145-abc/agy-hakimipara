@@ -309,7 +309,7 @@ export function createTabletopGameManager(stateDir, options = {}) {
       }
       fs.mkdirSync(path.dirname(activeSnapshotFile), { recursive: true });
       const tmp = `${activeSnapshotFile}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify({ version: 1, savedAt: Date.now(), tables: serialized }, null, 2), 'utf8');
+      fs.writeFileSync(tmp, JSON.stringify({ version: 1, savedAt: Date.now(), tables: serialized }), 'utf8');
       fs.renameSync(tmp, activeSnapshotFile);
     } catch {}
   }

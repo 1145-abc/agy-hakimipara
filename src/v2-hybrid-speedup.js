@@ -1120,6 +1120,93 @@ export function executeHostLookup({
   };
 }
 
+/**
+ * 宿主侧异步 `<lookup type="memory|history|wiki|slang|web" query="..."/>` 执行器：
+ * - 完整保持同步 `executeHostLookup` 本地作用域隔离语义；
+ * - 新增 `type="web"`（兼容 `search`/`net`/`meme`）实时联网快查；
+ * - 当 `type="slang"` 在本地已确认黑话库命中为 0 且 `onlineSlangFallback !== false` 时，自动联网查梗补位，消除手动审批盲区。
+ */
+export async function executeHostLookupAsync({
+  lookupEnv,
+  key,
+  readThroughSeq = null,
+  sqliteMemory = null,
+  querySlangFn = null,
+  webLookupFn = null,
+  onlineSlangFallback = true,
+  sanitize = (s) => String(s ?? ''),
+  maxChars = 900,
+  nowMs = undefined,
+} = {}) {
+  const lType = String(lookupEnv?.lookupType || 'memory').trim().toLowerCase();
+  const query = String(lookupEnv?.query || '').trim().slice(0, 80);
+  const isExplicitWebType = lType === 'web' || lType === 'search' || lType === 'net' || lType === 'meme';
+
+  if (!isExplicitWebType) {
+    const localRes = executeHostLookup({
+      lookupEnv,
+      key,
+      readThroughSeq,
+      sqliteMemory,
+      querySlangFn,
+      sanitize,
+      maxChars,
+      nowMs,
+    });
+    const shouldFallbackOnline = Boolean(
+      lType === 'slang'
+      && localRes.hitCount === 0
+      && onlineSlangFallback !== false
+      && typeof webLookupFn === 'function'
+      && query,
+    );
+    if (!shouldFallbackOnline) {
+      return { ...localRes, source: 'local' };
+    }
+  }
+
+  const lines = [];
+  if (typeof webLookupFn === 'function' && query) {
+    try {
+      const webMode = (lType === 'slang' || lType === 'meme') ? 'slang' : 'web';
+      const webRes = await webLookupFn(query, { mode: webMode, maxResults: 4 });
+      const items = Array.isArray(webRes)
+        ? webRes
+        : (Array.isArray(webRes?.results) ? webRes.results : []);
+      for (const item of items.slice(0, 4)) {
+        if (!item || typeof item !== 'object') continue;
+        const title = sanitize(String(item.title || '')).replace(/\s+/g, ' ').trim().slice(0, 72);
+        const snippet = sanitize(String(item.snippet || item.description || '')).replace(/\s+/g, ' ').trim().slice(0, 200);
+        if (title && snippet) lines.push(`- 【${title}】${snippet}`);
+        else if (snippet || title) lines.push(`- ${snippet || title}`);
+      }
+    } catch {}
+  }
+
+  let bodyText = lines.length > 0
+    ? lines.join('\n')
+    : '（本地词库与公开联网检索均未找到该词条的明确释义，可能为群内临时口癖或谐音，可自然顺着语境接话或反问一句，切勿硬编）';
+  if (bodyText.length > maxChars) {
+    bodyText = `${bodyText.slice(0, maxChars - 1)}…`;
+  }
+  const seqHint = readThroughSeq !== null && readThroughSeq !== undefined ? String(readThroughSeq) : '快照readThroughSeq';
+  const prompt = [
+    `<lookup-result type="${lType}" query="${query.replace(/"/g, "'")}" hits="${lines.length}" source="online">`,
+    bodyText,
+    `</lookup-result>`,
+    `以上为宿主实时联网为你检索到的梗/词条背景参考（本轮查询配额已用完，严禁再次输出 <lookup/>，且不要贴网址或暴露检索过程）。请立即结合角色语气单轮输出 <cat-reply seq="${seqHint}">回复正文</cat-reply> 或 <cat-silent seq="${seqHint}"/> 结束本回合！`,
+  ].join('\n');
+
+  return {
+    lookupType: lType,
+    query,
+    hitCount: lines.length,
+    source: 'online',
+    bodyText,
+    continuationPrompt: prompt,
+  };
+}
+
 const BILI_INTENT_RE = /bilibili\.com|b23\.tv|bili2233\.cn|\bBV[0-9A-Za-z]{10}\b|\bav\d{4,}\b|B站|哔哩哔哩|看片|刷视频|UP主|弹幕/i;
 const IMAGE_GEN_INTENT_RE = /(?<![动插漫])画(?:一?[张幅个下点]|图|画(?!面|风|质)|你|自己|本人|自画像|头像|猫猫|小猫|猫咪|哈基米|基米|立绘|壁纸|表情)|(?:把|给)(?:你自己|自己|你|本人|猫猫|哈基米|基米)画|给我画(?:一?[张幅个下点]|图|画|你|自己|头像|自拍|照片|猫|哈基米)|生(?:图|成一?[张幅个]?(?:图|图片|画)|一?[张幅个](?:图|画))|(?:来|发|拍|整|搞|出)一?[张幅个](?:图|画|照|照片|自拍|写真|立绘|合照)|改图|二创|重绘|换装|自拍|自画像|看看你|发张照|发个照|拍张照|拍个照|穿搭|照片|写真|codex|generate_image/i;
 export const COMPOSE_MUSIC_INTENT_RE = /(?:编曲|作曲|写(?:一)?首(?:曲|歌|BGM|旋律|钢琴|音乐)|编(?:一)?首|弹(?:一)?首|作(?:一)?首(?:曲|歌)|配乐|伴奏|八音盒|和弦|\bmidi\b|\blofi\b|hakimi_score|fluidsynth)/i;

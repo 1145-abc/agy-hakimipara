@@ -331,6 +331,7 @@ export function createConfigAndTokenGuard({
         workspaceTitle: 'QQ 黑话学习',
         autoResearch: false,
         autoConfirm: false,
+        onlineLookup: true,
         ...(file.slang ?? {}),
       },
       social: {

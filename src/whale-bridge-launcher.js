@@ -877,8 +877,8 @@ export function createWhaleBridgeLauncher({
         lowBatteryPercent: 0,
       },
       chat: {
-        messageSettleMs: 1100,
-        groupMaxBatchWaitMs: 4200,
+        messageSettleMs: 380,
+        groupMaxBatchWaitMs: 1800,
       },
       care: {
         enabled: true,
