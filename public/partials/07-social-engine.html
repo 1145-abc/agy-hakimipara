@@ -346,85 +346,76 @@
                 <div class="setting-row-ctrl"><input type="checkbox" id="cgColdGroup"></div>
               </label>
             </div>
-            <div class="wake-slider-bar" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:12px 18px;margin:10px 0 0">
-              <div class="wake-slider-item">
+            <div class="wake-slider-bar cg-compact-sliders" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));margin:10px 0 0">
+              <div class="wake-slider-item" title="单窗口累计上下文达到这个 Token 上限时，自动开干净新窗口。">
                 <div class="wake-slider-head">
                   <label class="u-m-0-bold" for="cgMaxTokens">上下文长度</label>
                   <strong id="cgMaxTokensVal" class="cg-val-editable u-accent" tabindex="0" role="button" title="点击手动输入数值（单位 Token，支持如 120k）">80.0k</strong>
                 </div>
                 <input type="range" id="cgMaxTokens" class="lg-slider" min="15000" max="500000" step="5000" value="80000">
-                <div class="meta u-sub-note">单窗口累计上下文达到这个 Token 上限时，自动开干净新窗口。</div>
               </div>
-              <div class="wake-slider-item">
+              <div class="wake-slider-item" title="同一窗口连续聊满这些来回后，自动换新保持轻快。">
                 <div class="wake-slider-head">
                   <label class="u-m-0-bold" for="cgMaxTurns">单窗口最多聊几轮</label>
                   <strong id="cgMaxTurnsVal" class="cg-val-editable u-accent" tabindex="0" role="button" title="点击手动输入数值">25 轮</strong>
                 </div>
                 <input type="range" id="cgMaxTurns" class="lg-slider" min="3" max="120" step="1" value="25">
-                <div class="meta u-sub-note">同一窗口连续聊满这些来回后，自动换新保持轻快。</div>
               </div>
-              <div class="wake-slider-item">
+              <div class="wake-slider-item" title="安静超过此时间直接换新，避免缓存过期按全价重算（0 为关闭）。">
                 <div class="wake-slider-head">
                   <label class="u-m-0-bold" for="cgIdleMinutes">冷场多久自动换新窗口</label>
                   <strong id="cgIdleMinutesVal" class="cg-val-editable u-accent" tabindex="0" role="button" title="点击手动输入数值（0 为关闭）">30 分钟</strong>
                 </div>
                 <input type="range" id="cgIdleMinutes" class="lg-slider" min="0" max="180" step="5" value="30">
-                <div class="meta u-sub-note">安静超过此时间直接换新，避免缓存过期按全价重算（0 为关闭）。</div>
               </div>
-              <div class="wake-slider-item">
+              <div class="wake-slider-item" title="开新窗口时顺手带过去的前情条数，防止猫猫突然失忆。">
                 <div class="wake-slider-head">
                   <label class="u-m-0-bold" for="cgCarryover">换新窗口带最近几条聊天</label>
                   <strong id="cgCarryoverVal" class="cg-val-editable u-accent" tabindex="0" role="button" title="点击手动输入数值">14 条</strong>
                 </div>
                 <input type="range" id="cgCarryover" class="lg-slider" min="0" max="40" step="2" value="14">
-                <div class="meta u-sub-note">开新窗口时顺手带过去的前情条数，防止猫猫突然失忆。</div>
               </div>
             </div>
 
-            <div style="margin-top:14px;padding-top:12px;border-top:0.5px solid var(--border-subtle)">
+            <div style="margin-top:10px;padding-top:10px;border-top:0.5px solid var(--border-subtle)">
               <div class="setting-list">
-                <label class="setting-row u-pointer">
+                <label class="setting-row u-pointer" title="为私聊设置更高上下文阈值，达标后先压缩前情摘要再开新窗防断片。">
                   <div class="setting-row-info">
                     <span class="setting-row-title"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 14.5a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>单人私聊长会话独立压缩</span>
-                    <div class="setting-row-desc">为私聊设置更高上下文阈值，达标后先压缩前情摘要再开新窗防断片。</div>
                   </div>
                   <div class="setting-row-ctrl"><input type="checkbox" id="cgPrivateEnabled"></div>
                 </label>
               </div>
-              <div id="cgPrivateOverrideFields" class="wake-slider-bar" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:12px 18px;margin:10px 0 0">
-                <div class="wake-slider-item">
+              <div id="cgPrivateOverrideFields" class="wake-slider-bar cg-compact-sliders" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));margin:8px 0 0" hidden>
+                <div class="wake-slider-item" title="单人私聊上下文达此长度时，先压缩前情摘要再开启新窗口。">
                   <div class="wake-slider-head">
                     <label class="u-m-0-bold" for="cgPrivMaxTokens">私聊触发压缩长度</label>
                     <strong id="cgPrivMaxTokensVal" class="cg-val-editable u-accent" tabindex="0" role="button" title="点击手动输入数值（单位 Token，支持如 120k）">120.0k</strong>
                   </div>
                   <input type="range" id="cgPrivMaxTokens" class="lg-slider" min="15000" max="500000" step="5000" value="120000">
-                  <div class="meta u-sub-note">单人私聊上下文达此长度时，先压缩前情摘要再开启新窗口。</div>
                 </div>
-                <div class="wake-slider-item">
+                <div class="wake-slider-item" title="私聊连续聊满这些来回后，自动压缩上下文并开新窗口。">
                   <div class="wake-slider-head">
                     <label class="u-m-0-bold" for="cgPrivMaxTurns">私聊单窗最多聊几轮</label>
                     <strong id="cgPrivMaxTurnsVal" class="cg-val-editable u-accent" tabindex="0" role="button" title="点击手动输入数值">35 轮</strong>
                   </div>
                   <input type="range" id="cgPrivMaxTurns" class="lg-slider" min="3" max="120" step="1" value="35">
-                  <div class="meta u-sub-note">私聊连续聊满这些来回后，自动压缩上下文并开新窗口。</div>
                 </div>
-                <div class="wake-slider-item">
+                <div class="wake-slider-item" title="配合压缩摘要额外附带的最近已读私聊原话条数。">
                   <div class="wake-slider-head">
                     <label class="u-m-0-bold" for="cgPrivCarryover">私聊接力原话条数</label>
                     <strong id="cgPrivCarryoverVal" class="cg-val-editable u-accent" tabindex="0" role="button" title="点击手动输入数值">16 条</strong>
                   </div>
                   <input type="range" id="cgPrivCarryover" class="lg-slider" min="0" max="40" step="2" value="16">
-                  <div class="meta u-sub-note">配合压缩摘要额外附带的最近已读私聊原话条数。</div>
                 </div>
-                <div class="wake-slider-item">
+                <div class="wake-slider-item" title="决定单人私聊开新窗口时如何提炼上一段对话前情。">
                   <div class="wake-slider-head">
                     <label class="u-m-0-bold" for="cgPrivCompressMode">上下文压缩方式</label>
                   </div>
-                  <select id="cgPrivCompressMode" aria-label="私聊长会话压缩方式" style="margin-top:4px">
+                  <select id="cgPrivCompressMode" aria-label="私聊长会话压缩方式" style="margin-top:2px">
                     <option value="auto">智能压缩摘要（优先用辅助模型提炼前情，未配置自动降级 0 Token）</option>
                     <option value="zero_token">纯 0 Token 截断接力（零额外调用，保留最近原话）</option>
                   </select>
-                  <div class="meta u-sub-note">决定单人私聊开新窗口时如何提炼上一段对话前情。</div>
                 </div>
               </div>
             </div>

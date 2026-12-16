@@ -6797,3 +6797,13 @@ html[data-optics-preset="crystal"][data-theme="dark"]:not([data-theme-variant^="
   cursor: pointer;
 }
 .ov-cap-link:hover { color: var(--accent, #2563eb) !important; }
+#section-context-guard .cg-compact-sliders {
+  padding: 10px 14px;
+  gap: 8px 16px;
+}
+#section-context-guard .cg-compact-sliders[hidden] { display: none !important; }
+#section-context-guard .cg-compact-sliders .wake-slider-item {
+  gap: 4px;
+  padding: 0;
+  min-height: 0;
+}

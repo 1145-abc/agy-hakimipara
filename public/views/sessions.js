@@ -451,7 +451,7 @@ function syncContextGuardSlidersUi() {
   const privEnabled = Boolean(document.getElementById('cgPrivateEnabled')?.checked);
   const privFields = document.getElementById('cgPrivateOverrideFields');
   if (privFields) {
-    privFields.style.opacity = privEnabled ? '' : '0.55';
+    privFields.hidden = !privEnabled;
     privFields.querySelectorAll('input, select').forEach((inp) => {
       inp.disabled = !privEnabled;
     });
