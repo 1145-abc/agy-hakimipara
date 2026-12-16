@@ -1633,7 +1633,9 @@ test('appendMemoryV2 & voice self-record: no misplaced incoming recordEvent caus
   assert.ok(incomingIdx > 0 && pokeIdx > incomingIdx);
   const incomingMatches = bridgeSrc.slice(incomingIdx, pokeIdx).match(/plainContent\s*\|\|\s*textContent/g) || [];
   assert.ok(matches.length >= 1);
-  assert.equal(matches.length, incomingMatches.length);
+  const privateInputs = bridgeSrc.match(/userText: plainContent \|\| textContent \|\| ''/g) || [];
+  assert.equal(privateInputs.length, 1);
+  assert.equal(matches.length, incomingMatches.length + privateInputs.length);
 
   const voiceRecIdx = bridgeSrc.indexOf('function recordVoiceSentV2(');
   const voiceVerifyIdx = bridgeSrc.indexOf('async function verifyVoiceMessageSent(', voiceRecIdx);
@@ -2418,7 +2420,7 @@ test('socialV2 prompt hints: global & per-session participationHintEnabled / pro
   assert.ok(wakeIdx > 0 && wakeEnd > wakeIdx);
   const wakeSlice = bridgeSrc.slice(wakeIdx, wakeEnd);
   assert.match(wakeSlice, /const promptHints = resolveSessionPromptHintsV2\(key\)/);
-  assert.match(wakeSlice, /promptHints\.participationHintEnabled \? formatParticipationV2\(st, key\) : ''/);
+  assert.match(wakeSlice, /promptHints\.participationHintEnabled \? formatParticipationV2\(scopedSt, key\) : ''/);
   assert.match(wakeSlice, /const proactiveLine = promptHints\.proactiveHintEnabled/);
 
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-session-hints-'));
@@ -5281,7 +5283,7 @@ test('Astra #7: queued reminder rechecks reminders switch & skipping reminder pr
         'canonicalV2Key', 'mdToPlain', 'auditAndSend', 'SENSITIVE_RE', 'shouldAuditKey',
         'v2ToolEnabled', 'resolveSessionRole', 'roleForWake', 'currentRoleHint', 'selfIdentityTextV2',
         'getSocialV2State', 'buildV2TargetTokenHeader', 'reminderStore', 'promptQueues',
-        'reminderPollBusy',
+        'reminderPollBusy', 'ownerContext',
         combinedSrc,
       )(
         () => stateRef.allowed, 'reserved2', { get paused() { return stateRef.paused; } },

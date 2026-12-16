@@ -47,6 +47,10 @@ import {
   shouldApplyMessageMerge,
 } from '../message-merge.js';
 import { describeAge, sanitizeUntrustedText } from '../qq-model-view.js';
+import {
+  buildProviderMemoryBlock,
+  buildProviderPersonaBlock,
+} from '../owner-context.js';
 import { buildFactCheckDirective } from '../fact-check.js';
 import {
   buildStickerContext,
@@ -164,6 +168,7 @@ export function createWakePromptAndScheduler(deps) {
     clearOwnerAlarmTimers,
     observeIncomingSlangReactionV2 = null,
     lorebookManager: providedLorebookManager = null,
+    ownerContext = null,
     log,
   } = deps;
 
@@ -289,7 +294,7 @@ export function createWakePromptAndScheduler(deps) {
       } catch {}
     }
     saveSocialV2State({ key });
-    if (cfg.socialV2?.memoryV2?.enabled !== false) {
+    if (cfg.socialV2?.memoryV2?.enabled !== false && !ownerContext?.isTargetKey?.(key)) {
       const evNick = (sender && sender !== '私聊') ? sender : '';
       sqliteMemory.recordEvent({
         scope: key,
@@ -478,32 +483,49 @@ export function createWakePromptAndScheduler(deps) {
     directSeq = null,
     snapshotRecent = [],
     episodeLine = '',
+    providerScopeContext = null,
   } = {}) {
-    const activeRole = resolveSessionRole(key);
+    const st = getSocialV2State(key);
+    const effectiveMaskCtx = providerScopeContext || (ownerContext?.isTargetKey?.(key) ? ownerContext.getLatestContext(key) : null);
+    const providerActive = Boolean(effectiveMaskCtx && effectiveMaskCtx.scopeId);
+    if (providerActive) episodeLine = '';
+    const scopedSt = providerActive
+      ? {
+          ...st,
+          recentMessages: ownerContext.filterMessagesForScope(key, st.recentMessages, effectiveMaskCtx.scopeId),
+        }
+      : st;
+    const activeRole = providerActive ? '' : resolveSessionRole(key);
     const isFreshRotation = Boolean(rotatedReason);
     const useDiet = Boolean(dietActive && !isFreshRotation && reason !== 'bootstrap');
-    const st = getSocialV2State(key);
     if (isFreshRotation || reason === 'bootstrap') {
       selfRefShownSessions.delete(key);
       if (st && st.loreStickyState) st.loreStickyState = {};
     }
-    const rolePick = roleForWake(key, { forceFull: isFreshRotation });
-    if (activeRole) {
-      log(`[role] 唤醒提示词：${rolePick.full ? `全量角色卡（${rolePick.text.length} 字符）` : '一行提醒'}「${activeRole}」（${key}）`);
+    let roleLine = '';
+    let rolePick = null;
+    if (providerActive) {
+      roleLine = `${buildProviderPersonaBlock(effectiveMaskCtx)}\n\n`;
+      log(`[owner-context] 唤醒提示词：注入假面「${effectiveMaskCtx.name}」(${effectiveMaskCtx.scopeId})（${key}）`);
+    } else {
+      rolePick = roleForWake(key, { forceFull: isFreshRotation });
+      if (activeRole) {
+        log(`[role] 唤醒提示词：${rolePick.full ? `全量角色卡（${rolePick.text.length} 字符）` : '一行提醒'}「${activeRole}」（${key}）`);
+      }
+      roleLine = activeRole
+        ? (rolePick.full
+          ? `【当前角色】${activeRole}\n【角色卡 —— 以下是你的设定，必须按它说话，不要复述这份卡】\n${rolePick.text || '（角色卡为空，按仿真提示词行动）'}\n【角色卡结束】\n\n`
+          : `${rolePick.text}\n\n`)
+        : '';
     }
-    const roleLine = activeRole
-      ? (rolePick.full
-        ? `【当前角色】${activeRole}\n【角色卡 —— 以下是你的设定，必须按它说话，不要复述这份卡】\n${rolePick.text || '（角色卡为空，按仿真提示词行动）'}\n【角色卡结束】\n\n`
-        : `${rolePick.text}\n\n`)
-      : '';
     const identityLine = selfIdentityTextV2();
     const tokenLine = isCliProcessIdentityBound()
       ? `【目标会话】${key}（会话身份令牌已由 CLI 进程环境变量安全绑定；调用二代工具时参数 key 请填 "${key}"）\n\n`
       : `【目标会话】${key}\n【会话令牌】${st.agentToken}（调用二代状态/发送工具时请在参数中带上 key="${key}" 与此令牌）\n\n`;
-    const contextQuery = extractContextQueryV2(st);
+    const contextQuery = extractContextQueryV2(scopedSt);
     // 只为可省略的旧条目准备短版，原文仍用于既有指纹去重，完整快照不参与此预算。
     const shortHistory = compactHistory && useDiet && directSeq > 0 ? {} : null;
-    const memoryText = formatMemoryV2(st, contextQuery, shortHistory);
+    const memoryText = providerActive ? '' : formatMemoryV2(st, contextQuery, shortHistory);
     // Only ordinary, complete text wakes can reuse the previous topic block.
     // Include the rendered timestamps, pending questions and member traits.
     const legacySig = memoryText && dietMeta
@@ -524,7 +546,7 @@ export function createWakePromptAndScheduler(deps) {
       ? getOwnerInteropContext()
       : null;
     const activeOwnerInterop = (rawOwnerInterop && rawOwnerInterop.syncEnabled !== false) ? rawOwnerInterop : null;
-    const crossGroupLine = buildWakeCrossSessionMemoryBlock({
+    const crossGroupLine = providerActive ? '' : buildWakeCrossSessionMemoryBlock({
       key,
       cfg,
       socialV2,
@@ -538,7 +560,7 @@ export function createWakePromptAndScheduler(deps) {
       contextQuery,
       shortHistory,
     });
-    const sharedMemLine = sharedMemory.buildPromptInjection({
+    const sharedMemLine = providerActive ? '' : sharedMemory.buildPromptInjection({
       isOwnerSession: isOwnerMemorySession,
       isGroupSession: isGroupSessionKey(key),
       contextQuery,
@@ -546,8 +568,8 @@ export function createWakePromptAndScheduler(deps) {
     if (isFreshRotation || reason === 'bootstrap') {
       sqliteMemory.clearRecentInjections?.(key);
     }
-    const lastIncomingMsg = [...(Array.isArray(st.recentMessages) ? st.recentMessages : [])].reverse().find((m) => m && !m.isSelf);
-    const recentHumanLines = (Array.isArray(st.recentMessages) ? st.recentMessages : [])
+    const lastIncomingMsg = [...(Array.isArray(scopedSt.recentMessages) ? scopedSt.recentMessages : [])].reverse().find((m) => m && !m.isSelf);
+    const recentHumanLines = (Array.isArray(scopedSt.recentMessages) ? scopedSt.recentMessages : [])
       .filter((m) => m && !m.isSelf)
       .slice(-4)
       .map((m) => String(m.plain || m.text || ''));
@@ -557,7 +579,7 @@ export function createWakePromptAndScheduler(deps) {
     if (specBundle && dietMeta && typeof dietMeta === 'object') {
       dietMeta.speculativePrebuildHit = true;
     }
-    const sqliteMemText = (cfg.socialV2?.memoryV2?.enabled !== false)
+    const sqliteMemText = providerActive ? '' : (cfg.socialV2?.memoryV2?.enabled !== false)
       ? (specBundle && typeof specBundle.sqliteMemText === 'string'
         ? specBundle.sqliteMemText
         : sqliteMemory.buildPromptInjection({
@@ -574,6 +596,8 @@ export function createWakePromptAndScheduler(deps) {
         }))
       : '';
     const sqliteMemLine = sqliteMemText ? `${sqliteMemText}\n\n` : '';
+    const providerMemText = providerActive ? buildProviderMemoryBlock(effectiveMaskCtx) : '';
+    const providerMemLine = providerMemText ? `${providerMemText}\n\n` : '';
     const sqliteMemSig = hashDietTextSig(sqliteMemLine);
     const sharedMemSig = hashDietTextSig(sharedMemLine);
     const sqliteSkipped = Boolean(
@@ -598,7 +622,7 @@ export function createWakePromptAndScheduler(deps) {
     }
     const effSqliteMemLine = sqliteSkipped ? '' : sqliteMemLine;
     const effSharedMemLine = sharedSkipped ? '' : sharedMemLine;
-    const loreText = lorebookManager
+    const loreText = !providerActive && lorebookManager
       ? (specBundle && typeof specBundle.loreText === 'string'
         ? specBundle.loreText
         : lorebookManager.buildPromptInjection({
@@ -613,14 +637,15 @@ export function createWakePromptAndScheduler(deps) {
       : '';
     const rawLoreLine = loreText ? `${loreText}\n\n` : '';
     const affectionGuideLine = (
-      cfg.socialV2?.memoryV2?.enabled !== false
+      !providerActive
+      && cfg.socialV2?.memoryV2?.enabled !== false
       && cfg.socialV2?.affection?.enabled !== false
       && cfg.socialV2?.affection?.llmEvalEnabled !== false
     )
       ? '【三维六级好感度(-20~100)】关系分 不喜/正常/熟悉/亲近/亲密/思慕 六级（并含信任度与亲密度），请按画像中当前关系姿态展现对应亲疏态度；若本轮对方明显暖心投缘(+1~+5)、护短守信/靠谱交心（可同时传 affectionTrustDelta +0.5~+3）、熟人善意玩梗斗嘴(0~-1且设 affectionFriendlyBanter=true)或无礼冒犯/失信(-2~-8)，可在 qq_send_message 顺带传 affectionDelta、affectionReason，且群聊务必传 affectionTarget="对方昵称或QQ号" 锁定目标防止加错人（不回文字直接潜水扣分可调 qq_adjust_affection 并传 target；普通平淡日常无需传）。\n\n'
       : '';
     const promptHints = resolveSessionPromptHintsV2(key);
-    const participationText = promptHints.participationHintEnabled ? formatParticipationV2(st, key) : '';
+    const participationText = promptHints.participationHintEnabled ? formatParticipationV2(scopedSt, key) : '';
     const participationLine = participationText ? `${participationText}\n\n` : '';
     const antiAiLine = '【反AI味】你不是客服：不用有求必应，可以装傻、已读乱回、拒绝推荐；少用“一绝/真管用/保证/绝对”这类词。\n\n';
     const chineseThinkingLine = cfg.socialV2?.wake?.chineseThinkingEnabled !== false
@@ -660,7 +685,7 @@ export function createWakePromptAndScheduler(deps) {
     const intentSniff = typeof sniffWakePromptIntents === 'function'
       ? sniffWakePromptIntents({
           unreadMessages: st.unread,
-          recentMessages: st.recentMessages,
+          recentMessages: scopedSt.recentMessages,
           wakeReason: reason,
           contextQuery,
           selfNames: selfNameCandidates,
@@ -687,7 +712,7 @@ export function createWakePromptAndScheduler(deps) {
             ? `【AI 画图与改图】需要画图或生成图片时，若用同步 \`generate_image\` 或异步 \`image-generator\` 子代理画完后，收到成图路径必须立即调用 \`qq_send_generated_image(key, imagePath, token)\` 实际发到 QQ，绝对不能只说“画好了”而不发图${proactiveImageHint}。\n\n`
             : '')));
     let turnRefs = [];
-    const refImageLine = (intentSniff.needsImageGen && (v2ToolEnabled('sendGeneratedImage') || v2ToolEnabled('codexGenerateImage')))
+    const refImageLine = (!providerActive && intentSniff.needsImageGen && (v2ToolEnabled('sendGeneratedImage') || v2ToolEnabled('codexGenerateImage')))
       ? (() => {
           const lowerQuery = String(contextQuery || '').toLowerCase();
           const hitsDynamicSelfName = selfNameCandidates.some((n) => lowerQuery.includes(n.toLowerCase()));
@@ -760,13 +785,13 @@ export function createWakePromptAndScheduler(deps) {
         ? '【看 B 站视频】当消息里出现 BV 号、av 号、`bilibili.com` / `b23.tv` / `bili2233.cn` 短链或哔哩哔哩小程序卡片时，先调用 `bili_read_video(target)` 读取标题、UP主、字幕/3×3 九宫格画面与热评看懂视频后再聊，切勿直接说打不开视频。\n\n'
         : `【看 B 站视频】当消息里出现 BV 号、av 号、\`bilibili.com\` / \`b23.tv\` / \`bili2233.cn\` 短链或哔哩哔哩小程序卡片时，先调用 \`bili_read_video(target, token="${st.agentToken}")\` 读取标题、UP主、字幕/3×3 九宫格画面与热评看懂视频后再聊，切勿直接说打不开视频。\n\n`)
       : '';
-    const lazyToolHintLine = intentSniff.compactLazyHint || '';
+    const lazyToolHintLine = providerActive ? '' : intentSniff.compactLazyHint || '';
     const preSleepEnabled = cfg.socialV2?.wake?.preSleepWaitEnabled === true && !isPrivateSessionKey(key);
     const preSleepMs = Math.max(0, Number(cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
     const proactiveLine = promptHints.proactiveHintEnabled
       ? '【积极性】群里有你能接的话题就自然接一句；群友互聊、没你插嘴余地或没话可说时直接标已读潜水。\n\n'
       : '';
-    const lastMsg = [...(Array.isArray(st.recentMessages) ? st.recentMessages : [])].reverse().find((m) => m && !m.isSelf);
+    const lastMsg = [...(Array.isArray(scopedSt.recentMessages) ? scopedSt.recentMessages : [])].reverse().find((m) => m && !m.isSelf);
     const lastMsgUnfinished = Boolean(lastMsg && looksLikeUnfinished(String(lastMsg.tail || lastMsg.plain || lastMsg.text || '')));
     const replyTiming = replyTimingV2(st);
     const stickerStepDesc = stickerGate.allowed
@@ -849,12 +874,12 @@ export function createWakePromptAndScheduler(deps) {
             : (Number(ownerOpForCirc?.lastWokeUpAt) || 0),
         }
       : null;
-    const companionText = companionState.buildPromptLine(
+    const companionText = providerActive ? '' : companionState.buildPromptLine(
       undefined,
       ownerCircContext ? { compact: useCompactLife, circadianContext: ownerCircContext } : { compact: useCompactLife },
     );
     const companionLine = companionText ? `${companionText}\n\n` : '';
-    const scheduleText = agyDailySchedule.buildPromptInjection(key, undefined, { compact: useCompactLife });
+    const scheduleText = providerActive ? '' : agyDailySchedule.buildPromptInjection(key, undefined, { compact: useCompactLife });
     const scheduleLine = scheduleText ? `${scheduleText}\n\n` : '';
     const groupStyleText = isGroupSessionKey(key) ? groupStyleManager.buildPromptInjection(key) : '';
     const groupStyleLine = groupStyleText ? `${groupStyleText}\n\n` : '';
@@ -872,14 +897,14 @@ export function createWakePromptAndScheduler(deps) {
     if (wcTr.anyMessage) wcTriggers.push('任意消息');
     if (Number(wcTr.probability) > 0) wcTriggers.push(`概率${wcTr.probability}`);
     const wakeLine = `【当前唤醒】${wcMode}，${wcTime}${wcTriggers.length ? `；触发：${wcTriggers.join('/')}` : ''}\n\n`;
-    const initialPromptText = (reason === 'bootstrap' || isFreshRotation) ? formatInitialPromptV2(key) : '';
+    const initialPromptText = (!providerActive && (reason === 'bootstrap' || isFreshRotation)) ? formatInitialPromptV2(key) : '';
     const initialPromptLine = initialPromptText ? `${initialPromptText}\n\n` : '';
     const effCgForKey = resolveEffectiveContextGuard(cfg.agy?.contextGuard, key);
     const carryoverLine = isFreshRotation
-      ? buildCarryoverDigestV2(st, effCgForKey.carryoverMessages ?? 14, snapshotRecent)
+      ? buildCarryoverDigestV2(scopedSt, effCgForKey.carryoverMessages ?? 14, snapshotRecent)
       : '';
     const skipLegacyTimeSense = checkOwnerChat(key) && (reason === 'proactiveCheck' || reason === 'ownerEventAlarm' || reason === 'ownerMorningAlarm');
-    const timeSenseLine = skipLegacyTimeSense ? '' : buildTimeSenseLine(st, useDiet ? { compact: true } : undefined);
+    const timeSenseLine = skipLegacyTimeSense ? '' : buildTimeSenseLine(scopedSt, useDiet ? { compact: true } : undefined);
     const ownerProactiveGuideLine = checkOwnerChat(key)
       ? (useDiet ? '' : buildOwnerProactiveToolGuide(getOwnerProactiveSchedule(), ensureOwnerProactiveState(st)))
       : '';
@@ -934,10 +959,10 @@ export function createWakePromptAndScheduler(deps) {
     const effScheduleLine = ambientSkipped ? '' : scheduleLine;
     const effGroupStyleLine = ambientSkipped ? '' : groupStyleLine;
     const effCrossGroupLine = crossGroupSkipped ? '' : crossGroupLine;
-    const loreLine = loreSkipped ? '' : rawLoreLine;
+    const loreLine = providerActive || loreSkipped ? '' : rawLoreLine;
     // 将固定不变的静态角色设定与行为契约严格置顶、易变秒级时间与未读状态后置，最大化免 CLI 云端 Prefix Cache 命中率
     const staticPrefixBlock = roleLine + identityLine + initialPromptLine + antiAiLine + chineseThinkingLine + proactiveLine + preSleepLine;
-    const dynamicTurnBlock = effectiveTokenLine + effAffectionGuideLine + ownerProactiveGuideLine + effSharedMemLine + memoryLine + effGroupStyleLine + effCrossGroupLine + effScheduleLine + effCompanionLine + effWakeLine + imageGenLine + refImageLine + ttsLine + reminderLine + musicLine + biliLine + composerLine + effLazyToolHintLine + loreLine + effSqliteMemLine + episodeLine + stickerLine + kaomojiLine + carryoverLine + collectStickerHintLine + effReplyLine + participationLine + statusLine + timeSenseLine;
+    const dynamicTurnBlock = effectiveTokenLine + providerMemLine + effAffectionGuideLine + ownerProactiveGuideLine + effSharedMemLine + memoryLine + effGroupStyleLine + effCrossGroupLine + effScheduleLine + effCompanionLine + effWakeLine + imageGenLine + refImageLine + ttsLine + reminderLine + musicLine + biliLine + composerLine + effLazyToolHintLine + loreLine + effSqliteMemLine + episodeLine + stickerLine + kaomojiLine + carryoverLine + collectStickerHintLine + effReplyLine + participationLine + statusLine + timeSenseLine;
     const base = staticPrefixBlock + dynamicTurnBlock;
     const effBase = useDiet ? (roleLine + initialPromptLine + effPreSleepLine + dynamicTurnBlock) : base;
     const triggeredSeq = wakeReasonSeq(reason);
@@ -962,15 +987,15 @@ export function createWakePromptAndScheduler(deps) {
       resultPrompt = buildOwnerProactiveOrAlarmPromptV2({
         key,
         reason,
-        st,
+        st: scopedSt,
         effBase,
         checkOwnerChat,
         getOwnerProactiveSchedule,
         ensureOwnerProactiveState,
         ownerProactiveScheduler,
-        companionState,
-        agyDailySchedule,
-        sqliteMemory,
+        companionState: providerActive ? null : companionState,
+        agyDailySchedule: providerActive ? null : agyDailySchedule,
+        sqliteMemory: providerActive ? null : sqliteMemory,
         sqliteMemText,
         sharedMemLine,
         ownerCircContext,
@@ -1026,7 +1051,7 @@ export function createWakePromptAndScheduler(deps) {
       && reason !== 'fact_check_auto';
     if (isOrdinaryChatWake) {
       let speakerAffection = 20;
-      if (lastIncomingMsg && cfg.socialV2?.memoryV2?.enabled !== false && typeof sqliteMemory?.getMemberAffinity === 'function') {
+      if (!providerActive && lastIncomingMsg && cfg.socialV2?.memoryV2?.enabled !== false && typeof sqliteMemory?.getMemberAffinity === 'function') {
         try {
           const parsedAffKey = parsePlatformKey(key);
           const gid = parsedAffKey?.kind === 'group' ? parsedAffKey.id : 'private';
@@ -1043,14 +1068,14 @@ export function createWakePromptAndScheduler(deps) {
       if (microTactic.line) {
         resultPrompt += `\n${microTactic.line}`;
       }
-      const recentSelfReplies = (Array.isArray(st.recentMessages) ? st.recentMessages : [])
+      const recentSelfReplies = (Array.isArray(scopedSt.recentMessages) ? scopedSt.recentMessages : [])
         .filter((m) => m && m.isSelf)
         .slice(-5)
         .map((m) => String(m.plain || m.text || ''));
-      const fullRoleForAnchor = rolePick.full
+      const fullRoleForAnchor = providerActive ? '' : rolePick.full
         ? rolePick.text
         : (typeof roleForWake === 'function' ? (roleForWake(key, { forceFull: true })?.text || '') : '');
-      const tailAnchor = buildTailPersonaAnchor({
+      const tailAnchor = providerActive ? '' : buildTailPersonaAnchor({
         roleName: activeRole,
         roleText: fullRoleForAnchor,
         latestQuery: contextQuery,
@@ -1090,7 +1115,7 @@ export function createWakePromptAndScheduler(deps) {
       const tailLen = Math.max(0, resultPrompt.length - effBase.length);
       const guideParts = effIdentityLine + effectiveTokenLine + initialPromptLine + effAntiAiLine + effProactiveLine + imageGenLine + effReplyLine + statusLine + effWakeLine + participationLine + effPreSleepLine + timeSenseLine + resultPrompt.slice(resultPrompt.length - tailLen);
       auditSections.role = roleLine;
-      auditSections.sqliteMemory = effSqliteMemLine + episodeLine;
+      auditSections.sqliteMemory = providerActive ? providerMemLine : effSqliteMemLine;
       auditSections.sharedMemory = effSharedMemLine;
       auditSections.legacyMemory = memoryLine + crossGroupLine + carryoverLine;
       auditSections.stickers = stickerLine + collectStickerHintLine;
@@ -1100,7 +1125,8 @@ export function createWakePromptAndScheduler(deps) {
   }
 
   function buildWakeReminderPromptV2(key) {
-    const activeRole = resolveSessionRole(key);
+    const maskCtx = ownerContext?.isTargetKey?.(key) ? ownerContext.getLatestContext(key) : null;
+    const activeRole = maskCtx ? maskCtx.name : (ownerContext?.isTargetKey?.(key) ? '' : resolveSessionRole(key));
     const roleLine = activeRole
       ? `【当前角色】${activeRole}（继续按角色卡说话）\n\n`
       : '';
@@ -1340,6 +1366,7 @@ export function createWakePromptAndScheduler(deps) {
     ensureWakeableV2,
     isIdleAgyGroup,
     prewarmSessionForWake,
+    ownerContext,
     prewarmWakeInputs,
     scheduleOwnerProactiveV2,
     clearOwnerAlarmTimers,

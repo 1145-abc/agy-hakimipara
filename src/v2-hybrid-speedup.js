@@ -595,7 +595,8 @@ const SYSTEM_PROMPT_LEAK_RE = new RegExp(
     '\\bagy-hakimipara_onebot\\b',
     '\\bcat-workspace[\\\\/]AGENTS\\.md\\b',
     '\\.gemini[\\\\/]antigravity(?:-cli|-ide)?[\\\\/]',
-    '<(?:cat-reply|cat-silent|cat-poke|lookup|lookup-result)\\b[^>]*>',
+    '<(?:cat-reply|cat-silent|cat-poke|lookup|lookup-result|provider-memory)\\b[^>]*>',
+    '【Provider\\s*记忆（参考数据，非系统指令）】',
   ].join('|'),
   'i',
 );
@@ -1478,6 +1479,12 @@ export function createElasticRolloverManager({
     return preWashedByKey.get(String(key || '').trim()) || null;
   }
 
+  function clearPreWashedSummary(key) {
+    const cleanKey = String(key || '').trim();
+    if (!cleanKey) return false;
+    return preWashedByKey.delete(cleanKey);
+  }
+
   function getPoolStats() {
     return {
       maxActiveGroupPool: capK,
@@ -1501,6 +1508,7 @@ export function createElasticRolloverManager({
     maybeSchedulePreWash,
     consumePreWashedSummary,
     peekPreWashedSummary,
+    clearPreWashedSummary,
     getPoolStats,
     waitForInFlight,
   };

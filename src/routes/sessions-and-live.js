@@ -1363,7 +1363,7 @@ export function createSessionsAndLiveRoutes(ctx) {
       let identityLine = '';
       let tokenLine = `【目标会话】${targetKey}\n\n`;
       if (isV2) {
-        const activeRole = typeof ctx.resolveSessionRole === 'function' ? ctx.resolveSessionRole(targetKey) : (ctx.readRoleState()?.role ?? null);
+        const activeRole = ctx.ownerContext?.isTargetKey?.(sessionDeliverKey) ? '' : typeof ctx.resolveSessionRole === 'function' ? ctx.resolveSessionRole(targetKey) : (ctx.readRoleState()?.role ?? null);
         if (activeRole) {
           const rolePick = ctx.roleForWake(targetKey);
           log(`[role] 实时围观插话提示词：${rolePick.full ? `全量角色卡（${rolePick.text.length} 字符）` : '一行提醒'}「${activeRole}」`);
@@ -1463,8 +1463,8 @@ export function createSessionsAndLiveRoutes(ctx) {
       }
       const sessionDeliverKey = state.sessions[targetKey] ? targetKey : (state.sessions[key] ? key : targetKey);
       const isV2 = currentMode === 'reserved2';
-      const activeRole = typeof ctx.resolveSessionRole === 'function' ? ctx.resolveSessionRole(targetKey) : (ctx.readRoleState()?.role ?? null);
-      const rolePick = ctx.roleForWake(targetKey);
+      const activeRole = ctx.ownerContext?.isTargetKey?.(sessionDeliverKey) ? '' : typeof ctx.resolveSessionRole === 'function' ? ctx.resolveSessionRole(targetKey) : (ctx.readRoleState()?.role ?? null);
+      const rolePick = activeRole ? ctx.roleForWake(targetKey) : null;
       if (activeRole) log(`[role] 操作者提示词：${rolePick.full ? `全量角色卡（${rolePick.text.length} 字符）` : '一行提醒'}「${activeRole}」`);
       const roleLine = activeRole
         ? (rolePick.full
@@ -1494,7 +1494,7 @@ export function createSessionsAndLiveRoutes(ctx) {
           if (next.length > 0) ctx.social.silentTurns.set(sessionId, next);
           else ctx.social.silentTurns.delete(sessionId);
         };
-        const result = await ctx.deliverPrompt(key, promptText, { silent: true, promptPreview: `[后台提醒] ${message}` });
+        const result = await ctx.deliverPrompt(sessionDeliverKey, promptText, { silent: true, promptPreview: `[后台提醒] ${message}` });
         if (result.ok) {
           log(`控制台：已向 ${key} 的 DSH 发送后台提醒`);
           appendActivity(`${key} 控制台后台提醒：${message.slice(0, 80)}`);
@@ -1524,6 +1524,7 @@ export function createSessionsAndLiveRoutes(ctx) {
         sendJson({ ok: false, error: '会话不存在' }, 404);
         return true;
       }
+      ctx.ownerContext?.resetSession?.(key);
       if (!ctx.__isDomainContextFacade && typeof ctx.setSessionEpoch === 'function' && typeof ctx.getSessionEpoch === 'function') {
         ctx.setSessionEpoch((Number(ctx.getSessionEpoch()) || 0) + 1);
       } else {

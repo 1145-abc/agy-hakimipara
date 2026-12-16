@@ -29,6 +29,7 @@ export function createSharedMemoryAndGenericRoutes(ctx) {
     isOwnerPrivateSessionKey,
     verifyDesktopOwnerCall,
     getBoundBridgePort,
+    ownerContext = null,
     appendActivity,
     log,
   } = ctx;
@@ -195,6 +196,10 @@ export function createSharedMemoryAndGenericRoutes(ctx) {
           sendJson({ ok: false, error: '会话令牌无效或会话不在允许范围内' }, 403);
           return true;
         }
+        if (ownerContext?.isTargetKey?.(auth.cKey)) {
+          sendJson({ ok: true, isOwnerSession: auth.isOwner, items: [], total: 0, isolatedByProvider: true });
+          return true;
+        }
         const category = String(url.searchParams.get('category') || 'all');
         const keyword = String(url.searchParams.get('keyword') || '');
         const resList = sharedMemory.query({
@@ -213,6 +218,10 @@ export function createSharedMemoryAndGenericRoutes(ctx) {
           const auth = verifySharedMemSession(body?.key);
           if (!auth) {
             sendJson({ ok: false, error: '会话令牌无效或会话不在允许范围内' }, 403);
+            return true;
+          }
+          if (ownerContext?.isTargetKey?.(auth.cKey)) {
+            sendJson({ ok: false, error: '当前主人私聊已启用 外部角色记忆，已禁用跨端共享记忆写入以避免双写' }, 403);
             return true;
           }
           const r = sharedMemory.upsert({

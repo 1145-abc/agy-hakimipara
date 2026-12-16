@@ -1,3 +1,4 @@
+import { buildProviderMemoryBlock } from '../owner-context.js';
 /**
  * 二代社交长等待、已读检查、工具日志、反馈、消息详情、合并转发、旧记忆兼容、黑话、媒体拉取与日程视图子路由
  * (src/routes/social-v2-wait-and-inspect.js)
@@ -796,6 +797,10 @@ export function createWaitAndInspectRoutes(ctx) {
     if (req.method === 'POST' && url.pathname === '/api/socialV2/memory-append') {
       const body = await readBody();
       const key = String(body.key ?? '').trim();
+      if (req.headers?.['x-agent-token'] && ctx.ownerContext?.isTargetKey?.(key)) {
+        sendJson({ ok: false, error: '主人私聊已使用 外部角色，禁止本地记忆或好感度双写' }, 403);
+        return true;
+      }
       const category = String(body.category ?? '').trim();
       const content = String(body.content ?? '').trim();
       const extra = body.extra && typeof body.extra === 'object' ? body.extra : {};
@@ -830,6 +835,10 @@ export function createWaitAndInspectRoutes(ctx) {
     if (req.method === 'POST' && url.pathname === '/api/socialV2/memory-update') {
       const body = await readBody();
       const key = String(body.key ?? '').trim();
+      if (req.headers?.['x-agent-token'] && ctx.ownerContext?.isTargetKey?.(key)) {
+        sendJson({ ok: false, error: '主人私聊已使用 外部角色，禁止本地记忆或好感度双写' }, 403);
+        return true;
+      }
       const category = String(body.category ?? '').trim();
       const oldContent = String(body.oldContent ?? '').trim();
       const target = ctx.redactKnownTokensOnly(String(body.target ?? '').trim());
@@ -901,6 +910,12 @@ export function createWaitAndInspectRoutes(ctx) {
       if (req.headers['x-agent-token'] && !ctx.agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return true; }
       if (req.headers['x-agent-token'] && !ctx.v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return true; }
       if (req.headers['x-agent-token'] && !ctx.v2ToolEnabled('memory')) { sendJson({ ok: false, error: '工具未启用：qq_memory_query' }, 403); return true; }
+      if (ctx.ownerContext?.isTargetKey?.(key)) {
+        const maskCtx = ctx.ownerContext.getLatestContext(key);
+        const formatted = maskCtx ? buildProviderMemoryBlock(maskCtx) : '';
+        sendJson({ ok: true, key, category, formatted, raw: { providerScope: maskCtx ? { scopeId: maskCtx.scopeId, name: maskCtx.name, revision: maskCtx.revision } : null } });
+        return true;
+      }
       const st = ctx.getSocialV2State(key);
       const raw = {
         activeTopics: Array.isArray(st.activeTopics) ? st.activeTopics.slice(-20) : [],
@@ -923,6 +938,10 @@ export function createWaitAndInspectRoutes(ctx) {
     if (req.method === 'POST' && url.pathname === '/api/socialV2/memory-remove') {
       const body = await readBody();
       const key = String(body.key ?? '').trim();
+      if (req.headers?.['x-agent-token'] && ctx.ownerContext?.isTargetKey?.(key)) {
+        sendJson({ ok: false, error: '主人私聊已使用 外部角色，禁止本地记忆或好感度双写' }, 403);
+        return true;
+      }
       const category = String(body.category ?? '').trim();
       const content = String(body.content ?? '').trim();
       const target = String(body.target ?? '').trim();
@@ -949,6 +968,10 @@ export function createWaitAndInspectRoutes(ctx) {
     if (req.method === 'POST' && url.pathname === '/api/socialV2/memory-clear') {
       const body = await readBody();
       const key = String(body.key ?? '').trim();
+      if (req.headers?.['x-agent-token'] && ctx.ownerContext?.isTargetKey?.(key)) {
+        sendJson({ ok: false, error: '主人私聊已使用 外部角色，禁止本地记忆或好感度双写' }, 403);
+        return true;
+      }
       const category = String(body.category ?? '').trim();
       if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return true; }
       if (category && !['activeTopic', 'pendingThought', 'memberImpression'].includes(category)) { sendJson({ ok: false, error: 'category 必须是 activeTopic / pendingThought / memberImpression' }, 400); return true; }

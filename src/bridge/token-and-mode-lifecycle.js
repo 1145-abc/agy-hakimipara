@@ -288,6 +288,9 @@ export function createTokenAndModeLifecycle({
         media: opts.media ?? [],
         wakeReason: opts.wakeReason,
         promptPreview: opts.promptPreview || '',
+        ...(opts.eventId ? { eventId: opts.eventId } : {}),
+        ...(opts.userText !== undefined ? { userText: opts.userText } : {}),
+        ...(opts.selfUserId ? { selfUserId: opts.selfUserId } : {}),
       });
       queued.set(key, items);
     }
@@ -531,6 +534,9 @@ export function createTokenAndModeLifecycle({
               media: item.media ?? [],
               wakeReason: item.wakeReason,
               promptPreview: item.promptPreview || '',
+              ...(item.eventId ? { eventId: item.eventId } : {}),
+              ...(item.userText !== undefined ? { userText: item.userText } : {}),
+              ...(item.selfUserId ? { selfUserId: item.selfUserId } : {}),
             });
             if (!result.ok) {
               log(`补投失败 ${key}: ${result.error || '未知错误'}`);

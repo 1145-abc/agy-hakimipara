@@ -140,6 +140,7 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
   const requiredFiles = [
     ['src', 'bridge.js'],
     ['src', 'bridge-lifecycle.js'],
+    ['src', 'owner-context.js'],
     ['src', 'bili-client.js'],
     ['src', 'bili-qr.js'],
     ['src', 'shared-memory.js'],

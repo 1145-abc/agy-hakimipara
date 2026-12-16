@@ -24,6 +24,7 @@ export function createSocialV1Engine({
   currentRoleHint,
   ensureSession,
   deliverPrompt,
+  ownerContext = null,
   silentMarker = '[SILENT]',
   spaceSplitHint = '',
   directionHintText = '',
@@ -128,7 +129,11 @@ export function createSocialV1Engine({
   }
 
   function buildContextBlock(key) {
-    const ctx = (social.recentMessages.get(key) ?? []).slice(-Number(cfg.social?.contextWindow ?? 15));
+    const raw = social.recentMessages.get(key) ?? [];
+    const scoped = ownerContext?.isTargetKey?.(key)
+      ? ownerContext.filterMessagesForScope(key, raw)
+      : raw;
+    const ctx = scoped.slice(-Number(cfg.social?.contextWindow ?? 15));
     return ctx.map((m) => `${m.isOwner ? '【管理员】' : ''}${sanitizeUntrustedText(m.sender)}：${sanitizeUntrustedText(m.text)}${mediaHintFor(key, m.messageId, m.media)}`).join('\n') || '（无）';
   }
 
@@ -207,7 +212,7 @@ export function createSocialV1Engine({
     return p;
   }
 
-  function scheduleSocialReply(key, promptText, minDelay, maxDelay, label, farewell = false, media = null) {
+  function scheduleSocialReply(key, promptText, minDelay, maxDelay, label, farewell = false, media = null, extraOpts = null) {
     const delay = boundedTimerDelay(randInt(
       boundedTimerDelay(minDelay, 2000),
       boundedTimerDelay(maxDelay, 8000),
@@ -219,7 +224,11 @@ export function createSocialV1Engine({
         timers.delete(timer);
         if (timers.size === 0) social.pendingTimers.delete(key);
       }
-      deliverPrompt(key, promptText, { farewell, media: media ?? [] }).catch((error) => log(`社交投递异常 ${key}: ${error?.message ?? error}`));
+      deliverPrompt(key, promptText, {
+        farewell,
+        media: media ?? [],
+        ...(extraOpts && typeof extraOpts === 'object' ? extraOpts : {}),
+      }).catch((error) => log(`社交投递异常 ${key}: ${error?.message ?? error}`));
     }, delay);
     const timers = social.pendingTimers.get(key) ?? new Set();
     timers.add(timer);
@@ -319,6 +328,12 @@ export function createSocialV1Engine({
             social.silentContext.delete(key);
             const promptText = buildBatchPrompt(key, promptMsgs, !mustReply);
             const batchMedia = promptMsgs.flatMap((m) => (Array.isArray(m.media) ? m.media : []));
+            const batchMeta = ownerContext?.isTargetKey?.(key)
+              ? {
+                  eventId: String(promptMsgs.at(-1)?.messageId || ''),
+                  userText: promptMsgs.map((m) => String(m?.plain || m?.text || '').trim()).filter(Boolean).join('\n'),
+                }
+              : null;
             scheduleSocialReply(
               key,
               promptText,
@@ -327,6 +342,7 @@ export function createSocialV1Engine({
               '活跃期回应',
               false,
               batchMedia,
+              batchMeta,
             );
             log(`社交模式：活跃期 ${key} 检测到 ${newMsgs.length} 条新消息${seenMsgs.length ? `（含 ${seenMsgs.length} 条之前沉默的）` : ''}`);
           } else if (now - st.lastActiveMessageAt >= Number(cfg.social?.idleWindowMs ?? 180000)) {
@@ -385,7 +401,7 @@ export function createSocialV1Engine({
         log(`摘要投喂创建会话失败 (${k}): ${error?.message ?? error}`);
         continue;
       }
-      const roleHint = currentRoleHint(k);
+      const roleHint = ownerContext?.isTargetKey?.(k) ? '' : currentRoleHint(k);
       const summaryText = `${roleHint ? `${roleHint}\n\n` : ''}【群聊摘要】过去一段时间群里发生了这些（你未逐条参与）：\n${lines}\n\n【最近对话】\n${buildContextBlock(k)}\n\n你不需要回复，只需记住这些内容，后续聊天会更自然。`;
       const silentId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       social.silentTurns.set(sessionId, [...(social.silentTurns.get(sessionId) ?? []), { id: silentId, ts: Date.now() }]);
@@ -396,7 +412,7 @@ export function createSocialV1Engine({
         else social.silentTurns.delete(sessionId);
       };
       try {
-        const result = await deliverPrompt(k, summaryText, { silent: true, media: summaryMedia });
+        const result = await deliverPrompt(k, summaryText, { silent: true, isSilentSummary: true, media: summaryMedia });
         if (result.ok) {
           log(`已投喂群聊摘要 (${k}) ${entry.items.length} 条`);
           entry.items = [];
