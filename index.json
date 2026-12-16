@@ -1,12 +1,12 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-16T17:24:40.844Z",
+  "generatedAt": "2026-12-16T17:49:22.699Z",
   "assetsBase": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/",
   "modules": [
     {
       "id": "cat-farm",
       "name": "猫猫农场（测试中）",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "仅限QQ主人私聊的0-Token省额度户外猫猫花园：2×2逐格开垦至4×5，品质驱动成长，支持免斜杠自然语言、定时/条件主动巡园、行为标签双向已读日志、系统心情联动与高清实拍海报。",
       "module": "daily",
       "capsuleId": "cat-farm",
@@ -27,9 +27,9 @@
         "network",
         "onebot"
       ],
-      "path": "packages/cat-farm-v1.0.0.zip",
-      "sha256": "6cf377db3de526d49fb3661e8c16b57b257ebfdf22fdccfa72852ca0578d4265",
-      "sizeBytes": 798070,
+      "path": "packages/cat-farm-v1.0.1.zip",
+      "sha256": "0aa029723c1a9dc28f1e5733f2f2f6004673829104f67801ea9220cef698c5fc",
+      "sizeBytes": 799418,
       "publishedAt": "2026-12-16",
       "updatedAt": "2026-12-16"
     },

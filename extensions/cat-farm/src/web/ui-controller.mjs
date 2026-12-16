@@ -272,7 +272,15 @@ export function createFarmUiController({
     if (!/^\d+$/.test(targetQq)) {
       return { ok: false, status: 400, error: '请填写有效的主人纯数字 QQ 号' };
     }
-    const rendered = renderFarmPosterPng(state, effConfig, nowMs, { saveToDir: photosDir, systemMood });
+    let rendered = null;
+    try {
+      rendered = renderFarmPosterPng(state, effConfig, nowMs, { saveToDir: photosDir, systemMood });
+    } catch (err) {
+      if (err?.code === 'RESVG_MISSING') {
+        return { ok: false, error: '尚未安装本地 PNG 渲染依赖 @resvg/resvg-js，请在扩展目录执行 npm install 后再发图到 QQ' };
+      }
+      return { ok: false, error: `生成 PNG 海报失败：${err?.message || err}` };
+    }
     const caption = buildCatCaption(state, `来自互动控制台的「${state.farmName}」实拍`, effConfig, nowMs);
     const sendRes = await sendPhotoImpl({
       onebotHttpUrl: rawConfig.onebotHttpUrl,

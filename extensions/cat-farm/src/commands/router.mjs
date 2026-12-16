@@ -275,7 +275,33 @@ export function createFarmCommandHandler({
 
     // 直接生成高清 PNG 农场实拍海报并直发 QQ 私聊
     const caption = buildCatCaption(state, result.message, effConfig, nowMs);
-    const rendered = renderPngImpl(state, effConfig, nowMs, { saveToDir: photosDir, systemMood });
+    let rendered = null;
+    try {
+      rendered = renderPngImpl(state, effConfig, nowMs, { saveToDir: photosDir, systemMood });
+    } catch (err) {
+      if (err?.code === 'RESVG_MISSING') {
+        return {
+          handled: true,
+          reply: `${caption}\n📸 尚未安装本地 PNG 渲染依赖（@resvg/resvg-js），已自动降级为文字战报；在扩展目录执行 npm install 即可开启 QQ 高清实拍图直发。`,
+          photoSent: false,
+          resvgMissing: true,
+        };
+      }
+      log?.(`[cat-farm] 实拍图渲染异常 (${err?.message || err})，降级纯文字回执`);
+      return {
+        handled: true,
+        reply: `${caption}\n📸 本地实拍图渲染暂未成功（${err?.message || err}），已降级返回文字摘要。`,
+        photoSent: false,
+      };
+    }
+    if (!rendered?.pngBuffer) {
+      return {
+        handled: true,
+        reply: `${caption}\n📸 尚未安装本地 PNG 渲染依赖（@resvg/resvg-js），已自动降级为文字战报；在扩展目录执行 npm install 即可开启 QQ 高清实拍图直发。`,
+        photoSent: false,
+        resvgMissing: true,
+      };
+    }
     const targetQq = extractQqPrivateUserId(ctx.sessionKey, ctx.userId);
 
     if (auth.isConsoleTest || !targetQq) {

@@ -18,7 +18,7 @@ import { getFarmTodoSummary, simulateFarmTo } from './src/engine/simulation.mjs'
 import { countUnlockedTiles, sanitizeFarmName } from './src/engine/state.mjs';
 import { isAllowedLocalOneBotUrl, sendFarmPhotoToOwnerQq, testOneBotHttp } from './src/delivery/onebot-photo.mjs';
 import { appendFarmLog } from './src/engine/logs.mjs';
-import { renderFarmPosterPng } from './src/render/png-renderer.mjs';
+import { isResvgAvailable, renderFarmPosterPng } from './src/render/png-renderer.mjs';
 import { createFarmStorage } from './src/storage.mjs';
 import { createFarmCommandHandler, isOwnerQqPrivate, resolveEffectiveConfig } from './src/commands/router.mjs';
 import { parseNaturalFarmCommand } from './src/commands/natural-language.mjs';
@@ -48,7 +48,7 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
   return {
     id: 'cat-farm',
     name: '猫猫农场（测试中）',
-    version: '1.0.0',
+    version: '1.0.1',
     description: '仅限QQ主人私聊的0-Token省额度户外猫猫花园：2×2逐格开垦至4×5，品质驱动成长，支持免斜杠自然语言、定时/条件主动巡园、行为标签双向已读日志、系统心情联动与高清实拍海报。',
     module: 'daily',
     capsuleId: 'cat-farm',
@@ -217,19 +217,23 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
           });
           storage.saveOwnerFarm(state);
           const targetQq = String(ctx.userId || '').trim();
-          const rendered = renderFarmPosterPng(state, effConfig, nowMs, { saveToDir: photosDir });
           let sentPhoto = false;
           if (/^\d+$/.test(targetQq) && isAllowedLocalOneBotUrl(cfg?.onebotHttpUrl)) {
-            const sr = await sendFarmPhotoToOwnerQq({
-              onebotHttpUrl: cfg.onebotHttpUrl,
-              accessToken: cfg.onebotAccessToken || '',
-              userId: targetQq,
-              pngBuffer: rendered.pngBuffer,
-              caption: pRes.reportText,
-              timeoutMs: 1400,
-              fetchImpl,
-            });
-            sentPhoto = Boolean(sr?.sent);
+            try {
+              const rendered = renderFarmPosterPng(state, effConfig, nowMs, { saveToDir: photosDir });
+              if (rendered?.pngBuffer) {
+                const sr = await sendFarmPhotoToOwnerQq({
+                  onebotHttpUrl: cfg.onebotHttpUrl,
+                  accessToken: cfg.onebotAccessToken || '',
+                  userId: targetQq,
+                  pngBuffer: rendered.pngBuffer,
+                  caption: pRes.reportText,
+                  timeoutMs: 1400,
+                  fetchImpl,
+                });
+                sentPhoto = Boolean(sr?.sent);
+              }
+            } catch {}
           }
           return {
             block: true,
@@ -295,6 +299,79 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
       const latestPhoto = path.join(photosDir, 'latest.png');
       const hasPhoto = fs.existsSync(latestPhoto);
       const httpValid = isAllowedLocalOneBotUrl(config?.onebotHttpUrl);
+      const cleanExtDir = __dirname.replace(/[\\/]\.hakimi-cache[\\/][^\\/]+$/, '');
+      const resvgOk = isResvgAvailable();
+
+      let onebotProbeOk = false;
+      let onebotProbeInfo = null;
+      let onebotProbeErr = '';
+      if (httpValid) {
+        try {
+          onebotProbeInfo = await testOneBotHttp({
+            onebotHttpUrl: config?.onebotHttpUrl,
+            accessToken: config?.onebotAccessToken || '',
+            fetchImpl,
+            timeoutMs: 800,
+          });
+          onebotProbeOk = Boolean(onebotProbeInfo?.ok);
+        } catch (err) {
+          onebotProbeErr = String(err?.message || err || '连接失败');
+        }
+      }
+
+      const onebotCheck = !httpValid
+        ? {
+            id: 'onebot-http',
+            label: '尚未配置本机 OneBot 正向 HTTP 地址',
+            status: 'missing',
+            detail: '请在「插件设置」填写本机 OneBot 正向 HTTP 地址（如 http://127.0.0.1:3000）并点击测试',
+            actionId: 'testOneBotHttp',
+            actionLabel: '测试发图连通性',
+          }
+        : (onebotProbeOk
+            ? {
+                id: 'onebot-http',
+                label: 'OneBot 正向 HTTP 发图通道已连通',
+                status: 'ok',
+                detail: `当前地址：${config.onebotHttpUrl}（Bot：${onebotProbeInfo?.nickname || 'OK'}），发 /农场 时可直发高清 PNG 到主人 QQ 私聊`,
+                actionId: 'testOneBotHttp',
+                actionLabel: '测试发图连通性',
+              }
+            : {
+                id: 'onebot-http',
+                label: 'OneBot 正向 HTTP 暂未连通（请核对端口或 Token）',
+                status: 'warn',
+                detail: `当前地址：${config.onebotHttpUrl}（${onebotProbeErr}），请在「插件设置」核对本机 OneBot 端口与 Access Token 后点击右侧测试`,
+                actionId: 'testOneBotHttp',
+                actionLabel: '测试发图连通性',
+              });
+
+      const guideSteps = [
+        {
+          title: '打开可视化可互动「猫猫农场」工作台（推荐）',
+          detail: '支持直接点击 4×5 户外花园田块开垦、播种、浇水、移栽、购买/出售货架、喂薄荷、查看共同日志以及预览/发送高清实拍海报（全流程 0 Token）。内嵌面板拦截外链时点复制粘贴到浏览器打开：',
+          command: uiInfo.ok ? uiInfo.url : '',
+          url: uiInfo.ok ? uiInfo.url : '',
+          urlLabel: '🌿 打开猫猫农场可互动 UI 界面',
+        },
+        ...(!resvgOk
+          ? [{
+              title: '可选：安装本地 PNG 渲染依赖以启用 QQ 高清实拍发图',
+              detail: '在扩展目录运行一次即可（不安装也可正常在 QQ 使用文字战报与在浏览器打开完整互动花园）：',
+              command: `cd "${cleanExtDir}" && npm install`,
+            }]
+          : []),
+        {
+          title: '在 QQ 私聊发送指令指挥猫猫',
+          detail: '仅主人 QQ 私聊可用，支持斜杠命令与免斜杠自然语言（如「拍一张农场的照片给我」）：',
+          command: '/农场',
+        },
+        {
+          title: '自定义农场招牌与逐格开垦',
+          detail: '升级农场仅解锁格数上限，须正交相邻一格一格开垦至 4×5（20格）：',
+          command: '/农场 改名 向阳草莓园',
+        },
+      ];
 
       return {
         title: `🐾 ${state.farmName} · 状态仪表盘`,
@@ -309,7 +386,7 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
             label: uiInfo.ok ? `可互动农场 UI 服务已就绪（127.0.0.1:${uiInfo.port}）` : '可互动农场 UI 启动失败',
             status: uiInfo.ok ? 'ok' : 'warn',
             detail: uiInfo.ok
-              ? '点下方「打开猫猫农场可互动 UI 界面 ↗」即可在全屏/浏览器中直接点地块开垦、种菜、浇水、互动猫猫与看实拍海报（0 Token）'
+              ? '点击下方步骤 ① 的「复制」按钮粘贴到浏览器打开，或点外链按钮进入 4×5 户外花园可视化工作台（0 Token）'
               : (uiInfo.error || '请检查端口设置'),
             actionId: 'openWebUi',
             actionLabel: '获取/刷新 UI 链接',
@@ -322,15 +399,14 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
             actionId: todo.readyTiles.length > 0 ? 'quickHarvest' : 'quickWater',
             actionLabel: todo.readyTiles.length > 0 ? '一键收获' : '智能补水',
           },
+          onebotCheck,
           {
-            id: 'onebot-http',
-            label: httpValid ? 'OneBot 正向 HTTP 发图通道已配置' : '尚未配置本机 OneBot 正向 HTTP 地址',
-            status: httpValid ? 'ok' : 'missing',
-            detail: httpValid
-              ? `当前地址：${config.onebotHttpUrl}（发 /农场 时直发高清 PNG 到主人 QQ 私聊）`
-              : '请在设置中填写本机 OneBot 正向 HTTP 地址（如 http://127.0.0.1:3000）并点击测试',
-            actionId: 'testOneBotHttp',
-            actionLabel: '测试发图连通性',
+            id: 'resvg-renderer',
+            label: resvgOk ? '本地 PNG 实拍海报渲染组件已就绪（@resvg/resvg-js）' : '本地 PNG 渲染组件尚未安装（文字战报与网页 SVG 预览仍可用）',
+            status: resvgOk ? 'ok' : 'warn',
+            detail: resvgOk
+              ? '支持生成 960×760 高清 PNG 实拍海报并直发 QQ 私聊'
+              : '商店安装包不含二进制依赖；按下方步骤在扩展目录执行一次 npm install 即可启用 QQ 高清 PNG 实拍图',
           },
           {
             id: 'latest-poster',
@@ -341,24 +417,7 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
             actionLabel: '立即拍一张照',
           },
         ],
-        steps: [
-          {
-            title: '打开可视化可互动「猫猫农场」工作台（推荐）',
-            detail: '支持直接点击 4×4 田块开垦、播种、浇水、移栽、逛货摊、撸猫以及预览/发送 PNG 海报（全流程 0 Token）：',
-            url: uiInfo.ok ? uiInfo.url : '',
-            urlLabel: '🌿 打开猫猫农场可互动 UI 界面',
-          },
-          {
-            title: '在 QQ 私聊发送指令指挥猫猫',
-            detail: '仅主人 QQ 私聊可用，0 Token 秒回高清农场照片：',
-            command: '/农场',
-          },
-          {
-            title: '自定义农场招牌与逐格开垦',
-            detail: '升级农场仅解锁格数上限，须正交相邻一格一格开垦至 4×5（20格）：',
-            command: '/农场 改名 向阳草莓园',
-          },
-        ],
+        steps: guideSteps,
         links: uiInfo.ok ? [{ label: '🌿 猫猫农场可互动 UI', url: uiInfo.url, license: 'MIT' }] : [],
       };
     },
@@ -413,18 +472,22 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
           const targetQq = String(payload?.ownerQq || latestConfig?.ownerQqForWebPhoto || '').trim();
           let photoSent = false;
           if (/^\d+$/.test(targetQq) && isAllowedLocalOneBotUrl(latestConfig?.onebotHttpUrl)) {
-            const rendered = renderFarmPosterPng(state, effConfig, nowMs, { saveToDir: photosDir });
-            const caption = buildCatCaption(state, pRes.reportText, effConfig, nowMs);
-            const sr = await sendFarmPhotoToOwnerQq({
-              onebotHttpUrl: latestConfig.onebotHttpUrl,
-              accessToken: latestConfig.onebotAccessToken || '',
-              userId: targetQq,
-              pngBuffer: rendered.pngBuffer,
-              caption,
-              timeoutMs: 1600,
-              fetchImpl,
-            });
-            photoSent = Boolean(sr?.sent);
+            try {
+              const rendered = renderFarmPosterPng(state, effConfig, nowMs, { saveToDir: photosDir });
+              if (rendered?.pngBuffer) {
+                const caption = buildCatCaption(state, pRes.reportText, effConfig, nowMs);
+                const sr = await sendFarmPhotoToOwnerQq({
+                  onebotHttpUrl: latestConfig.onebotHttpUrl,
+                  accessToken: latestConfig.onebotAccessToken || '',
+                  userId: targetQq,
+                  pngBuffer: rendered.pngBuffer,
+                  caption,
+                  timeoutMs: 1600,
+                  fetchImpl,
+                });
+                photoSent = Boolean(sr?.sent);
+              }
+            } catch {}
           }
           return {
             ok: true,
@@ -493,12 +556,22 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
           const effConfig = resolveEffectiveConfig(config, state);
           simulateFarmTo(state, nowMs, effConfig);
           storage.saveOwnerFarm(state);
-          const rendered = renderFarmPosterPng(state, effConfig, nowMs, { saveToDir: photosDir });
-          return {
-            ok: true,
-            message: `拍照成功！已生成 ${rendered.width}×${rendered.height} PNG (${(rendered.pngBuffer.length / 1024).toFixed(1)} KB)`,
-            savedPath: rendered.savedPath,
-          };
+          try {
+            const rendered = renderFarmPosterPng(state, effConfig, nowMs, { saveToDir: photosDir });
+            return {
+              ok: true,
+              message: `拍照成功！已生成 ${rendered.width}×${rendered.height} PNG (${(rendered.pngBuffer.length / 1024).toFixed(1)} KB)`,
+              savedPath: rendered.savedPath,
+            };
+          } catch (err) {
+            if (err?.code === 'RESVG_MISSING') {
+              return {
+                ok: false,
+                error: '尚未安装本地 PNG 渲染依赖 @resvg/resvg-js，请在扩展目录执行 npm install 后重试（互动工作台仍支持 SVG 矢量预览）',
+              };
+            }
+            return { ok: false, error: `拍照失败：${err?.message || err}` };
+          }
         },
       },
       quickWater: {
