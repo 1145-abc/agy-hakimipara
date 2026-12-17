@@ -14,6 +14,7 @@ const SOURCE_LABELS = {
   console: '主人·控制台',
   web: '主人·网页',
   'ai-patrol': '猫猫·巡园',
+  'ai-reply': '猫猫·代购',
   sim: '菜园·自然',
 };
 
@@ -40,6 +41,9 @@ const ACTION_TAG_MAP = Object.freeze({
   '开地': { key: 'unlock', label: '⛏️ 开垦', color: '#eab308' },
   sell: { key: 'sell', label: '💰 出售', color: '#f97316' },
   '卖': { key: 'sell', label: '💰 出售', color: '#f97316' },
+  buy: { key: 'buy', label: '🛒 购买', color: '#06b6d4' },
+  '买': { key: 'buy', label: '🛒 购买', color: '#06b6d4' },
+  '购买': { key: 'buy', label: '🛒 购买', color: '#06b6d4' },
   buy_seed: { key: 'buy', label: '🛒 购买', color: '#06b6d4' },
   '买种': { key: 'buy', label: '🛒 购买', color: '#06b6d4' },
   buy_pot: { key: 'buy', label: '🛒 购买', color: '#06b6d4' },

@@ -5,9 +5,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  buyPot,
+  buySeedPack,
+  buyShopItem,
   canTriggerAiPatrol,
   evaluateScheduledPatrolSlot,
+  formatShopText,
+  getShopCatalogSnapshot,
   harvestCrops,
+  manageFacility,
   recordAiPatrolWake,
   runScheduledPatrol,
   updatePatrolSchedule,
@@ -16,26 +22,79 @@ import {
 import { calculateBasketSummary, calculateFarmRating } from './src/engine/scoring.mjs';
 import { getFarmTodoSummary, simulateFarmTo } from './src/engine/simulation.mjs';
 import { countUnlockedTiles, sanitizeFarmName } from './src/engine/state.mjs';
-import { isAllowedLocalOneBotUrl, sendFarmPhotoToOwnerQq, testOneBotHttp } from './src/delivery/onebot-photo.mjs';
+import {
+  extractQqPrivateUserId,
+  isAllowedLocalOneBotUrl,
+  sendFarmPhotoToOwnerQq,
+  sendFarmTextToOwnerQq,
+  testOneBotHttp,
+} from './src/delivery/onebot-photo.mjs';
 import { appendFarmLog, markLogsRead, summarizeUnreadLogsForCat } from './src/engine/logs.mjs';
 import { isResvgAvailable, renderFarmPosterPng } from './src/render/png-renderer.mjs';
 import { createFarmStorage } from './src/storage.mjs';
 import { createFarmCommandHandler, isOwnerQqPrivate, resolveEffectiveConfig } from './src/commands/router.mjs';
-import { parseNaturalFarmCommand } from './src/commands/natural-language.mjs';
+import { parseAiPurchaseDirectives, parseNaturalFarmCommand } from './src/commands/natural-language.mjs';
 import { buildCatCaption } from './src/commands/persona.mjs';
 import { createFarmUiController } from './src/web/ui-controller.mjs';
 import { createFarmUiServer } from './src/web/ui-server.mjs';
 import { getFarmUiAssetsMap } from './src/web/ui-assets.mjs';
 import { renderInteractiveFarmHtml } from './src/web/ui-html.mjs';
 
-const FARM_TOPIC_RE = /(?:农场|菜园|花园|菜地|种菜|种花|浇水|施肥|播种|收获|摘菜|开垦|猫草|猫薄荷|木天蓼|草莓|番茄|西瓜|甜瓜|向日葵|薰衣草|雏菊|苔藓|罗勒|星空铃兰|果篮|花盆|堆肥|滴灌|巡园|作物)/;
+const FARM_TOPIC_RE = /(?:农场|菜园|花园|菜地|种菜|种花|浇水|施肥|播种|收获|摘菜|开垦|猫草|猫薄荷|木天蓼|草莓|番茄|西瓜|甜瓜|向日葵|薰衣草|雏菊|苔藓|罗勒|星空铃兰|果篮|花盆|堆肥|滴灌|巡园|作物|农田|猫币|货摊|买种|买盆|素陶盆|青瓷盆|缓时盆|蓄露盆|透雨盆|春醒盆|苔荫盆|养叶盆|留景盆|保湿覆盖|堆肥桶|遮阴棚|育苗灯)/;
+const SHOP_INTENT_RE = /(?:商店|货摊|货架|购买|买|卖什么|种子|花盆|盆|设施|价格|多少钱|猫币|推荐|挑|选|库存|背包|素陶|青瓷|缓时|蓄露|透雨|春醒|苔荫|养叶|留景|保湿覆盖|堆肥桶|遮阴棚|育苗灯)/;
+const SHOP_FOLLOWUP_RE = /(?:商店|货摊|货架|购买|买|卖什么|种子|花盆|盆|设施|猫币|多少钱|包|只|个|那就|就这|帮我买|来[一二两三四五六七八九十\d])/;
+const FARM_TOPIC_TTL_MS = 5 * 60_000;
+const SHOP_DIRECTIVE_TAIL = '替主人购买请在回复附[农场购买:买种 作物 数量]、[农场购买:买盆 花盆 数量]或[农场购买:设施 名称 坐标](可多行，自动扣币入库，勿只口头说已买)。';
 
-function buildFarmExtraPrompt(state, effConfig, nowMs) {
+function buildShopExtraPrompt(state, effConfig, nowMs, unread) {
+  const snap = getShopCatalogSnapshot(state);
+  const nextTileTxt = snap.nextTileCost ? `(下格${snap.nextTileCost}币)` : '(已全开)';
+  const header = `猫猫农场(cat-farm)「${snap.farmName}」Lv.${snap.level}，开垦${snap.unlockedTiles}/20${nextTileTxt}，猫币${snap.coins}，果篮${snap.basket.totalCount}件。`;
+
+  const unlockedCrops = snap.crops.filter((c) => c.unlocked).map((c) => `${c.name}${c.price}`);
+  const unlockedPots = snap.pots.filter((p) => p.unlocked).map((p) => `${p.name}${p.price}`);
+  const unbuiltUnlockedFacs = snap.facilities.filter((f) => f.unlocked && !f.built).map((f) => `${f.name}${f.cost}`);
+  const nextFacs = snap.facilities.filter((f) => !f.unlocked && f.unlockLevel === snap.level + 1).map((f) => `${f.name}${f.cost}`);
+
+  const cropsTxt = `可买种子(币):${unlockedCrops.join('/')}`;
+  const potsTxt = `花盆(币):${unlockedPots.join('/')}`;
+  const facTxt = unbuiltUnlockedFacs.length > 0
+    ? `未建设施(币):${unbuiltUnlockedFacs.join('/')}`
+    : (nextFacs.length > 0 ? `Lv.${snap.level + 1}解锁设施:${nextFacs.join('/')}` : '设施已全建');
+
+  const invItems = [
+    ...snap.crops.filter((c) => c.owned > 0).map((c) => `${c.name}包×${c.owned}`),
+    ...snap.pots.filter((p) => p.owned > 0).map((p) => `${p.name}×${p.owned}`),
+  ];
+  const invPart = invItems.length > 0 ? `库存:${invItems.join('、').slice(0, 40)}。` : '';
+  const unreadPart = unread.unreadCount > 0 && unread.summaryText
+    ? `未读:${unread.summaryText.slice(0, 40)}。`
+    : '';
+
+  const maxTotal = 495;
+  const maxBody = maxTotal - SHOP_DIRECTIVE_TAIL.length;
+  let body = `${header}${cropsTxt}；${potsTxt}；${facTxt}。`;
+  if (body.length > maxBody) {
+    body = body.slice(0, maxBody);
+  }
+  if (invPart && body.length + invPart.length <= maxBody) {
+    body += invPart;
+  }
+  if (unreadPart && body.length + unreadPart.length <= maxBody) {
+    body += unreadPart;
+  }
+  return `${body}${SHOP_DIRECTIVE_TAIL}`;
+}
+
+function buildFarmExtraPrompt(state, effConfig, nowMs, { topicText = '', forceShop = false } = {}) {
+  const unread = summarizeUnreadLogsForCat(state);
+  if (forceShop || SHOP_INTENT_RE.test(String(topicText || ''))) {
+    return buildShopExtraPrompt(state, effConfig, nowMs, unread);
+  }
   const { rating } = calculateFarmRating(state);
   const unlocked = countUnlockedTiles(state);
   const basket = calculateBasketSummary(state.basket);
   const todo = getFarmTodoSummary(state, effConfig.daylightMode, nowMs);
-  const unread = summarizeUnreadLogsForCat(state);
   const todoParts = [];
   if (todo.readyTiles.length > 0) todoParts.push(`待收 ${todo.readyTiles.length} 处`);
   if (todo.dryTiles.length > 0) todoParts.push(`偏干 ${todo.dryTiles.length} 格`);
@@ -62,11 +121,43 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
     getConfig: () => latestConfig,
     nowFn,
   });
+  const lastFarmTopicAtBySession = new Map();
+
+  function markFarmTopicActive(sessionKey, nowMs) {
+    const k = String(sessionKey || '').trim();
+    if (!k) return;
+    lastFarmTopicAtBySession.set(k, nowMs);
+    if (lastFarmTopicAtBySession.size > 32) {
+      for (const [sk, ts] of lastFarmTopicAtBySession.entries()) {
+        if (nowMs - ts > FARM_TOPIC_TTL_MS) lastFarmTopicAtBySession.delete(sk);
+      }
+    }
+  }
+
+  function hasRecentFarmTopic(sessionKey, nowMs) {
+    const k = String(sessionKey || '').trim();
+    if (!k) return false;
+    const ts = lastFarmTopicAtBySession.get(k);
+    if (!ts) return false;
+    if (nowMs - ts > FARM_TOPIC_TTL_MS) {
+      lastFarmTopicAtBySession.delete(k);
+      return false;
+    }
+    return true;
+  }
+
+  async function handleTrackedCommand(ctx) {
+    const res = await router.handleCommand(ctx);
+    if (res?.handled && ctx?.sessionKey) {
+      markFarmTopicActive(ctx.sessionKey, nowFn());
+    }
+    return res;
+  }
 
   return {
     id: 'cat-farm',
     name: '猫猫农场（测试中）',
-    version: '1.1.0',
+    version: '1.2.0',
     description: '仅限QQ主人私聊的0-Token省额度户外猫猫花园：2×2逐格开垦至4×5，品质驱动成长，支持免斜杠自然语言、定时/条件主动巡园、行为标签双向已读日志、系统心情联动与高清实拍海报。',
     module: 'daily',
     capsuleId: 'cat-farm',
@@ -185,9 +276,9 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
     ],
 
     commands: {
-      '/农场': (ctx) => router.handleCommand(ctx),
-      '/farm': (ctx) => router.handleCommand(ctx),
-      '/种菜': (ctx) => router.handleCommand(ctx),
+      '/农场': (ctx) => handleTrackedCommand(ctx),
+      '/farm': (ctx) => handleTrackedCommand(ctx),
+      '/种菜': (ctx) => handleTrackedCommand(ctx),
     },
 
     hooks: {
@@ -221,12 +312,14 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
         if (nlCmd.type === 'command') {
           const res = await router.handleCommand({ ...ctx, config: cfg, args: nlCmd.args });
           if (res?.handled) {
+            markFarmTopicActive(ctx.sessionKey, nowMs);
             return { block: true, reply: res.reply || '' };
           }
           return {};
         }
 
         if (nlCmd.type === 'patrol_inspect') {
+          markFarmTopicActive(ctx.sessionKey, nowMs);
           const effConfig = resolveEffectiveConfig(cfg, state);
           simulateFarmTo(state, nowMs, effConfig);
           const pRes = runScheduledPatrol(state, effConfig, nowMs, {
@@ -277,12 +370,18 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
           const nowMs = nowFn();
           const { state } = storage.loadOwnerFarm({ farmNameFallback: config?.farmName, nowMs });
           const farmNameHit = typeof state.farmName === 'string' && state.farmName.length >= 2 && topicText.includes(state.farmName);
-          if (!FARM_TOPIC_RE.test(topicText) && !farmNameHit) {
+          const isDirectTopic = FARM_TOPIC_RE.test(topicText) || farmNameHit;
+          const isShopFollowup = !isDirectTopic && hasRecentFarmTopic(sess, nowMs) && SHOP_FOLLOWUP_RE.test(topicText);
+          if (!isDirectTopic && !isShopFollowup) {
             return { skip: false };
           }
+          markFarmTopicActive(sess, nowMs);
           const effConfig = resolveEffectiveConfig(config, state);
           const simRes = simulateFarmTo(state, nowMs, effConfig);
-          const extraPrompt = buildFarmExtraPrompt(state, effConfig, nowMs);
+          const extraPrompt = buildFarmExtraPrompt(state, effConfig, nowMs, {
+            topicText,
+            forceShop: isShopFollowup,
+          });
           const marked = markLogsRead(state, 'cat');
           if (simRes.simulatedHours > 0 || marked > 0) {
             storage.saveOwnerFarm(state);
@@ -325,6 +424,99 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
         });
         storage.saveOwnerFarm(state);
         return { skip: false };
+      },
+
+      onAfterReply: async (ctx = {}) => {
+        const sess = String(ctx?.sessionKey || '').trim();
+        const isQqPrivate = !/^wechat:/i.test(sess) && /^(?:qq:)?private:\d+$/i.test(sess);
+        if (!isQqPrivate || ctx?.triggerIsOwner !== true) {
+          return { executedCount: 0 };
+        }
+        const directives = parseAiPurchaseDirectives(ctx?.messages ?? ctx?.text ?? '');
+        if (directives.length === 0) {
+          return { executedCount: 0 };
+        }
+
+        const cfg = ctx?.config && typeof ctx.config === 'object' ? ctx.config : latestConfig;
+        const nowMs = nowFn();
+        const { state } = storage.loadOwnerFarm({ farmNameFallback: cfg?.farmName, nowMs });
+        const effConfig = resolveEffectiveConfig(cfg, state);
+        const simRes = simulateFarmTo(state, nowMs, effConfig);
+
+        const results = [];
+        let changedCount = 0;
+        for (const d of directives) {
+          let res;
+          let actionType = 'buy';
+          if (d.kind === 'buy_seed') {
+            res = buySeedPack(state, d.item, d.count);
+            actionType = 'buy_seed';
+          } else if (d.kind === 'buy_pot') {
+            res = buyPot(state, d.item, d.count);
+            actionType = 'buy_pot';
+          } else if (d.kind === 'facility') {
+            res = manageFacility(state, '建', d.item, d.coord);
+            actionType = 'facility';
+          } else {
+            const argInput = d.count > 1
+              ? [d.item, String(d.count)]
+              : (d.coord ? [d.item, d.coord] : d.item);
+            res = buyShopItem(state, argInput);
+            actionType = res.actionType || 'buy';
+          }
+          if (res.changed) {
+            changedCount += 1;
+            appendFarmLog(state, {
+              actor: 'cat',
+              source: 'ai-reply',
+              action: actionType,
+              summary: `猫猫代购：${res.message}`,
+              nowMs,
+            });
+          }
+          results.push({
+            ok: Boolean(res.ok),
+            changed: Boolean(res.changed),
+            kind: d.kind,
+            item: d.item,
+            count: d.count,
+            coord: d.coord,
+            message: res.message,
+          });
+        }
+
+        if (changedCount > 0 || simRes.simulatedHours > 0) {
+          storage.saveOwnerFarm(state);
+        }
+        markFarmTopicActive(sess, nowMs);
+
+        const lines = results.map((r) => `${r.ok ? '✅' : '⚠️'} ${r.message}`);
+        lines.push(`💰 当前剩余猫币：${state.coins}`);
+        const receiptText = `🛒 猫猫农场代购回执：\n${lines.join('\n')}`;
+
+        const targetQq = extractQqPrivateUserId(sess, ctx?.triggerUserId);
+        let receiptSent = false;
+        if (targetQq && isAllowedLocalOneBotUrl(cfg?.onebotHttpUrl)) {
+          try {
+            const sr = await sendFarmTextToOwnerQq({
+              onebotHttpUrl: cfg.onebotHttpUrl,
+              accessToken: cfg.onebotAccessToken || '',
+              userId: targetQq,
+              text: receiptText,
+              timeoutMs: 1400,
+              fetchImpl,
+            });
+            receiptSent = Boolean(sr?.sent);
+          } catch {}
+        }
+
+        return {
+          executedCount: results.length,
+          changedCount,
+          results,
+          receiptText,
+          receiptSent,
+        };
       },
     },
 
@@ -702,6 +894,54 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
             unlockedTiles: countUnlockedTiles(state),
             coins: state.coins,
             rating,
+          };
+        },
+      },
+      shopInfo: {
+        label: '读取农场商店商品目录与价格',
+        hidden: true,
+        run: async ({ config }) => {
+          latestConfig = config && typeof config === 'object' ? { ...config } : {};
+          const nowMs = nowFn();
+          const { state } = storage.loadOwnerFarm({ farmNameFallback: latestConfig?.farmName, nowMs });
+          const effConfig = resolveEffectiveConfig(latestConfig, state);
+          const simRes = simulateFarmTo(state, nowMs, effConfig);
+          if (simRes.simulatedHours > 0) storage.saveOwnerFarm(state);
+          return {
+            ok: true,
+            shopText: formatShopText(state),
+            catalog: getShopCatalogSnapshot(state),
+          };
+        },
+      },
+      buyItem: {
+        label: '购买农场商店商品（种子/花盆/设施）',
+        hidden: true,
+        run: async ({ config, payload }) => {
+          latestConfig = config && typeof config === 'object' ? { ...config } : {};
+          const nowMs = nowFn();
+          const { state } = storage.loadOwnerFarm({ farmNameFallback: latestConfig?.farmName, nowMs });
+          const effConfig = resolveEffectiveConfig(latestConfig, state);
+          const simRes = simulateFarmTo(state, nowMs, effConfig);
+          const res = buyShopItem(state, payload?.item, payload?.count ?? payload?.coord ?? '');
+          if (res.changed) {
+            appendFarmLog(state, {
+              actor: payload?.actor === 'cat' ? 'cat' : 'owner',
+              source: payload?.actor === 'cat' ? 'ai-reply' : 'console',
+              action: res.actionType || 'buy',
+              summary: payload?.actor === 'cat' ? `猫猫代购：${res.message}` : res.message,
+              nowMs,
+            });
+            storage.saveOwnerFarm(state);
+          } else if (simRes.simulatedHours > 0) {
+            storage.saveOwnerFarm(state);
+          }
+          return {
+            ok: Boolean(res.ok),
+            changed: Boolean(res.changed),
+            message: res.message,
+            coins: state.coins,
+            catalog: getShopCatalogSnapshot(state),
           };
         },
       },
