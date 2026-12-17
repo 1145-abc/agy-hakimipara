@@ -1606,6 +1606,7 @@ var PAGE_SUBTAB_GROUPS = {
       'section-test-send': ['section-test-send'],
       'section-maintenance': ['section-maintenance'],
       'section-extensions': ['section-extensions'],
+      'section-sidebar-customizer': ['section-sidebar-customizer'],
     },
   },
   access: {

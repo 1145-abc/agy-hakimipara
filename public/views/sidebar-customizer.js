@@ -1,5 +1,5 @@
 // 左侧功能栏全项自定义管理器 (public/views/sidebar-customizer.js)
-// 支持全部 15 个内置功能项及已安装扩展插件自由选择「显示 / 仅隐藏 / 关闭并隐藏」，含极简纯聊预设与隐藏页顶部快捷恢复条。
+// 已迁移至「设置与维护」底部 dock 栏（#opsJumpNav -> #section-sidebar-customizer），支持全部 15 个内置功能项及已安装扩展插件自由选择「显示 / 仅隐藏 / 关闭并隐藏」。
 (function initSidebarCustomizer() {
   'use strict';
 
@@ -99,48 +99,75 @@
     return items;
   }
 
-  function ensureSidebarFooterButton() {
-    var sidebarEl = document.querySelector('.sidebar');
-    var monitorEl = document.getElementById('sidebarServiceMonitor');
-    if (!sidebarEl || !monitorEl) return null;
-    var existing = document.getElementById('sidebarCustomizeBar');
-    if (existing) return existing;
+  function applyMinimalPreset() {
+    var prefsApi = getPrefsApi();
+    if (!prefsApi) return;
+    var items = collectAllManageableItems();
+    var keepSet = new Set(logic.MINIMAL_SIDEBAR_VISIBLE_VIEWS || ['overview', 'live', 'persona', 'memory', 'onboarding', 'sessions']);
+    var nextHidden = items
+      .filter(function (it) { return !keepSet.has(it.id); })
+      .map(function (it) { return it.id; });
+    var snap = prefsApi.get();
+    prefsApi.setHiddenAndDisabled(nextHidden, snap.disabledFeatures || [], null);
+    renderAllCustomizerViews();
+    if (typeof showConsoleToast === 'function') showConsoleToast('✨ 已切换为极简纯聊侧栏（已隐藏项后台设置保持不变）');
+  }
 
-    var bar = document.createElement('div');
-    bar.id = 'sidebarCustomizeBar';
-    bar.className = 'sbc-footer-bar';
-    bar.innerHTML =
-      '<button type="button" class="sbc-trigger-btn" id="openSidebarCustomizerBtn" title="自由隐藏或关闭左侧任意功能项">' +
-        '<span class="sbc-trigger-left">' +
-          '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>' +
-          '<span>自定义侧栏</span>' +
-        '</span>' +
-        '<span class="sbc-hidden-pill" id="sbcHiddenCountPill" hidden>已藏 0</span>' +
-      '</button>';
-    sidebarEl.insertBefore(bar, monitorEl);
-    var btn = document.getElementById('openSidebarCustomizerBtn');
-    if (btn) btn.addEventListener('click', openCustomizerModal);
+  function applyShowAllPreset() {
+    var prefsApi = getPrefsApi();
+    if (!prefsApi) return;
+    var snap = prefsApi.get();
+    var prevDisabled = Array.isArray(snap.disabledFeatures) ? snap.disabledFeatures : [];
+    var toggles = {};
+    (logic.BUILTIN_SIDEBAR_ITEMS || []).forEach(function (it) {
+      if (it.featureKey && prevDisabled.indexOf(it.id) !== -1) {
+        toggles[it.featureKey] = true;
+      }
+    });
+    if (typeof window.writeHiddenPluginIds === 'function') {
+      try { window.writeHiddenPluginIds([]); } catch (_) {}
+    }
+    prefsApi.setHiddenAndDisabled([], [], toggles);
+    renderAllCustomizerViews();
+    if (typeof showConsoleToast === 'function') showConsoleToast('✅ 已恢复显示全部左侧功能栏项目');
+  }
 
-    // 同步在右上角「外观控制中心」侧栏模式卡片旁挂一个快捷入口
+  function ensureQuickEntryShortcut() {
+    // 清理可能残留的旧侧栏底部按钮（现已统一移至「设置与维护」dock 栏）
+    var oldBar = document.getElementById('sidebarCustomizeBar');
+    if (oldBar && oldBar.parentNode) oldBar.parentNode.removeChild(oldBar);
+
+    // 同步在右上角「外观控制中心」侧栏模式卡片旁挂一个直达快捷入口
     var ccTile = document.getElementById('ccSidebarModeTile');
     if (ccTile && !document.getElementById('ccOpenSidebarCustomizerBtn')) {
       var qBtn = document.createElement('button');
       qBtn.type = 'button';
       qBtn.id = 'ccOpenSidebarCustomizerBtn';
       qBtn.className = 'cc-quick-btn';
-      qBtn.title = '自定义显示、隐藏或关闭左侧功能栏项目';
+      qBtn.title = '前往设置与维护自定义左侧功能栏显隐';
       qBtn.innerHTML =
         '<svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>' +
         '<span>显隐</span>';
       qBtn.addEventListener('click', function () {
         var pop = document.getElementById('bgSettingsPopover');
         if (pop) pop.hidden = true;
-        openCustomizerModal();
+        openCustomizer();
       });
       ccTile.appendChild(qBtn);
     }
+  }
 
-    return bar;
+  function bindInlinePresetButtons() {
+    var minBtn = document.getElementById('sbcInlinePresetMinimalBtn');
+    if (minBtn && !minBtn.dataset.sbcBound) {
+      minBtn.dataset.sbcBound = '1';
+      minBtn.addEventListener('click', applyMinimalPreset);
+    }
+    var showAllBtn = document.getElementById('sbcInlinePresetShowAllBtn');
+    if (showAllBtn && !showAllBtn.dataset.sbcBound) {
+      showAllBtn.dataset.sbcBound = '1';
+      showAllBtn.addEventListener('click', applyShowAllPreset);
+    }
   }
 
   function ensureHiddenPageRestoreBanner() {
@@ -180,103 +207,8 @@
       prefsApi.setHiddenAndDisabled(nextHidden, nextDisabled, toggles);
       if (typeof showConsoleToast === 'function') showConsoleToast('✅ 已恢复在左侧功能栏显示');
     });
-    document.getElementById('sbcManageFromBannerBtn')?.addEventListener('click', openCustomizerModal);
+    document.getElementById('sbcManageFromBannerBtn')?.addEventListener('click', openCustomizer);
     return bar;
-  }
-
-  function syncSidebarCustomizerBadges() {
-    ensureSidebarFooterButton();
-    var banner = ensureHiddenPageRestoreBanner();
-    var prefsApi = getPrefsApi();
-    if (!prefsApi) return;
-    var snap = prefsApi.get();
-    var hiddenViews = Array.isArray(snap.hiddenViews) ? snap.hiddenViews : [];
-    var hiddenPlugins = Array.isArray(snap.hiddenPlugins) ? snap.hiddenPlugins : [];
-    var totalHidden = hiddenViews.length + hiddenPlugins.length;
-    var pill = document.getElementById('sbcHiddenCountPill');
-    if (pill) {
-      pill.hidden = totalHidden === 0;
-      pill.textContent = '已藏 ' + totalHidden;
-    }
-    if (banner) {
-      var active = prefsApi.getActiveView();
-      var isHiddenActive = Boolean(active && hiddenViews.indexOf(active) !== -1);
-      banner.hidden = !isHiddenActive;
-    }
-  }
-
-  function ensureModalDom() {
-    var modal = document.getElementById('sidebarCustomizerModal');
-    if (modal) return modal;
-    modal = document.createElement('div');
-    modal.id = 'sidebarCustomizerModal';
-    modal.className = 'sbc-modal-backdrop';
-    modal.hidden = true;
-    modal.setAttribute('role', 'dialog');
-    modal.setAttribute('aria-modal', 'true');
-    modal.setAttribute('aria-label', '自定义左侧功能栏');
-    modal.innerHTML =
-      '<div class="sbc-modal-card">' +
-        '<div class="sbc-modal-head">' +
-          '<div>' +
-            '<h3 class="u-m-0">自定义左侧功能栏</h3>' +
-            '<div class="meta">全部功能项均可自由隐藏（至少保留 1 项可见）；带后台轮询的模块还支持一键「关闭并隐藏」。</div>' +
-          '</div>' +
-          '<button type="button" class="icon-button" id="sbcCloseBtn" aria-label="关闭"><svg class="lg-sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>' +
-        '</div>' +
-        '<div class="sbc-preset-bar">' +
-          '<div class="sbc-preset-btns">' +
-            '<button type="button" class="small" id="sbcPresetMinimalBtn">✨ 极简纯聊预设（仅留 6 项核心）</button>' +
-            '<button type="button" class="small" id="sbcPresetShowAllBtn">全部恢复显示</button>' +
-          '</div>' +
-          '<span class="meta" id="sbcSummaryMeta">可见 0 / 0 项</span>' +
-        '</div>' +
-        '<div class="sbc-modal-body" id="sbcModuleListWrap"></div>' +
-      '</div>';
-    document.body.appendChild(modal);
-
-    modal.addEventListener('click', function (ev) {
-      if (ev.target === modal) closeCustomizerModal();
-    });
-    document.getElementById('sbcCloseBtn')?.addEventListener('click', closeCustomizerModal);
-    document.addEventListener('keydown', function (ev) {
-      if (ev.key === 'Escape' && !modal.hidden) closeCustomizerModal();
-    });
-
-    document.getElementById('sbcPresetMinimalBtn')?.addEventListener('click', function () {
-      var prefsApi = getPrefsApi();
-      if (!prefsApi) return;
-      var items = collectAllManageableItems();
-      var keepSet = new Set(logic.MINIMAL_SIDEBAR_VISIBLE_VIEWS || ['overview', 'live', 'persona', 'memory', 'onboarding', 'sessions']);
-      var nextHidden = items
-        .filter(function (it) { return !keepSet.has(it.id); })
-        .map(function (it) { return it.id; });
-      var snap = prefsApi.get();
-      prefsApi.setHiddenAndDisabled(nextHidden, snap.disabledFeatures || [], null);
-      renderModalItems();
-      if (typeof showConsoleToast === 'function') showConsoleToast('✨ 已切换为极简纯聊侧栏（已隐藏项后台设置保持不变）');
-    });
-
-    document.getElementById('sbcPresetShowAllBtn')?.addEventListener('click', function () {
-      var prefsApi = getPrefsApi();
-      if (!prefsApi) return;
-      var snap = prefsApi.get();
-      var prevDisabled = Array.isArray(snap.disabledFeatures) ? snap.disabledFeatures : [];
-      var toggles = {};
-      (logic.BUILTIN_SIDEBAR_ITEMS || []).forEach(function (it) {
-        if (it.featureKey && prevDisabled.indexOf(it.id) !== -1) {
-          toggles[it.featureKey] = true;
-        }
-      });
-      if (typeof window.writeHiddenPluginIds === 'function') {
-        try { window.writeHiddenPluginIds([]); } catch (_) {}
-      }
-      prefsApi.setHiddenAndDisabled([], [], toggles);
-      renderModalItems();
-      if (typeof showConsoleToast === 'function') showConsoleToast('✅ 已恢复显示全部左侧功能栏项目');
-    });
-
-    return modal;
   }
 
   function applySingleItemMode(item, targetMode) {
@@ -322,12 +254,10 @@
     }
 
     prefsApi.setHiddenAndDisabled(Array.from(hiddenSet), Array.from(disabledSet), toggles);
-    renderModalItems();
+    renderAllCustomizerViews();
   }
 
-  function renderModalItems() {
-    var wrap = document.getElementById('sbcModuleListWrap');
-    var summaryEl = document.getElementById('sbcSummaryMeta');
+  function renderCustomizerInto(wrap, summaryEl) {
     var prefsApi = getPrefsApi();
     if (!wrap || !prefsApi) return;
 
@@ -392,10 +322,76 @@
     });
   }
 
-  function openCustomizerModal() {
-    var modal = ensureModalDom();
-    renderModalItems();
-    modal.hidden = false;
+  function renderAllCustomizerViews() {
+    renderCustomizerInto(
+      document.getElementById('sbcInlineModuleListWrap'),
+      document.getElementById('sbcInlineSummaryMeta')
+    );
+    var modal = document.getElementById('sidebarCustomizerModal');
+    if (modal && !modal.hidden) {
+      renderCustomizerInto(
+        document.getElementById('sbcModuleListWrap'),
+        document.getElementById('sbcSummaryMeta')
+      );
+    }
+  }
+
+  function syncSidebarCustomizerState() {
+    ensureQuickEntryShortcut();
+    bindInlinePresetButtons();
+    var banner = ensureHiddenPageRestoreBanner();
+    var prefsApi = getPrefsApi();
+    if (!prefsApi) return;
+    var snap = prefsApi.get();
+    var hiddenViews = Array.isArray(snap.hiddenViews) ? snap.hiddenViews : [];
+    if (banner) {
+      var active = prefsApi.getActiveView();
+      var isHiddenActive = Boolean(active && hiddenViews.indexOf(active) !== -1);
+      banner.hidden = !isHiddenActive;
+    }
+    renderAllCustomizerViews();
+  }
+
+  function ensureModalDom() {
+    var modal = document.getElementById('sidebarCustomizerModal');
+    if (modal) return modal;
+    modal = document.createElement('div');
+    modal.id = 'sidebarCustomizerModal';
+    modal.className = 'sbc-modal-backdrop';
+    modal.hidden = true;
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-label', '自定义左侧功能栏');
+    modal.innerHTML =
+      '<div class="sbc-modal-card">' +
+        '<div class="sbc-modal-head">' +
+          '<div>' +
+            '<h3 class="u-m-0">自定义左侧功能栏</h3>' +
+            '<div class="meta">全部功能项均可自由隐藏（至少保留 1 项可见）；带后台轮询的模块还支持一键「关闭并隐藏」。</div>' +
+          '</div>' +
+          '<button type="button" class="icon-button" id="sbcCloseBtn" aria-label="关闭"><svg class="lg-sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>' +
+        '</div>' +
+        '<div class="sbc-preset-bar">' +
+          '<div class="sbc-preset-btns">' +
+            '<button type="button" class="small" id="sbcPresetMinimalBtn">✨ 极简纯聊预设（仅留 6 项核心）</button>' +
+            '<button type="button" class="small" id="sbcPresetShowAllBtn">全部恢复显示</button>' +
+          '</div>' +
+          '<span class="meta" id="sbcSummaryMeta">可见 0 / 0 项</span>' +
+        '</div>' +
+        '<div class="sbc-modal-body" id="sbcModuleListWrap"></div>' +
+      '</div>';
+    document.body.appendChild(modal);
+
+    modal.addEventListener('click', function (ev) {
+      if (ev.target === modal) closeCustomizerModal();
+    });
+    document.getElementById('sbcCloseBtn')?.addEventListener('click', closeCustomizerModal);
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape' && !modal.hidden) closeCustomizerModal();
+    });
+    document.getElementById('sbcPresetMinimalBtn')?.addEventListener('click', applyMinimalPreset);
+    document.getElementById('sbcPresetShowAllBtn')?.addEventListener('click', applyShowAllPreset);
+    return modal;
   }
 
   function closeCustomizerModal() {
@@ -403,12 +399,32 @@
     if (modal) modal.hidden = true;
   }
 
-  window.openSidebarCustomizerModal = openCustomizerModal;
-  window.addEventListener('cat:sidebar-visibility-changed', syncSidebarCustomizerBadges);
+  function openCustomizer() {
+    var inlineSection = document.getElementById('section-sidebar-customizer');
+    if (inlineSection && typeof window.setConsolePage === 'function') {
+      window.setConsolePage('operations');
+      if (typeof window.applyPageSubTab === 'function') {
+        window.applyPageSubTab('operations', 'section-sidebar-customizer', { animate: true });
+      } else if (typeof window.revealSectionInSubTabs === 'function') {
+        window.revealSectionInSubTabs('operations', 'section-sidebar-customizer');
+      }
+      renderAllCustomizerViews();
+      return;
+    }
+    var modal = ensureModalDom();
+    renderCustomizerInto(
+      document.getElementById('sbcModuleListWrap'),
+      document.getElementById('sbcSummaryMeta')
+    );
+    modal.hidden = false;
+  }
+
+  window.openSidebarCustomizerModal = openCustomizer;
+  window.addEventListener('cat:sidebar-visibility-changed', syncSidebarCustomizerState);
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', syncSidebarCustomizerBadges);
+    document.addEventListener('DOMContentLoaded', syncSidebarCustomizerState);
   } else {
-    syncSidebarCustomizerBadges();
+    syncSidebarCustomizerState();
   }
 })();

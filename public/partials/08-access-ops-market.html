@@ -896,6 +896,20 @@
       </div>
       <div id="extList" class="tool-log-table u-mt-10"><div class="skeleton-list" aria-hidden="true"><div class="skeleton-line is-tall is-full"></div><div class="skeleton-line is-mid"></div></div></div>
     </section>
+    <section id="section-sidebar-customizer" data-page="operations" class="card span-all" hidden>
+      <div class="card-head-unified">
+        <div>
+          <h2>自定义左侧功能栏</h2>
+          <div class="meta">全部功能项均可自由隐藏（至少保留 1 项可见）；带后台轮询的模块还支持一键「关闭并隐藏」。</div>
+        </div>
+        <div class="card-head-actions" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="meta" id="sbcInlineSummaryMeta">可见 0 / 0 项</span>
+          <button type="button" class="small" id="sbcInlinePresetMinimalBtn">✨ 极简纯聊预设（仅留 6 项核心）</button>
+          <button type="button" class="small primary" id="sbcInlinePresetShowAllBtn">全部恢复显示</button>
+        </div>
+      </div>
+      <div class="sbc-modal-body u-mt-10" id="sbcInlineModuleListWrap"></div>
+    </section>
 <section id="section-usage" data-page="usage" class="card span-all">
       <h2 data-note="每 3 秒自动同步">令牌与花费</h2>
       <div class="meta" id="usagePricingDesc">数据来源是会话事件里的 provider usage。正在读取当前后端的官方价目表配置…</div>
@@ -1038,4 +1052,4 @@
       </section>
       <div class="overview-footnote" data-page="overview"><span id="accessSummary">正在读取访问范围…</span><button class="text-button" data-view="sessions">管理访问范围 →</button></div>
       <section class="card ext-capsule-page span-all" id="extCapsulePage" data-page="__ext__" hidden></section>
-      <footer class="page-footer"><span style="display:flex;flex-direction:column;gap:4px"><span id="footerPageCreditLine" hidden></span><span>AGY哈基米控制台 <b id="footerVerBadge">v4.1.7</b> · 作者：Bilibili 陆嘉静 · <button type="button" class="text-button" id="footerFeedbackBtn" style="padding:0;font-size:inherit">交流反馈 QQ 群：1139415109</button></span></span><span id="lastUpdated" style="align-self:flex-end">等待首次同步</span></footer>
+      <footer class="page-footer"><span style="display:flex;flex-direction:column;gap:4px"><span id="footerPageCreditLine" hidden></span><span>AGY哈基米控制台 <b id="footerVerBadge">v4.1.8</b> · 作者：Bilibili 陆嘉静 · <button type="button" class="text-button" id="footerFeedbackBtn" style="padding:0;font-size:inherit">交流反馈 QQ 群：1139415109</button></span></span><span id="lastUpdated" style="align-self:flex-end">等待首次同步</span></footer>
