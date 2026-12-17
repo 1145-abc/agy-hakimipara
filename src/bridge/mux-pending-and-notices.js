@@ -704,7 +704,11 @@ export function createMuxPendingAndNoticeHelpers({
       clearPendingRoamCover(key);
       const isThinkingGuard = Boolean(ended.reason?.thinkingGuardTripped || ended.reason?.error?.thinkingGuardTripped)
         || /单步思考超过防卡死上限/.test(String(ended.reason?.message || ended.reason?.error?.message || ''));
-      if (isThinkingGuard) {
+      const isToolStall = Boolean(ended.reason?.toolStallTripped || ended.reason?.error?.toolStallTripped);
+      if (isToolStall) {
+        const detail = ended.reason?.error || { message: ended.reason?.message || '客户端工具调用超时' };
+        await reportTurnFailure(key, 'error', detail, !sendToolSucceeded);
+      } else if (isThinkingGuard) {
         log(`🛡️ 触发防长思考熔断 (${key})：${ended.reason?.message || ended.reason?.error?.message || ''}`);
         if (currentMode === 'reserved2') {
           const stRescue = key ? getSocialV2State(key) : null;

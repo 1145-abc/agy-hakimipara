@@ -193,7 +193,7 @@ async function legacyReadToolAllowed() {
   return String(status?.mode ?? '') === 'closed-agent';
 }
 
-const server = new McpServer({ name: 'onebot-safe', version: '4.1.9' });
+const server = new McpServer({ name: 'onebot-safe', version: '4.1.10' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
 //
@@ -506,7 +506,7 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
   qq_get_unread_messages: '分页读取当前会话未读消息（不自动标已读）。',
   qq_get_recent_messages: '读取当前会话最近消息上下文（支持 offset 向前翻看）。',
   qq_search_history: '在当前会话历史聊天记录中按关键词、发言人或时间检索。',
-  qq_get_history_context: '按历史 eventId 还原前后对话上下文，或按 beforeId 向前翻页。',
+  qq_get_history_context: '按 QQ 快照 messageId 或历史 eventId 查看前后对话，或按 beforeId 向前翻页。',
   qq_get_message_detail: '按 messageId 或 seq 查看单条消息的发送者、引用与正文摘要。',
   qq_get_group_members: '查询当前群成员列表（userId、昵称、群名片）。',
   qq_get_message_images: '查看消息中的图片或表情（多图自动总体积预算压缩防落盘；可选传 imageIndex=1..N 单张放大高清细看）。',

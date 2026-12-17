@@ -336,20 +336,23 @@ export function registerOneBotReadAndHistoryTools({
 
   server.tool(
     'qq_get_history_context',
-    '按历史消息 eventId 还原前后上下文对话，或传 beforeId/limit 沿时间轴继续向前翻页查老聊天（只读，严格单会话隔离）。',
+    '按 QQ 快照 messageId 或历史 eventId 查看前后对话，或用 beforeId/limit 向前翻页（只读，严格单会话隔离）。',
     {
       key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
       eventId: z.number().optional().describe('来自 qq_search_history 的历史消息 id；传入时返回该条前后的对话上下文'),
-      before: z.number().optional().describe('与 eventId 配合：锚点前取几条，默认 6，最大 20'),
-      after: z.number().optional().describe('与 eventId 配合：锚点后取几条，默认 6，最大 20'),
-      beforeId: z.number().optional().describe('不传 eventId 时按时间轴向前翻页：取 id 小于此值的更早消息'),
+      messageId: z.union([z.number().int(), z.string().regex(/^-?\d+$/)
+        .refine((value) => Number.isSafeInteger(Number(value)))]).optional().describe('当前 QQ 会话快照的消息 ID，可为负数或数字字符串'),
+      before: z.number().optional().describe('锚点前取几条，默认 6，最大 20'),
+      after: z.number().optional().describe('锚点后取几条，默认 6，最大 20'),
+      beforeId: z.number().optional().describe('不传锚点时按时间轴向前翻页：取 id 小于此值的更早消息'),
       limit: z.number().optional().describe('向前翻页条数，默认 20，最大 50')
     },
-    async ({ key, token, eventId, before, after, beforeId, limit }) => {
+    async ({ key, token, eventId, messageId, before, after, beforeId, limit }) => {
       try {
         const qs = new URLSearchParams({ key });
         if (Number(eventId) > 0) qs.set('eventId', String(eventId));
+        if (messageId !== undefined) qs.set('messageId', String(messageId));
         if (before !== undefined) qs.set('before', String(before));
         if (after !== undefined) qs.set('after', String(after));
         if (Number(beforeId) > 0) qs.set('beforeId', String(beforeId));
