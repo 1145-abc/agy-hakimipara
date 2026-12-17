@@ -22,6 +22,60 @@ export const DEFAULT_BRANCH = 'main';
 export const DEFAULT_BETA_BRANCH = 'beta';
 export const UPDATE_CHANNELS = ['stable', 'beta'];
 export const INSTALL_META_FILE = '.install-meta.json';
+export const SELF_UPDATE_LOCK_FILE = '.self-update.lock';
+const SELF_UPDATE_LOCK_STALE_MS = 5 * 60_000;
+
+function isPidAliveBestEffort(pid) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 0) return false;
+  try {
+    process.kill(n, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+export function acquireSelfUpdateLock(dstDir, meta = {}) {
+  if (!dstDir) return '';
+  const lockPath = path.join(dstDir, SELF_UPDATE_LOCK_FILE);
+  try {
+    if (fs.existsSync(lockPath)) {
+      try {
+        const prev = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+        const ageMs = Date.now() - Number(prev?.startedAt || 0);
+        if (ageMs < SELF_UPDATE_LOCK_STALE_MS && prev?.pid && prev.pid !== process.pid && isPidAliveBestEffort(prev.pid)) {
+          throw new Error(`检测到另一进程 (PID ${prev.pid}) 正在执行热更新，请稍后再试。`);
+        }
+      } catch (e) {
+        if (/正在执行热更新/.test(String(e?.message || ''))) throw e;
+      }
+    }
+    const payload = {
+      pid: process.pid,
+      startedAt: Date.now(),
+      version: String(meta?.version || ''),
+      commitSha: String(meta?.commitSha || ''),
+    };
+    fs.writeFileSync(lockPath, `${JSON.stringify(payload)}\n`, 'utf8');
+    return lockPath;
+  } catch (e) {
+    if (/正在执行热更新/.test(String(e?.message || ''))) throw e;
+    return '';
+  }
+}
+
+export function releaseSelfUpdateLock(dstDir) {
+  if (!dstDir) return;
+  const lockPath = path.join(dstDir, SELF_UPDATE_LOCK_FILE);
+  try {
+    if (fs.existsSync(lockPath)) {
+      const cur = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+      if (cur?.pid && Number(cur.pid) !== process.pid) return;
+    }
+  } catch {}
+  try { fs.rmSync(lockPath, { force: true }); } catch {}
+}
 
 /** 校验合法且安全的 Git 分支名（拦截命令选项注入、路径穿越与空控制符） */
 export function isSafeGitBranchName(branch = '') {
@@ -180,7 +234,6 @@ export function compareVersions(a = '2.0.0', b = '2.0.0') {
 }
 
 const ITEMS_TO_SYNC = [
-  'package.json',
   'mcp_config.json',
   'hooks.json',
   'LICENSE',
@@ -200,6 +253,8 @@ const ITEMS_TO_SYNC = [
   'sidecars',
   'skills',
   'src',
+  // 将触发指纹变更的清单文件放在最后写入，避免外部巡检在代码同步半途中误判版本变更并强杀桥接（Issue #85）
+  'package.json',
   'plugin.json',
 ];
 
@@ -1823,6 +1878,10 @@ export async function performOnlineUpdate({
     const dstMods = path.join(dstDir, 'node_modules');
     const backupMods = path.join(dstDir, `.node_modules.rollback-${process.pid}-${Date.now()}`);
     let movedOldModsToBackup = false;
+    const selfUpdateLockPath = acquireSelfUpdateLock(dstDir, {
+      version: remoteInfo?.version || '',
+      commitSha: remoteInfo?.commitSha || '',
+    });
 
     try {
       for (let idx = 0; idx < ITEMS_TO_SYNC.length; idx += 1) {
@@ -2062,6 +2121,9 @@ export async function performOnlineUpdate({
       skippedProtected: [...tracker.skippedProtected],
     };
   } finally {
+    if (typeof selfUpdateLockPath === 'string' && selfUpdateLockPath) {
+      releaseSelfUpdateLock(dstDir);
+    }
     if (!keepRollbackMaterial) {
       try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch {}
     }

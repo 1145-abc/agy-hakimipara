@@ -54,6 +54,9 @@
   var degradedVideoPreview = false;
   var prismPollTimer = 0;
   var lastRenderedSig = '';
+  var activeWebItemId = '';
+  var activeWebAssetCache = new Map();
+  var activeWebAssetInFlight = new Map();
 
   function isMcpRpcEnv() {
     return Boolean(window.__CAT_MCP_APP__ || (window.__CAT_SIDECAR__ && window.__CAT_SIDECAR__.mcpApp));
@@ -306,6 +309,9 @@
     delete root.dataset.prismPassthrough;
     delete root.dataset.wpWebInteractive;
     lastRenderedSig = '';
+    activeWebItemId = '';
+    activeWebAssetCache.clear();
+    activeWebAssetInFlight.clear();
     var els = ensureStageElements();
     if (!els) return;
     if (els.video) {
@@ -317,6 +323,7 @@
     if (els.web) {
       els.web.onload = null;
       els.web.removeAttribute('srcdoc');
+      els.web.removeAttribute('src');
       els.web.hidden = true;
     }
     if (els.img) {
@@ -485,6 +492,34 @@
     updatePopoverPreviewForWallpaper(activeItem, wp);
 
     if (mediaKind === 'web') {
+      // 浏览器与 Sidecar 优先走能力隔离静态站点（完整保留所有相对/动态 JS 资源与 Range 流），MCP 内嵌环境回退分块 srcdoc + 按需资源代理
+      if (!isMcpRpcEnv()) {
+        try {
+          var entryRes = await api('/api/ui-prefs/wallpaper/web-entry?id=' + encodeURIComponent(activeItem.id));
+          if (myGen !== stageRenderGen) return;
+          if (entryRes && entryRes.ok && entryRes.entryUrl) {
+            activeWebItemId = activeItem.id;
+            els.img.removeAttribute('src');
+            els.img.hidden = true;
+            els.video.hidden = true;
+            delete root.dataset.lgWebglWp;
+            els.web.onload = function () {
+              if (myGen !== stageRenderGen) return;
+              applyLiveWebControls((currentStatus && currentStatus.wallpaper) || wp);
+            };
+            els.web.removeAttribute('srcdoc');
+            els.web.src = entryRes.entryUrl;
+            els.web.hidden = false;
+            if (wp.interactiveWeb === true) root.dataset.wpWebInteractive = '1';
+            else delete root.dataset.wpWebInteractive;
+            root.dataset.hasCustomBg = '1';
+            if (typeof window.__lgSyncWallpaperSurface === 'function') window.__lgSyncWallpaperSurface();
+            return;
+          }
+        } catch (e) {}
+        if (myGen !== stageRenderGen) return;
+      }
+
       var bundleRes = await fetchWebBundleForEnv(activeItem.id, myGen);
       if (myGen !== stageRenderGen || (bundleRes && bundleRes.aborted)) return;
       if (!bundleRes || !bundleRes.ok || !bundleRes.html) {
@@ -497,6 +532,7 @@
         }
         return;
       }
+      activeWebItemId = activeItem.id;
       els.img.removeAttribute('src');
       els.img.hidden = true;
       els.video.hidden = true;
@@ -505,6 +541,7 @@
         if (myGen !== stageRenderGen) return;
         applyLiveWebControls((currentStatus && currentStatus.wallpaper) || wp);
       };
+      els.web.removeAttribute('src');
       els.web.srcdoc = bundleRes.html;
       els.web.hidden = false;
       if (wp.interactiveWeb === true) root.dataset.wpWebInteractive = '1';
@@ -1229,6 +1266,60 @@
       applyLiveVideoControls(wp);
       applyLiveWebControls(wp);
     }
+  });
+
+  // MCP srcdoc 沙盒内动态拼接相对资源（如轮播图/音画图）按需代理
+  window.addEventListener('message', function (ev) {
+    var d = ev && ev.data;
+    if (!d || d.type !== 'hakimi-wp-asset-req') return;
+    var web = document.getElementById('customBgWebFrame');
+    if (!web || web.hidden || !web.contentWindow || ev.source !== web.contentWindow) return;
+    var reqId = String(d.reqId || '');
+    var relPath = String(d.path || '').trim();
+    var itemId = activeWebItemId;
+    var reply = function (payload) {
+      try {
+        if (ev.source && typeof ev.source.postMessage === 'function') {
+          ev.source.postMessage(Object.assign({ type: 'hakimi-wp-asset-res', reqId: reqId }, payload), '*');
+        }
+      } catch (e) {}
+    };
+    if (!reqId || !relPath || !itemId || typeof api !== 'function') {
+      reply({ ok: false });
+      return;
+    }
+    var cacheKey = itemId + '\u001f' + relPath.toLowerCase();
+    if (activeWebAssetCache.has(cacheKey)) {
+      reply({ ok: true, url: activeWebAssetCache.get(cacheKey) });
+      return;
+    }
+    var pending = activeWebAssetInFlight.get(cacheKey);
+    if (!pending) {
+      var assetUrl = '/api/ui-prefs/wallpaper/web-asset?id=' + encodeURIComponent(itemId) + '&path=' + encodeURIComponent(relPath);
+      pending = fetchMcpChunkedBlobUrl(assetUrl, true, true)
+        .then(function (r) {
+          var u = r && r.ok ? (r.url || r.dataUrl || r.objectUrl) : '';
+          if (u && activeWebItemId === itemId) {
+            activeWebAssetCache.set(cacheKey, u);
+            while (activeWebAssetCache.size > 64) {
+              var oldest = activeWebAssetCache.keys().next().value;
+              if (oldest === undefined) break;
+              activeWebAssetCache.delete(oldest);
+            }
+          }
+          return u || '';
+        })
+        .catch(function () { return ''; })
+        .finally(function () { activeWebAssetInFlight.delete(cacheKey); });
+      activeWebAssetInFlight.set(cacheKey, pending);
+    }
+    pending.then(function (resolvedUrl) {
+      if (activeWebItemId !== itemId) {
+        reply({ ok: false });
+        return;
+      }
+      reply(resolvedUrl ? { ok: true, url: resolvedUrl } : { ok: false });
+    });
   });
 
   // 打开主题弹窗时刷新一次探测状态（以便刚启动 Prism 后立即看到联动条）

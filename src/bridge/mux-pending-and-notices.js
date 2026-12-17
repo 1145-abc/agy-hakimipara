@@ -57,6 +57,8 @@ export function createMuxPendingAndNoticeHelpers({
   lastSendSucceeded,
   isCurrentSession,
   v2SessionAllowed,
+  v2ToolEnabled = null,
+  botPermissions = null,
   shouldBlockSilentReply,
   shouldAuditKey,
   hasKnownTokenFragment,
@@ -487,6 +489,7 @@ export function createMuxPendingAndNoticeHelpers({
     fastEnvelopeMatched,
     hadExplicitMarkRead,
     hadExplicitWakeConfig,
+    activeRoamTurn = null,
   }) {
     const cfg = getCfg();
     const currentMode = getCurrentMode();
@@ -523,19 +526,38 @@ export function createMuxPendingAndNoticeHelpers({
         return;
       }
       if (!isSocialEnabled() && currentMode === 'reserved2') {
-        const cleanedPrivate = plain.replace(/^\[abuse\|gpt\]\s*/i, '').trim();
+        const cleanedText = plain.replace(/^\[abuse\|gpt\]\s*/i, '').trim();
+        const looksInternal = isInternalSummaryOutput(cleanedText);
+        const looksRoamSkip = /^(?:好的[，,。！!]?\s*)?(?:这条|这个视频|先)?(?:先)?(?:不发|不分享|不说|不回|跳过|略过|保持潜水|继续潜水|先潜水)|(?:先不发了|继续潜水|保持潜水)[。！!~～]*$/i.test(cleanedText);
+        const mentionsRoamVideo = Boolean(
+          activeRoamTurn
+          && cleanedText
+          && !looksInternal
+          && !looksRoamSkip
+          && (
+            (activeRoamTurn.bvid && cleanedText.toLowerCase().includes(String(activeRoamTurn.bvid).toLowerCase()))
+            || /https?:\/\/(?:www\.)?bilibili\.com\/video\/BV[0-9A-Za-z]+/i.test(cleanedText)
+            || /https?:\/\/b23\.tv\/[0-9A-Za-z]+/i.test(cleanedText)
+          ),
+        );
+        const canForwardRoamFallback = Boolean(
+          mentionsRoamVideo
+          && !socialV2?.paused
+          && (typeof v2SessionAllowed !== 'function' || v2SessionAllowed(key))
+          && (typeof v2ToolEnabled !== 'function' || v2ToolEnabled('sendMessage')),
+        );
         const pst = isPrivateSessionKey(key) ? getSocialV2State(key) : null;
-        const looksInternal = isInternalSummaryOutput(cleanedPrivate);
         const canForwardPrivateFallback = Boolean(
-          isPrivateSessionKey(key)
+          !canForwardRoamFallback
+          && isPrivateSessionKey(key)
           && !hadExplicitMarkRead
           && !hadExplicitWakeConfig
           && !isTimerWakeReason(pst?.lastWakeReason)
           && (Array.isArray(pst?.unread) && pst.unread.length > 0)
-          && cleanedPrivate
+          && cleanedText
           && !looksInternal,
         );
-        if (!canForwardPrivateFallback) {
+        if (!canForwardRoamFallback && !canForwardPrivateFallback) {
           const hasSensitiveInternal = shouldAuditKey(key) && (hasKnownTokenFragment(plain) || SENSITIVE_RE.test(plain));
           if (hasSensitiveInternal) {
             log(`[reserved2] AI 内部输出（不自动转发，已脱敏）(${key})`);
@@ -551,6 +573,21 @@ export function createMuxPendingAndNoticeHelpers({
           appendActivity(`${key} 静默模式，拦截在途回复`);
           return;
         }
+        const parsedFb = parsePlatformKey(key);
+        if (canForwardRoamFallback && parsedFb?.kind === 'group' && botPermissions && typeof botPermissions.evaluate === 'function') {
+          const permRes = botPermissions.evaluate({
+            action: 'sendText',
+            actorRole: 'autonomous',
+            groupId: String(parsedFb.id),
+            sessionKey: key,
+            commit: true,
+          });
+          if (!permRes?.allowed) {
+            log(`[reserved2] [bili-roam] 兜底转发被群权限/限频策略拦截 (${key})`);
+            return;
+          }
+        }
+        const cleanedPrivate = cleanedText;
         const hasKnownToken = hasKnownTokenFragment(cleanedPrivate);
         const replyGuardCheck = evaluateReplyGuard(cleanedPrivate, { shouldAudit: shouldAuditKey(key), hasKnownTokenFragment });
         if (!replyGuardCheck.allowed || (shouldAuditKey(key) && (SENSITIVE_RE.test(cleanedPrivate) || hasKnownToken))) {
@@ -570,6 +607,24 @@ export function createMuxPendingAndNoticeHelpers({
             sendSessionNotice: true,
             log,
           });
+          return;
+        }
+        if (canForwardRoamFallback) {
+          const stRoam = getSocialV2State(key);
+          log(`[reserved2] [bili-roam] 模型裸文本分享未包标签，已自动兜底转发 (${key}) ${cleanedPrivate.length} 字`);
+          appendActivity(`${key} [bili-roam] 兜底分享：${cleanedPrivate.slice(0, 80)}${cleanedPrivate.length > 80 ? '…' : ''}`);
+          await sendToQQ(key, cleanedPrivate, { ai: true });
+          if (lastSendSucceeded(key)) {
+            ownerContext?.recordDeliveredText?.(key, [cleanedPrivate]);
+            recordSentMessagesV2(key, [cleanedPrivate]);
+            if (stRoam) {
+              const nowRoam = Date.now();
+              stRoam.lastAiReplyAt = nowRoam;
+              stRoam.lastActionAt = nowRoam;
+              if (stRoam.wakeConfig) stRoam.wakeConfig.noActionCount = 0;
+              saveSocialV2State({ key });
+            }
+          }
           return;
         }
         const snapSeq = readThroughSeqV2(pst);

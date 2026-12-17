@@ -53,6 +53,35 @@ function readConsoleToken() {
   }
 }
 
+export function isLiveSelfUpdateLock(codeRoot, nowMs = Date.now(), staleMs = 5 * 60_000) {
+  if (!codeRoot) return false;
+  const lockPath = path.join(codeRoot, '.self-update.lock');
+  if (!fs.existsSync(lockPath)) return false;
+  try {
+    const raw = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+    const startedAt = Number(raw?.startedAt || 0);
+    const pid = Number(raw?.pid || 0);
+    if (startedAt > 0 && nowMs - startedAt >= staleMs) return false;
+    if (Number.isInteger(pid) && pid > 0) {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (err) {
+        return err?.code === 'EPERM';
+      }
+    }
+    const st = fs.statSync(lockPath);
+    return nowMs - st.mtimeMs < staleMs;
+  } catch {
+    try {
+      const st = fs.statSync(lockPath);
+      return nowMs - st.mtimeMs < staleMs;
+    } catch {
+      return false;
+    }
+  }
+}
+
 function isTcpPortOpen(port, timeoutMs = 350) {
   return new Promise((resolve) => {
     const sock = net.createConnection({ host: '127.0.0.1', port });
@@ -171,20 +200,32 @@ export function createSidecarRequestHandler({
 
     // 2. Origin 白名单校验（禁止任意外站 CORS 反射与 Private Network Access）
     const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    const isWallpaperWebSiteReq = (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS')
+      && /^\/api\/ui-prefs\/wallpaper\/web-site\/[0-9a-f]{48}(?:\/|$)/i.test(pathname);
     const currentBridgePort = Number(readBridgePortFn()) || 3120;
-    if (reqOrigin && !isAllowedSidecarOrigin(reqOrigin, sidecarPort, currentBridgePort)) {
+    if (reqOrigin && !isAllowedSidecarOrigin(reqOrigin, sidecarPort, currentBridgePort) && !(isWallpaperWebSiteReq && reqOrigin === 'null')) {
       res.writeHead(403, { 'content-type': 'application/json; charset=utf-8', ...BASE_SECURITY_HEADERS });
       res.end(JSON.stringify({ ok: false, error: 'Origin 不在 Sidecar 允许白名单内' }));
       return;
     }
 
     const trustedCorsHeaders = {};
-    if (reqOrigin) {
+    if (reqOrigin && !(isWallpaperWebSiteReq && reqOrigin === 'null')) {
       trustedCorsHeaders['access-control-allow-origin'] = reqOrigin;
       trustedCorsHeaders.vary = 'Origin';
     }
 
     if (req.method === 'OPTIONS') {
+      if (isWallpaperWebSiteReq) {
+        res.writeHead(204, {
+          'access-control-allow-origin': '*',
+          'access-control-allow-methods': 'GET, HEAD, OPTIONS',
+          'access-control-allow-headers': 'Range, Content-Type',
+          'x-content-type-options': 'nosniff',
+        });
+        res.end();
+        return;
+      }
       const optHeaders = {
         ...BASE_SECURITY_HEADERS,
         ...trustedCorsHeaders,
@@ -308,9 +349,9 @@ export function createSidecarRequestHandler({
       return;
     }
 
-    // 4. 所有业务接口（含 GET 与 POST）一律强制校验强密钥
+    // 4. 所有业务接口（含 GET 与 POST）一律强制校验强密钥（Web 壁纸能力隔离静态路径由上游 192-bit 能力令牌校验）
     const isPublicAvatarImg = req.method === 'GET' && pathname === '/api/memory-v2/avatar' && urlObj.searchParams.get('format') !== 'json';
-    if (!isPublicAvatarImg) {
+    if (!isPublicAvatarImg && !isWallpaperWebSiteReq) {
       const authPass = safeTokenEq(effectiveSidecarToken, providedSidecarTok)
         || (consoleToken && safeTokenEq(consoleToken, providedConsoleTok));
       if (!authPass) {
@@ -325,7 +366,7 @@ export function createSidecarRequestHandler({
     fwdHeaders.host = `127.0.0.1:${bridgePort}`;
     delete fwdHeaders.origin;
     delete fwdHeaders.cookie;
-    if (consoleToken) fwdHeaders['x-console-token'] = consoleToken;
+    if (consoleToken && !isWallpaperWebSiteReq) fwdHeaders['x-console-token'] = consoleToken;
 
     const upReq = http.request(
       {
@@ -339,9 +380,17 @@ export function createSidecarRequestHandler({
       (upRes) => {
         const outHeaders = { ...upRes.headers };
         delete outHeaders['x-frame-options'];
-        delete outHeaders['access-control-allow-origin'];
-        delete outHeaders['access-control-allow-private-network'];
-        Object.assign(outHeaders, BASE_SECURITY_HEADERS, trustedCorsHeaders);
+        if (isWallpaperWebSiteReq) {
+          outHeaders['x-content-type-options'] = outHeaders['x-content-type-options'] || 'nosniff';
+          outHeaders['referrer-policy'] = outHeaders['referrer-policy'] || 'no-referrer';
+          if (!outHeaders['access-control-allow-origin'] && trustedCorsHeaders['access-control-allow-origin']) {
+            Object.assign(outHeaders, trustedCorsHeaders);
+          }
+        } else {
+          delete outHeaders['access-control-allow-origin'];
+          delete outHeaders['access-control-allow-private-network'];
+          Object.assign(outHeaders, BASE_SECURITY_HEADERS, trustedCorsHeaders);
+        }
         res.writeHead(upRes.statusCode || 200, outHeaders);
         upRes.pipe(res);
         res.on('close', () => {
@@ -465,7 +514,8 @@ function startImmortalSidecarProxy(sidecarPort, sidecarToken) {
             }
           } else if (checkDrift) {
             const installingDeps = fs.existsSync(path.join(CODE_ROOT, '.npm-install.lock'));
-            if (!installingDeps && managedChild && managedChild.exitCode === null && lastSpawnedFingerprint && diskFp && diskFp !== lastSpawnedFingerprint) {
+            const selfUpdating = isLiveSelfUpdateLock(CODE_ROOT);
+            if (!installingDeps && !selfUpdating && managedChild && managedChild.exitCode === null && lastSpawnedFingerprint && diskFp && diskFp !== lastSpawnedFingerprint) {
               console.log('[cat_studio] 检测到磁盘桥接代码指纹更新，正在热重启托管 bridge.js…');
               await recycleRunningBridge({
                 port,

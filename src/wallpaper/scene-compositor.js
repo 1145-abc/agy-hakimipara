@@ -8,6 +8,9 @@
  */
 
 import zlib from 'node:zlib';
+import { decodeJpegToRgba } from './jpeg-decoder.js';
+
+export { decodeJpegToRgba };
 
 const PNG_SIG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
@@ -309,21 +312,69 @@ function blendSolidRect(canvas, canvasW, canvasH, rect, color01, alpha, blending
   }
 }
 
+function resolveAlignmentPivot(alignment) {
+  const a = String(alignment || 'center').trim().toLowerCase().replace(/[\s_-]+/g, '');
+  let px = 0.5;
+  let py = 0.5;
+  if (a.includes('left')) px = 0;
+  else if (a.includes('right')) px = 1;
+  if (a.includes('top')) py = 0;
+  else if (a.includes('bottom')) py = 1;
+  return [px, py];
+}
+
+function resolveBooleanProp(raw, wireProps) {
+  if (raw === false) return false;
+  if (raw === true || raw === undefined || raw === null) return true;
+  if (typeof raw === 'object') {
+    if (typeof raw.user === 'string' && wireProps && Object.prototype.hasOwnProperty.call(wireProps, raw.user)) {
+      const userVal = wireProps[raw.user];
+      if (typeof userVal === 'boolean') return userVal;
+      if (typeof userVal === 'number') return userVal !== 0;
+      if (typeof userVal === 'string') {
+        const lv = userVal.trim().toLowerCase();
+        if (lv === 'false' || lv === '0') return false;
+        if (lv === 'true' || lv === '1') return true;
+      }
+    }
+    if ('value' in raw) return resolveBooleanProp(raw.value, wireProps);
+  }
+  return true;
+}
+
+function blendPixel(canvas, dstIdx, sr, sg, sb, effA, isAdd) {
+  if (isAdd) {
+    canvas[dstIdx] = Math.min(255, canvas[dstIdx] + Math.round(sr * effA));
+    canvas[dstIdx + 1] = Math.min(255, canvas[dstIdx + 1] + Math.round(sg * effA));
+    canvas[dstIdx + 2] = Math.min(255, canvas[dstIdx + 2] + Math.round(sb * effA));
+  } else if (effA >= 0.999) {
+    canvas[dstIdx] = sr;
+    canvas[dstIdx + 1] = sg;
+    canvas[dstIdx + 2] = sb;
+    canvas[dstIdx + 3] = 255;
+  } else {
+    const inv = 1 - effA;
+    canvas[dstIdx] = Math.round(sr * effA + canvas[dstIdx] * inv);
+    canvas[dstIdx + 1] = Math.round(sg * effA + canvas[dstIdx + 1] * inv);
+    canvas[dstIdx + 2] = Math.round(sb * effA + canvas[dstIdx + 2] * inv);
+    canvas[dstIdx + 3] = 255;
+  }
+}
+
 function blitLayerRgba(canvas, canvasW, canvasH, src, rect, {
   alpha = 1,
   tint = [1, 1, 1],
   blending = 'translucent',
   flipX = false,
   flipY = false,
+  angle = 0,
+  pivotCenterX = null,
+  pivotCenterY = null,
+  pivotX = 0.5,
+  pivotY = 0.5,
 } = {}) {
   const layerAlpha = Math.max(0, Math.min(1, alpha));
   if (layerAlpha <= 0.002 || rect.width < 0.5 || rect.height < 0.5) return;
-
-  const x0 = Math.max(0, Math.floor(rect.left));
-  const y0 = Math.max(0, Math.floor(rect.top));
-  const x1 = Math.min(canvasW, Math.ceil(rect.left + rect.width));
-  const y1 = Math.min(canvasH, Math.ceil(rect.top + rect.height));
-  if (x1 <= x0 || y1 <= y0) return;
 
   const srcRgba = src.rgba;
   const srcW = src.width;
@@ -336,6 +387,123 @@ function blitLayerRgba(canvas, canvasW, canvasH, src, rect, {
   const hasTint = tr < 0.999 || tg < 0.999 || tb < 0.999;
   const isAdd = blending === 'additive';
   const isOpaquePass = blending === 'opaque';
+
+  if (Math.abs(angle) >= 1e-4) {
+    const cx = pivotCenterX !== null ? pivotCenterX : (rect.left + rect.width * pivotX);
+    const cy = pivotCenterY !== null ? pivotCenterY : (rect.top + rect.height * pivotY);
+    const minLx = -rect.width * pivotX;
+    const maxLx = rect.width * (1 - pivotX);
+    // Wallpaper Engine Y-up: top of layer sits at +dh*pivotY, bottom at -dh*(1-pivotY)
+    const maxLy = rect.height * pivotY;
+    const minLy = -rect.height * (1 - pivotY);
+    const cosA = Math.cos(angle);
+    const sinA = Math.sin(angle);
+    let minSx = Infinity;
+    let maxSx = -Infinity;
+    let minSy = Infinity;
+    let maxSy = -Infinity;
+    for (const [lx, ly] of [[minLx, minLy], [maxLx, minLy], [maxLx, maxLy], [minLx, maxLy]]) {
+      const rx = lx * cosA - ly * sinA;
+      const ry = lx * sinA + ly * cosA;
+      const sx = cx + rx;
+      const sy = cy - ry;
+      if (sx < minSx) minSx = sx;
+      if (sx > maxSx) maxSx = sx;
+      if (sy < minSy) minSy = sy;
+      if (sy > maxSy) maxSy = sy;
+    }
+    const x0 = Math.max(0, Math.floor(minSx));
+    const y0 = Math.max(0, Math.floor(minSy));
+    const x1 = Math.min(canvasW, Math.ceil(maxSx));
+    const y1 = Math.min(canvasH, Math.ceil(maxSy));
+    if (x1 <= x0 || y1 <= y0) return;
+
+    const pivotOffX = rect.width * pivotX;
+    const pivotOffY = rect.height * pivotY;
+
+    for (let y = y0; y < y1; y += 1) {
+      const dyWe = cy - (y + 0.5);
+      let dstIdx = (y * canvasW + x0) * 4;
+      for (let x = x0; x < x1; x += 1) {
+        const dxWe = (x + 0.5) - cx;
+        // 逆旋转 (-angle) 回到图层局部坐标
+        const lx = dxWe * cosA + dyWe * sinA;
+        const ly = -dxWe * sinA + dyWe * cosA;
+        const uDst = lx + pivotOffX;
+        const vDst = pivotOffY - ly;
+        if (uDst < 0 || uDst >= rect.width || vDst < 0 || vDst >= rect.height) {
+          dstIdx += 4;
+          continue;
+        }
+        let u = uDst * invW - 0.5;
+        let v = vDst * invH - 0.5;
+        if (flipX) u = (srcW - 1) - u;
+        if (flipY) v = (srcH - 1) - v;
+        if (u < 0) u = 0;
+        else if (u > srcW - 1) u = srcW - 1;
+        if (v < 0) v = 0;
+        else if (v > srcH - 1) v = srcH - 1;
+
+        const ix0 = u | 0;
+        const iy0 = v | 0;
+        const ix1 = ix0 + 1 < srcW ? ix0 + 1 : ix0;
+        const iy1 = iy0 + 1 < srcH ? iy0 + 1 : iy0;
+        const fx = u - ix0;
+        const fy = v - iy0;
+        const w00 = (1 - fx) * (1 - fy);
+        const w10 = fx * (1 - fy);
+        const w01 = (1 - fx) * fy;
+        const w11 = fx * fy;
+
+        const i00 = (iy0 * srcW + ix0) * 4;
+        const i10 = (iy0 * srcW + ix1) * 4;
+        const i01 = (iy1 * srcW + ix0) * 4;
+        const i11 = (iy1 * srcW + ix1) * 4;
+
+        const a00 = isOpaquePass ? 255 : srcRgba[i00 + 3];
+        const a10 = isOpaquePass ? 255 : srcRgba[i10 + 3];
+        const a01 = isOpaquePass ? 255 : srcRgba[i01 + 3];
+        const a11 = isOpaquePass ? 255 : srcRgba[i11 + 3];
+        const rawA = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+        if (rawA < 0.5) {
+          dstIdx += 4;
+          continue;
+        }
+        let sr;
+        let sg;
+        let sb;
+        if (isOpaquePass || (a00 === 255 && a10 === 255 && a01 === 255 && a11 === 255)) {
+          sr = srcRgba[i00] * w00 + srcRgba[i10] * w10 + srcRgba[i01] * w01 + srcRgba[i11] * w11;
+          sg = srcRgba[i00 + 1] * w00 + srcRgba[i10 + 1] * w10 + srcRgba[i01 + 1] * w01 + srcRgba[i11 + 1] * w11;
+          sb = srcRgba[i00 + 2] * w00 + srcRgba[i10 + 2] * w10 + srcRgba[i01 + 2] * w01 + srcRgba[i11 + 2] * w11;
+        } else {
+          // 预乘 Alpha 双线性插值，消除旋转边缘暗边
+          const pw00 = w00 * a00;
+          const pw10 = w10 * a10;
+          const pw01 = w01 * a01;
+          const pw11 = w11 * a11;
+          const invA = 1 / rawA;
+          sr = (srcRgba[i00] * pw00 + srcRgba[i10] * pw10 + srcRgba[i01] * pw01 + srcRgba[i11] * pw11) * invA;
+          sg = (srcRgba[i00 + 1] * pw00 + srcRgba[i10 + 1] * pw10 + srcRgba[i01 + 1] * pw01 + srcRgba[i11 + 1] * pw11) * invA;
+          sb = (srcRgba[i00 + 2] * pw00 + srcRgba[i10 + 2] * pw10 + srcRgba[i01 + 2] * pw01 + srcRgba[i11 + 2] * pw11) * invA;
+        }
+        if (hasTint) {
+          sr *= tr;
+          sg *= tg;
+          sb *= tb;
+        }
+        blendPixel(canvas, dstIdx, Math.round(sr), Math.round(sg), Math.round(sb), (rawA / 255) * layerAlpha, isAdd);
+        dstIdx += 4;
+      }
+    }
+    return;
+  }
+
+  const x0 = Math.max(0, Math.floor(rect.left));
+  const y0 = Math.max(0, Math.floor(rect.top));
+  const x1 = Math.min(canvasW, Math.ceil(rect.left + rect.width));
+  const y1 = Math.min(canvasH, Math.ceil(rect.top + rect.height));
+  if (x1 <= x0 || y1 <= y0) return;
 
   for (let y = y0; y < y1; y += 1) {
     let sy = Math.floor((y + 0.5 - rect.top) * invH);
@@ -361,24 +529,7 @@ function blitLayerRgba(canvas, canvasW, canvasH, src, rect, {
       const sr = hasTint ? Math.round(srcRgba[sIdx] * tr) : srcRgba[sIdx];
       const sg = hasTint ? Math.round(srcRgba[sIdx + 1] * tg) : srcRgba[sIdx + 1];
       const sb = hasTint ? Math.round(srcRgba[sIdx + 2] * tb) : srcRgba[sIdx + 2];
-      const effA = (rawA / 255) * layerAlpha;
-
-      if (isAdd) {
-        canvas[dstIdx] = Math.min(255, canvas[dstIdx] + Math.round(sr * effA));
-        canvas[dstIdx + 1] = Math.min(255, canvas[dstIdx + 1] + Math.round(sg * effA));
-        canvas[dstIdx + 2] = Math.min(255, canvas[dstIdx + 2] + Math.round(sb * effA));
-      } else if (effA >= 0.999) {
-        canvas[dstIdx] = sr;
-        canvas[dstIdx + 1] = sg;
-        canvas[dstIdx + 2] = sb;
-        canvas[dstIdx + 3] = 255;
-      } else {
-        const inv = 1 - effA;
-        canvas[dstIdx] = Math.round(sr * effA + canvas[dstIdx] * inv);
-        canvas[dstIdx + 1] = Math.round(sg * effA + canvas[dstIdx + 1] * inv);
-        canvas[dstIdx + 2] = Math.round(sb * effA + canvas[dstIdx + 2] * inv);
-        canvas[dstIdx + 3] = 255;
-      }
+      blendPixel(canvas, dstIdx, sr, sg, sb, (rawA / 255) * layerAlpha, isAdd);
       dstIdx += 4;
     }
   }
@@ -397,6 +548,7 @@ export function compositeScenePkgEntries(entries, {
   isLikelyMaskOrHelperPath,
   hasPreviewFallback = false,
   maxCanvasDim = 2560,
+  wireProps = null,
 } = {}) {
   if (!Array.isArray(entries) || entries.length === 0) return null;
   if (typeof decodeTexBuffer !== 'function' || typeof encodeRgbaToPng !== 'function') return null;
@@ -412,7 +564,7 @@ export function compositeScenePkgEntries(entries, {
   const objects = Array.isArray(sceneJson?.objects) ? sceneJson.objects : [];
   if (objects.length < 2) return null;
 
-  // 建立 id -> object 索引，用于解析父节点可见性与相对位移
+  // 建立 id -> object 索引，用于解析父节点可见性与层级变换（位移/缩放/旋转/透明度）
   const objById = new Map();
   for (const obj of objects) {
     if (obj && typeof obj === 'object' && obj.id !== undefined && obj.id !== null) {
@@ -424,7 +576,7 @@ export function compositeScenePkgEntries(entries, {
     let cur = obj;
     const seen = new Set();
     while (cur && typeof cur === 'object') {
-      if (cur.visible === false) return false;
+      if (!resolveBooleanProp(cur.visible, wireProps)) return false;
       if (cur.parent === undefined || cur.parent === null || seen.has(cur.parent)) break;
       seen.add(cur.parent);
       cur = objById.get(cur.parent);
@@ -432,27 +584,65 @@ export function compositeScenePkgEntries(entries, {
     return true;
   }
 
-  function resolveWorldOrigin(obj, defaultX, defaultY) {
-    if (!obj || obj.origin === undefined || obj.origin === null) {
-      return [defaultX, defaultY];
-    }
-    const local = parseVecFloats(obj.origin, [defaultX, defaultY, 0]);
-    let x = local[0];
-    let y = local[1];
-    let parentId = obj.parent;
+  function resolveWorldTransform(obj, defaultX, defaultY) {
+    const chain = [];
+    let cur = obj;
     const seen = new Set();
-    while (parentId !== undefined && parentId !== null && !seen.has(parentId)) {
-      seen.add(parentId);
-      const pObj = objById.get(parentId);
-      if (!pObj) break;
-      if (pObj.origin !== undefined && pObj.origin !== null) {
-        const pVec = parseVecFloats(pObj.origin, [0, 0, 0]);
-        x += pVec[0];
-        y += pVec[1];
-      }
-      parentId = pObj.parent;
+    while (cur && typeof cur === 'object') {
+      chain.push(cur);
+      if (cur.parent === undefined || cur.parent === null || seen.has(cur.parent)) break;
+      seen.add(cur.parent);
+      cur = objById.get(cur.parent);
     }
-    return [x, y];
+    chain.reverse(); // 从根节点到目标节点依次合成 2D 仿射变换
+
+    let wx = 0;
+    let wy = 0;
+    let wsx = 1;
+    let wsy = 1;
+    let wAngle = 0;
+
+    for (let i = 0; i < chain.length; i += 1) {
+      const node = chain[i];
+      const isRoot = i === 0;
+      const isLeaf = i === chain.length - 1;
+      const fallbackX = (isRoot && isLeaf) ? defaultX : 0;
+      const fallbackY = (isRoot && isLeaf) ? defaultY : 0;
+      const locOrigin = node.origin !== undefined && node.origin !== null
+        ? parseVecFloats(node.origin, [fallbackX, fallbackY, 0])
+        : [fallbackX, fallbackY, 0];
+      const locScale = parseVecFloats(node.scale, [1, 1, 1]);
+      const locAngles = parseVecFloats(node.angles, [0, 0, 0]);
+
+      if (isRoot) {
+        wx = locOrigin[0];
+        wy = locOrigin[1];
+      } else {
+        const sxOff = locOrigin[0] * wsx;
+        const syOff = locOrigin[1] * wsy;
+        const cosP = Math.cos(wAngle);
+        const sinP = Math.sin(wAngle);
+        wx += sxOff * cosP - syOff * sinP;
+        wy += sxOff * sinP + syOff * cosP;
+      }
+
+      wsx *= (locScale[0] === 0 ? 1 : locScale[0]);
+      wsy *= (locScale[1] === 0 ? 1 : locScale[1]);
+      wAngle += locAngles[2] || 0;
+    }
+
+    // Wallpaper Engine 场景中父节点仅继承空间变换与可见性，不向子节点传播 alpha
+    // （作者常将五官/饰品挂载到 alpha=0 的纯色占位符父节点下作为动画锚点）
+    const selfAlpha = Math.max(0, Math.min(1, parseScalarNumber(obj.alpha, 1)));
+
+    return {
+      x: wx,
+      y: wy,
+      scaleX: wsx,
+      scaleY: wsy,
+      angleZ: wAngle,
+      alpha: selfAlpha,
+    };
   }
 
   const ortho = sceneJson?.general?.orthogonalprojection;
@@ -503,6 +693,20 @@ export function compositeScenePkgEntries(entries, {
           height: pngDec.height,
           rgba: pngDec.rgba,
           opaqueRatio: decoded.opaqueRatio,
+        };
+        texCache.set(texPath, res);
+        return res;
+      }
+    }
+    if (decoded.kind === 'encoded' && (decoded.ext === '.jpg' || decoded.ext === '.jpeg') && decoded.buffer) {
+      const jpgDec = decodeJpegToRgba(decoded.buffer);
+      if (jpgDec) {
+        const res = {
+          kind: 'rgba',
+          width: jpgDec.width,
+          height: jpgDec.height,
+          rgba: jpgDec.rgba,
+          opaqueRatio: 1,
         };
         texCache.set(texPath, res);
         return res;
@@ -659,34 +863,41 @@ export function compositeScenePkgEntries(entries, {
   }
 
   for (const step of drawPlan) {
-    const [originX, originY] = resolveWorldOrigin(step.obj, projW / 2, projH / 2);
-    const centerX = (originX / projW) * canvasW;
+    const tf = resolveWorldTransform(step.obj, projW / 2, projH / 2);
+    const centerX = (tf.x / projW) * canvasW;
     // Wallpaper Engine 2D 正交投影坐标原点 (0,0) 在左下角，Y 轴向上；屏幕/PNG 图像原点在左上角，Y 轴向下
-    const centerY = canvasH - (originY / projH) * canvasH;
-    const sx = step.scaleVec[0] === 0 ? 1 : step.scaleVec[0];
-    const sy = step.scaleVec[1] === 0 ? 1 : step.scaleVec[1];
+    const centerY = canvasH - (tf.y / projH) * canvasH;
+    const sx = tf.scaleX === 0 ? 1 : tf.scaleX;
+    const sy = tf.scaleY === 0 ? 1 : tf.scaleY;
+    const effAlpha = tf.alpha;
+    const [pivotX, pivotY] = resolveAlignmentPivot(step.obj.alignment);
 
     if (step.type === 'solid') {
       const sw = (step.sizeVec && step.sizeVec[0] > 0 ? step.sizeVec[0] : projW) * Math.abs(sx) * renderScale;
       const sh = (step.sizeVec && step.sizeVec[1] > 0 ? step.sizeVec[1] : projH) * Math.abs(sy) * renderScale;
       const rect = (step.obj.origin === undefined && step.sizeVec === null)
         ? { left: 0, top: 0, width: canvasW, height: canvasH }
-        : { left: centerX - sw / 2, top: centerY - sh / 2, width: sw, height: sh };
-      blendSolidRect(canvas, canvasW, canvasH, rect, step.color01, step.alpha, 'normal');
+        : { left: centerX - sw * pivotX, top: centerY - sh * pivotY, width: sw, height: sh };
+      blendSolidRect(canvas, canvasW, canvasH, rect, step.color01, effAlpha, 'normal');
     } else if (step.type === 'image') {
       const rect = step.fullscreen
         ? { left: 0, top: 0, width: canvasW, height: canvasH }
         : (() => {
           const dw = step.baseW * Math.abs(sx) * renderScale;
           const dh = step.baseH * Math.abs(sy) * renderScale;
-          return { left: centerX - dw / 2, top: centerY - dh / 2, width: dw, height: dh };
+          return { left: centerX - dw * pivotX, top: centerY - dh * pivotY, width: dw, height: dh };
         })();
       blitLayerRgba(canvas, canvasW, canvasH, step.texData, rect, {
-        alpha: step.alpha,
+        alpha: effAlpha,
         tint: step.color01,
         blending: step.blending,
         flipX: sx < 0,
         flipY: sy < 0,
+        angle: step.fullscreen ? 0 : tf.angleZ,
+        pivotCenterX: centerX,
+        pivotCenterY: centerY,
+        pivotX,
+        pivotY,
       });
     }
   }

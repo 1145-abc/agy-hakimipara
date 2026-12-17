@@ -699,7 +699,13 @@ export function createSendChainAndPromptQueue(deps) {
     const wantImage = hasMedia && !plan.deferVision;
     if (!recall && !wantImage) return null;
     const facts = recall ? recallWakeFacts(key, st, plan) : null;
-    const snapshot = wantImage ? buildWakeSnapshotV2(key, { snapshotLimit }) : null;
+    const snapshot = wantImage
+      ? buildWakeSnapshotV2(key, {
+          snapshotLimit,
+          wakeReason: reason,
+          ...(Number(st.pendingWakeTriggerSeq) > 0 ? { triggerSeq: Number(st.pendingWakeTriggerSeq) } : {}),
+        })
+      : null;
     const images = snapshot && typeof preCacheWakeSnapshotImages === 'function'
       ? cacheWakeImages(key, snapshot, plan) : null;
     return { st, access: plan.access, token: st.agentToken, seq: st.lastUnreadSeq, query, facts, images, messages: snapshot?.messages };
@@ -940,10 +946,13 @@ export function createSendChainAndPromptQueue(deps) {
         && wakeState?.modelSeenSeqs instanceof Set
         && wakeState.modelSeenSeqs.size > 0,
       );
+      const effectiveWakeTriggerSeq = Number(opts.triggerSeq || opts.retry?.triggerSeq || (typeof wakeReasonSeq === 'function' ? wakeReasonSeq(opts.wakeReason) : 0) || 0) || 0;
       wakeSnapshot = buildWakeSnapshotV2(
         key,
         {
           snapshotLimit,
+          wakeReason: opts.wakeReason,
+          ...(effectiveWakeTriggerSeq > 0 ? { triggerSeq: effectiveWakeTriggerSeq } : {}),
           minRecentAfterSeq: dietEligible ? Number(dietCursor.lastDeliveredSeq) || 0 : 0,
           ...(useDeltaSeenFilter ? { deltaSeenSeqs: wakeState.modelSeenSeqs, deltaAnchorRecent: 2 } : {}),
         },
@@ -1030,11 +1039,14 @@ export function createSendChainAndPromptQueue(deps) {
         if (preCachedImages.length) {
           wakeSnapshot.preCachedImages = preCachedImages;
         }
+        const skippedNote = Number(wakeSnapshot.skippedOlderUnreadCount) > 0
+          ? `（已聚焦含触发消息的最新窗口，略过更早 ${wakeSnapshot.skippedOlderUnreadCount} 条潜水期未读；如需翻更早上下文可查最近消息/历史）`
+          : '';
         if (guidedWake) {
           const visionDirectNote = externalNativeVisionReady ? '图片已作为原生多模态画面直接附带，无需额外调看图工具，可直接流式回复。' : '';
-          snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n快照已完整，无需再查未读或等待。${visionDirectNote}仅确认已处理的本地 seq=${wakeSnapshot.readThroughSeq}，新消息留待下轮。`;
+          snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n快照已完整${skippedNote}，无需再查未读或等待。${visionDirectNote}仅确认已处理的本地 seq=${wakeSnapshot.readThroughSeq}，新消息留待下轮。`;
         } else if (dietEligible && !preCachedImages.length) {
-          snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n（接续本会话：上方为本轮增量消息，partial=true 可调 qq_get_unread_messages(afterSeq=readThroughSeq)，收尾请用快照 readThroughSeq）`;
+          snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n（接续本会话：上方为本轮增量消息${skippedNote}，partial=true 可调 qq_get_unread_messages(afterSeq=readThroughSeq)，收尾请用快照 readThroughSeq）`;
         } else {
           const activeAgyMode = String(api?.getEffectiveBackend?.() || api?.backendMode || cfg?.agy?.backendMode || cfg?.agy?.mode || '').trim().toLowerCase();
           const isClientLsVisionMode = Boolean(isAgyBackend && !checkExtBackend() && activeAgyMode !== 'agy-cli');
@@ -1050,7 +1062,7 @@ export function createSendChainAndPromptQueue(deps) {
               ? ' 消息含图片或动图，请先调 qq_get_message_images(key, messageId, token)；若返回 [Resource offloaded to ...]，该当前会话 media_* 已免弹窗预授权，必须立即调 read_file 读该会话下的 media_* 文件看图（多图也可传 imageIndex=1..N 逐张内联查看；仅禁调 read_file 读 media-cache 本地缓存路径）。'
               : ' 若快照含 preCachedImages，可直接 read_file(Path=filePath) 看图后一步回复，无需再调 qq_get_message_images。')
             : '';
-          snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n以上消息已提供，无需重复查询；partial=true 时用 qq_get_unread_messages(afterSeq=readThroughSeq) 继续读取。${waitSnapGuide}${imgHint}收尾只确认你已处理的 readThroughSeq（本地 seq，非 QQ messageId），传给 qq_mark_read 或 qq_set_wake_config 的 throughSeq；新到消息留待处理。`;
+          snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n以上消息已提供${skippedNote}，无需重复查询；partial=true 时用 qq_get_unread_messages(afterSeq=readThroughSeq) 继续读取。${waitSnapGuide}${imgHint}收尾只确认你已处理的 readThroughSeq（本地 seq，非 QQ messageId），传给 qq_mark_read 或 qq_set_wake_config 的 throughSeq；新到消息留待处理。`;
         }
         auditSections.snapshot = snapBlock;
       }
@@ -1250,7 +1262,10 @@ export function createSendChainAndPromptQueue(deps) {
       const deliveredRecentMsgs = snapshotIntactInPrompt ? wakeSnapshot.recent : [];
       const injected = snapshotIntactInPrompt && dietMeta.episode && finalPromptWithSlang.includes(dietMeta.episode.block);
       if (injected) sqliteMemory.episodes.track(dietMeta.episode);
-      if (snapshotIntactInPrompt) noteModelMessagesV2(wakeState, [...deliveredUnreadMsgs, ...deliveredRecentMsgs]);
+      const skippedUnreadMsgs = (snapshotIntactInPrompt && Array.isArray(wakeSnapshot._skippedUnreadMsgs))
+        ? wakeSnapshot._skippedUnreadMsgs
+        : [];
+      if (snapshotIntactInPrompt) noteModelMessagesV2(wakeState, [...skippedUnreadMsgs, ...deliveredUnreadMsgs, ...deliveredRecentMsgs]);
       if (isAgyBackend && cfg.socialV2?.fastPath?.promptDiet !== false) {
         let snapMaxSeq = snapshotIntactInPrompt ? (Number(wakeSnapshot?.readThroughSeq) || 0) : (Number(dietCursor?.lastDeliveredSeq) || 0);
         for (const list of [deliveredUnreadMsgs, deliveredRecentMsgs]) {

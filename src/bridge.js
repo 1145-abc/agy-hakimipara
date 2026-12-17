@@ -1388,6 +1388,7 @@ async function main() {
     ensureChatModel: (...a) => ensureChatModel(...a),
     v2ToolEnabled, resolveSessionRole, roleForWake, currentRoleHint, selfIdentityTextV2,
     noteReceiveHealth: (...a) => noteReceiveHealth(...a),
+    activeTurnReadOnlyLeases, canonicalV2Key,
     ownerContext,
     appendActivity, log,
   });

@@ -1200,7 +1200,7 @@ export function createWakePromptAndScheduler(deps) {
     return { waitMs: 0, isDirectWake };
   }
 
-  async function sendWakePromptV2(key, reason, scheduledAt = 0, retry = null, prepTicket = null) {
+  async function sendWakePromptV2(key, reason, scheduledAt = 0, retry = null, prepTicket = null, triggerSeqArg = 0) {
     const wakeAt = Date.now();
     if (cfg.socialV2?.enabled === false) {
       rollbackFactCheckAutoCooldown(key, reason);
@@ -1330,7 +1330,20 @@ export function createWakePromptAndScheduler(deps) {
     try {
       pendingWakeKeys.add(key);
       armPendingWakeLease(key);
-      const result = await deliverPrompt(key, promptText, { wakeReason: reason, scheduledAt, wakeAt, retry, prepTicket });
+      const effectiveTriggerSeq = Number(
+        retry?.triggerSeq
+        || triggerSeqArg
+        || (typeof wakeReasonSeq === 'function' ? wakeReasonSeq(reason) : 0)
+        || 0,
+      ) || 0;
+      const result = await deliverPrompt(key, promptText, {
+        wakeReason: reason,
+        scheduledAt,
+        wakeAt,
+        retry,
+        prepTicket,
+        ...(effectiveTriggerSeq > 0 ? { triggerSeq: effectiveTriggerSeq } : {}),
+      });
       const restoreFiniteSleep = () => {
         if (hadFiniteSleep) {
           st.wakeConfig.sleepUntil = prevSleepUntil;

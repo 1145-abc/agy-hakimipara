@@ -109,13 +109,14 @@ test('Fix 3: 桌宠上游更新器支持 raw -> jsDelivr -> GitHub API Blob 多�
   }
 });
 
-test('Fix 4 & 5: 外观弹窗反双层玻璃退避 + 切页零二次闪屏（去父级动画依赖、防 animationend 冒泡与重复重播）', () => {
+test('Fix 4 & 5: 重型模态反双层玻璃退避（外观浮层实时预览不泛白退化）+ 切页零二次闪屏', () => {
   const lgCss = fs.readFileSync(path.join(ROOT, 'public', 'styles', 'liquid-glass.css'), 'utf8');
   const routerJs = fs.readFileSync(path.join(ROOT, 'public', 'views', 'router.js'), 'utf8');
   const enhJs = fs.readFileSync(path.join(ROOT, 'public', 'views', 'liquid-glass-enhancers.js'), 'utf8');
   const obJs = fs.readFileSync(path.join(ROOT, 'public', 'views', 'onboarding.js'), 'utf8');
 
-  assert.match(lgCss, /:has\(#bgSettingsPopover:not\(\[hidden\]\),\s*\.lg-tuner-pop:not\(\[hidden\]\)\)[\s\S]{0,220}backdrop-filter:\s*none\s*!important/);
+  assert.match(lgCss, /:has\(\.modal-overlay\.open,\s*\.cat-modal-backdrop:not\(\[hidden\]\),\s*\.wp-modal-backdrop:not\(\[hidden\]\)\)[\s\S]{0,260}backdrop-filter:\s*none\s*!important/);
+  assert.doesNotMatch(lgCss, /:has\(#bgSettingsPopover:not\(\[hidden\]\)/, '打开右上角外观浮层时不得关闭下方液态玻璃或强行覆盖为不透明白底');
   assert.equal(
     lgCss.includes('section.card.is-stagger-pop .is-stagger-pop'),
     false,

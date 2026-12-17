@@ -21,8 +21,8 @@
   function isEmbeddedClientPanel() {
     return Boolean(window.__CAT_MCP_APP__ || (window.__CAT_SIDECAR__ && window.__CAT_SIDECAR__.embedded));
   }
-  var DEFAULT_OPTICS = { refract: 1.20, disp: 0.32, rim: 0.82, mag: 0.28, svgScale: 22, curvature: 1.00, vibrancy: 1.35, frost: 8 };
-  var opts = { refract: 1.20, disp: 0.32, rim: 0.82, mag: 0.28, svgScale: 22, curvature: 1.00, vibrancy: 1.35, frost: 8 };
+  var DEFAULT_OPTICS = { refract: 1.20, disp: 0.32, rim: 0.82, mag: 0.28, svgScale: 22, curvature: 1.00, vibrancy: 1.35, frost: 8, cardOpacity: 64 };
+  var opts = { refract: 1.20, disp: 0.32, rim: 0.82, mag: 0.28, svgScale: 22, curvature: 1.00, vibrancy: 1.35, frost: 8, cardOpacity: 64 };
   var opticsUserEdited = false;
   var opticsRemoteTimer = 0;
   var sdfCurvRebuildTimer = 0;
@@ -43,22 +43,19 @@
     }
     if (src.curvature !== undefined) opts.curvature = clampOptFloat(src.curvature, 0.4, 1.8, 2, opts.curvature);
     if (src.vibrancy !== undefined) opts.vibrancy = clampOptFloat(src.vibrancy, 0.8, 2.2, 2, opts.vibrancy);
-    if (src.frost !== undefined) {
-      opts.frost = clampOptFloat(src.frost, 0, 16, 1, opts.frost);
-    } else if (src.refract !== undefined && Number.isFinite(Number(src.refract))) {
-      var rInfer = Number(src.refract);
-      opts.frost = rInfer < 1.33 ? 8 : (rInfer < 1.58 ? 5 : 3);
+    var rInfer = Number(src.refract);
+    if (src.frost !== undefined) opts.frost = clampOptFloat(src.frost, 0, 16, 1, opts.frost);
+    else if (src.refract !== undefined && Number.isFinite(rInfer)) opts.frost = rInfer < 1.33 ? 8 : (rInfer < 1.58 ? 5 : 3);
+    if (src.cardOpacity !== undefined && Number.isFinite(Number(src.cardOpacity))) {
+      opts.cardOpacity = Math.max(10, Math.min(92, Math.round(Number(src.cardOpacity))));
+    } else if (src.refract !== undefined && Number.isFinite(rInfer)) {
+      opts.cardOpacity = rInfer < 1.33 ? 64 : (rInfer < 1.58 ? 38 : 22);
     }
   }
   function getOpticsSnapshot() {
     return {
-      refract: opts.refract,
-      disp: opts.disp,
-      rim: opts.rim,
-      svgScale: opts.svgScale,
-      curvature: opts.curvature,
-      vibrancy: opts.vibrancy,
-      frost: opts.frost
+      refract: opts.refract, disp: opts.disp, rim: opts.rim, svgScale: opts.svgScale,
+      curvature: opts.curvature, vibrancy: opts.vibrancy, frost: opts.frost, cardOpacity: opts.cardOpacity
     };
   }
   try {
@@ -108,9 +105,9 @@
   }
   // 三档实用液态玻璃阶梯（1. 标准 regular -> 2. 清透 clear -> 3. 棱镜 prism；移除不实用的全透 crystal 档，历史 crystal 自动平滑迁移至 prism）
   var OPTICS_PRESETS = {
-    regular: { refract: 1.20, disp: 0.32, rim: 0.82, svgScale: 22, curvature: 1.00, vibrancy: 1.35, frost: 8 },
-    clear:   { refract: 1.45, disp: 0.46, rim: 0.98, svgScale: 28, curvature: 1.18, vibrancy: 1.52, frost: 5 },
-    prism:   { refract: 1.72, disp: 0.64, rim: 1.16, svgScale: 34, curvature: 1.38, vibrancy: 1.72, frost: 3 }
+    regular: { refract: 1.20, disp: 0.32, rim: 0.82, svgScale: 22, curvature: 1.00, vibrancy: 1.35, frost: 8, cardOpacity: 64 },
+    clear:   { refract: 1.45, disp: 0.46, rim: 0.98, svgScale: 28, curvature: 1.18, vibrancy: 1.52, frost: 5, cardOpacity: 38 },
+    prism:   { refract: 1.72, disp: 0.64, rim: 1.16, svgScale: 34, curvature: 1.38, vibrancy: 1.72, frost: 3, cardOpacity: 22 }
   };
   var activeMaterialTier = 'regular';
   var lastOpticsBaseAttr = null;
@@ -122,7 +119,8 @@
       if (
         Math.abs(opts.frost - p.frost) <= 0.25 &&
         Math.abs(opts.rim - p.rim) <= 0.025 &&
-        Math.abs(opts.vibrancy - p.vibrancy) <= 0.025
+        Math.abs(opts.vibrancy - p.vibrancy) <= 0.025 &&
+        Math.abs(opts.cardOpacity - p.cardOpacity) <= 1
       ) {
         return k;
       }
@@ -163,6 +161,12 @@
     setRootOpticVar(rootStyle, '--lg-disp', dispStr);
     setRootOpticVar(rootStyle, '--lg-disp-gain', (opts.disp / 0.42).toFixed(3));
     setRootOpticVar(rootStyle, '--lg-rim-gain', (opts.rim / 0.82).toFixed(3));
+    var surfAlpha = Math.max(0.10, Math.min(0.92, (Number(opts.cardOpacity) || 64) / 100));
+    setRootOpticVar(rootStyle, '--lg-surface-alpha', surfAlpha.toFixed(3));
+    setRootOpticVar(rootStyle, '--lg-surface-alpha-hi', Math.min(0.95, surfAlpha + 0.04).toFixed(3));
+    setRootOpticVar(rootStyle, '--lg-surface-alpha-lo', Math.max(0.06, surfAlpha - 0.04).toFixed(3));
+    setRootOpticVar(rootStyle, '--lg-surface-nested-alpha', Math.max(0.08, Math.min(0.62, surfAlpha * 0.56)).toFixed(3));
+    setRootOpticVar(rootStyle, '--lg-popover-alpha', Math.max(0.28, Math.min(0.94, surfAlpha + 0.10)).toFixed(3));
     var rimSig = curvStr + '|' + dispStr + '|' + String(opts.svgScale);
     if (lastRimFilterSig !== rimSig) {
       lastRimFilterSig = rimSig;
@@ -2167,10 +2171,12 @@
   }
   initCcVerticalSliders();
 
+  var inOpacity = document.getElementById('lgInOpacity');
   var inFrost = document.getElementById('lgInFrost');
   var inRim = document.getElementById('lgInRim');
   var inVib = document.getElementById('lgInVib');
   var presetWrap = document.getElementById('lgTunerPresets');
+  var vOpacity = document.getElementById('lgValOpacity');
   var vFrost = document.getElementById('lgValFrost');
   var vRim = document.getElementById('lgValRim');
   var vVib = document.getElementById('lgValVib');
@@ -2182,12 +2188,15 @@
     }
   }
   syncTunerUiFn = function (skipInput) {
+    if (inOpacity && inOpacity !== skipInput) inOpacity.value = String(opts.cardOpacity);
     if (inFrost && inFrost !== skipInput) inFrost.value = String(opts.frost);
     if (inRim && inRim !== skipInput) inRim.value = String(opts.rim);
     if (inVib && inVib !== skipInput) inVib.value = String(opts.vibrancy);
+    setLabelIfChanged(vOpacity, Math.round(opts.cardOpacity) + '%');
     setLabelIfChanged(vFrost, (Math.round(opts.frost * 10) / 10) + 'px');
     setLabelIfChanged(vRim, opts.rim.toFixed(2));
     setLabelIfChanged(vVib, opts.vibrancy.toFixed(2));
+    syncCcVSliderVisual(inOpacity);
     syncCcVSliderVisual(inFrost);
     syncCcVSliderVisual(inRim);
     syncCcVSliderVisual(inVib);
@@ -2284,17 +2293,13 @@
       flushOpticsLocalPersist();
     });
   }
-  bindCcOpticInput(inFrost, function (val) {
-    assignNormalizedOptics({ frost: val });
-  });
+  bindCcOpticInput(inOpacity, function (val) { assignNormalizedOptics({ cardOpacity: val }); });
+  bindCcOpticInput(inFrost, function (val) { assignNormalizedOptics({ frost: val }); });
   bindCcOpticInput(inRim, function (val) {
     var r = clampOptFloat(val, 0, 1.5, 2, 0.82);
-    var linkedDisp = clampOptFloat(r * 0.48, 0, 0.85, 2, 0.32);
-    assignNormalizedOptics({ rim: r, disp: linkedDisp });
+    assignNormalizedOptics({ rim: r, disp: clampOptFloat(r * 0.48, 0, 0.85, 2, 0.32) });
   });
-  bindCcOpticInput(inVib, function (val) {
-    assignNormalizedOptics({ vibrancy: val });
-  });
+  bindCcOpticInput(inVib, function (val) { assignNormalizedOptics({ vibrancy: val }); });
   var resetBtn = document.getElementById('lgTunerReset');
   if (resetBtn) resetBtn.addEventListener('click', function () {
     opticsUserEdited = true;

@@ -15,9 +15,9 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
-import { compositeScenePkgEntries, decodePngToRgba } from './wallpaper/scene-compositor.js';
+import { compositeScenePkgEntries, decodePngToRgba, decodeJpegToRgba } from './wallpaper/scene-compositor.js';
 
-export { compositeScenePkgEntries, decodePngToRgba };
+export { compositeScenePkgEntries, decodePngToRgba, decodeJpegToRgba };
 
 export const WALLPAPER_MODES = Object.freeze(['none', 'upload', 'item', 'prism_sync']);
 export const WALLPAPER_KINDS = Object.freeze(['image', 'video', 'slideshow', 'scene', 'web']);
@@ -41,20 +41,35 @@ export const VIDEO_EXT_MIMES = Object.freeze({
   '.ogv': 'video/ogg',
 });
 
-const WEB_ASSET_MIMES = Object.freeze({
+export const WEB_ASSET_MIMES = Object.freeze({
   ...IMAGE_EXT_MIMES,
   ...VIDEO_EXT_MIMES,
-  '.css': 'text/css',
-  '.js': 'text/javascript',
-  '.mjs': 'text/javascript',
-  '.json': 'application/json',
+  '.html': 'text/html; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.lrc': 'text/plain; charset=utf-8',
+  '.vtt': 'text/vtt; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
+  '.glsl': 'text/plain; charset=utf-8',
+  '.vert': 'text/plain; charset=utf-8',
+  '.frag': 'text/plain; charset=utf-8',
+  '.ico': 'image/x-icon',
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
   '.ttf': 'font/ttf',
   '.otf': 'font/otf',
+  '.eot': 'application/vnd.ms-fontobject',
   '.mp3': 'audio/mpeg',
   '.ogg': 'audio/ogg',
   '.wav': 'audio/wav',
+  '.flac': 'audio/flac',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.opus': 'audio/opus',
   '.wasm': 'application/wasm',
 });
 
@@ -76,6 +91,12 @@ const MASK_OR_HELPER_TOKENS = [
   'vortex', 'glow', 'neon', 'strip', 'bulb', 'led', 'combined', 'isometric',
   'lens', 'flare', 'prism', 'diffract', 'black', 'overlay', 'waterripple',
   'waterflow', 'phase', 'normal', 'foliagesway', 'cursorripple', 'particle',
+];
+
+const SCENE_COMPOSITE_MASK_TOKENS = [
+  '/masks/', 'effects/', '_mask.tex', 'models/util/', 'materials/util/',
+  '/util/', 'flowmap', 'waterripple', 'waterflow', 'cursorripple',
+  'foliagesway', 'opacitymask', 'blendmask',
 ];
 
 const naturalCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
@@ -1367,6 +1388,29 @@ export function decodeTexBuffer(texBuf) {
     rgba = decodeDxt3(payload, mipW, mipH);
   } else if (format === 4) {
     rgba = decodeDxt5(payload, mipW, mipH);
+  } else if (format === 8) {
+    if (payload.length < mipW * mipH * 2) throw new Error('Short RG88 payload');
+    rgba = Buffer.allocUnsafe(mipW * mipH * 4);
+    for (let i = 0, p = 0; i < mipW * mipH; i += 1, p += 2) {
+      const luma = payload[p];
+      const alpha = payload[p + 1];
+      const o = i * 4;
+      rgba[o] = luma;
+      rgba[o + 1] = luma;
+      rgba[o + 2] = luma;
+      rgba[o + 3] = alpha;
+    }
+  } else if (format === 9) {
+    if (payload.length < mipW * mipH) throw new Error('Short R8 payload');
+    rgba = Buffer.allocUnsafe(mipW * mipH * 4);
+    for (let i = 0; i < mipW * mipH; i += 1) {
+      const luma = payload[i];
+      const o = i * 4;
+      rgba[o] = luma;
+      rgba[o + 1] = luma;
+      rgba[o + 2] = luma;
+      rgba[o + 3] = 255;
+    }
   } else {
     throw new Error(`Unsupported TEX pixel format=${format}`);
   }
@@ -1393,6 +1437,30 @@ function isLikelyMaskOrHelperPath(entryPath) {
   return MASK_OR_HELPER_TOKENS.some((tok) => lower.includes(tok));
 }
 
+function isSceneCompositeMaskPath(entryPath) {
+  const lower = String(entryPath || '').toLowerCase();
+  return SCENE_COMPOSITE_MASK_TOKENS.some((tok) => lower.includes(tok));
+}
+
+function resolveSceneObjectVisible(raw, wireProps) {
+  if (raw === false) return false;
+  if (raw === true || raw === undefined || raw === null) return true;
+  if (typeof raw === 'object') {
+    if (typeof raw.user === 'string' && wireProps && Object.prototype.hasOwnProperty.call(wireProps, raw.user)) {
+      const userVal = wireProps[raw.user];
+      if (typeof userVal === 'boolean') return userVal;
+      if (typeof userVal === 'number') return userVal !== 0;
+      if (typeof userVal === 'string') {
+        const lv = userVal.trim().toLowerCase();
+        if (lv === 'false' || lv === '0') return false;
+        if (lv === 'true' || lv === '1') return true;
+      }
+    }
+    if ('value' in raw) return resolveSceneObjectVisible(raw.value, wireProps);
+  }
+  return true;
+}
+
 function normalizePkgRelPath(p) {
   return String(p || '').replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
 }
@@ -1400,7 +1468,7 @@ function normalizePkgRelPath(p) {
 /**
  * 解析 scene.pkg 中的 scene.json 与 materials/*.json，提取每个纹理的图层顺序与可见性元数据（Issue #55 Bug B）。
  */
-function buildSceneTextureHints(entries) {
+function buildSceneTextureHints(entries, wireProps = null) {
   const hints = {
     orderByTex: new Map(),
     hiddenTex: new Set(),
@@ -1420,7 +1488,7 @@ function buildSceneTextureHints(entries) {
 
     for (const obj of objects) {
       if (!obj || typeof obj !== 'object') continue;
-      const isVisible = obj.visible !== false;
+      const isVisible = resolveSceneObjectVisible(obj.visible, wireProps);
       const imgModelRef = typeof obj.image === 'string' ? normalizePkgRelPath(obj.image) : '';
       if (!imgModelRef) continue;
 
@@ -1547,9 +1615,9 @@ export function resolveScenePrimaryMedia(item, cacheDir) {
       if (previewAbs && fs.existsSync(previewAbs)) {
         try { prevStat = fs.statSync(previewAbs); } catch { prevStat = null; }
       }
-      // v4 缓存键：引入 3D 透视场景自动回退 preview 与低不透明 HUD 过滤，自动淘汰旧 v3 破损黑底缓存
-      const cacheKey = crypto.createHash('sha1').update(`v4:${scenePkgAbs}:${pkgStat.size}:${pkgStat.mtimeMs}`).digest('hex').slice(0, 16);
-      memoKey = `v4:${cacheDir}:${cacheKey}:${previewAbs || ''}:${prevStat?.mtimeMs || 0}`;
+      // v5 缓存键：支持内嵌 JPEG .tex 多层合成、RG88/R8 纹理、图层旋转/对齐/父子层级与精准遮罩过滤，自动淘汰旧 v4 缺层缓存
+      const cacheKey = crypto.createHash('sha1').update(`v5:${scenePkgAbs}:${pkgStat.size}:${pkgStat.mtimeMs}`).digest('hex').slice(0, 16);
+      memoKey = `v5:${cacheDir}:${cacheKey}:${previewAbs || ''}:${prevStat?.mtimeMs || 0}`;
       if (sceneResolutionMemo.has(memoKey)) {
         const memoHit = sceneResolutionMemo.get(memoKey);
         if (!memoHit || (memoHit.filePath && fs.existsSync(memoHit.filePath))) {
@@ -1587,13 +1655,14 @@ export function resolveScenePrimaryMedia(item, cacheDir) {
           }
         }
 
-        // 1.5 多图层 Scene 画家算法 RGBA Alpha 合成（含 3D 透视场景识别，避免产出黑底 HUD 碎片）
+        // 1.5 多图层 Scene 画家算法 RGBA Alpha 合成（含 JPEG .tex、旋转/对齐/父子层级与 3D 场景识别）
         const hasPreview = Boolean(prevStat);
         const composited = compositeScenePkgEntries(entries, {
           decodeTexBuffer,
           encodeRgbaToPng,
-          isLikelyMaskOrHelperPath,
+          isLikelyMaskOrHelperPath: isSceneCompositeMaskPath,
           hasPreviewFallback: hasPreview,
+          wireProps: item.wireProps || null,
         });
         if (composited?.kind === 'video' && composited.buffer) {
           return writeAndCache('.mp4', composited.buffer, 'video/mp4', 'video');
@@ -1604,7 +1673,7 @@ export function resolveScenePrimaryMedia(item, cacheDir) {
         // 3D 透视场景在存在高清 preview 时直接跳过原始 3D UV 贴图提取，直接回退完整成品预览图
         const skipRawTexFor3d = composited?.kind === 'unsupported_3d' && hasPreview;
 
-        const sceneHints = skipRawTexFor3d ? null : buildSceneTextureHints(entries);
+        const sceneHints = skipRawTexFor3d ? null : buildSceneTextureHints(entries, item.wireProps || null);
 
         // 2. 扫描 .tex 纹理：结合真实不透明占比、scene.json 底层顺序与压缩体积（信息熵）综合选出主背景
         let bestOpaque = null;
@@ -1701,7 +1770,346 @@ export function resolveScenePrimaryMedia(item, cacheDir) {
   return rememberSceneResolution(memoKey, null);
 }
 
-// ── Web 交互壁纸目录围栏打包器（生成自包含沙盒 srcdoc HTML） ────────────────
+// ── Web 交互壁纸 Shim 注入与目录围栏打包器（HTTP 能力静态托管 + MCP srcdoc 回退） ──
+
+function normalizeWebRelAssetKey(raw) {
+  const s = String(raw || '').trim().split('#')[0].split('?')[0].replace(/\\/g, '/');
+  if (!s) return '';
+  const stripped = s.replace(/^(?:\.\/)+/, '').replace(/^\/+/, '');
+  return stripped.toLowerCase();
+}
+
+export function buildWebWallpaperShimHtml(item, { srcdocProxy = false, inlineAssets = null } = {}) {
+  const wireJson = JSON.stringify(item?.wireProps || {}).replace(/</g, '\\u003c');
+  const assetsMapJson = (srcdocProxy && inlineAssets && typeof inlineAssets === 'object')
+    ? JSON.stringify(inlineAssets).replace(/</g, '\\u003c').replace(/<\/script/gi, '<\\/script')
+    : 'null';
+
+  const storagePolyfillJs = `
+  try { void window.localStorage; } catch (e) {
+    var makeMemStore = function(){
+      var map = Object.create(null);
+      return {
+        get length(){ return Object.keys(map).length; },
+        key: function(i){ var ks = Object.keys(map); return (i >= 0 && i < ks.length) ? ks[i] : null; },
+        getItem: function(k){ var sk = String(k); return Object.prototype.hasOwnProperty.call(map, sk) ? map[sk] : null; },
+        setItem: function(k, v){ map[String(k)] = String(v); },
+        removeItem: function(k){ delete map[String(k)]; },
+        clear: function(){ map = Object.create(null); }
+      };
+    };
+    try { Object.defineProperty(window, 'localStorage', { value: makeMemStore(), configurable: true }); } catch (e2) {}
+    try { Object.defineProperty(window, 'sessionStorage', { value: makeMemStore(), configurable: true }); } catch (e3) {}
+  }`;
+
+  const corsImageHelperJs = !srcdocProxy ? `
+  function isLocalSiteAssetRef(u){
+    if (typeof u !== 'string') return false;
+    var s = u.trim();
+    if (!s) return false;
+    if (s.indexOf('/api/ui-prefs/wallpaper/web-site/') === 0) return true;
+    return !/^(?:data:|blob:|https?:|\\/\\/|javascript:|about:)/i.test(s);
+  }
+  try {
+    var imgSrcDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+    if (imgSrcDesc && imgSrcDesc.set && imgSrcDesc.configurable) {
+      Object.defineProperty(HTMLImageElement.prototype, 'src', {
+        configurable: true,
+        enumerable: imgSrcDesc.enumerable,
+        get: function(){ return imgSrcDesc.get.call(this); },
+        set: function(v){
+          if (isLocalSiteAssetRef(v) && !this.getAttribute('crossorigin')) {
+            try { this.crossOrigin = 'anonymous'; } catch (e) {}
+          }
+          return imgSrcDesc.set.call(this, v);
+        }
+      });
+    }
+    var origSetAttrCors = Element.prototype.setAttribute;
+    Element.prototype.setAttribute = function(name, val){
+      if (this && this.tagName === 'IMG' && String(name || '').toLowerCase() === 'src' && isLocalSiteAssetRef(val) && !this.getAttribute('crossorigin')) {
+        try { this.crossOrigin = 'anonymous'; } catch (e) {}
+      }
+      return origSetAttrCors.call(this, name, val);
+    };
+  } catch (e) {}` : '';
+
+  const srcdocAssetProxyJs = srcdocProxy ? `
+  var preInlinedAssets = ${assetsMapJson} || {};
+  var assetCache = Object.create(null);
+  var assetPending = Object.create(null);
+  var assetReqSeq = 0;
+  function normRelPath(raw){
+    var s = String(raw || '').trim().split('#')[0].split('?')[0].replace(/\\\\/g, '/');
+    if (!s || /^(?:data:|blob:|https?:|\\/\\/|javascript:|about:)/i.test(s)) return '';
+    return s.replace(/^(?:\\.\\/)+/, '').replace(/^\\/+/, '');
+  }
+  function lookupSyncAsset(raw){
+    var clean = normRelPath(raw);
+    if (!clean) return '';
+    var key = clean.toLowerCase();
+    if (assetCache[key]) return assetCache[key];
+    if (preInlinedAssets[key]) {
+      assetCache[key] = preInlinedAssets[key];
+      return assetCache[key];
+    }
+    try {
+      var decKey = decodeURIComponent(clean).toLowerCase();
+      if (assetCache[decKey]) return assetCache[decKey];
+      if (preInlinedAssets[decKey]) {
+        assetCache[decKey] = preInlinedAssets[decKey];
+        return assetCache[decKey];
+      }
+    } catch (e) {}
+    return '';
+  }
+  function requestParentAsset(raw){
+    var clean = normRelPath(raw);
+    if (!clean) return Promise.resolve('');
+    var syncHit = lookupSyncAsset(clean);
+    if (syncHit) return Promise.resolve(syncHit);
+    var key = clean.toLowerCase();
+    if (assetPending[key]) return assetPending[key];
+    var p = new Promise(function(resolve){
+      var reqId = 'wpa_' + (++assetReqSeq);
+      var done = false;
+      var timer = setTimeout(function(){
+        if (done) return;
+        done = true;
+        delete assetPending[key];
+        resolve('');
+      }, 15000);
+      function onMsg(ev){
+        var d = ev && ev.data;
+        if (!d || d.type !== 'hakimi-wp-asset-res' || d.reqId !== reqId) return;
+        window.removeEventListener('message', onMsg);
+        clearTimeout(timer);
+        if (done) return;
+        done = true;
+        delete assetPending[key];
+        if (d.ok && typeof d.url === 'string' && d.url) {
+          assetCache[key] = d.url;
+          resolve(d.url);
+        } else {
+          resolve('');
+        }
+      }
+      window.addEventListener('message', onMsg);
+      try {
+        window.parent.postMessage({ type: 'hakimi-wp-asset-req', reqId: reqId, path: clean }, '*');
+      } catch (e) {
+        window.removeEventListener('message', onMsg);
+        clearTimeout(timer);
+        done = true;
+        delete assetPending[key];
+        resolve('');
+      }
+    });
+    assetPending[key] = p;
+    return p;
+  }
+  function patchMediaSrcProp(Proto){
+    try {
+      var desc = Object.getOwnPropertyDescriptor(Proto, 'src');
+      if (!desc || !desc.set || !desc.configurable) return;
+      Object.defineProperty(Proto, 'src', {
+        configurable: true,
+        enumerable: desc.enumerable,
+        get: function(){ return desc.get.call(this); },
+        set: function(v){
+          var clean = normRelPath(v);
+          if (!clean) return desc.set.call(this, v);
+          var hit = lookupSyncAsset(clean);
+          if (hit) return desc.set.call(this, hit);
+          var el = this;
+          el.__hakimiPendingSrc = clean;
+          requestParentAsset(clean).then(function(resolved){
+            if (resolved && el.__hakimiPendingSrc === clean) {
+              try { desc.set.call(el, resolved); } catch (e) {}
+            }
+          });
+        }
+      });
+    } catch (e) {}
+  }
+  patchMediaSrcProp(HTMLImageElement.prototype);
+  patchMediaSrcProp(HTMLMediaElement.prototype);
+  try {
+    var origSetAttr = Element.prototype.setAttribute;
+    Element.prototype.setAttribute = function(name, val){
+      var lname = String(name || '').toLowerCase();
+      if (lname === 'src' && (this.tagName === 'IMG' || this.tagName === 'VIDEO' || this.tagName === 'AUDIO' || this.tagName === 'SOURCE')) {
+        var clean = normRelPath(val);
+        if (clean) {
+          var hit = lookupSyncAsset(clean);
+          if (hit) return origSetAttr.call(this, name, hit);
+          var el = this;
+          el.__hakimiPendingSrc = clean;
+          requestParentAsset(clean).then(function(resolved){
+            if (resolved && el.__hakimiPendingSrc === clean) {
+              try { origSetAttr.call(el, name, resolved); } catch (e) {}
+            }
+          });
+          return;
+        }
+      }
+      return origSetAttr.call(this, name, val);
+    };
+  } catch (e) {}
+  try {
+    var cssBgDesc = Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype, 'backgroundImage');
+    if (cssBgDesc && cssBgDesc.set && cssBgDesc.configurable) {
+      Object.defineProperty(CSSStyleDeclaration.prototype, 'backgroundImage', {
+        configurable: true,
+        enumerable: cssBgDesc.enumerable,
+        get: function(){ return cssBgDesc.get.call(this); },
+        set: function(v){
+          var str = String(v || '');
+          var m = /url\\(\\s*(['"]?)([^'")]+)\\1\\s*\\)/i.exec(str);
+          if (!m) return cssBgDesc.set.call(this, v);
+          var clean = normRelPath(m[2]);
+          if (!clean) return cssBgDesc.set.call(this, v);
+          var hit = lookupSyncAsset(clean);
+          if (hit) return cssBgDesc.set.call(this, str.replace(m[0], 'url("' + hit + '")'));
+          var styleObj = this;
+          requestParentAsset(clean).then(function(resolved){
+            if (resolved) {
+              try { cssBgDesc.set.call(styleObj, str.replace(m[0], 'url("' + resolved + '")')); } catch (e) {}
+            }
+          });
+        }
+      });
+    }
+  } catch (e) {}
+  if (typeof window.fetch === 'function') {
+    var origFetch = window.fetch.bind(window);
+    window.fetch = function(input, init){
+      var rawUrl = typeof input === 'string' ? input : (input && typeof input.url === 'string' ? input.url : '');
+      var clean = normRelPath(rawUrl);
+      if (!clean) return origFetch(input, init);
+      return requestParentAsset(clean).then(function(resolved){
+        if (!resolved) return origFetch(input, init);
+        return origFetch(resolved, init);
+      });
+    };
+  }` : '';
+
+  // 注意：background:#0b0f19 仅写在 html 上，绝不覆盖 body，避免 body 背景遮盖 z-index:-1/-999 的壁纸背景图层
+  return `<style>html{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#0b0f19}body{margin:0;padding:0;width:100%;height:100%;overflow:hidden}</style>
+<script>
+(function(){
+  var initProps = ${wireJson};
+  var wrappedProps = {};
+  Object.keys(initProps).forEach(function(k){ wrappedProps[k] = { value: initProps[k] }; });${storagePolyfillJs}${corsImageHelperJs}${srcdocAssetProxyJs}
+  var audioCbs = [];
+  var trackedAudios = [];
+  var wpState = { muted: true, volume: 0.4, paused: false };
+  var propListenerRef = null;
+  var lastAppliedListener = null;
+  function deliverUserProperties(listener){
+    if (!listener || typeof listener.applyUserProperties !== 'function') return;
+    if (lastAppliedListener === listener) return;
+    lastAppliedListener = listener;
+    try { listener.applyUserProperties(wrappedProps); } catch (e) {}
+  }
+  try {
+    Object.defineProperty(window, 'wallpaperPropertyListener', {
+      configurable: true,
+      enumerable: true,
+      get: function(){ return propListenerRef; },
+      set: function(next){
+        propListenerRef = next;
+        lastAppliedListener = null;
+        if (next && typeof next.applyUserProperties === 'function' && document.readyState !== 'loading') {
+          setTimeout(function(){ deliverUserProperties(propListenerRef); }, 0);
+        }
+      }
+    });
+  } catch (e) {}
+  function applyToMedia(el){
+    if (!el) return;
+    try {
+      el.muted = wpState.muted;
+      el.volume = wpState.volume;
+      if (wpState.paused) { try { el.pause(); } catch (e) {} }
+    } catch (e) {}
+  }
+  if (typeof window.Audio === 'function') {
+    var NativeAudio = window.Audio;
+    window.Audio = function(src){
+      var inst = src === undefined ? new NativeAudio() : new NativeAudio(src);
+      applyToMedia(inst);
+      if (trackedAudios.length < 32) trackedAudios.push(inst);
+      return inst;
+    };
+    window.Audio.prototype = NativeAudio.prototype;
+  }
+  function syncMediaNodes(){
+    try {
+      var nodes = document.querySelectorAll('audio,video');
+      for (var i = 0; i < nodes.length; i++) applyToMedia(nodes[i]);
+      for (var j = 0; j < trackedAudios.length; j++) applyToMedia(trackedAudios[j]);
+    } catch (e) {}
+  }
+  window.addEventListener('message', function(ev){
+    var d = ev && ev.data;
+    if (!d || d.type !== 'hakimi-wp-control') return;
+    if (typeof d.muted === 'boolean') wpState.muted = d.muted;
+    if (typeof d.volume === 'number' && isFinite(d.volume)) wpState.volume = Math.max(0, Math.min(1, d.volume));
+    var prevPaused = wpState.paused;
+    if (typeof d.paused === 'boolean') wpState.paused = d.paused;
+    syncMediaNodes();
+    if (prevPaused !== wpState.paused && window.wallpaperPropertyListener && typeof window.wallpaperPropertyListener.setPaused === 'function') {
+      try { window.wallpaperPropertyListener.setPaused(wpState.paused); } catch (e) {}
+    }
+  });
+  document.addEventListener('play', function(ev){
+    var el = ev && ev.target;
+    if (!el || (el.tagName !== 'AUDIO' && el.tagName !== 'VIDEO')) return;
+    el.muted = wpState.muted;
+    el.volume = wpState.volume;
+  }, true);
+  window.wallpaperRegisterAudioListener = function(cb){
+    if (typeof cb === 'function') audioCbs.push(cb);
+  };
+  window.wallpaperRegisterMediaStatusListener = function(){};
+  window.wallpaperRegisterMediaPropertiesListener = function(){};
+  window.wallpaperRegisterMediaThumbnailListener = function(){};
+  window.wallpaperRegisterMediaTimelineListener = function(){};
+  window.wallpaperRegisterMediaPlaybackListener = function(){};
+  window.wallpaperRequestRandomFileForProperty = function(){};
+  setInterval(function(){
+    if (!audioCbs.length || document.hidden || wpState.paused) return;
+    var t = Date.now() / 650;
+    var arr = new Array(128);
+    for (var i = 0; i < 128; i++) {
+      var phase = (i % 64) / 64;
+      arr[i] = Math.max(0.01, 0.06 + 0.04 * Math.sin(t + phase * 6.283));
+    }
+    for (var j = 0; j < audioCbs.length; j++) {
+      try { audioCbs[j](arr); } catch (e) {}
+    }
+  }, 66);
+  window.addEventListener('DOMContentLoaded', function(){
+    syncMediaNodes();
+    deliverUserProperties(window.wallpaperPropertyListener);
+  });
+})();
+</script>`;
+}
+
+export function injectWebWallpaperShimIntoHtml(rawHtml, item, { srcdocProxy = false, inlineAssets = null } = {}) {
+  let html = String(rawHtml || '').replace(/^\uFEFF/, '');
+  // 移除可能阻断本机能力地址或内联脚本的旧版 meta CSP
+  html = html.replace(/<meta[^>]+http-equiv\s*=\s*(['"]?)content-security-policy\1[^>]*>/gi, '');
+  const weShim = buildWebWallpaperShimHtml(item, { srcdocProxy, inlineAssets });
+  if (/<head\b[^>]*>/i.test(html)) {
+    html = html.replace(/<head\b[^>]*>/i, (m) => `${m}\n${weShim}`);
+  } else {
+    html = `${weShim}\n${html}`;
+  }
+  return html;
+}
 
 export function bundleWebWallpaperHtml(item, { maxTotalBytes = 18 * 1024 * 1024 } = {}) {
   if (!item || item.kind !== 'web' || !item._fs?.primaryAbs) {
@@ -1777,14 +2185,23 @@ export function bundleWebWallpaperHtml(item, { maxTotalBytes = 18 * 1024 * 1024 
   ));
 
   // 内联本地 <script src="...">
+  const collectedScripts = [];
   html = html.replace(/<script\b([^>]*?)\bsrc\s*=\s*(['"])([^'"]+)\2([^>]*)>\s*<\/script>/gi, (full, pre, _q, srcRef, post) => {
     const inlined = inlineAssetAsDataUri(entryDir, srcRef, { asDataUri: false });
     if (!inlined) return full;
     const typeMatch = `${pre} ${post}`;
     const isModule = /\btype\s*=\s*(['"]?)module\1/i.test(typeMatch);
     const jsText = inlined.buf.toString('utf8').replace(/<\/script/gi, '<\\/script');
+    collectedScripts.push(jsText);
     return `<script${isModule ? ' type="module"' : ''}>\n${jsText}\n</script>`;
   });
+
+  // 收集原始内联 <script> 中的相对资源字面量，便于 MCP srcdoc 环境下无闪屏直接命中
+  const inlineScriptRe = /<script\b(?![^>]*\bsrc\s*=)[^>]*>([\s\S]*?)<\/script>/gi;
+  let sm;
+  while ((sm = inlineScriptRe.exec(html)) !== null) {
+    if (sm[1]) collectedScripts.push(sm[1]);
+  }
 
   // 内联本地 <img src="..."> / <video src="..."> / <source src="...">
   html = html.replace(/(<(?:img|video|audio|source)\b[^>]*?\bsrc\s*=\s*(['"]))([^'"]+)(\2)/gi, (full, prefix, _q, srcRef, suffix) => {
@@ -1792,89 +2209,31 @@ export function bundleWebWallpaperHtml(item, { maxTotalBytes = 18 * 1024 * 1024 
     return inlined ? `${prefix}${inlined.dataUri}${suffix}` : full;
   });
 
-  const wireJson = JSON.stringify(item.wireProps || {}).replace(/</g, '\\u003c');
-  const weShim = `<style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#0b0f19}</style>
-<script>
-(function(){
-  var initProps = ${wireJson};
-  var wrappedProps = {};
-  Object.keys(initProps).forEach(function(k){ wrappedProps[k] = { value: initProps[k] }; });
-  var audioCbs = [];
-  var trackedAudios = [];
-  var wpState = { muted: true, volume: 0.4, paused: false };
-  function applyToMedia(el){
-    if (!el) return;
-    try {
-      el.muted = wpState.muted;
-      el.volume = wpState.volume;
-      if (wpState.paused) { try { el.pause(); } catch (e) {} }
-    } catch (e) {}
+  // 预内联 JS 中显式引用的静态相对资源（剩余动态拼接资源交由 srcdocProxy 按需拉取）
+  const inlineAssets = {};
+  let preInlineCount = 0;
+  const jsAssetLitRe = /(['"`])([^'"`\r\n]{1,180}\.(?:png|jpe?g|webp|gif|svg|avif|bmp|mp4|webm|json|mp3|ogg|wav|flac|lrc|woff2|woff|ttf))\1/gi;
+  for (const scriptBody of collectedScripts) {
+    if (preInlineCount >= 64 || usedBytes >= maxTotalBytes) break;
+    jsAssetLitRe.lastIndex = 0;
+    let m;
+    while ((m = jsAssetLitRe.exec(scriptBody)) !== null) {
+      if (preInlineCount >= 64 || usedBytes >= maxTotalBytes) break;
+      const rawRef = m[2];
+      const normKey = normalizeWebRelAssetKey(rawRef);
+      if (!normKey || inlineAssets[normKey]) continue;
+      const inlined = inlineAssetAsDataUri(entryDir, rawRef, { asDataUri: true });
+      if (inlined && inlined.dataUri) {
+        inlineAssets[normKey] = inlined.dataUri;
+        preInlineCount += 1;
+      }
+    }
   }
-  if (typeof window.Audio === 'function') {
-    var NativeAudio = window.Audio;
-    window.Audio = function(src){
-      var inst = src === undefined ? new NativeAudio() : new NativeAudio(src);
-      applyToMedia(inst);
-      if (trackedAudios.length < 32) trackedAudios.push(inst);
-      return inst;
-    };
-    window.Audio.prototype = NativeAudio.prototype;
-  }
-  function syncMediaNodes(){
-    try {
-      var nodes = document.querySelectorAll('audio,video');
-      for (var i = 0; i < nodes.length; i++) applyToMedia(nodes[i]);
-      for (var j = 0; j < trackedAudios.length; j++) applyToMedia(trackedAudios[j]);
-    } catch (e) {}
-  }
-  window.addEventListener('message', function(ev){
-    var d = ev && ev.data;
-    if (!d || d.type !== 'hakimi-wp-control') return;
-    if (typeof d.muted === 'boolean') wpState.muted = d.muted;
-    if (typeof d.volume === 'number' && isFinite(d.volume)) wpState.volume = Math.max(0, Math.min(1, d.volume));
-    var prevPaused = wpState.paused;
-    if (typeof d.paused === 'boolean') wpState.paused = d.paused;
-    syncMediaNodes();
-    if (prevPaused !== wpState.paused && window.wallpaperPropertyListener && typeof window.wallpaperPropertyListener.setPaused === 'function') {
-      try { window.wallpaperPropertyListener.setPaused(wpState.paused); } catch (e) {}
-    }
-  });
-  document.addEventListener('play', function(ev){
-    var el = ev && ev.target;
-    if (!el || (el.tagName !== 'AUDIO' && el.tagName !== 'VIDEO')) return;
-    el.muted = wpState.muted;
-    el.volume = wpState.volume;
-  }, true);
-  window.wallpaperRegisterAudioListener = function(cb){
-    if (typeof cb === 'function') audioCbs.push(cb);
-  };
-  setInterval(function(){
-    if (!audioCbs.length || document.hidden || wpState.paused) return;
-    var t = Date.now() / 650;
-    var arr = new Array(128);
-    for (var i = 0; i < 128; i++) {
-      var phase = (i % 64) / 64;
-      arr[i] = Math.max(0.01, 0.06 + 0.04 * Math.sin(t + phase * 6.283));
-    }
-    for (var j = 0; j < audioCbs.length; j++) {
-      try { audioCbs[j](arr); } catch (e) {}
-    }
-  }, 66);
-  window.addEventListener('DOMContentLoaded', function(){
-    syncMediaNodes();
-    if (window.wallpaperPropertyListener && typeof window.wallpaperPropertyListener.applyUserProperties === 'function') {
-      try { window.wallpaperPropertyListener.applyUserProperties(wrappedProps); } catch (e) {}
-    }
-  });
-})();
-</script>`;
 
-  if (/<head\b[^>]*>/i.test(html)) {
-    html = html.replace(/<head\b[^>]*>/i, (m) => `${m}\n${weShim}`);
-  } else {
-    html = `${weShim}\n${html}`;
-  }
-  return html;
+  return injectWebWallpaperShimIntoHtml(html, item, {
+    srcdocProxy: true,
+    inlineAssets: preInlineCount > 0 ? inlineAssets : null,
+  });
 }
 
 // ── 内存索引与多源聚合库管理器 ─────────────────────────────────────────────

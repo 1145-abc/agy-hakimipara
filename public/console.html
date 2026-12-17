@@ -12,12 +12,14 @@
   var simpleFlag = null;
   var styleMode = null;
   var bgPrefsRaw = null;
+  var opticsRaw = null;
   var sidebarMode = null;
   try {
     saved = localStorage.getItem('agy-hakimipara-theme');
     simpleFlag = localStorage.getItem('agy-hakimipara-simple-mode');
     styleMode = localStorage.getItem('agy-hakimipara-style-mode');
     bgPrefsRaw = localStorage.getItem('agy-hakimipara-bg-prefs');
+    opticsRaw = localStorage.getItem('agy-hakimi-optics');
     sidebarMode = localStorage.getItem('agy-hakimipara-sidebar-mode');
     var hiddenViewsRaw = localStorage.getItem('agy-hakimipara-hidden-views');
     if (hiddenViewsRaw) {
@@ -66,6 +68,22 @@
           root.style.setProperty('--custom-bg-fit', bp.fit);
           root.dataset.customBgFit = bp.fit;
         }
+      }
+    } catch (e) {}
+  }
+  if (opticsRaw) {
+    try {
+      var op = JSON.parse(opticsRaw);
+      if (op && typeof op === 'object') {
+        var opPct = Number.isFinite(Number(op.cardOpacity))
+          ? Math.max(10, Math.min(92, Math.round(Number(op.cardOpacity))))
+          : (Number.isFinite(Number(op.refract)) ? (Number(op.refract) < 1.33 ? 64 : (Number(op.refract) < 1.58 ? 38 : 22)) : 64);
+        var a = opPct / 100;
+        root.style.setProperty('--lg-surface-alpha', a.toFixed(3));
+        root.style.setProperty('--lg-surface-alpha-hi', Math.min(0.95, a + 0.04).toFixed(3));
+        root.style.setProperty('--lg-surface-alpha-lo', Math.max(0.06, a - 0.04).toFixed(3));
+        root.style.setProperty('--lg-surface-nested-alpha', Math.max(0.08, Math.min(0.62, a * 0.56)).toFixed(3));
+        root.style.setProperty('--lg-popover-alpha', Math.max(0.28, Math.min(0.94, a + 0.10)).toFixed(3));
       }
     } catch (e) {}
   }
@@ -706,6 +724,14 @@
 
     <div class="cc-tile cc-sliders-panel">
       <div class="cc-vslider-group" id="ccLiquidSliders">
+        <div class="cc-vslider" data-cc-slider="1" title="统一调节液态玻璃全站面板、顶栏、侧栏与底栏 Dock 不透明度">
+          <div class="cc-vslider-track">
+            <div class="cc-vslider-fill"></div>
+            <input type="range" id="lgInOpacity" min="10" max="92" step="2" value="64" aria-label="液态玻璃面板不透明度">
+            <span class="cc-vslider-val" id="lgValOpacity">64%</span>
+          </div>
+          <span class="cc-vslider-name">不透</span>
+        </div>
         <div class="cc-vslider" data-cc-slider="1" title="调节全站玻璃雾度（从清亮水晶到温润柔雾）">
           <div class="cc-vslider-track">
             <div class="cc-vslider-fill"></div>

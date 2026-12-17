@@ -241,6 +241,8 @@ export function createMuxAndNoticeRuntime({
     lastSendSucceeded,
     isCurrentSession,
     v2SessionAllowed,
+    v2ToolEnabled,
+    botPermissions,
     shouldBlockSilentReply,
     shouldAuditKey,
     hasKnownTokenFragment,
@@ -685,6 +687,18 @@ export function createMuxAndNoticeRuntime({
               let keepPendingRoamCover = false;
               let isSilentTurn = false;
               let continuingLookup = false;
+              const clearActiveRoamTurn = (targetKey) => {
+                const map = biliRuntime?.activeRoamTurns;
+                if (!(map instanceof Map) || !targetKey) return;
+                map.delete(targetKey);
+                const canon = typeof canonicalV2Key === 'function' ? canonicalV2Key(targetKey) : '';
+                if (canon) map.delete(canon);
+                const parsed = parsePlatformKey(targetKey);
+                if (parsed && (!parsed.platform || parsed.platform === 'qq')) {
+                  map.delete(parsed.bareKey);
+                  map.delete(`qq:${parsed.bareKey}`);
+                }
+              };
               try {
               const streamSt = fastStreamStates.get(frame.sessionId) || null;
               const endedTurnId = String(frame.event?.data?.turnId || streamSt?.turnId || activeTurnIds.get(frame.sessionId) || '');
@@ -695,6 +709,15 @@ export function createMuxAndNoticeRuntime({
               if (streamSt?.chain) {
                 await streamSt.chain.catch(() => {});
               }
+              const activeRoamTurn = (() => {
+                const map = biliRuntime?.activeRoamTurns;
+                if (!(map instanceof Map) || !key) return null;
+                const canon = typeof canonicalV2Key === 'function' ? canonicalV2Key(key) : '';
+                const hit = map.get(key) || (canon ? map.get(canon) : null) || null;
+                if (!hit) return null;
+                if (hit.expiresAt > 0 && Date.now() > hit.expiresAt) return null;
+                return hit;
+              })();
               const silentQueueNow = social.silentTurns.get(frame.sessionId) ?? [];
               isSilentTurn = silentQueueNow.length > 0;
               let fastEnvelopeHandled = false;
@@ -740,13 +763,17 @@ export function createMuxAndNoticeRuntime({
                     }
                     const preBlocked = isSleepingConfigV2(stFast.wakeConfig) && preSleepWaitBlockedV2(stFast, key);
                     if (!preBlocked && v2SessionAllowed(key) && !socialV2.paused) {
-                      let effSeq = readThroughSeqV2(stFast);
-                      if (fastEnv.throughSeq !== null) {
-                        try {
-                          effSeq = requestedReadThroughSeqV2(stFast, { throughSeq: fastEnv.throughSeq }, true);
-                        } catch {}
+                      const skipUnreadAck = fastEnv.throughSeq === 0 || (Boolean(activeRoamTurn) && fastEnv.throughSeq === null);
+                      let markedCnt = 0;
+                      if (!skipUnreadAck) {
+                        let effSeq = readThroughSeqV2(stFast);
+                        if (fastEnv.throughSeq !== null) {
+                          try {
+                            effSeq = requestedReadThroughSeqV2(stFast, { throughSeq: fastEnv.throughSeq }, true);
+                          } catch {}
+                        }
+                        markedCnt = acknowledgeMessagesV2(stFast, effSeq);
                       }
-                      const markedCnt = acknowledgeMessagesV2(stFast, effSeq);
                       stFast.lastActionAt = nowFast;
                       stFast.wakeConfig.noActionCount = 0;
                       if (!stFast.wakeConfig.infinite && !stFast.wakeConfig.sleepUntil) stFast.wakeConfig.infinite = true;
@@ -1200,13 +1227,17 @@ export function createMuxAndNoticeRuntime({
                                   }
                                 } catch {}
                               }
-                              let effSeq = readThroughSeqV2(stFast);
-                              if (fastEnv.throughSeq !== null) {
-                                try {
-                                  effSeq = requestedReadThroughSeqV2(stFast, { throughSeq: fastEnv.throughSeq }, true);
-                                } catch {}
+                              const skipUnreadAckReply = fastEnv.throughSeq === 0 || (Boolean(activeRoamTurn) && fastEnv.throughSeq === null);
+                              let markedCnt = 0;
+                              if (!skipUnreadAckReply) {
+                                let effSeq = readThroughSeqV2(stFast);
+                                if (fastEnv.throughSeq !== null) {
+                                  try {
+                                    effSeq = requestedReadThroughSeqV2(stFast, { throughSeq: fastEnv.throughSeq }, true);
+                                  } catch {}
+                                }
+                                markedCnt = acknowledgeMessagesV2(stFast, effSeq);
                               }
-                              const markedCnt = acknowledgeMessagesV2(stFast, effSeq);
                               const preBlocked = isSleepingConfigV2(stFast.wakeConfig) && preSleepWaitBlockedV2(stFast, key);
                               const doneFastAt = Date.now();
                               if (!preBlocked) {
@@ -1277,7 +1308,7 @@ export function createMuxAndNoticeRuntime({
                 const turnStart = v2TurnStartAt.get(frame.sessionId) ?? 0;
                 const sendToolHit = sendToolSucceededSessions.has(frame.sessionId);
                 if (turnStart > 0 || sendToolHit || fastSilentPreBlocked) {
-                  const actionTaken = sendToolHit || fastSilentPreBlocked || (turnStart > 0 && st.lastActionAt >= turnStart);
+                  const actionTaken = sendToolHit || fastSilentPreBlocked || Boolean(activeRoamTurn) || (turnStart > 0 && st.lastActionAt >= turnStart);
                   if (actionTaken) {
                     st.wakeConfig.noActionCount = 0;
                   } else {
@@ -1405,9 +1436,13 @@ export function createMuxAndNoticeRuntime({
                 fastEnvelopeMatched,
                 hadExplicitMarkRead,
                 hadExplicitWakeConfig,
+                activeRoamTurn,
               });
               } finally {
-                if (!keepPendingRoamCover && key) clearPendingRoamCover(key);
+                if (!keepPendingRoamCover && key) {
+                  clearPendingRoamCover(key);
+                  clearActiveRoamTurn(key);
+                }
                 if (key && !isSilentTurn && !continuingLookup && ownerContext?.isTargetKey?.(key)) {
                   if (ended.reason?.kind === 'completed') ownerContext.markTurnCompleted(key);
                   else ownerContext.clearActiveTurn(key);

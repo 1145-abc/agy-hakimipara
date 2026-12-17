@@ -1120,7 +1120,7 @@ test('Liquid Glass Batch 2–4 前端物理与调参: LiquidSlider、分段导�
   assert.equal(opticsPosts.at(-1).body.optics.vibrancy, 1.90);
   tunerReset.dispatch('click', {});
   assert.deepEqual({ ...h.window.__lgOptics.get() }, {
-    refract: 1.20, disp: 0.32, rim: 0.82, svgScale: 22, curvature: 1.00, vibrancy: 1.35, frost: 8,
+    refract: 1.20, disp: 0.32, rim: 0.82, svgScale: 22, curvature: 1.00, vibrancy: 1.35, frost: 8, cardOpacity: 64,
   });
 });
 
@@ -1154,7 +1154,7 @@ test('Liquid Glass Batch 4 后端 /api/ui-prefs 6 维光学参数归一化持久
       'blur', 'cardOpacity', 'fileName', 'fit', 'frostedBlur', 'scrim', 'simpleCardOpacity', 'styleMode', 'theme',
     ]);
     assert.deepEqual(init.payload.optics, {
-      refract: 1.20, disp: 0.32, rim: 0.82, svgScale: 22, curvature: 1.00, vibrancy: 1.35,
+      refract: 1.20, disp: 0.32, rim: 0.82, svgScale: 22, curvature: 1.00, vibrancy: 1.35, frost: 8, cardOpacity: 64,
     });
 
     await invokeUiPrefs('POST', '/api/ui-prefs', {
@@ -1166,12 +1166,12 @@ test('Liquid Glass Batch 4 后端 /api/ui-prefs 6 维光学参数归一化持久
     assert.equal(optSave.payload.prefs.theme, 'light');
     assert.equal(optSave.payload.prefs.fileName, 'cat.webp');
     assert.deepEqual(optSave.payload.optics, {
-      refract: 2.20, disp: 0, rim: 1.35, svgScale: 42, curvature: 1.65, vibrancy: 2.05,
+      refract: 2.20, disp: 0, rim: 1.35, svgScale: 42, curvature: 1.65, vibrancy: 2.05, frost: 8, cardOpacity: 64,
     });
 
     const reload = await invokeUiPrefs('GET', '/api/ui-prefs');
     assert.deepEqual(reload.payload.optics, {
-      refract: 2.20, disp: 0, rim: 1.35, svgScale: 42, curvature: 1.65, vibrancy: 2.05,
+      refract: 2.20, disp: 0, rim: 1.35, svgScale: 42, curvature: 1.65, vibrancy: 2.05, frost: 8, cardOpacity: 64,
     });
   } finally {
     fs.rmSync(tmpStateDir, { recursive: true, force: true });
@@ -1202,7 +1202,7 @@ test('Liquid Glass v3.5.0-beta.4: 顶栏光学按钮露出、侧边栏折射通�
   // 2) console.html 中主画布横向滑块挂载 lg-slider，控制中心竖向粗胶囊滑块挂载于 .cc-vslider
   const htmlRanges = [...consoleHtml.matchAll(/<input\b[^>]*\btype="range"[^>]*>/gi)].map((m) => m[0]);
   assert.ok(htmlRanges.length >= 16, `console.html 应至少包含 16 个 range 滑块，实际 ${htmlRanges.length}`);
-  const ccRangeIds = new Set(['lgInFrost', 'lgInRim', 'lgInVib', 'frostedCardAlphaRange', 'frostedPanelBlurRange', 'simpleCardAlphaRange', 'customBgBlurRange', 'customBgScrimRange']);
+  const ccRangeIds = new Set(['lgInOpacity', 'lgInFrost', 'lgInRim', 'lgInVib', 'frostedCardAlphaRange', 'frostedPanelBlurRange', 'simpleCardAlphaRange', 'customBgBlurRange', 'customBgScrimRange']);
   for (const tag of htmlRanges) {
     const rid = tag.match(/\bid="([^"]+)"/i)?.[1] || '';
     if (ccRangeIds.has(rid)) continue;
@@ -2662,8 +2662,8 @@ test('Liquid Glass v3.5.0-beta.39: 深色模式四项高可读性升级 — 丝�
   );
   assert.match(
     lgCss,
-    /background:\s*linear-gradient\(165deg,\s*rgba\(4,\s*8,\s*20,\s*0\.34\)\s+0%,\s*rgba\(6,\s*11,\s*26,\s*0\.24\)\s+100%\)\s*!important;/,
-    '深色内嵌子卡必须由泛灰微白膜切换为黑曜微暗透光膜'
+    /background:\s*rgba\(8,\s*13,\s*28,\s*var\(--lg-surface-nested-alpha,\s*0\.36\)\)\s*!important;/,
+    '深色内嵌子卡必须由泛灰微白膜切换为黑曜微暗透光膜并接入统一透明度变量'
   );
 });
 
@@ -3610,7 +3610,7 @@ test('Liquid Glass v3.5.0-beta.49: 浅色模式五维高可读性光学与排版
 
   // 2) 去蓝深石板墨色令牌、0.22 高透主卡基底、双层微米白芯字影护栏、0.038 负空间微凹暗槽与 0.44/0.76 输入框分层
   assert.match(liquidCss, /--muted:\s*#1e293b;/, '浅色辅助文字必须加深为高对比深石板墨色 #1e293b');
-  assert.match(liquidCss, /--card:\s*rgba\(255,\s*255,\s*255,\s*0\.68\);/, '浅色默认 Regular 档主卡必须采用 macOS Tahoe 高可读白瓷标准内容层材质');
+  assert.match(liquidCss, /--card:\s*rgba\(255,\s*255,\s*255,\s*var\(--lg-surface-alpha,\s*0\.64\)\);/, '浅色主卡必须接入统一 --lg-surface-alpha 透明底衬');
   assert.doesNotMatch(liquidCss, /0 0\.75px 1\.5px rgba\(255,\s*255,\s*255,\s*0\.88\)/, 'v3.5.0-beta.80 浅色模式必须移除白芯字影光晕以维持锐利排版');
   assert.match(liquidCss, /background:\s*rgba\(255,\s*255,\s*255,\s*0\.44\)\s*!important;/, '浅色输入框静态下应保持 0.44 半透微凹边界且聚焦升至 0.76');
   assert.match(petHtml, /--text-main:\s*#090d16;/, '内嵌桌宠舞台 pet.html 浅色字色必须同步提亮对比度');
@@ -4583,10 +4583,10 @@ test('48. v3.5.0-beta.65/79: Topbar (.topbar), Left sidebar (.sidebar) & Bottom 
   const lgJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
 
   assert.ok(
-    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.68)') &&
-    lgCss.includes('--lg-bottom-dock-bg: rgba(255, 255, 255, 0.08)') &&
+    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, var(--lg-surface-alpha, 0.64))') &&
+    lgCss.includes('--lg-bottom-dock-bg: linear-gradient(180deg, rgba(255, 255, 255, var(--lg-surface-alpha-hi, 0.68))') &&
     lgCss.includes(':is(.sidebar, .topbar) {'),
-    'Sidebar, topbar and bottom dock must share the unified 4-preset --lg-dock-bg / --lg-bottom-dock-bg ladder'
+    'Sidebar, topbar and bottom dock must share the unified --lg-surface-alpha / --lg-dock-bg / --lg-bottom-dock-bg ladder'
   );
   assert.ok(
     lgCss.includes(':is(.sidebar, .topbar, .lg-bottom-dock.v2-main-tabs:not([data-lg-hscroll-mask]))::before') &&
@@ -4605,7 +4605,7 @@ test('49. v3.5.0-beta.67/79: Left sidebar (.sidebar) & Topbar (.topbar) share un
 
   assert.ok(
     lgCss.includes(') :is(.sidebar, .topbar) {') &&
-    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.72);') &&
+    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, var(--lg-surface-alpha, 0.64));') &&
     lgCss.includes('.topbar > .lg-topbar-lens') &&
     lgCss.includes('.sidebar > .lg-sidebar-lens'),
     'Left .sidebar and .topbar must share --lg-dock-bg and dedicated clipped .lg-sidebar-lens / .lg-topbar-lens backdrop layers'
@@ -4627,11 +4627,10 @@ test('50. v3.5.0-beta.68: Four Apple Tahoe true-translucency breakthroughs — 2
 
   // 1) Pillar 1: Eliminated milky contrast(0.92) haze; Clear/Crystal showcase presets preserve translucent cards + negative-space cool recessed sub-wells (0.028/0.020)
   assert.ok(
-    lgCss.includes('--card: rgba(255, 255, 255, 0.16);') &&
-    lgCss.includes('background: rgba(15, 23, 42, 0.028) !important;') &&
-    lgCss.includes('background: rgba(15, 23, 42, 0.020) !important;') &&
+    lgCss.includes('--card: rgba(255, 255, 255, var(--lg-surface-alpha, 0.64));') &&
+    lgCss.includes('var(--lg-surface-nested-alpha, 0.36)') &&
     !lgCss.includes('contrast(0.92)'),
-    'Showcase presets must drop contrast(0.92) haze and keep translucent cards + 0.028/0.020 negative-space recessed wells'
+    'Showcase presets must drop contrast(0.92) haze and keep unified translucent cards + nested wells'
   );
 
   // 2) Pillar 2: Zero-drift, zero-corner-overflow #lg-capsule-snell SVG filter with feComponentTransfer (-0.0019608) & clip-path: inset(0 round 999px)
@@ -4676,28 +4675,25 @@ test('51. v3.5.0-beta.70: Pure macOS Tahoe Two-Layer Architecture (Option A) —
 
   assert.ok(compareVersions(pkg.version, '3.5.0-beta.70') >= 0, 'package.json version must be >= 3.5.0-beta.70');
 
-  // 1) Floating navigation layer (.sidebar, .topbar, .lg-bottom-dock) keeps unified 4-preset Liquid Glass ladder + dedicated clipped lens layers
+  // 1) Floating navigation layer (.sidebar, .topbar, .lg-bottom-dock) keeps unified --lg-surface-alpha Liquid Glass + dedicated clipped lens layers
   assert.ok(
-    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.68);') &&
-    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, 0.72);') &&
-    lgCss.includes('--lg-dock-bg: rgba(14, 21, 42, 0.66);') &&
+    lgCss.includes('--lg-dock-bg: rgba(255, 255, 255, var(--lg-surface-alpha, 0.64));') &&
+    lgCss.includes('--lg-dock-bg: rgba(13, 19, 36, var(--lg-surface-alpha, 0.64));') &&
     lgCss.includes('.topbar > .lg-topbar-lens') &&
     lgCss.includes('.sidebar > .lg-sidebar-lens'),
     'Left sidebar, topbar & bottom capsule dock must preserve unified readable Liquid Glass and clipped lens layers'
   );
 
-  // 2) Evolved in Option B (v3.5.0-beta.76): Default Regular content layer uses High-Backing Thick-Porcelain Micro-Translucent Glass (Light 68%, Custom-BG 72%, Dark 72%, Dark Custom-BG 75%) with pure-GPU backdrop-filter & Fresnel rim
+  // 2) Evolved in unified SSoT: Light & Dark content cards both drive alpha from --lg-surface-alpha (synced by top-right slider & presets)
   assert.ok(
-    lgCss.includes('--card: rgba(255, 255, 255, 0.68);') &&
-    lgCss.includes('--card: rgba(255, 255, 255, 0.72);') &&
-    lgCss.includes('--card: rgba(13, 19, 36, 0.72);') &&
-    lgCss.includes('--card: rgba(12, 18, 34, 0.75);'),
-    'Regular content cards must use Option B high-backing thick-porcelain / obsidian micro-translucent glass tokens'
+    lgCss.includes('--card: rgba(255, 255, 255, var(--lg-surface-alpha, 0.64));') &&
+    lgCss.includes('--card: rgba(13, 19, 36, var(--lg-surface-alpha, 0.64));'),
+    'Content cards must drive backing alpha from unified --lg-surface-alpha tokens'
   );
 
-  // 3) Inner grouped rows/sub-cards & form controls adopt layered micro-translucent frosted wells (46% / 54% / 64% light, 46% dark) while .topbar-search input stays translucent (36%)
+  // 3) Inner grouped rows/sub-cards & form controls adopt unified nested translucent wells
   assert.ok(
-    lgCss.includes('background: rgba(255, 255, 255, 0.46) !important;') &&
+    lgCss.includes('background: rgba(255, 255, 255, var(--lg-surface-nested-alpha, 0.36)) !important;') &&
     lgCss.includes('background: rgba(255, 255, 255, 0.64) !important;') &&
     lgCss.includes('background: rgba(6, 10, 24, 0.46) !important;') &&
     /\.topbar-search input\s*\{\s*background:\s*rgba\(255,\s*255,\s*255,\s*0\.36\)\s*!important;/.test(lgCss),
@@ -4825,20 +4821,15 @@ test('54. v3.5.0-beta.76: Option B High-Backing Thick-Porcelain Micro-Translucen
   assert.equal(lgCss.includes('background: #0d1322 !important;'), false, 'Option B must eliminate flat #0d1322 dark card inputs');
   assert.equal(lgCss.includes(':is(.card, section.card, .overview-summary > .metric)::before { opacity: 0 !important; }'), false, 'Option B must restore ::before Fresnel rim flare on Regular cards');
 
-  // 2) Strict weak-to-strong monotonic 4-preset card backing opacity ladder (Light: 0.68 -> 0.40 -> 0.16 -> 0.02; Dark: 0.72 -> 0.40 -> 0.18 -> 0.04)
+  // 2) Strict weak-to-strong monotonic preset card backing opacity ladder (driven via OPTICS_PRESETS.cardOpacity: 64 -> 38 -> 22 -> unified --lg-surface-alpha)
+  const lgJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
   assert.ok(
-    lgCss.includes('--card: rgba(255, 255, 255, 0.68);') &&
-    lgCss.includes('--card: rgba(255, 255, 255, 0.40);') &&
-    lgCss.includes('--card: rgba(255, 255, 255, 0.16);') &&
-    lgCss.includes('--card: rgba(255, 255, 255, 0.02);'),
-    'Light mode 4 presets must step card backing monotonically 0.68 -> 0.40 -> 0.16 -> 0.02'
-  );
-  assert.ok(
-    lgCss.includes('--card: rgba(13, 19, 36, 0.72);') &&
-    lgCss.includes('--card: rgba(10, 15, 32, 0.40);') &&
-    lgCss.includes('--card: rgba(8, 13, 28, 0.18);') &&
-    lgCss.includes('--card: rgba(8, 12, 26, 0.04);'),
-    'Dark mode 4 presets must step card backing monotonically 0.72 -> 0.40 -> 0.18 -> 0.04'
+    lgCss.includes('--card: rgba(255, 255, 255, var(--lg-surface-alpha, 0.64));') &&
+    lgCss.includes('--card: rgba(13, 19, 36, var(--lg-surface-alpha, 0.64));') &&
+    lgJs.includes('cardOpacity: 64') &&
+    lgJs.includes('cardOpacity: 38') &&
+    lgJs.includes('cardOpacity: 22'),
+    'Light/Dark cards must step backing opacity monotonically via unified --lg-surface-alpha & OPTICS_PRESETS.cardOpacity (64 -> 38 -> 22)'
   );
 
   // 3) Specular frosted-porcelain lateral dispersion rim on Regular cards + unified Control Center 3-tier tooltips
@@ -4898,7 +4889,7 @@ test('56. v3.5.0-beta.80: Apple Liquid Glass (the-best-liquid-glass), WWDC Fluid
   assert.match(compCss, /\.ext-subpanel,[\s\S]*?\.ext-guide-card\s*\{[\s\S]*?border-radius:\s*var\(--lg-r-card-inner,\s*14px\)/, '.ext-subpanel & .ext-guide-card must align concentric radius to --lg-r-card-inner');
   assert.match(compCss, /\.market-card-icon\s*\{[\s\S]*?border-radius:\s*var\(--apple-r-inset,\s*10px\)/, '.market-card-icon must align to --apple-r-inset');
   assert.match(compCss, /\.ext-guide-notice\s*\{[\s\S]*?border-radius:\s*var\(--apple-r-inset,\s*10px\)/, '.ext-guide-notice must align to --apple-r-inset');
-  assert.equal((lgCss.match(/\.market-card,\s*\.market-dev-card,\s*\.ext-subpanel,\s*\.ext-guide-card/g) || []).length >= 8, true, 'All 4 Light & 4 Dark optics presets must include .market-card, .market-dev-card, .ext-subpanel, .ext-guide-card');
+  assert.equal((lgCss.match(/\.market-card,\s*\.market-dev-card,\s*\.ext-subpanel,\s*\.ext-guide-card/g) || []).length >= 3, true, 'Light/Dark unified nested-alpha rules and anti-glass-on-glass guard must include .market-card, .market-dev-card, .ext-subpanel, .ext-guide-card');
 
   // 2) Item 2, 4 & 5 static contracts: #marketMainTabs monochrome SF icons, LG_BOTTOM_DOCK_SPECS, cascade selectors, Read-Before-Write & reduced-motion
   const mktTabsHtml = consoleHtml.slice(

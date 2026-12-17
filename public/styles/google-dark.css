@@ -9,14 +9,14 @@
     --surface: rgba(27, 28, 31, var(--simple-card-alpha, 0.92));
     --surface-subtle: rgba(30, 31, 32, calc(var(--simple-card-alpha, 0.92) * 0.94));
     --surface-sunken: rgba(19, 19, 20, calc(var(--simple-card-alpha, 0.92) * 0.92));
-    --surface-hover: #282a2c;
-    --surface-chip: #242628;
-    --surface-chip-strong: #282a2c;
-    --surface-open: #1f2023;
+    --surface-hover: rgba(40, 42, 44, calc(var(--simple-card-alpha, 0.92) * 0.92));
+    --surface-chip: rgba(36, 38, 40, calc(var(--simple-card-alpha, 0.92) * 0.88));
+    --surface-chip-strong: rgba(40, 42, 44, calc(var(--simple-card-alpha, 0.92) * 0.96));
+    --surface-open: rgba(31, 32, 35, calc(var(--simple-card-alpha, 0.92) * 0.92));
     --card: rgba(30, 31, 32, var(--simple-card-alpha, 0.92));
     --topbar-bg: rgba(19, 19, 20, var(--simple-card-alpha, 0.92));
-    --save-bar-bg: rgba(30, 31, 32, var(--simple-card-alpha, 0.92));
-    --modal-bg: #242629;
+    --save-bar-bg: rgba(30, 31, 32, min(0.98, calc(var(--simple-card-alpha, 0.92) + 0.04)));
+    --modal-bg: rgba(36, 38, 41, min(0.98, calc(var(--simple-card-alpha, 0.92) + 0.06)));
     --overlay: rgba(0, 0, 0, 0.64);
     --card-border: #2f3136;
     --border: #3c4043;
@@ -90,19 +90,19 @@
     --lg-bar-filter: none;
     --lg-card-filter: none;
     --radius: 16px;
-    --log-bg: #131314;
+    --log-bg: rgba(19, 19, 20, calc(var(--simple-card-alpha, 0.92) * 0.88));
     --log-fg: #d2d6dc;
     --log-border: #2f3136;
     /* Material 3 语义扩展令牌 */
     --m3-divider: #2b2d31;
-    --m3-surface-nested: rgba(23, 24, 26, calc(var(--simple-card-alpha, 0.92) * 0.90));
-    --m3-surface-elevated: #242629;
-    --m3-surface-hover: #25272b;
-    --m3-surface-hover-alt: #242629;
-    --m3-surface-control: #282a2c;
-    --m3-surface-control-hover: #33363a;
-    --m3-input-bg: #131314;
-    --m3-search-bg: #1e1f20;
+    --m3-surface-nested: rgba(23, 24, 26, calc(var(--simple-card-alpha, 0.92) * 0.72));
+    --m3-surface-elevated: rgba(36, 38, 41, min(0.98, calc(var(--simple-card-alpha, 0.92) + 0.06)));
+    --m3-surface-hover: rgba(37, 39, 43, calc(var(--simple-card-alpha, 0.92) * 0.92));
+    --m3-surface-hover-alt: rgba(36, 38, 41, calc(var(--simple-card-alpha, 0.92) * 0.92));
+    --m3-surface-control: rgba(40, 42, 44, calc(var(--simple-card-alpha, 0.92) * 0.88));
+    --m3-surface-control-hover: rgba(51, 54, 58, calc(var(--simple-card-alpha, 0.92) * 0.96));
+    --m3-input-bg: rgba(19, 19, 20, calc(var(--simple-card-alpha, 0.92) * 0.84));
+    --m3-search-bg: rgba(30, 31, 32, calc(var(--simple-card-alpha, 0.92) * 0.84));
     --m3-state-hover: rgba(232, 234, 237, 0.08);
     --m3-state-hover-subtle: rgba(232, 234, 237, 0.06);
     --m3-on-primary: #062e6f;
@@ -140,14 +140,14 @@
     --surface: rgba(240, 244, 249, var(--simple-card-alpha, 0.92));
     --surface-subtle: rgba(244, 246, 250, calc(var(--simple-card-alpha, 0.92) * 0.94));
     --surface-sunken: rgba(238, 242, 248, calc(var(--simple-card-alpha, 0.92) * 0.92));
-    --surface-hover: #e8eef7;
-    --surface-chip: #edf2fa;
-    --surface-chip-strong: #e2e8f4;
-    --surface-open: #f5f7fb;
+    --surface-hover: rgba(232, 238, 247, calc(var(--simple-card-alpha, 0.92) * 0.92));
+    --surface-chip: rgba(237, 242, 250, calc(var(--simple-card-alpha, 0.92) * 0.88));
+    --surface-chip-strong: rgba(226, 232, 244, calc(var(--simple-card-alpha, 0.92) * 0.96));
+    --surface-open: rgba(245, 247, 251, calc(var(--simple-card-alpha, 0.92) * 0.92));
     --card: rgba(255, 255, 255, var(--simple-card-alpha, 0.92));
     --topbar-bg: rgba(255, 255, 255, var(--simple-card-alpha, 0.92));
-    --save-bar-bg: rgba(255, 255, 255, var(--simple-card-alpha, 0.92));
-    --modal-bg: #ffffff;
+    --save-bar-bg: rgba(255, 255, 255, min(0.98, calc(var(--simple-card-alpha, 0.92) + 0.04)));
+    --modal-bg: rgba(255, 255, 255, min(0.98, calc(var(--simple-card-alpha, 0.92) + 0.06)));
     --overlay: rgba(15, 23, 42, 0.36);
     --card-border: #dfe3eb;
     --border: #d2d7e2;
@@ -221,19 +221,19 @@
     --lg-bar-filter: none;
     --lg-card-filter: none;
     --radius: 16px;
-    --log-bg: #f4f6fa;
+    --log-bg: rgba(244, 246, 250, calc(var(--simple-card-alpha, 0.92) * 0.88));
     --log-fg: #1f1f1f;
     --log-border: #dfe3eb;
     /* Material 3 浅色语义扩展令牌 */
     --m3-divider: #e0e3eb;
-    --m3-surface-nested: rgba(244, 246, 250, calc(var(--simple-card-alpha, 0.92) * 0.90));
-    --m3-surface-elevated: #ffffff;
-    --m3-surface-hover: #eef3fb;
-    --m3-surface-hover-alt: #e8eef7;
-    --m3-surface-control: #ffffff;
-    --m3-surface-control-hover: #f1f5fb;
-    --m3-input-bg: #ffffff;
-    --m3-search-bg: #f1f3f4;
+    --m3-surface-nested: rgba(244, 246, 250, calc(var(--simple-card-alpha, 0.92) * 0.72));
+    --m3-surface-elevated: rgba(255, 255, 255, min(0.98, calc(var(--simple-card-alpha, 0.92) + 0.06)));
+    --m3-surface-hover: rgba(238, 243, 251, calc(var(--simple-card-alpha, 0.92) * 0.92));
+    --m3-surface-hover-alt: rgba(232, 238, 247, calc(var(--simple-card-alpha, 0.92) * 0.92));
+    --m3-surface-control: rgba(255, 255, 255, calc(var(--simple-card-alpha, 0.92) * 0.88));
+    --m3-surface-control-hover: rgba(241, 245, 251, calc(var(--simple-card-alpha, 0.92) * 0.96));
+    --m3-input-bg: rgba(255, 255, 255, calc(var(--simple-card-alpha, 0.92) * 0.86));
+    --m3-search-bg: rgba(241, 243, 244, calc(var(--simple-card-alpha, 0.92) * 0.84));
     --m3-state-hover: rgba(31, 31, 31, 0.06);
     --m3-state-hover-subtle: rgba(31, 31, 31, 0.05);
     --m3-on-primary: #ffffff;
@@ -762,7 +762,7 @@
     border-color: rgba(255, 255, 255, 0.16);
   }
   html[data-theme][data-theme-variant="google-frosted-light"] .search-wrap input {
-    background: rgba(255, 255, 255, 0.62);
+    background: var(--m3-search-bg);
     border-color: rgba(15, 23, 42, 0.14);
   }
   html[data-theme][data-theme-variant^="google-"] input[type=text]:focus,
@@ -942,7 +942,11 @@
     box-shadow: 0 0 0 1px var(--accent-border-soft);
   }
 
-  /* 7. 记忆库与状态横幅匹配 M3 阶梯 */
+  /* 7. 记忆库与状态横幅匹配 M3 阶梯（卡片内子面板采用嵌套透明度避免双层叠白，顶层导航栏与主卡片同频） */
+  html[data-theme][data-theme-variant^="google-"] :is(.page-jump-nav.v2-main-tabs, #memoryJumpNav.v2-main-tabs, #v2AddonsSubTabs.v2-main-tabs, .lg-bottom-dock.v2-main-tabs) {
+    background: var(--card) !important;
+    border: 1px solid var(--card-border) !important;
+  }
   html[data-theme][data-theme-variant^="google-"] .mem-topbar,
   html.lg-webgl-on[data-theme][data-theme-variant^="google-"] .mem-topbar,
   html[data-theme][data-theme-variant^="google-"] .mem-sidebar-pane,
@@ -951,10 +955,31 @@
   html.lg-webgl-on[data-theme][data-theme-variant^="google-"] .mem-detail-pane,
   html[data-theme][data-theme-variant^="google-"] .mem-glass-card,
   html.lg-webgl-on[data-theme][data-theme-variant^="google-"] .mem-glass-card {
-    background: var(--card) !important;
+    background: var(--m3-surface-nested) !important;
     border-color: var(--card-border) !important;
     box-shadow: none !important;
     border-radius: 16px;
+  }
+  html[data-theme="light"][data-theme-variant^="google-"] .mem-starmap-canvas-wrap {
+    background:
+      radial-gradient(65% 58% at 22% 24%, rgba(56, 189, 248, 0.14) 0%, rgba(224, 242, 254, 0) 70%),
+      radial-gradient(62% 55% at 78% 36%, rgba(168, 85, 247, 0.12) 0%, rgba(243, 232, 255, 0) 72%),
+      var(--m3-surface-nested) !important;
+    border-color: var(--card-border) !important;
+    box-shadow: none !important;
+  }
+  html[data-theme="dark"][data-theme-variant^="google-"] .mem-starmap-canvas-wrap {
+    background:
+      radial-gradient(65% 58% at 22% 24%, rgba(56, 189, 248, 0.14) 0%, rgba(14, 21, 48, 0) 70%),
+      radial-gradient(62% 55% at 78% 36%, rgba(139, 92, 246, 0.16) 0%, rgba(15, 12, 36, 0) 72%),
+      var(--m3-surface-nested) !important;
+    border-color: var(--card-border) !important;
+    box-shadow: none !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .mem-more-menu {
+    background: var(--m3-surface-elevated) !important;
+    border: 1px solid var(--border);
+    box-shadow: var(--m3-shadow-pop);
   }
   html[data-theme][data-theme-variant^="google-"] .mem-top-tab:not(.v2-main-tab).is-active,
   html[data-theme][data-theme-variant^="google-"] .mem-sub-tab.is-active {
@@ -1358,14 +1383,14 @@
     --surface: rgba(248, 251, 255, var(--frosted-card-alpha, 0.62));
     --surface-subtle: rgba(244, 248, 254, calc(var(--frosted-card-alpha, 0.62) * 0.88));
     --surface-sunken: rgba(238, 244, 252, calc(var(--frosted-card-alpha, 0.62) * 0.85));
-    --surface-hover: rgba(230, 239, 252, 0.72);
-    --surface-chip: rgba(240, 245, 253, 0.72);
-    --surface-chip-strong: rgba(226, 235, 249, 0.82);
-    --surface-open: rgba(246, 249, 255, 0.72);
+    --surface-hover: rgba(230, 239, 252, min(0.94, calc(var(--frosted-card-alpha, 0.62) + 0.08)));
+    --surface-chip: rgba(240, 245, 253, calc(var(--frosted-card-alpha, 0.62) * 0.86));
+    --surface-chip-strong: rgba(226, 235, 249, min(0.94, calc(var(--frosted-card-alpha, 0.62) + 0.10)));
+    --surface-open: rgba(246, 249, 255, calc(var(--frosted-card-alpha, 0.62) * 0.92));
     --card: rgba(255, 255, 255, var(--frosted-card-alpha, 0.62));
-    --topbar-bg: rgba(255, 255, 255, calc(var(--frosted-card-alpha, 0.62) + 0.06));
-    --save-bar-bg: rgba(255, 255, 255, 0.80);
-    --modal-bg: rgba(255, 255, 255, 0.84);
+    --topbar-bg: rgba(255, 255, 255, var(--frosted-card-alpha, 0.62));
+    --save-bar-bg: rgba(255, 255, 255, min(0.94, calc(var(--frosted-card-alpha, 0.62) + 0.12)));
+    --modal-bg: rgba(255, 255, 255, min(0.94, calc(var(--frosted-card-alpha, 0.62) + 0.14)));
     --overlay: rgba(15, 23, 42, 0.34);
     --card-border: rgba(15, 23, 42, 0.10);
     --border: rgba(15, 23, 42, 0.13);
@@ -1439,18 +1464,18 @@
     --lg-bar-filter: none;
     --lg-card-filter: none;
     --radius: 16px;
-    --log-bg: rgba(244, 247, 252, 0.72);
+    --log-bg: rgba(244, 247, 252, calc(var(--frosted-card-alpha, 0.62) * 0.84));
     --log-fg: #18202c;
     --log-border: rgba(15, 23, 42, 0.10);
     --m3-divider: rgba(15, 23, 42, 0.09);
-    --m3-surface-nested: rgba(244, 248, 254, calc(var(--frosted-card-alpha, 0.62) * 0.82));
-    --m3-surface-elevated: rgba(255, 255, 255, 0.86);
-    --m3-surface-hover: rgba(236, 243, 253, 0.76);
-    --m3-surface-hover-alt: rgba(230, 238, 251, 0.78);
-    --m3-surface-control: rgba(255, 255, 255, 0.66);
-    --m3-surface-control-hover: rgba(255, 255, 255, 0.86);
-    --m3-input-bg: rgba(255, 255, 255, 0.68);
-    --m3-search-bg: rgba(255, 255, 255, 0.64);
+    --m3-surface-nested: rgba(244, 248, 254, calc(var(--frosted-card-alpha, 0.62) * 0.68));
+    --m3-surface-elevated: rgba(255, 255, 255, min(0.94, calc(var(--frosted-card-alpha, 0.62) + 0.14)));
+    --m3-surface-hover: rgba(236, 243, 253, min(0.94, calc(var(--frosted-card-alpha, 0.62) + 0.10)));
+    --m3-surface-hover-alt: rgba(230, 238, 251, min(0.94, calc(var(--frosted-card-alpha, 0.62) + 0.12)));
+    --m3-surface-control: rgba(255, 255, 255, calc(var(--frosted-card-alpha, 0.62) * 0.84));
+    --m3-surface-control-hover: rgba(255, 255, 255, min(0.94, calc(var(--frosted-card-alpha, 0.62) + 0.14)));
+    --m3-input-bg: rgba(255, 255, 255, calc(var(--frosted-card-alpha, 0.62) * 0.84));
+    --m3-search-bg: rgba(255, 255, 255, calc(var(--frosted-card-alpha, 0.62) * 0.80));
     --m3-state-hover: rgba(15, 23, 42, 0.06);
     --m3-state-hover-subtle: rgba(15, 23, 42, 0.045);
     --m3-on-primary: #ffffff;
@@ -1489,14 +1514,14 @@
     --surface: rgba(20, 24, 33, var(--frosted-card-alpha, 0.62));
     --surface-subtle: rgba(25, 29, 39, calc(var(--frosted-card-alpha, 0.62) * 0.90));
     --surface-sunken: rgba(16, 19, 27, calc(var(--frosted-card-alpha, 0.62) * 0.85));
-    --surface-hover: rgba(42, 48, 62, 0.70);
-    --surface-chip: rgba(34, 39, 52, 0.68);
-    --surface-chip-strong: rgba(44, 50, 66, 0.76);
-    --surface-open: rgba(28, 32, 43, 0.68);
+    --surface-hover: rgba(42, 48, 62, min(0.94, calc(var(--frosted-card-alpha, 0.62) + 0.08)));
+    --surface-chip: rgba(34, 39, 52, calc(var(--frosted-card-alpha, 0.62) * 0.86));
+    --surface-chip-strong: rgba(44, 50, 66, min(0.94, calc(var(--frosted-card-alpha, 0.62) + 0.10)));
+    --surface-open: rgba(28, 32, 43, calc(var(--frosted-card-alpha, 0.62) * 0.92));
     --card: rgba(26, 30, 40, var(--frosted-card-alpha, 0.62));
-    --topbar-bg: rgba(19, 23, 32, calc(var(--frosted-card-alpha, 0.62) + 0.06));
-    --save-bar-bg: rgba(24, 28, 38, 0.82);
-    --modal-bg: rgba(26, 30, 40, 0.86);
+    --topbar-bg: rgba(19, 23, 32, var(--frosted-card-alpha, 0.62));
+    --save-bar-bg: rgba(24, 28, 38, min(0.94, calc(var(--frosted-card-alpha, 0.62) + 0.12)));
+    --modal-bg: rgba(26, 30, 40, min(0.94, calc(var(--frosted-card-alpha, 0.62) + 0.14)));
     --overlay: rgba(0, 0, 0, 0.58);
     --card-border: rgba(255, 255, 255, 0.11);
     --border: rgba(255, 255, 255, 0.14);
@@ -1570,18 +1595,18 @@
     --lg-bar-filter: none;
     --lg-card-filter: none;
     --radius: 16px;
-    --log-bg: rgba(15, 18, 26, 0.68);
+    --log-bg: rgba(15, 18, 26, calc(var(--frosted-card-alpha, 0.62) * 0.84));
     --log-fg: #d6dce6;
     --log-border: rgba(255, 255, 255, 0.11);
     --m3-divider: rgba(255, 255, 255, 0.10);
-    --m3-surface-nested: rgba(18, 22, 31, calc(var(--frosted-card-alpha, 0.62) * 0.84));
-    --m3-surface-elevated: rgba(32, 37, 49, 0.86);
-    --m3-surface-hover: rgba(42, 48, 62, 0.72);
-    --m3-surface-hover-alt: rgba(38, 44, 58, 0.72);
-    --m3-surface-control: rgba(36, 41, 54, 0.64);
-    --m3-surface-control-hover: rgba(50, 56, 72, 0.78);
-    --m3-input-bg: rgba(15, 19, 27, 0.62);
-    --m3-search-bg: rgba(28, 33, 45, 0.62);
+    --m3-surface-nested: rgba(18, 22, 31, calc(var(--frosted-card-alpha, 0.62) * 0.68));
+    --m3-surface-elevated: rgba(32, 37, 49, min(0.94, calc(var(--frosted-card-alpha, 0.62) + 0.14)));
+    --m3-surface-hover: rgba(42, 48, 62, min(0.94, calc(var(--frosted-card-alpha, 0.62) + 0.10)));
+    --m3-surface-hover-alt: rgba(38, 44, 58, min(0.94, calc(var(--frosted-card-alpha, 0.62) + 0.10)));
+    --m3-surface-control: rgba(36, 41, 54, calc(var(--frosted-card-alpha, 0.62) * 0.84));
+    --m3-surface-control-hover: rgba(50, 56, 72, min(0.94, calc(var(--frosted-card-alpha, 0.62) + 0.14)));
+    --m3-input-bg: rgba(15, 19, 27, calc(var(--frosted-card-alpha, 0.62) * 0.84));
+    --m3-search-bg: rgba(28, 33, 45, calc(var(--frosted-card-alpha, 0.62) * 0.80));
     --m3-state-hover: rgba(232, 236, 244, 0.09);
     --m3-state-hover-subtle: rgba(232, 236, 244, 0.06);
     --m3-on-primary: #062e6f;
@@ -1639,10 +1664,14 @@
   html[data-theme][data-theme-variant^="google-frosted-"] .card,
   html[data-theme][data-theme-variant^="google-frosted-"] .overview-summary .metric,
   html[data-theme][data-theme-variant^="google-frosted-"] .onboarding-banner,
+  html[data-theme][data-theme-variant^="google-frosted-"] .update-alert-banner,
   html[data-theme][data-theme-variant^="google-frosted-"] .v2-main-tabs,
+  html[data-theme][data-theme-variant^="google-frosted-"] .lg-bottom-dock,
   html[data-theme][data-theme-variant^="google-frosted-"] .save-bar,
   html[data-theme][data-theme-variant^="google-frosted-"] .modal,
+  html[data-theme][data-theme-variant^="google-frosted-"] .sess-drawer,
   html[data-theme][data-theme-variant^="google-frosted-"] .bg-settings-pop,
+  html[data-theme][data-theme-variant^="google-frosted-"] .mem-more-menu,
   html[data-theme][data-theme-variant^="google-frosted-"] .search-results,
   html[data-theme][data-theme-variant^="google-frosted-"] .aq-select-menu {
     backdrop-filter: blur(var(--frosted-panel-blur, 20px)) saturate(150%);

@@ -6192,6 +6192,7 @@ test('speakVoiceV2: 30s duplicate-text dedup & full throughSeq mark-read account
   const markReadCalledKeys = new Set();
   const sendToolSucceededSessions = new Set();
 
+  const { hasRecentCrossChannelEcho } = await import('../src/bridge/outbound-reply-pipeline.js');
   const factory = new Function(
     'path', 'cfg', 'normalizeTtsConfig', 'voiceCfg', 'redactKnownTokensOnly', 'shouldAuditKey',
     'SENSITIVE_RE', 'hasKnownTokenFragment', 'log', 'getSocialV2State', 'isSleepingConfigV2',
@@ -6199,7 +6200,7 @@ test('speakVoiceV2: 30s duplicate-text dedup & full throughSeq mark-read account
     'markReadCalledKeys', 'saveSocialV2State', 'voiceBudgetCheck', 'STATE_DIR', 'synthesizeSpeech',
     'sendVoiceV2', 'voiceBudgetCommit', 'rememberSelfSentMessageId', 'state', 'sendToolSucceededSessions',
     'recordVoiceSentV2', 'appendActivity', 'cleanTextForTtsFallback', 'sendMessagesV2', 'recordSentMessagesV2',
-    'stripHiddenProactiveTags',
+    'stripHiddenProactiveTags', 'hasRecentCrossChannelEcho',
     `${slice}\nreturn { speakVoiceV2 };`,
   );
 
@@ -6235,6 +6236,7 @@ test('speakVoiceV2: 30s duplicate-text dedup & full throughSeq mark-read account
     async () => [],
     () => {},
     (s) => String(s ?? ''),
+    hasRecentCrossChannelEcho,
   );
 
   const r1 = await speakVoiceV2('group:1001', '早安呀，今天也要开心！', { throughSeq: 2 });
@@ -8806,7 +8808,7 @@ test('security P2 batch (P2-1 ~ P2-11): 架构迁移/缓存淘汰/解压限制/�
 
   // P2-8: tts-engine & wechat-bridge WS 限制
   const ttsSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'tts-engine.js'), 'utf8');
-  assert.match(ttsSrc, /readLimitedResponseBuffer\(res,\s*MAX_TTS_RESPONSE_BYTES,\s*'OpenAI TTS'\)/);
+  assert.match(ttsSrc, /readLimitedResponseBuffer\(res,\s*MAX_TTS_RESPONSE_BYTES,\s*'OpenAI TTS'(?:,\s*signal)?\)/);
   const wxBridgeSrc = fs.readFileSync(path.join(process.cwd(), 'sidecars', 'wechat-bridge', 'bridge.mjs'), 'utf8');
   assert.match(wxBridgeSrc, /frame too large/);
 

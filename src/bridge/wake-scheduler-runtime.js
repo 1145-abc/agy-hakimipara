@@ -740,9 +740,11 @@ export function createWakeSchedulerRuntime({
       st.pendingWakeDeadlineAt = 0;
       st.pendingWakeImmediateDeadlineAt = 0;
       const finalReason = st.pendingWakeReason || fallbackReason;
+      const triggerSeq = Number(st.pendingWakeTriggerSeq) || 0;
       st.pendingWakeReason = null;
+      st.pendingWakeTriggerSeq = 0;
       st.pendingDirectSender = '';
-      void sendWakePromptV2(key, finalReason, scheduledAt, null, prepTicket).catch((error) => log(`[reserved2] 计划唤醒异常 ${key}:`, error?.message ?? error));
+      void sendWakePromptV2(key, finalReason, scheduledAt, null, prepTicket, triggerSeq).catch((error) => log(`[reserved2] 计划唤醒异常 ${key}:`, error?.message ?? error));
     };
     const earlyMs = direct ? Math.max(0, direct.msg.receivedAt + 120 - scheduledAt) : cleanDelay;
     if (earlyMs < cleanDelay && canShortenDirectAtV2(key, st, direct)) {
@@ -1089,7 +1091,11 @@ export function createWakeSchedulerRuntime({
       }
       if (plan.finalReason !== cur) {
         st.pendingWakeReason = plan.finalReason;
+        const upgradedSeq = Number(replay?.seq || direct?.msg?.seq || latest?.seq || 0);
+        if (upgradedSeq > 0) st.pendingWakeTriggerSeq = upgradedSeq;
         log(`[reserved2] 合并窗口内升级唤醒原因 ${key}: ${cur} -> ${plan.finalReason}`);
+      } else if (isDirectWake && Number(latest?.seq || 0) > (Number(st.pendingWakeTriggerSeq) || 0)) {
+        st.pendingWakeTriggerSeq = Number(latest.seq);
       }
       if ((reason === 'fact_check_auto' || cur === 'fact_check_auto') && plan.finalReason !== 'fact_check_auto') {
         rollbackFactCheckAutoCooldown(key, 'fact_check_auto');
@@ -1126,6 +1132,8 @@ export function createWakeSchedulerRuntime({
       st.sleepTimer = null;
     }
     st.pendingWakeReason = reason;
+    const initTrigSeq = Number(replay?.seq || direct?.msg?.seq || latest?.seq || 0);
+    st.pendingWakeTriggerSeq = (!isTimerWakeReason(reason) && initTrigSeq > 0) ? initTrigSeq : 0;
     st.pendingDirectSender = directSender;
     st.pendingWakeFirstAt = useMerge ? firstAt : 0;
     armPendingWakeTimerV2(key, st, targetBatchMs, reason,

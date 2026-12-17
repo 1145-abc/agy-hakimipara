@@ -1217,6 +1217,8 @@ export function startConsoleServerRuntime(deps) {
     }
 
     const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    const isWallpaperWebSiteReq = (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS')
+      && /^\/api\/ui-prefs\/wallpaper\/web-site\/[0-9a-f]{48}(?:\/|$)/i.test(url.pathname);
     const isTrustedPluginOrigin = /^(?:plugin:\/\/agy-hakimipara(?:--|$|[/:])|vscode-webview:\/\/[a-z0-9._-]+$)/i.test(reqOrigin);
     const isSelfLocalOrigin = (() => {
       if (!reqOrigin || reqOrigin === 'null') return false;
@@ -1231,12 +1233,22 @@ export function startConsoleServerRuntime(deps) {
         return false;
       }
     })();
-    if (reqOrigin && !isTrustedPluginOrigin && !isSelfLocalOrigin) {
+    if (reqOrigin && !isTrustedPluginOrigin && !isSelfLocalOrigin && !(isWallpaperWebSiteReq && reqOrigin === 'null')) {
       sendJson({ ok: false, error: 'Origin 不被允许：拒绝跨域访问本机控制台' }, 403);
       return;
     }
 
     if (req.method === 'OPTIONS') {
+      if (isWallpaperWebSiteReq) {
+        res.writeHead(204, {
+          'access-control-allow-origin': '*',
+          'access-control-allow-methods': 'GET, HEAD, OPTIONS',
+          'access-control-allow-headers': 'Range, Content-Type',
+          'x-content-type-options': 'nosniff',
+        });
+        res.end();
+        return;
+      }
       if (isSidecarReq || isTrustedPluginOrigin || isSelfLocalOrigin) {
         const optHeaders = {
           ...(reqOrigin ? { 'access-control-allow-origin': reqOrigin, vary: 'Origin' } : {}),
@@ -1385,6 +1397,19 @@ export function startConsoleServerRuntime(deps) {
         if (asJson) sendJson({ ok: false, error: '头像拉取超时' }, 404);
         else { res.writeHead(404); res.end(); }
       }
+      return;
+    }
+
+    // Web 交互壁纸能力隔离静态站点（sandbox="allow-scripts" 内子资源无控制台令牌，由 192-bit 随机能力令牌与工程目录围栏保护）
+    if (isWallpaperWebSiteReq) {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return;
+      }
+      if (await bridgeRouter(req, res, url, { readBody, sendJson, closedAgentMedia: false, isLoopback })) {
+        return;
+      }
+      sendJson({ ok: false, error: '无效或已过期的 Web 壁纸访问会话' }, 404);
       return;
     }
 

@@ -138,7 +138,7 @@ export function createSnapshotAndNoticesRuntime({
   }
 
   function readThroughSeqV2(st, additional = []) {
-    const cursor = createReadCursor(st);
+    let cursor = createReadCursor(st);
     for (const msg of additional) cursor.add(msg?.seq);
     return cursor.through;
   }
@@ -726,7 +726,7 @@ export function createSnapshotAndNoticesRuntime({
     const maxUnread = bounded('wakeMessageLimit', 12, 1, 100);
     const maxRecent = bounded('wakeRecentLimit', 4, 0, 20);
     const now = Date.now();
-    const cursor = createReadCursor(st);
+    let cursor = createReadCursor(st);
     const newestIncoming = st.unread.findLast(m => m && !m.isSelf);
     const newestAgo = newestIncoming ? describeAge(newestIncoming.time, now) : '';
     const packet = {
@@ -759,8 +759,128 @@ export function createSnapshotAndNoticesRuntime({
       chars = size;
       return true;
     };
+    const resolveWakeTriggerIdx = () => {
+      if (!st.unread.length) return -1;
+      const explicitSeq = Number(opts?.triggerSeq || wakeReasonSeq(opts?.wakeReason) || 0) || 0;
+      if (explicitSeq > 0) {
+        const idx = st.unread.findIndex((m) => m && m.seq === explicitSeq);
+        if (idx >= 0) return idx;
+      }
+      const rawReason = String(opts?.wakeReason || '').trim();
+      if (!rawReason) return -1;
+      const reasonBase = rawReason.split(/[:@]/)[0];
+      if (st.unread.length <= maxUnread) return -1;
+      if (reasonBase === 'atMention') {
+        const selfNick = String(getSelfDisplayName?.() || '').trim();
+        const selfId = String(getSelfUserId?.() || '').trim();
+        const idx = st.unread.findLastIndex((m) => {
+          if (!m || m.isSelf) return false;
+          if (m.quoteTargetIsSelf || m.atSelf) return true;
+          const t = String(m.text || m.plain || '');
+          if (selfNick && t.includes(`@${selfNick}`)) return true;
+          if (selfId && t.includes(`@${selfId}`)) return true;
+          return false;
+        });
+        if (idx >= 0) return idx;
+      } else if (reasonBase === 'poke') {
+        const idx = st.unread.findLastIndex((m) => m && /\[拍一拍\]/.test(String(m.text || '')));
+        if (idx >= 0) return idx;
+      } else if (reasonBase === 'group_increase') {
+        const idx = st.unread.findLastIndex((m) => m && /\[新人入群\]/.test(String(m.text || '')));
+        if (idx >= 0) return idx;
+      } else if (['fact_check', 'fact_check_auto', 'trpg_crit', 'tabletop_host'].includes(reasonBase)) {
+        const idx = st.unread.findLastIndex((m) => m && !m.isSelf);
+        if (idx >= 0) return idx;
+      }
+      // 常规多未读唤醒（积压超过单次窗口）：优先聚焦含最新消息的尾部窗口，避免回复几分钟前的旧消息答非所问
+      if (maxUnread >= 4) {
+        const lastNonSelf = st.unread.findLastIndex((m) => m && !m.isSelf);
+        return lastNonSelf >= 0 ? lastNonSelf : (st.unread.length - 1);
+      }
+      return -1;
+    };
+
+    const fillAnchoredUnreadWindow = (targetTriggerIdx) => {
+      const endExclusive = (st.unread.length - targetTriggerIdx <= maxUnread)
+        ? st.unread.length
+        : Math.min(st.unread.length, targetTriggerIdx + maxUnread);
+      const minStart = Math.max(0, endExclusive - maxUnread);
+      const pickedRev = [];
+      for (let i = endExclusive - 1; i >= minStart; i -= 1) {
+        const item = compactModelMessage(st.unread[i], { now });
+        const nextMsgs = [item, ...pickedRev.slice().reverse()];
+        const actualStart = i;
+        const nextPartial = endExclusive < st.unread.length;
+        const probeCursor = createReadCursor(st);
+        for (let k = 0; k < actualStart; k += 1) probeCursor.add(st.unread[k]?.seq);
+        for (const m of nextMsgs) probeCursor.add(m?.seq);
+        const probePacket = {
+          ...packet,
+          messages: nextMsgs,
+          includedUnreadCount: nextMsgs.length,
+          readThroughSeq: probeCursor.through,
+          partial: nextPartial,
+          ...(actualStart > 0 ? { skippedOlderUnreadCount: actualStart } : {}),
+        };
+        if (JSON.stringify(probePacket).length > maxChars) {
+          if (pickedRev.length === 0) {
+            // 至少尝试保留触发消息本身（若单条仍超限则放弃聚焦回退原逻辑）
+            break;
+          }
+          break;
+        }
+        pickedRev.push(item);
+      }
+      if (!pickedRev.length) return false;
+      const actualStart = endExclusive - pickedRev.length;
+      const skippedOlder = actualStart > 0 ? st.unread.slice(0, actualStart) : [];
+      for (const sm of skippedOlder) cursor.add(sm?.seq);
+      const chronMsgs = pickedRev.reverse();
+      for (const m of chronMsgs) cursor.add(m?.seq);
+      packet.messages = chronMsgs;
+      packet.includedUnreadCount = chronMsgs.length;
+      packet.readThroughSeq = cursor.through;
+      packet.partial = endExclusive < st.unread.length;
+      if (actualStart > 0) {
+        packet.skippedOlderUnreadCount = actualStart;
+        Object.defineProperty(packet, '_skippedUnreadMsgs', {
+          value: skippedOlder,
+          enumerable: false,
+          configurable: true,
+        });
+      }
+      chars = JSON.stringify(packet).length;
+      return true;
+    };
+
     if (v2ToolEnabled('getUnread')) {
-      for (const msg of st.unread.slice(0, maxUnread)) if (!tryAdd('messages', msg)) break;
+      const triggerIdx = resolveWakeTriggerIdx();
+      const shouldFocusTail = triggerIdx >= maxUnread;
+      let anchoredOk = false;
+      if (shouldFocusTail) {
+        anchoredOk = fillAnchoredUnreadWindow(triggerIdx);
+      }
+      if (!anchoredOk) {
+        for (const msg of st.unread.slice(0, maxUnread)) if (!tryAdd('messages', msg)) break;
+        // 若因 maxChars 预算截断导致触发消息被前面的超长卡片挤出，回退聚焦包含触发消息的最新窗口
+        if (triggerIdx >= 0 && triggerIdx < st.unread.length) {
+          const trigSeq = st.unread[triggerIdx]?.seq;
+          const includedTrigger = packet.messages.some((m) => m && m.seq === trigSeq);
+          if (!includedTrigger) {
+            packet.messages = [];
+            packet.includedUnreadCount = 0;
+            packet.readThroughSeq = createReadCursor(st).through;
+            packet.partial = st.unread.length > 0;
+            // 重建干净游标后再聚焦窗口
+            cursor = createReadCursor(st);
+            packet.readThroughSeq = cursor.through;
+            if (!fillAnchoredUnreadWindow(triggerIdx)) {
+              chars = JSON.stringify(packet).length;
+              for (const msg of st.unread.slice(0, maxUnread)) if (!tryAdd('messages', msg)) break;
+            }
+          }
+        }
+      }
     }
     if (v2ToolEnabled('getRecent') && maxRecent > 0) {
       const unread = new Set(st.unread.map((m) => m.seq));

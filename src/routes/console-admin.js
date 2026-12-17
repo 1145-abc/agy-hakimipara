@@ -108,6 +108,8 @@ const DEFAULT_UI_OPTICS = Object.freeze({
   svgScale: 22,
   curvature: 1.00,
   vibrancy: 1.35,
+  frost: 8,
+  cardOpacity: 64,
 });
 
 function clampRoundedNumber(raw, min, max, fallback) {
@@ -127,13 +129,18 @@ function clampFloatNumber(raw, min, max, digits, fallback) {
 function normalizeUiOptics(input = {}, base = DEFAULT_UI_OPTICS) {
   const src = (input && typeof input === 'object' && !Array.isArray(input)) ? input : {};
   const fb = (base && typeof base === 'object' && !Array.isArray(base)) ? base : DEFAULT_UI_OPTICS;
+  const refract = clampFloatNumber(src.refract, 0, 2.2, 2, clampFloatNumber(fb.refract, 0, 2.2, 2, DEFAULT_UI_OPTICS.refract));
+  const inferredFrost = refract < 1.33 ? 8 : (refract < 1.58 ? 5 : 3);
+  const inferredOpacity = refract < 1.33 ? 64 : (refract < 1.58 ? 38 : 22);
   return {
-    refract: clampFloatNumber(src.refract, 0, 2.2, 2, clampFloatNumber(fb.refract, 0, 2.2, 2, DEFAULT_UI_OPTICS.refract)),
+    refract,
     disp: clampFloatNumber(src.disp, 0, 1.0, 2, clampFloatNumber(fb.disp, 0, 1.0, 2, DEFAULT_UI_OPTICS.disp)),
-    rim: clampFloatNumber(src.rim, 0.2, 1.5, 2, clampFloatNumber(fb.rim, 0.2, 1.5, 2, DEFAULT_UI_OPTICS.rim)),
+    rim: clampFloatNumber(src.rim, 0.0, 1.5, 2, clampFloatNumber(fb.rim, 0.0, 1.5, 2, DEFAULT_UI_OPTICS.rim)),
     svgScale: clampRoundedNumber(src.svgScale, 0, 48, clampRoundedNumber(fb.svgScale, 0, 48, DEFAULT_UI_OPTICS.svgScale)),
     curvature: clampFloatNumber(src.curvature, 0.4, 1.8, 2, clampFloatNumber(fb.curvature, 0.4, 1.8, 2, DEFAULT_UI_OPTICS.curvature)),
     vibrancy: clampFloatNumber(src.vibrancy, 0.8, 2.2, 2, clampFloatNumber(fb.vibrancy, 0.8, 2.2, 2, DEFAULT_UI_OPTICS.vibrancy)),
+    frost: clampFloatNumber(src.frost, 0, 16, 1, clampFloatNumber(fb.frost, 0, 16, 1, inferredFrost)),
+    cardOpacity: clampRoundedNumber(src.cardOpacity, 10, 92, clampRoundedNumber(fb.cardOpacity, 10, 92, inferredOpacity)),
   };
 }
 

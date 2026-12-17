@@ -7,16 +7,21 @@
  * - 应用/切换壁纸与播放参数：POST /api/ui-prefs/wallpaper/apply
  * - 自定义本地目录增删：POST /api/ui-prefs/wallpaper/folders
  * - 媒体流（HTTP 206 Range 零缓冲视频流 + MCP 内嵌按块直读）：GET /api/ui-prefs/wallpaper/media
- * - Web 交互壁纸沙盒自包含打包：GET /api/ui-prefs/wallpaper/web-bundle
+ * - Web 交互壁纸能力隔离静态托管：GET /api/ui-prefs/wallpaper/web-entry & /web-site/:capToken/*
+ * - Web 交互壁纸沙盒自包含打包与按需静态资源代理（MCP 内嵌回退）：GET /api/ui-prefs/wallpaper/web-bundle & /web-asset
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
   DEFAULT_WALLPAPER_PREFS,
+  WEB_ASSET_MIMES,
   createWallpaperCatalogManager,
   bundleWebWallpaperHtml,
+  injectWebWallpaperShimIntoHtml,
   normalizeWallpaperPrefs,
+  resolveFencedPath,
   validateCustomWallpaperFolder,
 } from '../wallpaper-engine.js';
 
@@ -24,8 +29,13 @@ const MCP_CHUNK_RAW_BYTES = 512 * 1024; // 每块 512KB 二进制（约 683KB Ba
 const MAX_MCP_CHUNKED_VIDEO_BYTES = 36 * 1024 * 1024; // 内嵌 MCP IPC 直传上限 36MB
 const MCP_WEB_BUNDLE_CHUNK_BYTES = 384 * 1024; // Web 壁纸分块 384KB UTF-8（约 512KB Base64，远离 MCP JSON-RPC 行长上限）
 const MAX_MCP_WEB_BUNDLE_BYTES = 24 * 1024 * 1024; // 内嵌 MCP Web 壁纸分块上限 24MB
+const MAX_MCP_WEB_ASSET_BYTES = 16 * 1024 * 1024; // 内嵌 MCP Web 壁纸按需资源单文件上限 16MB
 const WEB_BUNDLE_CACHE_MAX = 4;
 const WEB_BUNDLE_CACHE_TTL_MS = 2 * 60 * 1000;
+const WEB_SITE_SESSION_MAX = 16;
+const WEB_SITE_SESSION_TTL_MS = 2 * 60 * 60 * 1000;
+const WEB_SITE_PATH_RE = /^\/api\/ui-prefs\/wallpaper\/web-site\/([0-9a-f]{48})(?:\/(.*))?$/i;
+const WEB_SITE_HTML_CSP = "default-src 'self' data: blob: https: http:; script-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https: http:; style-src 'self' 'unsafe-inline' data: blob: https: http:; img-src 'self' data: blob: https: http:; media-src 'self' data: blob: https: http:; font-src 'self' data: blob: https: http:; connect-src 'self' data: blob: https: http:; worker-src 'self' blob:; frame-ancestors 'self' plugin: vscode-webview: file: http://127.0.0.1:* http://localhost:*;";
 
 export function createWallpaperRoutes(ctx) {
   const {
@@ -46,6 +56,173 @@ export function createWallpaperRoutes(ctx) {
     ...(homeDir ? { homeDir } : {}),
   });
   const webBundleCache = new Map();
+  const webSiteSessions = new Map(); // capToken -> { token, itemId, projectDir, entryRelPath, entryAbs, wireProps, title, expiresAt }
+
+  function pruneExpiredWebSiteSessions(now = Date.now()) {
+    for (const [tok, sess] of webSiteSessions.entries()) {
+      if (!sess || sess.expiresAt <= now) webSiteSessions.delete(tok);
+    }
+    while (webSiteSessions.size > WEB_SITE_SESSION_MAX) {
+      const oldest = webSiteSessions.keys().next().value;
+      if (oldest === undefined) break;
+      webSiteSessions.delete(oldest);
+    }
+  }
+
+  function mintWebSiteSession(item) {
+    const projectDir = item?._fs?.projectDir && fs.existsSync(item._fs.projectDir)
+      ? fs.realpathSync(item._fs.projectDir)
+      : '';
+    const entryAbs = item?._fs?.primaryAbs && fs.existsSync(item._fs.primaryAbs)
+      ? fs.realpathSync(item._fs.primaryAbs)
+      : '';
+    if (!projectDir || !entryAbs) return null;
+    const entryRelPath = path.relative(projectDir, entryAbs).replace(/\\/g, '/');
+    if (!entryRelPath || entryRelPath.startsWith('..') || path.isAbsolute(entryRelPath)) return null;
+
+    const now = Date.now();
+    pruneExpiredWebSiteSessions(now);
+    for (const [tok, sess] of webSiteSessions.entries()) {
+      if (sess.itemId === item.id && sess.projectDir === projectDir && sess.entryAbs === entryAbs && sess.expiresAt > now + 60_000) {
+        sess.wireProps = item.wireProps || {};
+        sess.title = item.title || '';
+        sess.expiresAt = now + WEB_SITE_SESSION_TTL_MS;
+        webSiteSessions.delete(tok);
+        webSiteSessions.set(tok, sess);
+        return sess;
+      }
+    }
+    const token = crypto.randomBytes(24).toString('hex');
+    const sess = {
+      token,
+      itemId: item.id,
+      projectDir,
+      entryRelPath,
+      entryAbs,
+      wireProps: item.wireProps || {},
+      title: item.title || '',
+      expiresAt: now + WEB_SITE_SESSION_TTL_MS,
+    };
+    webSiteSessions.set(token, sess);
+    pruneExpiredWebSiteSessions(now);
+    return sess;
+  }
+
+  function encodeUrlRelPath(relPath) {
+    return String(relPath || '')
+      .replace(/\\/g, '/')
+      .replace(/^\/+/, '')
+      .split('/')
+      .filter(Boolean)
+      .map((seg) => encodeURIComponent(seg))
+      .join('/');
+  }
+
+  function decodeUrlRelPath(rawRel) {
+    const clean = String(rawRel || '').replace(/^\/+/, '');
+    if (!clean) return '';
+    const segs = clean.split('/');
+    const decoded = [];
+    for (const seg of segs) {
+      if (!seg) continue;
+      try {
+        decoded.push(decodeURIComponent(seg));
+      } catch {
+        return null;
+      }
+    }
+    return decoded.join('/');
+  }
+
+  function streamFileWithRange(req, res, filePath, {
+    mime = 'application/octet-stream',
+    cacheControl = 'private, no-cache',
+    etagPrefix = 'wp',
+    extraHeaders = null,
+  } = {}) {
+    let st;
+    try { st = fs.statSync(filePath); } catch { st = null; }
+    if (!st || !st.isFile() || st.size < 0) return false;
+
+    const etag = `"${etagPrefix}-${st.size}-${Math.round(st.mtimeMs)}"`;
+    const baseHeaders = {
+      'Content-Type': mime,
+      'Accept-Ranges': 'bytes',
+      ETag: etag,
+      'Cache-Control': cacheControl,
+      'X-Content-Type-Options': 'nosniff',
+      ...(extraHeaders || {}),
+    };
+
+    if (req.headers['if-none-match'] === etag && !req.headers.range) {
+      res.writeHead(304, { ETag: etag, ...(extraHeaders || {}) });
+      res.end();
+      return true;
+    }
+
+    const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range.trim() : '';
+    if (st.size > 0 && rangeHeader && /^bytes=/i.test(rangeHeader)) {
+      const m = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader);
+      if (!m || (!m[1] && !m[2])) {
+        res.writeHead(416, { ...baseHeaders, 'Content-Range': `bytes */${st.size}` });
+        res.end();
+        return true;
+      }
+      let start = m[1] ? Number(m[1]) : 0;
+      let end = m[2] ? Number(m[2]) : (st.size - 1);
+      if (!m[1] && m[2]) {
+        const suffixLen = Number(m[2]);
+        start = Math.max(0, st.size - suffixLen);
+        end = st.size - 1;
+      }
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= st.size || end < start) {
+        res.writeHead(416, { ...baseHeaders, 'Content-Range': `bytes */${st.size}` });
+        res.end();
+        return true;
+      }
+      end = Math.min(end, st.size - 1);
+      const chunkLen = end - start + 1;
+      res.writeHead(206, {
+        ...baseHeaders,
+        'Content-Range': `bytes ${start}-${end}/${st.size}`,
+        'Content-Length': String(chunkLen),
+      });
+      if (req.method === 'HEAD') {
+        res.end();
+        return true;
+      }
+      if (typeof res.on !== 'function') {
+        const buf = Buffer.allocUnsafe(chunkLen);
+        const fd = fs.openSync(filePath, 'r');
+        try { fs.readSync(fd, buf, 0, chunkLen, start); } finally { try { fs.closeSync(fd); } catch {} }
+        res.end(buf);
+        return true;
+      }
+      const stream = fs.createReadStream(filePath, { start, end });
+      stream.on('error', () => { try { res.destroy(); } catch {} });
+      res.on('close', () => { try { stream.destroy(); } catch {} });
+      stream.pipe(res);
+      return true;
+    }
+
+    res.writeHead(200, {
+      ...baseHeaders,
+      'Content-Length': String(st.size),
+    });
+    if (req.method === 'HEAD' || st.size === 0) {
+      res.end();
+      return true;
+    }
+    if (typeof res.on !== 'function') {
+      res.end(fs.readFileSync(filePath));
+      return true;
+    }
+    const stream = fs.createReadStream(filePath);
+    stream.on('error', () => { try { res.destroy(); } catch {} });
+    res.on('close', () => { try { stream.destroy(); } catch {} });
+    stream.pipe(res);
+    return true;
+  }
 
   function getCachedWebBundleBuffer(item) {
     let sig = String(item.id || '');
@@ -308,6 +485,207 @@ export function createWallpaperRoutes(ctx) {
       return true;
     }
 
+    if ((req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') && WEB_SITE_PATH_RE.test(url.pathname)) {
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, {
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+          'Access-Control-Allow-Headers': 'Range, Content-Type',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end();
+        return true;
+      }
+      const m = WEB_SITE_PATH_RE.exec(url.pathname);
+      const capToken = String(m?.[1] || '').toLowerCase();
+      const rawRel = String(m?.[2] || '');
+      const now = Date.now();
+      pruneExpiredWebSiteSessions(now);
+      const sess = webSiteSessions.get(capToken);
+      if (!sess || sess.expiresAt <= now) {
+        sendJson({ ok: false, error: '无效或已过期的 Web 壁纸访问会话' }, 404);
+        return true;
+      }
+      sess.expiresAt = now + WEB_SITE_SESSION_TTL_MS;
+
+      const decodedRel = decodeUrlRelPath(rawRel);
+      if (decodedRel === null) {
+        sendJson({ ok: false, error: '无效的资源路径编码' }, 400);
+        return true;
+      }
+      const wantRel = decodedRel || sess.entryRelPath;
+      let targetAbs = resolveFencedPath(sess.projectDir, wantRel);
+      if (targetAbs) {
+        try {
+          if (fs.statSync(targetAbs).isDirectory()) {
+            targetAbs = resolveFencedPath(sess.projectDir, `${wantRel.replace(/\/+$/, '')}/index.html`);
+          }
+        } catch {
+          targetAbs = null;
+        }
+      }
+      if (!targetAbs) {
+        sendJson({ ok: false, error: '未找到 Web 壁纸静态资源' }, 404);
+        return true;
+      }
+
+      const ext = path.extname(targetAbs).toLowerCase();
+      const isEntryHtml = targetAbs === sess.entryAbs;
+      if (isEntryHtml) {
+        try {
+          const rawHtml = fs.readFileSync(targetAbs, 'utf8');
+          const patched = injectWebWallpaperShimIntoHtml(rawHtml, { wireProps: sess.wireProps }, { srcdocProxy: false });
+          const htmlBuf = Buffer.from(patched, 'utf8');
+          res.writeHead(200, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Content-Length': String(htmlBuf.length),
+            'Cache-Control': 'private, no-cache',
+            'Content-Security-Policy': WEB_SITE_HTML_CSP,
+            'Access-Control-Allow-Origin': '*',
+            'X-Content-Type-Options': 'nosniff',
+            'Referrer-Policy': 'no-referrer',
+          });
+          res.end(req.method === 'HEAD' ? undefined : htmlBuf);
+        } catch (err) {
+          sendJson({ ok: false, error: `Web 壁纸入口读取失败：${err?.message || err}` }, 500, { safeError: true });
+        }
+        return true;
+      }
+
+      const mime = WEB_ASSET_MIMES[ext] || 'application/octet-stream';
+      const served = streamFileWithRange(req, res, targetAbs, {
+        mime,
+        cacheControl: 'private, max-age=300',
+        etagPrefix: 'wpweb',
+        extraHeaders: {
+          'Access-Control-Allow-Origin': '*',
+          'Referrer-Policy': 'no-referrer',
+        },
+      });
+      if (!served) {
+        sendJson({ ok: false, error: 'Web 壁纸静态资源不可读' }, 404);
+      }
+      return true;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/ui-prefs/wallpaper/web-entry') {
+      const wp = readWallpaperState();
+      const { prism } = catalog.scan({ customFolders: wp.customFolders });
+      const reqId = String(url.searchParams.get('id') || '').trim();
+      const item = reqId
+        ? catalog.getItemById(reqId, { customFolders: wp.customFolders })
+        : resolveEffectiveActiveItem(wp, prism);
+      if (!item) {
+        sendJson({ ok: false, error: '未找到对应的 Web 壁纸' }, 404);
+        return true;
+      }
+      if (item.kind !== 'web') {
+        sendJson({ ok: false, error: '所选壁纸不是 Web 网页类型' }, 400);
+        return true;
+      }
+      const sess = mintWebSiteSession(item);
+      if (!sess) {
+        sendJson({ ok: false, error: 'Web 壁纸工程入口文件不可用' }, 404);
+        return true;
+      }
+      const entryUrl = `/api/ui-prefs/wallpaper/web-site/${sess.token}/${encodeUrlRelPath(sess.entryRelPath)}`;
+      sendJson({
+        ok: true,
+        id: item.id,
+        title: item.title,
+        entryUrl,
+      });
+      return true;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/ui-prefs/wallpaper/web-asset') {
+      const wp = readWallpaperState();
+      const { prism } = catalog.scan({ customFolders: wp.customFolders });
+      const reqId = String(url.searchParams.get('id') || '').trim();
+      const rawPath = String(url.searchParams.get('path') || '').trim();
+      if (!rawPath) {
+        sendJson({ ok: false, error: '缺少相对资源路径参数 path' }, 400);
+        return true;
+      }
+      const item = reqId
+        ? catalog.getItemById(reqId, { customFolders: wp.customFolders })
+        : resolveEffectiveActiveItem(wp, prism);
+      if (!item || item.kind !== 'web' || !item._fs?.projectDir || !item._fs?.primaryAbs) {
+        sendJson({ ok: false, error: '未找到对应的 Web 壁纸' }, 404);
+        return true;
+      }
+      const projectDir = fs.existsSync(item._fs.projectDir) ? fs.realpathSync(item._fs.projectDir) : item._fs.projectDir;
+      const entryDir = path.dirname(fs.existsSync(item._fs.primaryAbs) ? fs.realpathSync(item._fs.primaryAbs) : item._fs.primaryAbs);
+      const cleanRel = rawPath.split('#')[0].split('?')[0].replace(/\\/g, '/').trim();
+      const candidates = [cleanRel];
+      try {
+        const dec = decodeURIComponent(cleanRel);
+        if (dec && dec !== cleanRel) candidates.push(dec);
+      } catch {}
+      let targetAbs = null;
+      for (const c of candidates) {
+        if (!c || path.isAbsolute(c) || /^[A-Za-z]:/.test(c)) continue;
+        const relFromEntry = path.relative(projectDir, path.resolve(entryDir, c));
+        const resolved = resolveFencedPath(projectDir, relFromEntry) || resolveFencedPath(projectDir, c);
+        if (resolved) {
+          targetAbs = resolved;
+          break;
+        }
+      }
+      if (!targetAbs) {
+        sendJson({ ok: false, error: '未找到对应的 Web 壁纸相对资源' }, 404);
+        return true;
+      }
+      let st;
+      try { st = fs.statSync(targetAbs); } catch { st = null; }
+      if (!st || !st.isFile() || st.size <= 0) {
+        sendJson({ ok: false, error: 'Web 壁纸资源不可读' }, 404);
+        return true;
+      }
+      const ext = path.extname(targetAbs).toLowerCase();
+      const mime = WEB_ASSET_MIMES[ext] || 'application/octet-stream';
+      const wantChunked = url.searchParams.get('chunked') === '1';
+      const chunkParam = url.searchParams.get('chunk');
+      if (wantChunked || chunkParam !== null) {
+        if (st.size > MAX_MCP_WEB_ASSET_BYTES) {
+          sendJson({ ok: false, tooLargeForMcp: true, bytes: st.size, error: '单张 Web 壁纸资源超过 16MB 限制' });
+          return true;
+        }
+        const totalChunks = Math.max(1, Math.ceil(st.size / MCP_CHUNK_RAW_BYTES));
+        if (chunkParam !== null) {
+          const idx = Number(chunkParam);
+          if (!Number.isInteger(idx) || idx < 0 || idx >= totalChunks) {
+            sendJson({ ok: false, error: '无效的资源分块索引' }, 400);
+            return true;
+          }
+          const offset = idx * MCP_CHUNK_RAW_BYTES;
+          const len = Math.min(MCP_CHUNK_RAW_BYTES, st.size - offset);
+          const sliceBuf = Buffer.allocUnsafe(len);
+          const fd = fs.openSync(targetAbs, 'r');
+          try { fs.readSync(fd, sliceBuf, 0, len, offset); } finally { try { fs.closeSync(fd); } catch {} }
+          sendJson({
+            ok: true,
+            chunk: idx,
+            totalChunks,
+            mimeType: mime,
+            data: sliceBuf.toString('base64'),
+          });
+          return true;
+        }
+        sendJson({
+          ok: true,
+          chunked: true,
+          totalChunks,
+          bytes: st.size,
+          mimeType: mime,
+          ...(totalChunks === 1 ? { inlineData: fs.readFileSync(targetAbs).toString('base64') } : {}),
+        });
+        return true;
+      }
+      streamFileWithRange(req, res, targetAbs, { mime, cacheControl: 'private, max-age=300', etagPrefix: 'wpasset' });
+      return true;
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/ui-prefs/wallpaper/web-bundle') {
       const wp = readWallpaperState();
       const { prism } = catalog.scan({ customFolders: wp.customFolders });
@@ -461,82 +839,11 @@ export function createWallpaperRoutes(ctx) {
       }
 
       // 2. 标准 HTTP / Sidecar 二进制流式传输（支持 HTTP 206 Partial Content 视频拖动与循环）
-      const etag = `"wp-${st.size}-${Math.round(st.mtimeMs)}"`;
-      if (req.headers['if-none-match'] === etag && !req.headers.range) {
-        res.writeHead(304, { ETag: etag });
-        res.end();
-        return true;
-      }
-
-      const baseHeaders = {
-        'Content-Type': target.mime,
-        'Accept-Ranges': 'bytes',
-        ETag: etag,
-        'Cache-Control': slot === 'preview' ? 'private, max-age=300' : 'private, no-cache',
-        'X-Content-Type-Options': 'nosniff',
-      };
-
-      const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range.trim() : '';
-      if (rangeHeader && /^bytes=/i.test(rangeHeader)) {
-        const m = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader);
-        if (!m || (!m[1] && !m[2])) {
-          res.writeHead(416, { ...baseHeaders, 'Content-Range': `bytes */${st.size}` });
-          res.end();
-          return true;
-        }
-        let start = m[1] ? Number(m[1]) : 0;
-        let end = m[2] ? Number(m[2]) : (st.size - 1);
-        if (!m[1] && m[2]) {
-          const suffixLen = Number(m[2]);
-          start = Math.max(0, st.size - suffixLen);
-          end = st.size - 1;
-        }
-        if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= st.size || end < start) {
-          res.writeHead(416, { ...baseHeaders, 'Content-Range': `bytes */${st.size}` });
-          res.end();
-          return true;
-        }
-        end = Math.min(end, st.size - 1);
-        const chunkLen = end - start + 1;
-        res.writeHead(206, {
-          ...baseHeaders,
-          'Content-Range': `bytes ${start}-${end}/${st.size}`,
-          'Content-Length': String(chunkLen),
-        });
-        if (req.method === 'HEAD') {
-          res.end();
-          return true;
-        }
-        if (typeof res.on !== 'function') {
-          const buf = Buffer.allocUnsafe(chunkLen);
-          const fd = fs.openSync(target.filePath, 'r');
-          try { fs.readSync(fd, buf, 0, chunkLen, start); } finally { try { fs.closeSync(fd); } catch {} }
-          res.end(buf);
-          return true;
-        }
-        const stream = fs.createReadStream(target.filePath, { start, end });
-        stream.on('error', () => { try { res.destroy(); } catch {} });
-        res.on('close', () => { try { stream.destroy(); } catch {} });
-        stream.pipe(res);
-        return true;
-      }
-
-      res.writeHead(200, {
-        ...baseHeaders,
-        'Content-Length': String(st.size),
+      streamFileWithRange(req, res, target.filePath, {
+        mime: target.mime,
+        cacheControl: slot === 'preview' ? 'private, max-age=300' : 'private, no-cache',
+        etagPrefix: 'wp',
       });
-      if (req.method === 'HEAD') {
-        res.end();
-        return true;
-      }
-      if (typeof res.on !== 'function') {
-        res.end(fs.readFileSync(target.filePath));
-        return true;
-      }
-      const stream = fs.createReadStream(target.filePath);
-      stream.on('error', () => { try { res.destroy(); } catch {} });
-      res.on('close', () => { try { stream.destroy(); } catch {} });
-      stream.pipe(res);
       return true;
     }
 
