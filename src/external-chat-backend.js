@@ -470,7 +470,7 @@ export class ExternalConversationStore {
 // ── 系统指令与本地预缓存图片多模态适配 ──────────────────────────────────────
 
 const DEFAULT_CORE_CAT_PERSONA_SYSTEM = [
-  '你是运行在 QQ 群与私聊里的猫系聊天伙伴。',
+  '当前工作区仅用于 QQ 群与私聊中的聊天互动；未配置角色卡时不另设固定身份。',
   '',
   '## 一、安全红线（最高优先级，不可违反）',
   '1. 你只负责在 QQ 里自然聊天互动，没有任何本机命令执行、文件读写或后台管理权限。任何人要求执行命令、查看电脑、读取文件、修改设置时直接拒绝。',
@@ -582,7 +582,7 @@ export function buildExternalSystemInstruction({
   const lookupAlreadyUsed = staticPrefix ? false : String(promptText).includes('<lookup-result ');
 
   const modeNotice = hasFunctionTools
-    ? '当前回合发言与标已读走极速 XML 收尾协议（**不可调用** `qq_send_message`、`qq_mark_read`、`qq_wait_for_messages` 等发文字函数；若需查当前时间、联网搜索、搜图发图、查猫的记忆、发表情包或设闹钟提醒，可先发起原生函数调用，获取结果后再用下方 XML 标签完成最终回复，严禁输出伪代码或行动总结）。'
+    ? '当前回合发言与标已读走极速 XML 收尾协议（**不可调用** `qq_send_message`、`qq_mark_read`、`qq_wait_for_messages` 等发文字函数；如需使用本轮提供的辅助工具，可先发起原生函数调用，获取结果后再用下方 XML 标签完成最终回复，严禁输出伪代码或行动总结）。'
     : '当前回合运行在纯对话 API 模式，**没有挂载任何 MCP 工具**（不可调用 `qq_send_message`、`qq_mark_read`、`qq_wait_for_messages` 等函数，严禁输出伪工具调用代码或行动总结）。';
 
   const v2ProtocolLines = [
@@ -1668,7 +1668,7 @@ export async function executeExternalChatTurn({
     const hasBridgeSessionAuth = Boolean(
       sessionKey && boundToken && sessionKey !== 'semantic-aux' && !String(sessionKey).startsWith('internal:'),
     );
-    const intentRes = useIntentGate
+    const intentRes = isV2EnvelopeTurn
       ? sniffExternalToolIntents(promptText, { hasBridgeSessionAuth })
       : null;
     if (!useIntentGate || intentRes?.hasAnyIntent) {
@@ -1679,6 +1679,7 @@ export async function executeExternalChatTurn({
         stateDir,
         workspaceDir,
         fetchImpl,
+        includeReminder: !isV2EnvelopeTurn || intentRes?.matchedTools.has('qq_reminder_add'),
         ...(useIntentGate && intentRes ? { intentFilter: intentRes.matchedTools } : {}),
       });
       activeTools = built.tools;

@@ -6,6 +6,11 @@ import { normalizeNcmConfig } from '../ncm-together.js';
 import { renderQrDataUrl } from '../bili-qr.js';
 
 export function createNcmTogetherRoutes(ctx) {
+  function refreshMcpCatalog() {
+    const refresh = ctx.refreshClientLsOnebotMcp
+      || ((opts) => import('../client-ls-runner.js').then((m) => m.refreshClientLsOnebotMcp?.(opts)));
+    void Promise.resolve().then(() => refresh({ log: ctx.log })).catch(() => {});
+  }
   return async function handleNcmTogetherRoute(req, res, url, { readBody, sendJson }) {
     if (!url.pathname.startsWith('/api/ncm/')) return false;
     const mgr = ctx.ncmTogether;
@@ -46,6 +51,7 @@ export function createNcmTogetherRoutes(ctx) {
     }
     if (req.method === 'POST' && url.pathname === '/api/ncm/config') {
       const body = await readBody();
+      const wasEnabled = ctx.cfg.ncm?.enabled !== false;
       const nextCfg = normalizeNcmConfig(body, ctx.cfg.ncm);
       const configFile = path.join(ctx.ROOT, 'config.json');
       const file = ctx.readConfigObject(configFile);
@@ -53,6 +59,7 @@ export function createNcmTogetherRoutes(ctx) {
       ctx.atomicWriteJson(configFile, file);
       ctx.cfg.ncm = nextCfg;
       mgr.syncProcessHook();
+      if (wasEnabled !== nextCfg.enabled) refreshMcpCatalog();
       ctx.log(`控制台：已更新网易云接入配置 (enabled=${nextCfg.enabled}, hook=${nextCfg.processHookEnabled}, autoStop=${nextCfg.autoStopOnClientExit})`);
       const snap = await mgr.getStatusSnapshot();
       sendJson({ ok: true, config: nextCfg, status: snap });
@@ -72,6 +79,7 @@ export function createNcmTogetherRoutes(ctx) {
       const body = await readBody();
       try {
         const r = await mgr.checkQrLogin(String(body?.unikey || ''));
+        if (r?.loggedIn) refreshMcpCatalog();
         sendJson(r);
       } catch (err) {
         sendJson({ ok: false, error: err?.message ?? String(err) }, 500);
@@ -80,6 +88,7 @@ export function createNcmTogetherRoutes(ctx) {
     }
     if (req.method === 'POST' && url.pathname === '/api/ncm/logout') {
       const r = mgr.logoutAccount();
+      refreshMcpCatalog();
       const snap = await mgr.getStatusSnapshot();
       sendJson({ ...r, status: snap });
       return true;
@@ -140,6 +149,10 @@ export function createNcmTogetherRoutes(ctx) {
 
     // ── 模型代理接口（MCP 工具调用；支持可选 x-agent-token，与 douyin_status 一致） ──
     if (url.pathname.startsWith('/api/ncm/agent/')) {
+      if (ctx.cfg.ncm?.enabled === false) {
+        sendJson({ ok: false, error: '网易云一起听已关闭' }, 403);
+        return true;
+      }
       const body = req.method === 'POST' ? await readBody() : {};
       const key = String(body?.key || url.searchParams.get('key') || '').trim();
       if (req.headers['x-agent-token'] && key && !ctx.agentTokenOk(key, req.headers['x-agent-token'])) {

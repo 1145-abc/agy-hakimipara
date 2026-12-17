@@ -454,6 +454,7 @@ const GROUP_ACTION_TOOL_CATEGORY = new Map([
   ['music_search', 'music'],
   ['ncm_analyze_track', 'music'],
   ['qq_reminder_add', 'reminder'],
+  ['qq_reminder_list', 'reminder'],
   ['qq_reminder_remove', 'reminder'],
   ['qq_send_poke', 'poke'],
   ['wechat_pat', 'poke'],
@@ -536,11 +537,11 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
   qq_reminder_remove: '按 id 删除一条定时闹钟。',
   qq_schedule_view: '查看猫猫今日/明日/昨日的完整生活日程与穿搭安排。',
   qq_schedule_adjust: '临时调整猫猫今日/明日日程或穿搭。',
-  qq_owner_proactive_control: '主人私聊专用：管理主动搭话、休眠与三档催促闹钟。',
+  qq_owner_proactive_control: '主人私聊专用：管理主动关怀与休眠。',
   bili_read_video: '解析 B 站视频（BV/av/bilibili.com/b23.tv/bili2233.cn）标题、UP主、字幕、热评与 3×3 九宫格画面或封面。',
   bili_search_videos: '按关键词搜索 B 站视频列表。',
-  music_listen: '解析网易云/QQ音乐歌曲信息、歌词、热评及试听音频 filePath（供 read_file 原生收听）。',
-  music_search: '在网易云与 QQ 音乐搜索歌曲。',
+  music_listen: '解析歌曲，必要时用 read_file 读取返回的音频。',
+  music_search: '搜索歌曲。',
   qq_share_music: '搜歌并向当前会话发送可播放音乐分享卡片（支持 comment 与 throughSeq）。',
   qq_compose_music: '向 AI 编曲工坊提交结构化乐谱 JSON 后台编译 MIDI 并渲染音频发回当前会话（免角色卡、防聊天刷屏截断）。',
   desktop_hakimi_memory_list: '【仅限IDE编程窗口·聊天会话禁调】无会话key时读共享记忆（聊天请调qq_shared_memory_list）。',
@@ -630,13 +631,13 @@ function detectDefaultBiliAuthActive(c = cfg) {
   }
 }
 
-function detectDefaultNcmActive(c = cfg) {
-  if (c?.ncm?.enabled !== true) return false;
+export function detectDefaultNcmActive(c = cfg, root = ROOT) {
+  if (c?.ncm?.enabled === false) return false;
   if (c?.ncm?.exposeInClientLs === true) return true;
-  if (c?.ncm?.cookie && String(c.ncm.cookie).trim()) return true;
   try {
-    return fs.existsSync(path.join(ROOT, 'state', 'ncm-cookie.json'))
-      || fs.existsSync(path.join(ROOT, 'state', 'ncm-state.json'));
+    // 日志、听感缓存或历史房间落盘不代表当前已登录。
+    const saved = JSON.parse(fs.readFileSync(path.join(root, 'state', 'ncm-together.json'), 'utf8'));
+    return Boolean(String(saved?.cookie || '').trim() && saved?.account && typeof saved.account === 'object');
   } catch {
     return false;
   }
@@ -712,6 +713,7 @@ export function resolveMcpToolRegistrationPolicy(name, {
   douyinActive = BOOT_DOUYIN_ACTIVE,
   biliEnabled = cfg.bilibili?.enabled !== false,
   biliAuthActive = BOOT_BILI_AUTH_ACTIVE,
+  ncmEnabled = cfg.ncm?.enabled !== false,
   ncmActive = BOOT_NCM_ACTIVE,
   remoteTaskActive = BOOT_REMOTE_TASK_ACTIVE,
   groupAdminActive = BOOT_GROUP_ADMIN_ACTIVE,
@@ -740,6 +742,9 @@ export function resolveMcpToolRegistrationPolicy(name, {
     effectiveProfile = 'client_ls_slim';
   }
 
+  if (String(name || '').startsWith('ncm_') && !ncmEnabled) {
+    return { allowed: false, reason: 'ncmPhysicalOff', profile: effectiveProfile };
+  }
   if (name === 'qq_remote_task' && !remoteTaskActive) {
     return { allowed: false, reason: 'remoteTaskPhysicalOff', profile: effectiveProfile };
   }
