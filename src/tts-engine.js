@@ -731,6 +731,34 @@ function composeTtsSignal(signal, timeoutMs = 45_000) {
     : signal;
 }
 
+export async function raceWithAbortSignal(promise, signal, onAbort = null) {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    if (typeof onAbort === 'function') { try { onAbort(); } catch {} }
+    throw createTtsAbortError(signal);
+  }
+  let onAbortHandler = null;
+  try {
+    return await Promise.race([
+      Promise.resolve(promise).catch((err) => {
+        if (signal.aborted) throw createTtsAbortError(signal);
+        throw err;
+      }),
+      new Promise((_, reject) => {
+        onAbortHandler = () => {
+          if (typeof onAbort === 'function') { try { onAbort(); } catch {} }
+          reject(createTtsAbortError(signal));
+        };
+        signal.addEventListener('abort', onAbortHandler, { once: true });
+      }),
+    ]);
+  } finally {
+    if (onAbortHandler) {
+      try { signal.removeEventListener('abort', onAbortHandler); } catch {}
+    }
+  }
+}
+
 // ── Edge-TTS 原生 RFC 6455 WSS 客户端 ────────────────────────────────────────
 function runEdgeWsOnce(text, { voice, rate, pitch, timeoutMs = 15000, signal = null }) {
   return new Promise((resolve, reject) => {
@@ -1115,7 +1143,9 @@ export async function synthesizeDoubaoTts(text, cfg, fetchImpl = proxyAwareFetch
     const msg = parsed?.header?.message ?? parsed?.message ?? rawErr;
     throw new Error(volcanoHint(code, msg) || `豆包语音请求失败 (${res?.status || 'err'}): ${String(msg).slice(0, 160)}`);
   }
-  const raw = await res.text();
+  const raw = await raceWithAbortSignal(res.text(), signal, () => {
+    try { res?.body?.cancel?.(); } catch {}
+  });
 
   const parts = [];
   let firstError = '';
@@ -1173,7 +1203,11 @@ export async function synthesizeGeminiTts(text, cfg, fetchImpl = proxyAwareFetch
     try { errJson = JSON.parse(errText); } catch {}
     throw new Error(`Gemini TTS 请求失败 (${res?.status || 'err'}): ${errJson?.error?.message || errText.slice(0, 160)}`);
   }
-  const json = await res.json().catch(() => null);
+  const json = await raceWithAbortSignal(
+    res.json().catch((err) => { if (isTtsAbortError(err, signal)) throw err; return null; }),
+    signal,
+    () => { try { res?.body?.cancel?.(); } catch {} },
+  );
   const isAudioObj = (o) => o && typeof o === 'object' && o.data && (o.type === 'audio' || String(o.mime_type || o.mimeType || '').startsWith('audio/'));
   const stepParts = [];
   if (Array.isArray(json?.steps)) {
@@ -1255,7 +1289,11 @@ export async function synthesizeGoogleCloudTts(text, cfg, fetchImpl = proxyAware
     try { errJson = JSON.parse(errText); } catch {}
     throw new Error(`Google Cloud TTS 请求失败 (${res?.status || 'err'}): ${errJson?.error?.message || errText.slice(0, 180)}`);
   }
-  const json = await res.json().catch(() => null);
+  const json = await raceWithAbortSignal(
+    res.json().catch((err) => { if (isTtsAbortError(err, signal)) throw err; return null; }),
+    signal,
+    () => { try { res?.body?.cancel?.(); } catch {} },
+  );
   const b64 = String(json?.audioContent || '').trim();
   if (!b64) throw new Error('Google Cloud TTS 响应未包含 audioContent');
   const buffer = Buffer.from(b64, 'base64');
@@ -1328,7 +1366,11 @@ async function readLimitedErrorSnippet(res, maxBytes = 2048) {
   }
 }
 
-async function readLimitedResponseBuffer(res, maxBytes = MAX_TTS_RESPONSE_BYTES, label = 'TTS') {
+async function readLimitedResponseBuffer(res, maxBytes = MAX_TTS_RESPONSE_BYTES, label = 'TTS', signal = null) {
+  if (signal?.aborted) {
+    try { await res?.body?.cancel?.(); } catch {}
+    throw createTtsAbortError(signal);
+  }
   const declaredLen = Number(res?.headers?.get?.('content-length'));
   if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
     try { await res?.body?.cancel?.(); } catch {}
@@ -1340,7 +1382,9 @@ async function readLimitedResponseBuffer(res, maxBytes = MAX_TTS_RESPONSE_BYTES,
     let total = 0;
     try {
       for (;;) {
-        const { done, value } = await reader.read();
+        const { done, value } = await raceWithAbortSignal(reader.read(), signal, () => {
+          try { reader.cancel(); } catch {}
+        });
         if (done) break;
         const part = Buffer.from(value);
         total += part.length;
@@ -1355,7 +1399,9 @@ async function readLimitedResponseBuffer(res, maxBytes = MAX_TTS_RESPONSE_BYTES,
       try { reader.releaseLock?.(); } catch {}
     }
   }
-  const ab = await res.arrayBuffer();
+  const ab = await raceWithAbortSignal(res.arrayBuffer(), signal, () => {
+    try { res?.body?.cancel?.(); } catch {}
+  });
   const buffer = Buffer.from(ab);
   if (buffer.length > maxBytes) {
     throw new Error(`${label} 响应体积超限 (${buffer.length} > ${maxBytes} 字节)`);
@@ -1418,7 +1464,7 @@ export async function synthesizeBreezeTts(text, cfg, fetchImpl = proxyAwareFetch
   if (/(?:text\/html|application\/json|text\/plain|application\/xml|text\/xml)/i.test(respType)) {
     throw new Error(`BreezeBlue TTS 返回非音频内容类型 (${respType})`);
   }
-  const buffer = await readLimitedResponseBuffer(res, MAX_TTS_RESPONSE_BYTES, 'BreezeBlue TTS');
+  const buffer = await readLimitedResponseBuffer(res, MAX_TTS_RESPONSE_BYTES, 'BreezeBlue TTS', signal);
   if (buffer.length < 256) throw new Error('BreezeBlue TTS 返回音频数据过小');
   const detected = detectTtsAudioFormat(buffer, respType, { strict: true });
   if (!detected) {
@@ -1479,7 +1525,7 @@ export async function synthesizeFishDrama3(text, cfg, fetchImpl = proxyAwareFetc
     try { await res?.body?.cancel?.(); } catch {}
     throw new Error(`Fish Audio TTS 返回非音频内容类型 (${respType})`);
   }
-  const buffer = await readLimitedResponseBuffer(res, MAX_TTS_RESPONSE_BYTES, 'Fish Audio TTS');
+  const buffer = await readLimitedResponseBuffer(res, MAX_TTS_RESPONSE_BYTES, 'Fish Audio TTS', signal);
   if (buffer.length < 256) throw new Error('Fish Audio TTS 返回音频数据过小');
   const detected = detectTtsAudioFormat(buffer, respType, { strict: true });
   if (!detected) {
@@ -1517,7 +1563,7 @@ export async function synthesizeOpenAiTts(text, cfg, fetchImpl = proxyAwareFetch
     const errText = await readLimitedErrorSnippet(res, 2048);
     throw new Error(`OpenAI TTS 请求失败 (${res?.status || 'err'}): ${errText.slice(0, 180)}`);
   }
-  const buffer = await readLimitedResponseBuffer(res, MAX_TTS_RESPONSE_BYTES, 'OpenAI TTS');
+  const buffer = await readLimitedResponseBuffer(res, MAX_TTS_RESPONSE_BYTES, 'OpenAI TTS', signal);
   if (buffer.length < 256) throw new Error('OpenAI TTS 返回音频为空');
   const ct = String(res.headers?.get?.('content-type') || '').toLowerCase();
   const detected = detectTtsAudioFormat(buffer, ct, { strict: true });
@@ -1552,7 +1598,7 @@ export async function synthesizeGptSovitsTts(text, cfg, fetchImpl = proxyAwareFe
     const errText = await readLimitedErrorSnippet(res, 2048);
     throw new Error(`GPT-SoVITS 请求失败 (${res?.status || 'err'}): ${errText.slice(0, 180)}`);
   }
-  const buffer = await readLimitedResponseBuffer(res, MAX_TTS_RESPONSE_BYTES, 'GPT-SoVITS TTS');
+  const buffer = await readLimitedResponseBuffer(res, MAX_TTS_RESPONSE_BYTES, 'GPT-SoVITS TTS', signal);
   if (buffer.length < 256) throw new Error('GPT-SoVITS 返回音频为空');
   const ct = String(res.headers?.get?.('content-type') || '').toLowerCase();
   const detected = detectTtsAudioFormat(buffer, ct, { strict: true });

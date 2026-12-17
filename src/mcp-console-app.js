@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { readConsoleHtmlCached } from './console-template-assembler.js';
-import { compactCssPreservingStrings, compactJsPreservingTemplates } from './mcp-console-compactor.js';
+import { compactCssPreservingStrings, compactHtmlPreservingBlocks, compactJsPreservingTemplates } from './mcp-console-compactor.js';
 import { assembleConsoleTemplate } from './console-template-assembler.js';
 /**
  * Antigravity QQ 猫猫官方 MCP App 控制台服务 (src/mcp-console-app.js)
@@ -1047,7 +1047,8 @@ export function buildMcpConsoleHtml() {
 })();
 </script>`;
 
-  let outHtml = rawHtml.replace(/<style>([\s\S]*?)<\/style>/gi, (_m, body) => '<style>\n' + compactCssPreservingStrings(body) + '\n</style>').replace('<head>', () => '<head>\n' + adapterScript);
+  const compactedAdapter = adapterScript.replace(/<script>([\s\S]*?)<\/script>/i, (_m, js) => '<script>\n' + compactJsPreservingTemplates(js) + '\n</script>');
+  let outHtml = compactHtmlPreservingBlocks(rawHtml).replace(/<style>([\s\S]*?)<\/style>/gi, (_m, body) => '<style>\n' + compactCssPreservingStrings(body) + '\n</style>').replace('<head>', () => '<head>\n' + compactedAdapter);
   // 单文件内联打包兼容：将拆分后的 <link rel="stylesheet" href="/styles/*.css"> 与 <script src="/views/*.js"> 全部内联进单文件 HTML，保证 MCP App 零外链自包含。
   outHtml = outHtml.replace(/<link\s+rel="stylesheet"\s+href="\/styles\/([a-z0-9-]+\.css)(?:\?[^"]*)?"\s*\/?>/gi, (_m, fileName) => {
     try {

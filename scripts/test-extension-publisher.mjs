@@ -255,6 +255,9 @@ test('发布前审计与 GitHub MOD 仓库提交流程（单文件自动升级�
         ],
       });
     }
+    if (p === 'repos/LeisureLake/agy-hakimipara/contents/.github/workflows/mods-registry.yml') {
+      return jsonRes(200, { name: 'mods-registry.yml' });
+    }
     if (p === 'repos/LeisureLake/agy-hakimipara/contents/index.json') {
       const b64 = Buffer.from(JSON.stringify(ghState.upstreamIndex, null, 2), 'utf8').toString('base64');
       return jsonRes(200, { content: b64, encoding: 'base64' });
@@ -392,14 +395,14 @@ test('发布前审计与 GitHub MOD 仓库提交流程（单文件自动升级�
   const prCommit = ghState.commits.get(prRes.commitSha);
   const prTree = ghState.trees.get(prCommit.tree);
   const treePaths = prTree.tree.map((x) => x.path);
+  assert.equal(prRes.sourceOnlyPr, true);
   assert.ok(treePaths.includes('extensions/hello-mod/extension.json'));
   assert.ok(treePaths.includes('extensions/hello-mod/index.mjs'));
-  assert.ok(treePaths.includes('packages/hello-mod-v1.0.0.zip'));
-  assert.ok(treePaths.includes('index.json'));
-  assert.ok(treePaths.includes('README.md'));
+  assert.equal(treePaths.includes('packages/hello-mod-v1.0.0.zip'), false, 'zero-conflict PR must not touch binary zip');
+  assert.equal(treePaths.includes('index.json'), false, 'zero-conflict PR must not touch shared index.json');
+  assert.equal(treePaths.includes('README.md'), false, 'zero-conflict PR must not touch shared README.md');
 
-  const indexTreeItem = prTree.tree.find((x) => x.path === 'index.json');
-  const committedIndex = JSON.parse(ghState.blobs.get(indexTreeItem.sha).toString('utf8'));
+  const committedIndex = prRes.computedIndex;
   assert.deepEqual(committedIndex.modules.map((m) => m.id), ['hello-mod', 'ops-ping-doctor']);
 
   // 5. 仓库维护者直推模式 + 同版本号防冲突提示（自动建议 1.0.1）

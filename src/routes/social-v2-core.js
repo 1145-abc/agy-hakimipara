@@ -9,7 +9,7 @@ import {
   parseRouteMessagesList,
 } from './social-v2-route-helpers.js';
 import { createSocialV2WakeAndWaitRoutes } from './social-v2-wake-and-wait.js';
-import { buildAssistantStickerRecord, prepareOutboundV2Messages, raceAutoVoiceWithTimeout, resolveAutoVoiceTimeoutMs } from '../bridge/outbound-reply-pipeline.js';
+import { buildAssistantStickerRecord, hasRecentCrossChannelEcho, prepareOutboundV2Messages, raceAutoVoiceWithTimeout, resolveAutoVoiceTimeoutMs } from '../bridge/outbound-reply-pipeline.js';
 /**
  * 二代自主社交核心配置、读写、主动唤醒与文字/表情交互 HTTP 路由模块 (src/routes/social-v2-core.js)
  */
@@ -659,6 +659,35 @@ export function createSocialV2CoreRoutes(ctx) {
         return true;
       }
       messages = prep.messages;
+      if (body.allowRepeatText !== true && Array.isArray(st?.recentMessages) && st.recentMessages.length > 0) {
+        const nowEchoCheck = Date.now();
+        const nonEchoMessages = messages.filter((m) => !hasRecentCrossChannelEcho(st.recentMessages, m, { targetChannel: 'text', nowMs: nowEchoCheck }));
+        if (nonEchoMessages.length === 0) {
+          let autoMarkedRead = false;
+          let markedCount = 0;
+          if (body.throughSeq !== undefined && body.throughSeq !== null) {
+            try {
+              const reqSeq = ctx.requestedReadThroughSeqV2(st, body, !!req.headers['x-agent-token']);
+              markedCount = ctx.acknowledgeMessagesV2(st, reqSeq);
+              const canAutoFinish = !(ctx.isSleepingConfigV2(st.wakeConfig) && ctx.preSleepWaitBlockedV2(st, key));
+              if (canAutoFinish) {
+                if (!st.wakeConfig.infinite && !st.wakeConfig.sleepUntil) st.wakeConfig.infinite = true;
+                ctx.ensureWakeableV2(st, { key });
+                st.wakeConfig.confirmedAt = Date.now();
+                st.wakeConfig.confirmedBy = 'send_message_voice_echo_skip';
+                ctx.cancelReplyCheckV2(key);
+                ctx.markReadCalledKeys.add(key);
+                autoMarkedRead = true;
+              }
+              ctx.saveSocialV2State({ key });
+            } catch {}
+          }
+          ctx.log(`[tts] ${key} 检测到 20 秒内已发送相同语音条，已拦截重复文字气泡复述`);
+          sendJson({ ok: true, key, sent: 0, failed: 0, deduplicated: true, deduplicatedAgainstVoice: true, skippedEcho: true, markedRead: autoMarkedRead, markedCount });
+          return true;
+        }
+        messages = nonEchoMessages;
+      }
       const kaomojiApplied = prep.kaomojiApplied;
       const kaomojiSkippedByProbability = prep.kaomojiSkippedByProbability;
       const delays = ctx.computeGapsV2(messages, gapMode, gapMs, gaps, sendCfg);
@@ -788,15 +817,26 @@ export function createSocialV2CoreRoutes(ctx) {
             hasReply: Boolean(actualReplyToMessageId),
           });
           if (autoVoiceCheck.convert) {
+            let avGuard = null;
             try {
               const autoVoiceTimeoutMs = resolveAutoVoiceTimeoutMs(ctx.cfg.socialV2?.smartChime, ctx.cfg.socialV2?.voice?.tts);
-              const vRes = await raceAutoVoiceWithTimeout((signal) => ctx.speakVoiceV2(key, messages[0], { signal }), autoVoiceTimeoutMs);
+              const vRes = await raceAutoVoiceWithTimeout((signal, guard) => {
+                avGuard = guard;
+                return ctx.speakVoiceV2(key, messages[0], { signal, autoVoiceGuard: guard, isAutoVoice: true });
+              }, autoVoiceTimeoutMs);
               if (vRes?.ok) {
                 autoVoiceResult = vRes;
                 sentMessages = [messages[0]];
+              } else {
+                avGuard?.markTextFallback?.();
               }
             } catch (vErr) {
-              ctx.log(`[tts] ${key} 自动转语音降级为文字发送（${vErr?.message ?? vErr}）`);
+              if (avGuard?.voiceCommitted) {
+                sentMessages = [messages[0]];
+              } else {
+                avGuard?.markTextFallback?.();
+                ctx.log(`[tts] ${key} 自动转语音降级为文字发送（${vErr?.message ?? vErr}）`);
+              }
             }
           }
         }

@@ -1,4 +1,4 @@
-import { buildAssistantStickerRecord, evaluateContinuationRateLimit, raceAutoVoiceWithTimeout, resolveAutoVoiceTimeoutMs } from './outbound-reply-pipeline.js';
+import { buildAssistantStickerRecord, evaluateContinuationRateLimit, hasRecentCrossChannelEcho, raceAutoVoiceWithTimeout, resolveAutoVoiceTimeoutMs } from './outbound-reply-pipeline.js';
 import { createMuxQueue } from '../mux-queue.js';
 import { loadMonitor } from '../load-monitor.js';
 import { canStreamIncomingReply } from './group-member-reply-resolver.js';
@@ -1043,6 +1043,11 @@ export function createMuxAndNoticeRuntime({
                                 streamed: false,
                               });
                             };
+                            if (bubbles.length > 0 && Array.isArray(stFast?.recentMessages) && stFast.recentMessages.length > 0) {
+                              const nowFastEcho = Date.now();
+                              const nonEchoFast = bubbles.filter((b) => !hasRecentCrossChannelEcho(stFast.recentMessages, b, { targetChannel: 'text', nowMs: nowFastEcho }));
+                              if (nonEchoFast.length < bubbles.length) { log(`[tts] ${key} 极速标签检测到 20 秒内已发相同语音条，已过滤 ${bubbles.length - nonEchoFast.length} 条重复文字气泡`); bubbles.splice(0, bubbles.length, ...nonEchoFast); }
+                            }
                             try {
                               let acceptedTailCnt = 0;
                               if (bubbles.length > 0) {
@@ -1060,9 +1065,10 @@ export function createMuxAndNoticeRuntime({
                                   });
                                   if (autoVoiceCheck.convert) {
                                     if (clock) clock.readyAt ??= Date.now();
+                                    let avGuard = null;
                                     try {
                                       const autoVoiceTimeoutMs = resolveAutoVoiceTimeoutMs(cfg.socialV2?.smartChime, cfg.socialV2?.voice?.tts);
-                                      const vRes = await raceAutoVoiceWithTimeout((signal) => speakVoiceV2(key, bubbles[0], { signal }), autoVoiceTimeoutMs);
+                                      const vRes = await raceAutoVoiceWithTimeout((signal, guard) => { avGuard = guard; return speakVoiceV2(key, bubbles[0], { signal, autoVoiceGuard: guard, isAutoVoice: true }); }, autoVoiceTimeoutMs);
                                       if (vRes?.ok) {
                                         autoVoiceHandled = true;
                                         fastReplyFirstSentAt = Date.now();
@@ -1079,7 +1085,8 @@ export function createMuxAndNoticeRuntime({
                                         });
                                       }
                                     } catch (vErr) {
-                                      log(`[tts] ${key} 极速标签回复自动转语音降级为文字发送（${vErr?.message ?? vErr}）`);
+                                      if (avGuard?.voiceCommitted) { autoVoiceHandled = true; acceptedTailCnt = 1; }
+                                      else { avGuard?.markTextFallback?.(); log(`[tts] ${key} 极速标签回复自动转语音降级为文字发送（${vErr?.message ?? vErr}）`); }
                                     }
                                   }
                                 }

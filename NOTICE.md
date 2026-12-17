@@ -49,10 +49,11 @@ Required Notice:
 
 | 组件 / 资源包 | 许可 | 著作权与来源 |
 | --- | --- | --- |
-| `desktop/`、`sidecars/pet/`、`scripts/setup-desktop.mjs`（哈基米桌面透明置顶悬浮桌宠引擎与 `rig.json` 骨骼配置） | MIT | Copyright (c) 2026 KCFindstr (`github.com/KCFindstr/hagemi-pet-agy` v0.2.5)，与本软件桥接及 **猫的记忆** 三端互通深度融合 |
+| `desktop/`、`sidecars/pet/`、`scripts/setup-desktop.mjs`（哈基米桌面透明置顶悬浮桌宠引擎与 `rig.json` 骨骼配置） | MIT | Copyright (c) 2026 KCFindstr (`github.com/KCFindstr/hagemi-pet-agy` v0.2.5 · B站 `@Shimatsukaze`)，与本软件桥接及 **猫的记忆** 三端互通深度融合 |
 | `sticker-packs` 分支 `packs/crosspet-hagemi-art.tar.gz`（哈基米猫娘 55 主姿态 / 238 张分层立绘与托盘图标，按需独立下载包） | CC BY-NC-SA 4.0 | 主分支 `main` 不打包二进制立绘以保持百 KB 级极速在线更新；用户在控制台桌宠区域按需下载至本地数据目录 `<STATE_DIR>/pet-assets/crosspet-art/`。角色立绘源自 **CrossPet**（© `lokicorvus` 及 CrossPet 贡献者，`github.com/lokicorvus/crosspet`，依 CC BY-NC-SA 4.0 非商用相同方式共享授权）；猫娘人设原作：**B站 `@ZipZipPipe`** |
 | `sticker-packs` 分支 `packs/gemini-neko.tar.gz`（Gemini猫娘 v2.2 按需下载扩展包，54 张） | MIT | Copyright (c) 2026 jiangnanquan (<https://github.com/jiangnanquan/agy-meme>)，完整许可文本随附于归档包内 `LICENSE` |
 | `src/vendor/qrcode.js`（零依赖 QR 矩阵编码器） | MIT | Copyright (c) 2009 Kazuhiko Arase，完整许可文本随附于 `src/vendor/qrcode.LICENSE` |
+| 人格集市（Soul Market）角色卡生态与 YAML 角色卡规范兼容 | MIT | 致谢 `SparkBubble/agy-soul` 与 `SparkBubble/agy-soul-cards`（B站 `@怅星愁满月`）开源角色卡集市生态 |
 | Bilibili 扫码连接与 WBI 接口协议参考 | MIT | 参考致谢 `dsh-bili-whale` (<https://github.com/Alterssss/dsh-bili-whale>) 社区公开接口实践 |
 | 猫的记忆清晰度降级、初遇保留、TTS 短句直出与宿主专注联动理念参考 | MIT | 思路致谢 `SurfCore` (<https://github.com/Mieksido/surfcore>) 记忆保留档位、角色声线保护与桌宠握手理念（独立重写） |
 | GEMINI 桌宠帧动画商店协议与物理交互灵感参考 | MIT / CC BY-NC-SA 4.0（仅在线按需拉取资源时适用） | 帧动画协议致谢 `aboutme-pets` (<https://github.com/hunmer/aboutme-pets>) 与 `dsh-pamper` (<https://github.com/Ai-nice/dsh-pamper/>) 双源降级思路；60fps 拖拽倾角解耦与四档情绪标签灵感致谢 `hagemi-pet-agy` (<https://github.com/KCFindstr/hagemi-pet-agy>) 与 `DesktopGeminiGirl` (<https://github.com/LYW199911/DesktopGeminiGirl>)；仓库默认仅内置自研 Q 版矢量骨骼，第三方 `pets/gemini` 序列帧仅在用户切换外观时按需从上游开源仓库获取（立绘美术原作者归属 `lokicorvus/crosspet`，遵循 CC BY-NC-SA 4.0 非商用署名规范） |

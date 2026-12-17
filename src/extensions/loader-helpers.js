@@ -181,10 +181,16 @@ export function sanitizeSetupGuide(rawGuide) {
         };
       }).filter(Boolean)
     : [];
+  const rawPanelAction = String(rawGuide.panelAction || '').trim();
+  const panelAction = /^[a-zA-Z0-9_-]{1,48}$/.test(rawPanelAction) ? rawPanelAction : '';
+  const panelTitle = String(rawGuide.panelTitle || '').trim().slice(0, 80);
+  const rawPanelHeight = Number(rawGuide.panelHeight);
+  const panelHeight = Number.isFinite(rawPanelHeight) ? Math.max(320, Math.min(1200, Math.round(rawPanelHeight))) : 740;
   return {
     title: String(rawGuide.title || '环境初始化与使用引导').trim().slice(0, 120),
     summary: String(rawGuide.summary || '').trim().slice(0, 500),
     notice: String(rawGuide.notice || '').trim().slice(0, 600),
+    ...(panelAction ? { panelAction, ...(panelTitle ? { panelTitle } : {}), panelHeight } : {}),
     checks,
     steps,
     links,

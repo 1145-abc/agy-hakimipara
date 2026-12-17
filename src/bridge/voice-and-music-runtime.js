@@ -190,19 +190,27 @@ export function createVoiceAndMusicRuntime({
     voiceSendTimes.set(scopeKey, bucket);
   }
 
-  async function sendVoiceV2(key, filePath, { guard = false, audit = true, audio = null, signal = null } = {}) {
-    if (signal?.aborted) throw createAutoVoiceAbortError(signal);
+  async function sendVoiceV2(key, filePath, { guard = false, audit = true, audio = null, signal = null, autoVoiceGuard = null } = {}) {
+    const avGuard = autoVoiceGuard || signal?._autoVoiceGuard || null;
+    const assertNotCancelled = () => {
+      if (signal?.aborted || avGuard?.cancelled || avGuard?.textFallbackCommitted) {
+        throw createAutoVoiceAbortError(signal);
+      }
+    };
+    assertNotCancelled();
     const assertSendAllowed = guard ? captureSendGuard(key, { ai: true }) : null;
     const vc = voiceCfg();
     if (audit) assertOutboundAuditOk(key, `[语音:${path.basename(filePath)}]`);
     let info;
     try {
-      info = await inspectAudio(filePath, { maxBytes: vc.maxBytes, maxSeconds: vc.maxSeconds });
+      info = await inspectAudio(filePath, { maxBytes: vc.maxBytes, maxSeconds: vc.maxSeconds, signal });
     } catch (error) {
+      if (error?.name === 'AbortError' || error?.code === 'AUTO_VOICE_ABORTED' || error?.code === 'AUTO_VOICE_TIMEOUT') throw error;
+      assertNotCancelled();
       throw new Error(`音频检查失败：${error?.message ?? error}`);
     }
     if (!info.ok) throw new Error(`音频不可发送：${info.error}`);
-    if (signal?.aborted) throw createAutoVoiceAbortError(signal);
+    assertNotCancelled();
 
     let processed;
     try {
@@ -211,13 +219,16 @@ export function createVoiceAndMusicRuntime({
         normalize: audio?.normalize === true,
         loudness: audio?.loudness ?? vc.loudness,
         ffmpegPath: vc.ffmpegPath,
+        signal,
       });
     } catch (error) {
+      if (error?.name === 'AbortError' || error?.code === 'AUTO_VOICE_ABORTED' || error?.code === 'AUTO_VOICE_TIMEOUT') throw error;
+      assertNotCancelled();
       throw new Error(`音量处理失败：${error?.message ?? error}`);
     }
     const sendPath = processed.path;
     try {
-      if (signal?.aborted) throw createAutoVoiceAbortError(signal);
+      assertNotCancelled();
       const partsVoice = parsePlatformKey(key);
       if (!partsVoice) throw new Error(`无效会话 key: ${key}`);
       if (partsVoice.platform === 'wechat') {
@@ -230,8 +241,10 @@ export function createVoiceAndMusicRuntime({
       const sendPromise = new Promise((resolve, reject) => { resolveSend = resolve; rejectSend = reject; });
       const sendChain = sendChainFor(key).then(async () => {
         try {
-          if (signal?.aborted) throw createAutoVoiceAbortError(signal);
-          if (typeof signal?._commitAutoVoiceSend === 'function' && !signal._commitAutoVoiceSend()) {
+          assertNotCancelled();
+          if (avGuard) {
+            if (!avGuard.commitVoiceSend()) throw createAutoVoiceAbortError(signal);
+          } else if (typeof signal?._commitAutoVoiceSend === 'function' && !signal._commitAutoVoiceSend()) {
             throw createAutoVoiceAbortError(signal);
           }
           if (assertSendAllowed) assertSendAllowed();

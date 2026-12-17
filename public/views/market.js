@@ -11,6 +11,9 @@ var marketHighlightPluginId;
 var MARKET_TAB_ORDER;
 var HIDDEN_PLUGINS_STORAGE_KEY;
 var extGuideCache;
+var extPanelHtmlCache;
+var __extPanelEntries;
+var __extPanelMsgBound;
 var __lastExtensionsPayload;
 var MARKET_FALLBACK_MODULES;
 var MKT_ICO;
@@ -28,6 +31,9 @@ function ensureMarketVarsInit() {
   if (!Array.isArray(MARKET_TAB_ORDER)) MARKET_TAB_ORDER = ['browse', 'installed', 'source'];
   if (!HIDDEN_PLUGINS_STORAGE_KEY) HIDDEN_PLUGINS_STORAGE_KEY = 'agy-hakimipara-hidden-plugins';
   if (!(extGuideCache instanceof Map)) extGuideCache = new Map();
+  if (!(extPanelHtmlCache instanceof Map)) extPanelHtmlCache = new Map();
+  if (!Array.isArray(__extPanelEntries)) __extPanelEntries = [];
+  if (__extPanelMsgBound === undefined) __extPanelMsgBound = false;
   if (__lastExtensionsPayload === undefined) __lastExtensionsPayload = null;
   if (!modPublishState || typeof modPublishState !== 'object') {
     modPublishState = { currentId: '', lastInspected: null, busy: false };
@@ -539,6 +545,18 @@ function renderSetupGuideHtml(ext, state) {
       )).join('')}</div>`
     : '';
 
+  const panelHtml = guide.panelAction
+    ? `<div class="ext-subpanel u-mt-8">
+      <div class="ext-subpanel-head">
+        <strong>${MKT_ICO.puzzle}${esc(guide.panelTitle || ext.name || id)}</strong>
+        <button type="button" class="small" data-ext-panel-refresh="${id}" data-ext-panel-action="${esc(guide.panelAction)}">${MKT_ICO.refresh}刷新面板</button>
+      </div>
+      <div data-ext-panel-host="${id}" data-ext-panel-action="${esc(guide.panelAction)}" data-ext-panel-height="${Number(guide.panelHeight) || 740}">
+        <div class="meta">正在加载插件交互面板…</div>
+      </div>
+    </div>`
+    : '';
+
   return `<div class="ext-guide-card">
     <div class="ext-subpanel-head">
       <strong>${MKT_ICO.compass}${esc(guide.title || '初始化引导')}</strong>
@@ -546,11 +564,168 @@ function renderSetupGuideHtml(ext, state) {
     </div>
     ${guide.summary ? `<div class="meta">${esc(guide.summary)}</div>` : ''}
     ${guide.notice ? `<div class="ext-guide-notice">${esc(guide.notice)}</div>` : ''}
+    ${panelHtml}
     ${checksHtml ? `<div class="ext-guide-checks">${checksHtml}</div>` : ''}
     ${stepsHtml ? `<div class="ext-guide-steps">${stepsHtml}</div>` : ''}
     ${linksHtml}
     <div class="meta" data-ext-guide-out="${id}" style="white-space:pre-wrap;word-break:break-word"></div>
   </div>`;
+}
+
+async function openExtensionLoopbackUrl(targetUrl) {
+  const cleanUrl = String(targetUrl || '').trim();
+  if (!/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]|::1)(?::\d+)?\//i.test(cleanUrl)) {
+    return { ok: false, error: '仅允许打开本机回环地址' };
+  }
+  try {
+    const br = await api('/api/open-browser', 'POST', { url: cleanUrl });
+    if (br?.ok && (!br.url || br.url === cleanUrl)) {
+      if (typeof showConsoleToast === 'function') showConsoleToast('🌐 已在系统默认浏览器打开本地页面');
+      return { ok: true, url: cleanUrl };
+    }
+  } catch {}
+  let copied = false;
+  try {
+    if (typeof copyTextWithFallback === 'function') copied = await copyTextWithFallback(cleanUrl);
+    else if (navigator?.clipboard?.writeText) {
+      await navigator.clipboard.writeText(cleanUrl);
+      copied = true;
+    }
+  } catch {}
+  try { window.open?.(cleanUrl, '_blank', 'noopener,noreferrer'); } catch {}
+  if (typeof showConsoleToast === 'function') {
+    showConsoleToast(copied ? `🌐 已复制本地地址到剪贴板：${cleanUrl}` : `🌐 请在浏览器打开：${cleanUrl}`);
+  }
+  return { ok: copied, url: cleanUrl, fallback: true };
+}
+
+function ensureExtensionPanelMessageBridge() {
+  ensureMarketVarsInit();
+  if (__extPanelMsgBound || typeof window.addEventListener !== 'function') return;
+  __extPanelMsgBound = true;
+  window.addEventListener('message', (ev) => {
+    const data = ev?.data;
+    if (!data || typeof data !== 'object') return;
+    const type = String(data.type || '');
+    if (type !== 'hakimi-ext-action' && type !== 'hakimi-ext-open-url' && type !== 'hakimi-ext-resize') return;
+    __extPanelEntries = __extPanelEntries.filter((entry) => Boolean(entry?.iframe?.isConnected !== false));
+    const entry = __extPanelEntries.find((item) => item?.iframe?.contentWindow && ev.source === item.iframe.contentWindow);
+    if (!entry) return;
+
+    const replyToIframe = (payload) => {
+      try {
+        entry.iframe.contentWindow?.postMessage(payload, '*');
+      } catch {}
+    };
+
+    if (type === 'hakimi-ext-resize') {
+      const rawH = Number(data.height);
+      if (Number.isFinite(rawH)) {
+        const clampedH = Math.max(320, Math.min(1200, Math.round(rawH)));
+        entry.iframe.style.height = `${clampedH}px`;
+      }
+      return;
+    }
+
+    if (type === 'hakimi-ext-open-url') {
+      void openExtensionLoopbackUrl(data.url).then((res) => {
+        replyToIframe({ type: 'hakimi-ext-open-result', reqId: data.reqId, ok: Boolean(res?.ok), error: res?.error || '' });
+      });
+      return;
+    }
+
+    const action = String(data.action || '').trim();
+    if (!/^[a-zA-Z0-9_-]{1,48}$/.test(action)) {
+      replyToIframe({ type: 'hakimi-ext-result', reqId: data.reqId, ok: false, error: '非法的扩展动作名' });
+      return;
+    }
+    void api('/api/extensions/action', 'POST', {
+      id: entry.extId,
+      action,
+      payload: data.payload,
+    }).then((r) => {
+      replyToIframe({
+        type: 'hakimi-ext-result',
+        reqId: data.reqId,
+        ok: Boolean(r?.ok),
+        result: r?.result,
+        error: r?.error || '',
+      });
+    }).catch((err) => {
+      replyToIframe({
+        type: 'hakimi-ext-result',
+        reqId: data.reqId,
+        ok: false,
+        error: err?.message || String(err),
+      });
+    });
+  });
+}
+
+async function mountExtensionSandboxedPanel(hostEl, { force = false } = {}) {
+  ensureMarketVarsInit();
+  if (!hostEl) return;
+  const extId = String(hostEl.dataset?.extPanelHost || '').trim();
+  const panelAction = String(hostEl.dataset?.extPanelAction || '').trim();
+  if (!extId || !/^[a-zA-Z0-9_-]{1,48}$/.test(panelAction)) return;
+  if (!force && hostEl.dataset.extPanelMounted === '1' && hostEl.querySelector?.('iframe')) return;
+
+  const rawHeight = Number(hostEl.dataset?.extPanelHeight);
+  const panelHeight = Number.isFinite(rawHeight) ? Math.max(320, Math.min(1200, Math.round(rawHeight))) : 740;
+  const cacheKey = `${extId}:${panelAction}`;
+  const reqSeq = String((Number(hostEl.dataset.extPanelSeq || '0') || 0) + 1);
+  hostEl.dataset.extPanelSeq = reqSeq;
+
+  let html = !force ? (extPanelHtmlCache.get(cacheKey) || '') : '';
+  if (!html) {
+    try {
+      const r = await api('/api/extensions/action', 'POST', { id: extId, action: panelAction });
+      if (hostEl.dataset.extPanelSeq !== reqSeq) return;
+      if (!r?.ok) {
+        hostEl.innerHTML = `<div class="meta err">交互面板加载失败：${esc(r?.error || '未知错误')}</div>`;
+        return;
+      }
+      html = typeof r?.result === 'string'
+        ? r.result
+        : (typeof r?.result?.html === 'string' ? r.result.html : '');
+      if (!html) {
+        hostEl.innerHTML = '<div class="meta err">插件未返回有效的交互面板 HTML 内容</div>';
+        return;
+      }
+      if (html.length > 512 * 1024) {
+        hostEl.innerHTML = '<div class="meta err">插件交互面板体积超过 512KB 安全上限，已阻止渲染</div>';
+        return;
+      }
+      extPanelHtmlCache.set(cacheKey, html);
+    } catch (err) {
+      if (hostEl.dataset.extPanelSeq !== reqSeq) return;
+      hostEl.innerHTML = `<div class="meta err">交互面板加载异常：${esc(err?.message || err)}</div>`;
+      return;
+    }
+  }
+
+  const iframe = document.createElement('iframe');
+  iframe.setAttribute('sandbox', 'allow-scripts');
+  iframe.setAttribute('referrerpolicy', 'no-referrer');
+  iframe.setAttribute('title', `${extId} 沙箱交互面板`);
+  if (iframe.style) {
+    iframe.style.width = '100%';
+    iframe.style.height = `${panelHeight}px`;
+    iframe.style.border = '0';
+    iframe.style.borderRadius = '14px';
+    iframe.style.display = 'block';
+    iframe.style.background = 'transparent';
+  }
+  iframe.srcdoc = html;
+  if (typeof hostEl.replaceChildren === 'function') hostEl.replaceChildren(iframe);
+  else {
+    hostEl.innerHTML = '';
+    hostEl.appendChild(iframe);
+  }
+  hostEl.dataset.extPanelMounted = '1';
+  __extPanelEntries = __extPanelEntries.filter((e) => e?.iframe && e.iframe.isConnected !== false && e.extId !== extId);
+  __extPanelEntries.push({ extId, iframe });
+  ensureExtensionPanelMessageBridge();
 }
 
 async function fetchExtensionSetupGuide(extId, { force = false } = {}) {
@@ -583,6 +758,23 @@ async function fetchExtensionSetupGuide(extId, { force = false } = {}) {
 
 function bindSetupGuideEvents(rootEl) {
   if (!rootEl) return;
+  rootEl.querySelectorAll('[data-ext-panel-host]').forEach((hostEl) => {
+    void mountExtensionSandboxedPanel(hostEl);
+  });
+  rootEl.querySelectorAll('[data-ext-panel-refresh]').forEach((btn) => btn.addEventListener('click', () => {
+    const id = btn.dataset.extPanelRefresh || '';
+    const hostEl = rootEl.querySelector(`[data-ext-panel-host="${cssAttrEsc(id)}"]`);
+    if (hostEl) void mountExtensionSandboxedPanel(hostEl, { force: true });
+  }));
+  rootEl.querySelectorAll('a.ext-guide-extlink[href], .ext-guide-links a[href]').forEach((a) => {
+    const rawHref = String(a.getAttribute('href') || '').trim();
+    if (/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]|::1)(?::\d+)?\//i.test(rawHref)) {
+      a.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        void openExtensionLoopbackUrl(rawHref);
+      });
+    }
+  });
   rootEl.querySelectorAll('[data-ext-guide-refresh]').forEach((btn) => btn.addEventListener('click', () => {
     void fetchExtensionSetupGuide(btn.dataset.extGuideRefresh, { force: true });
   }));
@@ -1807,7 +1999,7 @@ async function installLocalExtension(payload) {
   if (!payload || typeof payload !== 'object') return null;
   let finalResult = null;
   await runMarketOperation(async () => {
-    setLocalInstallStatus('正在校验并准备本地插件包…');
+    setLocalInstallStatus(payload.remoteUrl ? '正在拉取并校验远端 / PR 插件包…' : '正在校验并准备本地插件包…');
     let overwrite = false;
     let approvalId = '';
     let r = await postMarketWithProgress('/api/extensions/market/install-local', {
@@ -1886,430 +2078,9 @@ async function handleBrowserFileInstall(fileRecords) {
   }
 }
 
-// ── GitHub MOD 仓库可视化打包、静态审计与一键提交发布台 ─────────────────────
-
-function downloadBase64Zip(fileName, zipBase64) {
-  const cleanName = String(fileName || 'plugin-package.zip').trim();
-  const b64 = String(zipBase64 || '').trim();
-  if (!b64 || typeof document?.createElement !== 'function') return false;
-  const link = document.createElement('a');
-  let objectUrl = '';
-  try {
-    if (typeof atob === 'function' && typeof Blob === 'function' && typeof URL?.createObjectURL === 'function') {
-      const bin = atob(b64);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-      const blob = new Blob([bytes], { type: 'application/zip' });
-      objectUrl = URL.createObjectURL(blob);
-      link.href = objectUrl;
-    } else {
-      link.href = `data:application/zip;base64,${b64}`;
-    }
-    link.download = cleanName;
-    link.style.display = 'none';
-    document.body?.appendChild?.(link);
-    link.click?.();
-    link.remove?.();
-    if (objectUrl) setTimeout(() => { try { URL.revokeObjectURL(objectUrl); } catch {} }, 10_000);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function updateModPublishAuthUi(cfg, verifiedUser = null) {
-  const badge = document.getElementById('modPubAuthBadge');
-  const clearBtn = document.getElementById('modPubClearTokenBtn');
-  const repoInput = document.getElementById('modPubRepo');
-  const modeSelect = document.getElementById('modPubMode');
-  const hintEl = document.getElementById('modPubAuthHint');
-
-  if (repoInput && cfg?.repo && !repoInput.dataset.userEdited) {
-    repoInput.value = cfg.repo;
-  }
-  if (clearBtn) {
-    clearBtn.hidden = !cfg?.hasSavedToken;
-  }
-  if (!badge) return;
-
-  if (verifiedUser?.ok) {
-    badge.className = 'pill g';
-    badge.textContent = `@${verifiedUser.login}${verifiedUser.canDirectPush ? ' · 可直推维护者' : ' · Fork PR 模式'}`;
-    if (modeSelect && verifiedUser.canDirectPush && !modeSelect.dataset.userEdited) {
-      modeSelect.value = 'direct';
-      upgradeMarketDynamicControls(modeSelect.parentElement || modeSelect);
-    }
-    if (hintEl) {
-      hintEl.textContent = verifiedUser.canDirectPush
-        ? `已认证 @${verifiedUser.login}：拥有 ${verifiedUser.repo} 推送权限，可直接推送到 ${verifiedUser.branch || 'mods-registry'} 立即上架，也可发起 PR。`
-        : `已认证 @${verifiedUser.login}：提交时将自动在你的账号下同步 Fork 并向 ${verifiedUser.repo} (${verifiedUser.branch || 'mods-registry'}) 发起 Pull Request。`;
-    }
-    return;
-  }
-
-  const srcMap = {
-    saved: `已保存 Token (${cfg?.maskedToken || '已就绪'})`,
-    'gh-cli': '已自动识别本机 gh CLI 登录态',
-    env: `已识别环境变量 Token (${cfg?.maskedToken || '已就绪'})`,
-    input: '使用当前输入 Token',
-  };
-  if (cfg?.authConfigured) {
-    badge.className = 'pill g';
-    badge.textContent = srcMap[cfg.authSource] || 'GitHub 凭据已就绪';
-  } else {
-    badge.className = 'pill y';
-    badge.textContent = '未配置 Token（可粘贴或用免 Token 网页投稿）';
-  }
-}
-
-function collectModPublishFormPatch() {
-  const name = document.getElementById('modPubName')?.value?.trim() || '';
-  const version = document.getElementById('modPubVersion')?.value?.trim() || '';
-  const module = document.getElementById('modPubModule')?.value || 'ops';
-  const capsuleLabel = document.getElementById('modPubCapsuleLabel')?.value?.trim() || '';
-  const author = document.getElementById('modPubAuthor')?.value?.trim() || '';
-  const license = document.getElementById('modPubLicense')?.value?.trim() || 'MIT';
-  const tagsRaw = document.getElementById('modPubTags')?.value?.trim() || '';
-  const description = document.getElementById('modPubDesc')?.value?.trim() || '';
-  const tags = tagsRaw
-    ? tagsRaw.split(/[,，]+/).map((t) => t.trim()).filter(Boolean)
-    : [];
-  return {
-    ...(name ? { name } : {}),
-    ...(version ? { version } : {}),
-    module,
-    ...(capsuleLabel ? { capsuleLabel } : {}),
-    ...(author ? { author } : {}),
-    ...(license ? { license } : {}),
-    tags,
-    ...(description ? { description } : {}),
-  };
-}
-
-function populateModPublishForm(entry) {
-  if (!entry) return;
-  const setVal = (id, val) => {
-    const el = document.getElementById(id);
-    if (el) el.value = String(val ?? '');
-  };
-  setVal('modPubName', entry.name || entry.id || '');
-  setVal('modPubVersion', entry.version || '1.0.0');
-  setVal('modPubModule', entry.module || 'ops');
-  setVal('modPubCapsuleLabel', entry.capsuleLabel || entry.name || entry.id || '');
-  setVal('modPubAuthor', entry.author || '');
-  setVal('modPubLicense', entry.license || 'MIT');
-  setVal('modPubTags', Array.isArray(entry.tags) ? entry.tags.join(', ') : '');
-  setVal('modPubDesc', entry.description || '');
-  const modSel = document.getElementById('modPubModule');
-  if (modSel) upgradeMarketDynamicControls(modSel.parentElement || modSel);
-}
-
-function renderModPublishAuditResult(data) {
-  const box = document.getElementById('modPubAuditBox');
-  const fixBtn = document.getElementById('modPubAutoFixBtn');
-  if (!box) return;
-  if (!data?.ok) {
-    box.className = 'mod-audit-box is-warn u-mt-8';
-    box.innerHTML = `<strong>读取插件信息失败：</strong>${esc(data?.error || '未知错误')}`;
-    if (fixBtn) fixBtn.hidden = true;
-    return;
-  }
-  const audit = data.audit || { ok: false, errors: [], warnings: [] };
-  const needFix = Boolean(!audit.ok || audit.canAutoFix || data.wasSingleFile);
-  if (fixBtn) {
-    fixBtn.hidden = !needFix;
-  }
-  const sizeKb = ((Number(data.sizeBytes) || 0) / 1024).toFixed(1);
-  const caps = Array.isArray(data.registryEntry?.capabilities) && data.registryEntry.capabilities.length
-    ? data.registryEntry.capabilities.map((c) => `<code>${esc(c)}</code>`).join(' ')
-    : '<span class="pill g">无敏感权限</span>';
-
-  if (audit.ok && !data.wasSingleFile) {
-    const warnHtml = Array.isArray(audit.warnings) && audit.warnings.length
-      ? `<div class="meta u-mt-4">提示：${audit.warnings.map((w) => esc(w)).join('；')}</div>`
-      : '';
-    box.className = 'mod-audit-box is-ok u-mt-8';
-    box.innerHTML = `<div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-        <strong>静态安全与 MOD 仓库规范检查已通过</strong>
-        <span class="meta">包名 <code>${esc(data.zipFileName)}</code> (${sizeKb} KB · ${Array.isArray(data.fileList) ? data.fileList.length : 0} 个文件)</span>
-      </div>
-      <div class="meta u-mt-4">权限声明：${caps} · SHA-256：<code>${esc(String(data.sha256 || '').slice(0, 16))}…</code></div>
-      ${warnHtml}`;
-  } else {
-    const errs = [...(audit.errors || [])];
-    if (data.wasSingleFile) {
-      errs.unshift('当前为单文件 .mjs 脚本，点击右上角「一键补齐规范清单」即可自动升级为包含 extension.json / README.md / LICENSE 的标准目录包');
-    }
-    box.className = 'mod-audit-box is-warn u-mt-8';
-    box.innerHTML = `<strong>待补齐或修复以下项目（提交或导出时勾选自动补齐也可一键处理）：</strong>
-      <ul>${errs.map((e) => `<li>${esc(e)}</li>`).join('')}</ul>`;
-  }
-}
-
-function showModPublishResultBanner(html, isErr = false) {
-  const box = document.getElementById('modPubResultBox');
-  if (!box) return;
-  box.hidden = false;
-  box.className = isErr ? 'mod-pub-result is-err u-mt-10' : 'mod-pub-result u-mt-10';
-  box.innerHTML = html;
-  box.querySelector('[data-mod-pub-refresh-mkt]')?.addEventListener('click', () => {
-    closeModPublishModal();
-    void openExtensionMarket({ tab: 'browse' });
-    void refreshExtensionMarket({ force: true });
-  });
-}
-
-function hideModPublishResultBanner() {
-  const box = document.getElementById('modPubResultBox');
-  if (box) {
-    box.hidden = true;
-    box.innerHTML = '';
-  }
-}
-
-async function inspectModForPublish(extId, { autoFix = false, persistChanges = false, useFormPatch = false } = {}) {
-  ensureMarketVarsInit();
-  const clean = String(extId || modPublishState.currentId || '').trim();
-  if (!clean) return null;
-  modPublishState.currentId = clean;
-  hideModPublishResultBanner();
-  const auditBox = document.getElementById('modPubAuditBox');
-  if (auditBox) {
-    auditBox.className = 'mod-audit-box u-mt-8';
-    auditBox.innerHTML = '<span class="meta">正在对插件执行静态权限、敏感凭据与打包规范检查…</span>';
-  }
-  const patch = useFormPatch ? collectModPublishFormPatch() : null;
-  const r = await api('/api/extensions/market/publish-inspect', 'POST', {
-    id: clean,
-    patch,
-    autoFix,
-    persistChanges,
-  });
-  if (r?.ok) {
-    modPublishState.lastInspected = r;
-    if (!useFormPatch || autoFix) {
-      populateModPublishForm(r.registryEntry);
-    }
-    if (r.publishConfig) {
-      updateModPublishAuthUi(r.publishConfig);
-    }
-    if (r.diskChanged) {
-      await refreshAfterMarketChange(r, [clean]);
-    }
-  }
-  renderModPublishAuditResult(r);
-  return r;
-}
-
-function getPublishableInstalledPlugins() {
-  const all = [...(window.__installedExtensionsMap instanceof Map ? window.__installedExtensionsMap.values() : [])]
-    .filter((ext) => isPublishablePluginItem(ext));
-  all.sort((a, b) => {
-    const aLocal = a.source !== 'market' ? 0 : 1;
-    const bLocal = b.source !== 'market' ? 0 : 1;
-    if (aLocal !== bLocal) return aLocal - bLocal;
-    return String(a.id).localeCompare(String(b.id));
-  });
-  return all;
-}
-
-async function openModPublishModal(preferredId = '') {
-  ensureMarketVarsInit();
-  if (window.__installedExtensionsMap.size === 0) {
-    await refreshExtensionMarket({ force: false });
-  }
-  const candidates = getPublishableInstalledPlugins();
-  if (!candidates.length) {
-    await uiAlert('当前尚未安装可提交的扩展插件。\n\n请先点击「本地安装插件」导入你的插件，或在「源与开发」生成本地插件模板。');
-    return;
-  }
-
-  const targetId = candidates.some((c) => c.id === preferredId)
-    ? preferredId
-    : candidates[0].id;
-
-  const sel = document.getElementById('modPubPluginSelect');
-  if (sel) {
-    sel.innerHTML = candidates.map((ext) => {
-      const tag = ext.source === 'market' ? '商店已装' : '本地扩展';
-      return `<option value="${esc(ext.id)}"${ext.id === targetId ? ' selected' : ''}>[${tag}] ${esc(ext.name || ext.id)} (${esc(ext.id)} · v${esc(ext.version || '1.0.0')})</option>`;
-    }).join('');
-  }
-
-  const ov = document.getElementById('modPublishModalOverlay');
-  if (ov) {
-    upgradeMarketDynamicControls(ov);
-    ov.classList.add('open');
-  }
-  await inspectModForPublish(targetId, { autoFix: false, persistChanges: false, useFormPatch: false });
-}
-
-function closeModPublishModal() {
-  document.getElementById('modPublishModalOverlay')?.classList?.remove('open');
-}
-
-async function exportModZipPackage({ openIssuePage = false } = {}) {
-  ensureMarketVarsInit();
-  const id = document.getElementById('modPubPluginSelect')?.value || modPublishState.currentId;
-  if (!id || modPublishState.busy) return null;
-  modPublishState.busy = true;
-  const btn = document.getElementById(openIssuePage ? 'modPubWebIssueBtn' : 'modPubExportZipBtn');
-  if (btn) btn.disabled = true;
-  try {
-    const patch = collectModPublishFormPatch();
-    const r = await api('/api/extensions/market/export', 'POST', {
-      id,
-      patch,
-      autoFix: true,
-      persistChanges: true,
-    });
-    if (!r?.ok) {
-      await uiAlert(r?.error || '导出安装包失败');
-      return null;
-    }
-    renderModPublishAuditResult({
-      ok: true,
-      zipFileName: r.fileName,
-      sizeBytes: r.sizeBytes,
-      sha256: r.sha256,
-      fileList: modPublishState.lastInspected?.fileList || [],
-      registryEntry: r.registryEntry,
-      audit: r.audit,
-    });
-    if (r.audit && !r.audit.ok) {
-      await uiAlert(`导出前静态安全检查存在未通过项：\n• ${r.audit.errors.join('\n• ')}`);
-      return r;
-    }
-    downloadBase64Zip(r.fileName, r.zipBase64);
-    if (openIssuePage && r.issueFallbackUrl) {
-      try {
-        window.open?.(r.issueFallbackUrl, '_blank', 'noopener,noreferrer');
-      } catch {}
-      showModPublishResultBanner(
-        `已导出标准包 <code>${esc(r.fileName)}</code>，请在新打开的 GitHub 投稿页面将 <code>.zip</code> 拖入正文中提交：<a href="${esc(r.issueFallbackUrl)}" target="_blank" rel="noopener noreferrer" style="font-weight:600;margin-left:6px">点此打开 GitHub 投稿页 ↗</a>`,
-      );
-    } else {
-      showConsoleToast(`已导出标准插件包 ${r.fileName}`);
-    }
-    await refreshExtensionMarket({ force: false });
-    return r;
-  } finally {
-    modPublishState.busy = false;
-    if (btn) btn.disabled = false;
-  }
-}
-
-async function verifyModGithubAuth() {
-  const btn = document.getElementById('modPubVerifyBtn');
-  const githubToken = document.getElementById('modPubTokenInput')?.value?.trim() || '';
-  const repo = document.getElementById('modPubRepo')?.value?.trim() || '';
-  const remember = Boolean(document.getElementById('modPubRememberToken')?.checked);
-  if (btn) btn.disabled = true;
-  try {
-    const r = await api('/api/extensions/market/publish-verify', 'POST', { githubToken, repo });
-    if (!r?.ok) {
-      await uiAlert(r?.error || 'GitHub 认证校验失败');
-      return r;
-    }
-    if (remember && githubToken) {
-      const savedCfg = await api('/api/extensions/market/publish-config', 'POST', { repo, githubToken });
-      updateModPublishAuthUi(savedCfg, r);
-      const tokenEl = document.getElementById('modPubTokenInput');
-      if (tokenEl) tokenEl.value = '';
-    } else {
-      updateModPublishAuthUi(null, r);
-    }
-    showConsoleToast(`GitHub 账号 @${r.login} 验证成功${r.canDirectPush ? '（可直推 mods-registry）' : '（将通过 Fork 发起 PR）'}`);
-    return r;
-  } finally {
-    if (btn) btn.disabled = false;
-  }
-}
-
-async function submitModToGithub({ allowVersionBumpPrompt = true } = {}) {
-  ensureMarketVarsInit();
-  const id = document.getElementById('modPubPluginSelect')?.value || modPublishState.currentId;
-  if (!id || modPublishState.busy) return null;
-  modPublishState.busy = true;
-  const submitBtn = document.getElementById('modPubSubmitBtn');
-  if (submitBtn) submitBtn.disabled = true;
-  hideModPublishResultBanner();
-
-  try {
-    const mode = document.getElementById('modPubMode')?.value === 'direct' ? 'direct' : 'pr';
-    const repo = document.getElementById('modPubRepo')?.value?.trim() || '';
-    const githubToken = document.getElementById('modPubTokenInput')?.value?.trim() || '';
-    const rememberToken = Boolean(document.getElementById('modPubRememberToken')?.checked);
-    const patch = collectModPublishFormPatch();
-
-    const r = await api('/api/extensions/market/publish-github', 'POST', {
-      id,
-      mode,
-      repo,
-      patch,
-      autoFix: true,
-      githubToken,
-      rememberToken,
-    });
-
-    if (r?.needVersionBump && r?.suggestedVersion && allowVersionBumpPrompt) {
-      const okBump = await uiConfirm(
-        `${r.error}\n\n是否自动将版本号升级为 v${r.suggestedVersion} 并立即提交？`,
-      );
-      if (okBump) {
-        const verInput = document.getElementById('modPubVersion');
-        if (verInput) verInput.value = r.suggestedVersion;
-        modPublishState.busy = false;
-        if (submitBtn) submitBtn.disabled = false;
-        return submitModToGithub({ allowVersionBumpPrompt: false });
-      }
-    }
-
-    if (!r?.ok) {
-      if (r?.audit) {
-        renderModPublishAuditResult({
-          ok: true,
-          zipFileName: `${id}-v${patch.version || '1.0.0'}.zip`,
-          sizeBytes: 0,
-          sha256: '',
-          fileList: [],
-          registryEntry: patch,
-          audit: r.audit,
-        });
-      }
-      showModPublishResultBanner(`<strong>提交未成功：</strong>${esc(r?.error || '未知错误')}`, true);
-      return r;
-    }
-
-    if (rememberToken && githubToken) {
-      const tokenEl = document.getElementById('modPubTokenInput');
-      if (tokenEl) tokenEl.value = '';
-    }
-
-    await refreshAfterMarketChange(r, [id], { force: r.mode === 'direct' });
-    await inspectModForPublish(id, { autoFix: false, persistChanges: false, useFormPatch: false });
-
-    if (r.mode === 'direct') {
-      showModPublishResultBanner(
-        `<strong>已直接发布上架至 <code>${esc(r.repo)}@${esc(r.branch)}</code>！</strong><br>`
-        + `提交记录：<a href="${esc(r.commitUrl)}" target="_blank" rel="noopener noreferrer" style="font-weight:600">${esc(String(r.commitSha || '').slice(0, 7))} ↗</a>`
-        + ` · <button type="button" class="small primary" data-mod-pub-refresh-mkt="1" style="margin-left:6px">立即回商店查看</button>`,
-      );
-    } else {
-      showModPublishResultBanner(
-        `<strong>${esc(r.message || '已发起 MOD 投稿 Pull Request！')}</strong><br>`
-        + `PR 地址：<a href="${esc(r.prUrl)}" target="_blank" rel="noopener noreferrer" style="font-weight:600">点击在 GitHub 查看 PR #${esc(r.prNumber)} ↗</a>`,
-      );
-    }
-    showConsoleToast(r.message || `已提交 ${id} 到 GitHub MOD 仓库`);
-    return r;
-  } catch (err) {
-    showModPublishResultBanner(`<strong>提交异常：</strong>${esc(err?.message || String(err))}`, true);
-    return null;
-  } finally {
-    modPublishState.busy = false;
-    if (submitBtn) submitBtn.disabled = false;
-  }
+function isRemoteExtensionSpecClient(raw) {
+  const txt = String(raw || '').trim();
+  return /^(?:pr\s*[:#]?\s*\d+|#\d+|[a-z]+:\/\/)/i.test(txt);
 }
 
 async function openExtensionMarket({ tab = 'browse', module = '', highlightId = '' } = {}) {
@@ -2328,8 +2099,7 @@ window.refreshExtensionMarket = refreshExtensionMarket;
 window.uninstallMarketExtension = uninstallMarketExtension;
 window.installLocalExtension = installLocalExtension;
 window.openLocalInstallModal = openLocalInstallModal;
-window.openModPublishModal = openModPublishModal;
-window.submitModToGithub = submitModToGithub;
+window.isRemoteExtensionSpecClient = isRemoteExtensionSpecClient;
 window.renderMarketPage = renderMarketPage;
 window.setMarketTab = setMarketTab;
 
@@ -2373,13 +2143,17 @@ document.getElementById('localInstallDirInput')?.addEventListener?.('change', (e
   if (files.length) void handleBrowserFileInstall(files.map((file) => ({ relPath: file.webkitRelativePath || file.name, file })));
 });
 document.getElementById('localInstallByPathBtn')?.addEventListener?.('click', () => {
-  const localPath = document.getElementById('localInstallPathInput')?.value?.trim() || '';
-  if (!localPath) {
-    setLocalInstallStatus('请先输入本机插件文件夹、.zip 或 .mjs 的完整路径', true);
+  const specVal = document.getElementById('localInstallPathInput')?.value?.trim() || '';
+  if (!specVal) {
+    setLocalInstallStatus('请输入本机路径、pr:编号（如 pr:78）或 GitHub/HTTPS 插件链接', true);
     return;
   }
   const overrides = collectLocalInstallModalOverrides();
-  void installLocalExtension({ localPath, ...overrides });
+  if (isRemoteExtensionSpecClient(specVal)) {
+    void installLocalExtension({ remoteUrl: specVal, ...overrides });
+  } else {
+    void installLocalExtension({ localPath: specVal, ...overrides });
+  }
 });
 
 const __localDropZone = document.getElementById('localInstallDropZone');
@@ -2409,54 +2183,6 @@ if (__localDropZone) {
     }
   });
 }
-
-// GitHub MOD 发布台弹窗事件绑定
-document.getElementById('modPubCloseTopBtn')?.addEventListener?.('click', closeModPublishModal);
-document.getElementById('modPubCancelBtn')?.addEventListener?.('click', closeModPublishModal);
-document.getElementById('modPublishModalOverlay')?.addEventListener?.('click', (ev) => {
-  if (ev.target?.id === 'modPublishModalOverlay') closeModPublishModal();
-});
-document.getElementById('modPubPluginSelect')?.addEventListener?.('change', (ev) => {
-  const nextId = ev.target?.value || '';
-  if (nextId) void inspectModForPublish(nextId, { autoFix: false, persistChanges: false, useFormPatch: false });
-});
-document.getElementById('modPubReinspectBtn')?.addEventListener?.('click', () => {
-  const curId = document.getElementById('modPubPluginSelect')?.value || modPublishState?.currentId || '';
-  if (curId) void inspectModForPublish(curId, { autoFix: false, persistChanges: false, useFormPatch: true });
-});
-document.getElementById('modPubAutoFixBtn')?.addEventListener?.('click', async () => {
-  const curId = document.getElementById('modPubPluginSelect')?.value || modPublishState?.currentId || '';
-  if (!curId) return;
-  const r = await inspectModForPublish(curId, { autoFix: true, persistChanges: true, useFormPatch: true });
-  if (r?.ok) {
-    showConsoleToast(`已为 ${curId} 自动补齐标准目录清单与权限声明`);
-  }
-});
-document.getElementById('modPubRepo')?.addEventListener?.('input', (ev) => {
-  if (ev.target?.dataset) ev.target.dataset.userEdited = '1';
-});
-document.getElementById('modPubMode')?.addEventListener?.('change', (ev) => {
-  if (ev.target?.dataset) ev.target.dataset.userEdited = '1';
-});
-document.getElementById('modPubVerifyBtn')?.addEventListener?.('click', () => {
-  void verifyModGithubAuth();
-});
-document.getElementById('modPubClearTokenBtn')?.addEventListener?.('click', async () => {
-  const r = await api('/api/extensions/market/publish-config', 'POST', { clearToken: true });
-  if (r?.ok) {
-    updateModPublishAuthUi(r);
-    showConsoleToast('已清除本机保存的 GitHub Token');
-  }
-});
-document.getElementById('modPubExportZipBtn')?.addEventListener?.('click', () => {
-  void exportModZipPackage({ openIssuePage: false });
-});
-document.getElementById('modPubWebIssueBtn')?.addEventListener?.('click', () => {
-  void exportModZipPackage({ openIssuePage: true });
-});
-document.getElementById('modPubSubmitBtn')?.addEventListener?.('click', () => {
-  void submitModToGithub({ allowVersionBumpPrompt: true });
-});
 
 const __marketSourcePill = document.getElementById('marketSourcePill');
 if (__marketSourcePill) {

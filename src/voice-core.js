@@ -161,7 +161,20 @@ export function safeJoinLibrary(voiceDir, relPath) {
  * ffprobe 探测（时长/编码/sampleRate/channels）。
  * 结果写临时文件回传，stdout/stderr 一律 ignore（受限沙箱下 pipe 会 EPERM）。
  */
-export async function probeAudio(file, { ffprobePath = 'ffprobe', timeoutMs = 10000, tmpDir = null } = {}) {
+function createVoiceCoreAbortError(signal) {
+  const reason = signal?.reason;
+  if (reason instanceof Error) {
+    if (!reason.code) reason.code = 'AUTO_VOICE_ABORTED';
+    return reason;
+  }
+  const err = new Error(typeof reason === 'string' && reason ? reason : '语音处理已取消');
+  err.name = 'AbortError';
+  err.code = 'AUTO_VOICE_ABORTED';
+  return err;
+}
+
+export async function probeAudio(file, { ffprobePath = 'ffprobe', timeoutMs = 10000, tmpDir = null, signal = null } = {}) {
+  if (signal?.aborted) return { ok: false, aborted: true, reason: 'aborted' };
   const dirs = [tmpDir, path.join(os.tmpdir(), 'voice-probe')].filter(Boolean);
   let dir = null;
   for (const d of dirs) {
@@ -171,6 +184,7 @@ export async function probeAudio(file, { ffprobePath = 'ffprobe', timeoutMs = 10
 
   const outFile = path.join(dir, `p-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`);
   const run = () => new Promise((resolve) => {
+    if (signal?.aborted) { resolve({ code: -3, aborted: true, error: 'aborted' }); return; }
     let child;
     try {
       child = spawn(ffprobePath, [
@@ -183,13 +197,27 @@ export async function probeAudio(file, { ffprobePath = 'ffprobe', timeoutMs = 10
       resolve({ code: -1, error: `ffprobe 启动失败：${error?.message ?? error}` });
       return;
     }
-    const timer = setTimeout(() => { try { child.kill(); } catch {} resolve({ code: -2, error: 'ffprobe 超时' }); }, timeoutMs);
-    child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, error: `ffprobe 不可用：${e.message}` }); });
-    child.on('close', (code) => { clearTimeout(timer); resolve({ code }); });
+    let settled = false;
+    let onAbort = null;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (signal && onAbort) { try { signal.removeEventListener('abort', onAbort); } catch {} }
+      resolve(val);
+    };
+    const timer = setTimeout(() => { try { child.kill(); } catch {} finish({ code: -2, error: 'ffprobe 超时' }); }, timeoutMs);
+    if (signal) {
+      onAbort = () => { try { child.kill(); } catch {} finish({ code: -3, aborted: true, error: 'aborted' }); };
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    child.on('error', (e) => finish({ code: -1, error: `ffprobe 不可用：${e.message}` }));
+    child.on('close', (code) => finish({ code }));
   });
 
   try {
     const res = await run();
+    if (res.aborted || signal?.aborted) return { ok: false, aborted: true, reason: 'aborted' };
     if (res.error) return { ok: false, reason: res.error };
     let raw = '';
     try { raw = fs.readFileSync(outFile, 'utf8'); }
@@ -217,8 +245,10 @@ export async function probeAudio(file, { ffprobePath = 'ffprobe', timeoutMs = 10
 export async function inspectAudio(file, {
   maxBytes = DEFAULT_MAX_BYTES,
   maxSeconds = DEFAULT_MAX_SECONDS,
-  ffprobePath = process.env.FFPROBE_PATH || 'ffprobe'
+  ffprobePath = process.env.FFPROBE_PATH || 'ffprobe',
+  signal = null,
 } = {}) {
+  if (signal?.aborted) throw createVoiceCoreAbortError(signal);
   const warnings = [];
   let st;
   try { st = fs.statSync(file); } catch (error) { return { ok: false, error: `文件不存在或不可读：${error?.message ?? error}` }; }
@@ -230,7 +260,8 @@ export async function inspectAudio(file, {
   if (SILK_EXTS.has(path.extname(file).toLowerCase())) {
     return { ok: true, size: st.size, duration: null, codec: 'silk', formatName: 'silk', warnings };
   }
-  const p = await probeAudio(file, { ffprobePath });
+  const p = await probeAudio(file, { ffprobePath, signal });
+  if (p.aborted || signal?.aborted) throw createVoiceCoreAbortError(signal);
   if (!p.ok) {
     warnings.push(`无法探测时长（${p.reason}）：将不做时长校验，直接交给网关`);
     return { ok: true, size: st.size, duration: null, codec: '', formatName: '', warnings };
@@ -442,8 +473,10 @@ export async function processAudioVolume(file, {
   loudness = 'normal',
   tmpDir = null,
   ffmpegPath = null,
-  timeoutMs = 120000
+  timeoutMs = 120000,
+  signal = null,
 } = {}) {
+  if (signal?.aborted) throw createVoiceCoreAbortError(signal);
   // 参数校验统一交给 resolveAudioProcessing（单一入口，避免两处规则漂移）
   const plan = resolveAudioProcessing({ volume, normalize, loudness });
 
@@ -469,39 +502,51 @@ export async function processAudioVolume(file, {
     : [`volume=${plan.volume}`];
   const args = ['-hide_banner', '-loglevel', 'error', '-y', '-i', file, '-af', filters.join(','), '-ac', '1', outPath];
 
-  const run = () => new Promise((resolve) => {
+  const spawnFfmpegWithAbort = (ffArgs) => new Promise((resolve) => {
+    if (signal?.aborted) { resolve({ code: -3, aborted: true, error: 'aborted' }); return; }
     let child;
     try {
-      child = spawn(ffmpeg, args, { windowsHide: true, stdio: 'ignore' });
+      child = spawn(ffmpeg, ffArgs, { windowsHide: true, stdio: 'ignore' });
     } catch (error) {
       resolve({ code: -1, error: `ffmpeg 启动失败：${error?.message ?? error}` });
       return;
     }
-    const timer = setTimeout(() => { try { child.kill(); } catch {} resolve({ code: -2, error: 'ffmpeg 超时' }); }, timeoutMs);
-    child.on('error', (e) => {
+    let settled = false;
+    let onAbort = null;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
-      resolve({ code: -1, error: e.code === 'ENOENT' ? '找不到 ffmpeg（请设置 FFMPEG_PATH 或在 config.json 里指定 socialV2.voice.ffmpegPath）' : `ffmpeg 不可用：${e.message}` });
-    });
-    child.on('close', (code) => { clearTimeout(timer); resolve({ code }); });
+      if (signal && onAbort) { try { signal.removeEventListener('abort', onAbort); } catch {} }
+      resolve(val);
+    };
+    const timer = setTimeout(() => { try { child.kill(); } catch {} finish({ code: -2, error: 'ffmpeg 超时' }); }, timeoutMs);
+    if (signal) {
+      onAbort = () => { try { child.kill(); } catch {} finish({ code: -3, aborted: true, error: 'aborted' }); };
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    child.on('error', (e) => finish({
+      code: -1,
+      error: e.code === 'ENOENT' ? '找不到 ffmpeg（请设置 FFMPEG_PATH 或在 config.json 里指定 socialV2.voice.ffmpegPath）' : `ffmpeg 不可用：${e.message}`,
+    }));
+    child.on('close', (code) => finish({ code }));
   });
 
-  let res = await run();
+  let res = await spawnFfmpegWithAbort(args);
+  if (res.aborted || signal?.aborted) {
+    try { fs.unlinkSync(outPath); } catch {}
+    throw createVoiceCoreAbortError(signal);
+  }
   // 原扩展名可能没有可用编码器（如 .amr/.silk 只读）→ 退回 wav 再试一次
   if ((res.error || res.code !== 0 || !fs.existsSync(outPath)) && ext && ext.toLowerCase() !== '.wav') {
     const wavPath = outPath.replace(/\.[^.]+$/, '.wav');
     const wavArgs = ['-hide_banner', '-loglevel', 'error', '-y', '-i', file, '-af', filters.join(','), '-ac', '1', wavPath];
-    res = await new Promise((resolve) => {
-      let child;
-      try {
-        child = spawn(ffmpeg, wavArgs, { windowsHide: true, stdio: 'ignore' });
-      } catch (error) {
-        resolve({ code: -1, error: `ffmpeg 启动失败：${error?.message ?? error}` });
-        return;
-      }
-      const timer = setTimeout(() => { try { child.kill(); } catch {} resolve({ code: -2, error: 'ffmpeg 超时' }); }, timeoutMs);
-      child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, error: `ffmpeg 不可用：${e.message}` }); });
-      child.on('close', (code) => { clearTimeout(timer); resolve({ code }); });
-    });
+    res = await spawnFfmpegWithAbort(wavArgs);
+    if (res.aborted || signal?.aborted) {
+      try { fs.unlinkSync(outPath); } catch {}
+      try { fs.unlinkSync(wavPath); } catch {}
+      throw createVoiceCoreAbortError(signal);
+    }
     if (!res.error && res.code === 0 && fs.existsSync(wavPath)) outPath = wavPath;
   }
 

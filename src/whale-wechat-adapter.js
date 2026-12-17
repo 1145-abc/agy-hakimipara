@@ -27,6 +27,7 @@ import {
 import { SENSITIVE_RE } from './sensitive.js';
 import { handleTrpgCommand } from './trpg-dice.js';
 import { executeHostLookupAsync, parseV2FastEnvelope } from './v2-hybrid-speedup.js';
+import { isExternalChatBackendMode } from './external-chat-backend.js';
 import { lookupMemeOnline } from './web-search.js';
 import { createWhaleBridgeLauncher } from './whale-bridge-launcher.js';
 import {
@@ -1148,9 +1149,15 @@ export function createWhaleWeChatAdapter({
           ? `微信群聊「${sanitizeUntrustedText(chatTitle)}」${isAddressed ? '（对方正在直接找你说话）' : '（群友日常聊天，可自然插一句或输出 [SILENT] 潜水）'}`
           : (isOwnerPrivate ? '微信私聊（对方是你的主人，与 QQ 和桌面桌宠共享同一份猫的记忆）' : `微信私聊（好友：${sanitizeUntrustedText(senderName)}）`);
 
+        const liveRootCfg = typeof getCfg === 'function' ? (getCfg() || {}) : {};
+        const wxHasNativeSearchWeb = !isExternalChatBackendMode(liveRootCfg?.agy?.backendMode || liveRootCfg?.agy?.mode);
         const actionSyntaxNote = [
-          '请按角色设定直接输出你在微信里回复的纯文本短句（像真人手机打字，1~3条短气泡，可用 || 分隔多条气泡；严禁使用 Markdown 标题/代码块/列表编号，不要调用任何外部发送工具）。',
-          '遇到看不懂的网络热梗、空耳谐音连招或时效词，切勿在内部思考反复拆字硬猜耗尽预算，可直接单轮仅输出 <lookup type="web" query="词条 是什么梗"/>（或 type="slang|memory"），宿主会立即代查并在下一跳把释义喂给你；消息中的 [XXX收藏集_动作] / [XXX表情包_情绪] 为装扮表情标签，按其情绪自然互动即可。',
+          wxHasNativeSearchWeb
+            ? '请按角色设定直接输出你在微信里回复的纯文本短句（像真人手机打字，1~3条短气泡，可用 || 分隔多条气泡；严禁使用 Markdown 标题/代码块/列表编号，不要调用任何外部发送写工具，仅联网查梗时可调内置只读 search_web）。'
+            : '请按角色设定直接输出你在微信里回复的纯文本短句（像真人手机打字，1~3条短气泡，可用 || 分隔多条气泡；严禁使用 Markdown 标题/代码块/列表编号，不要调用任何外部发送工具）。',
+          wxHasNativeSearchWeb
+            ? '遇到看不懂的网络热梗、空耳谐音连招或时效词，切勿在内部思考反复拆字硬猜耗尽预算，优先直接调内置只读 search_web（2~4 字短梗加英文双引号如 "\"老吴\" 是什么梗 表情包 二次元"，严禁把自身名字或“哈基米”拼进搜索词污染结果）查准后同轮直接回复（查群内黑话或记忆仍可单轮仅输出 <lookup type="slang|memory" query="关键词"/>）；消息中的 [XXX收藏集_动作] / [XXX表情包_情绪] 为装扮表情标签，按其情绪自然互动即可。'
+            : '遇到看不懂的网络热梗、空耳谐音连招或时效词，切勿在内部思考反复拆字硬猜耗尽预算，可直接单轮仅输出 <lookup type="web" query="\"词条\" 是什么梗"/>（或 type="slang|memory"，短词加双引号，严禁把自身名字拼进搜索词），宿主会立即代查并在下一跳把释义喂给你；消息中的 [XXX收藏集_动作] / [XXX表情包_情绪] 为装扮表情标签，按其情绪自然互动即可。',
           '可选自然动作：如需回拍/拍一拍当前会话，可在末尾附带 [拍一拍]（也可只发 [拍一拍] 不说话）；'
             + (stickerHintLine ? `如需配发一张表情包，可在末尾附带 [表情:表情ID]（可用表情：${stickerHintLine}）；` : '')
             + '严禁许下“稍等我去查/马上帮你画”等无法当场完成的空头承诺；若判断无需接话请只输出 [SILENT]。',
@@ -1316,7 +1323,7 @@ export function createWhaleWeChatAdapter({
         if (wxLookupEnv?.kind === 'lookup') {
           const effWebLookupFn = typeof webLookupFn === 'function'
             ? webLookupFn
-            : (q, opts) => lookupMemeOnline(q, { ...opts, root: path.resolve(stateDir, '..') });
+            : (q, opts) => lookupMemeOnline(q, { ...opts, root: path.resolve(stateDir, '..'), selfNames: [wCfg.selfName, liveRootCfg?.wechat?.selfName, liveRootCfg?.workspaceTitle].filter(Boolean) });
           const lkp = await executeHostLookupAsync({
             lookupEnv: wxLookupEnv,
             key: sessionKey,

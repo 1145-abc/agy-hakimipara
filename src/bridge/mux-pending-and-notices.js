@@ -273,7 +273,7 @@ export function createMuxPendingAndNoticeHelpers({
     const st = stFast || getSocialV2State(key);
     const effWebLookupFn = typeof webLookupFn === 'function'
       ? webLookupFn
-      : (q, opts) => lookupMemeOnline(q, { ...opts, root: cfg.rootDir || process.cwd() });
+      : (q, opts) => lookupMemeOnline(q, { ...opts, root: cfg.rootDir || process.cwd(), selfNames: [cfg.workspaceTitle, cfg.wechat?.selfName].filter(Boolean) });
     return executeHostLookupAsync({
       lookupEnv,
       key,

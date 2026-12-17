@@ -416,6 +416,7 @@ export function createExtensionsAndStickersRoutes(ctx) {
                 fileName: body?.fileName,
                 files: body?.files,
                 localPath: body?.localPath,
+                remoteUrl: body?.remoteUrl,
                 overrideId: body?.overrideId,
                 overrideName: body?.overrideName,
                 overrideModule: body?.overrideModule,
@@ -462,12 +463,15 @@ export function createExtensionsAndStickersRoutes(ctx) {
         }
         if (req.method === 'POST' && url.pathname === '/api/extensions/market/publish-inspect') {
           try {
-            const body = await readBody();
+            const body = typeof req?.on === 'function'
+              ? await readJsonBodyWithLimit(req, 30 * 1024 * 1024, 45_000)
+              : await readBody();
             const id = String(body?.id || '').trim();
             const res = await extensionMarket.inspectForPublish(id, {
               patch: body?.patch || null,
               autoFix: body?.autoFix === true,
               persistChanges: body?.persistChanges === true,
+              rawInput: body?.rawInput || null,
             });
             sendJson({
               ok: true,
@@ -492,12 +496,15 @@ export function createExtensionsAndStickersRoutes(ctx) {
         }
         if (req.method === 'POST' && url.pathname === '/api/extensions/market/export') {
           try {
-            const body = await readBody();
+            const body = typeof req?.on === 'function'
+              ? await readJsonBodyWithLimit(req, 30 * 1024 * 1024, 45_000)
+              : await readBody();
             const id = String(body?.id || '').trim();
             const res = await extensionMarket.exportZipPackage(id, {
               patch: body?.patch || null,
               autoFix: body?.autoFix !== false,
               persistChanges: body?.persistChanges === true,
+              rawInput: body?.rawInput || null,
             });
             sendJson(res);
           } catch (err) {
@@ -507,7 +514,9 @@ export function createExtensionsAndStickersRoutes(ctx) {
         }
         if (req.method === 'POST' && url.pathname === '/api/extensions/market/publish-github') {
           try {
-            const body = await readBody();
+            const body = typeof req?.on === 'function'
+              ? await readJsonBodyWithLimit(req, 30 * 1024 * 1024, 45_000)
+              : await readBody();
             const id = String(body?.id || '').trim();
             const res = await extensionMarket.publishToGithub(id, {
               mode: body?.mode === 'direct' ? 'direct' : 'pr',
@@ -518,6 +527,8 @@ export function createExtensionsAndStickersRoutes(ctx) {
               repo: body?.repo || '',
               branch: body?.branch || '',
               allowSameVersionOverwrite: body?.allowSameVersionOverwrite === true,
+              rawInput: body?.rawInput || null,
+              sourceOnlyPr: typeof body?.sourceOnlyPr === 'boolean' ? body.sourceOnlyPr : 'auto',
             });
             sendJson(
               { ...res, extensions: extensionManager.list(), stats: extensionManager.getStats() },

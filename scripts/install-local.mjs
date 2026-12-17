@@ -178,6 +178,8 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
     ['src', 'runtime-error-telemetry.js'],
     ['src', 'bridge', 'session-registry.js'],
     ['src', 'bridge', 'outbound-reply-pipeline.js'],
+    ['src', 'market-remote-import.js'],
+    ['public', 'views', 'market-publish.js'],
     ['src', 'onebot-mcp', 'runtime-config-and-http.js'],
     ['src', 'memory', 'schema-and-migrations.js'],
     ['src', 'memory', 'wiki-dlq-and-relations.js'],

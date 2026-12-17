@@ -1,0 +1,242 @@
+name: Mods Registry Audit & Auto-Publish
+
+on:
+  pull_request:
+    branches:
+      - mods-registry
+  push:
+    branches:
+      - mods-registry
+    paths:
+      - 'extensions/**'
+  issues:
+    types:
+      - opened
+      - edited
+      - labeled
+  issue_comment:
+    types:
+      - created
+
+concurrency:
+  group: mods-registry-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  pr-audit:
+    name: Audit Mod PR (Zero-Conflict Source)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout trusted tooling from default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: tooling
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install tooling dependencies
+        working-directory: tooling
+        run: npm ci --ignore-scripts
+
+      - name: Checkout PR mod files
+        uses: actions/checkout@v4
+        with:
+          path: registry-pr
+
+      - name: Detect changed extension IDs & Run security audit
+        id: audit
+        working-directory: tooling
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          cd ../registry-pr
+          git fetch --no-tags --depth=2 origin "$BASE_SHA" || true
+          CHANGED_IDS=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA" 2>/dev/null | awk -F'/' '$1=="extensions" && $2!="" {print $2}' | sort -u | paste -sd, - || true)
+          cd ../tooling
+          if [ -n "$CHANGED_IDS" ]; then
+            node scripts/mods-registry-build.mjs --audit --registry-dir ../registry-pr --changed-ids "$CHANGED_IDS" --report-file ../audit-report.md
+          else
+            node scripts/mods-registry-build.mjs --audit --registry-dir ../registry-pr --report-file ../audit-report.md
+          fi
+
+      - name: Comment audit report on same-repo PR
+        if: always() && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('node:fs');
+            if (!fs.existsSync('audit-report.md')) return;
+            const marker = '<!-- hakimi-mod-audit-report -->';
+            const body = `${marker}\n${fs.readFileSync('audit-report.md', 'utf8')}`;
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const prev = comments.find((c) => c.body && c.body.includes(marker));
+            if (prev) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: prev.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
+
+  auto-build-registry:
+    name: Auto-Pack ZIP & Update index.json on Merge
+    if: github.event_name == 'push' && !contains(github.event.head_commit.message, '[skip ci]')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout trusted tooling from default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: tooling
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install tooling dependencies
+        working-directory: tooling
+        run: npm ci --ignore-scripts
+
+      - name: Checkout mods-registry branch
+        uses: actions/checkout@v4
+        with:
+          ref: mods-registry
+          path: registry
+
+      - name: Build deterministic packages/*.zip, index.json & README.md
+        working-directory: tooling
+        run: |
+          node scripts/mods-registry-build.mjs --build --registry-dir ../registry --repo "${{ github.repository }}" --branch mods-registry
+
+      - name: Commit & push updated registry artifacts
+        working-directory: registry
+        run: |
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "Registry packages and index.json are already up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add packages index.json README.md
+          git commit -m "chore(mods-registry): auto-build packages & index.json [skip ci]"
+          git push origin HEAD:mods-registry
+
+  issue-zip-bot:
+    name: Issue [MOD投稿] Audit & /publish Bot
+    if: >-
+      (github.event_name == 'issues' && startsWith(github.event.issue.title, '[MOD投稿]')) ||
+      (github.event_name == 'issue_comment' && !github.event.issue.pull_request && startsWith(github.event.issue.title, '[MOD投稿]') && startsWith(trim(github.event.comment.body), '/publish'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+    steps:
+      - name: Checkout trusted tooling from default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: tooling
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install tooling dependencies
+        working-directory: tooling
+        run: npm ci --ignore-scripts
+
+      - name: Checkout mods-registry branch
+        uses: actions/checkout@v4
+        with:
+          ref: mods-registry
+          path: registry
+
+      - name: Run Issue ZIP audit or maintainer /publish
+        id: run_bot
+        working-directory: tooling
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action }}
+          LABEL_NAME: ${{ github.event.label.name }}
+          COMMENT_ASSOC: ${{ github.event.comment.author_association }}
+        run: |
+          printf '%s' "$ISSUE_BODY" > ../issue-body.md
+          SHOULD_APPLY="0"
+          if [ "$EVENT_NAME" = "issue_comment" ]; then
+            if [ "$COMMENT_ASSOC" = "OWNER" ] || [ "$COMMENT_ASSOC" = "MEMBER" ] || [ "$COMMENT_ASSOC" = "COLLABORATOR" ]; then
+              SHOULD_APPLY="1"
+            else
+              printf '### ⚠️ 权限不足\n\n仅仓库维护者（Owner / Collaborator）可执行 `/publish` 自动上架指令。\n' > ../issue-report.md
+              exit 0
+            fi
+          elif [ "$EVENT_NAME" = "issues" ] && [ "$EVENT_ACTION" = "labeled" ] && [ "$LABEL_NAME" = "mod-approved" ]; then
+            SHOULD_APPLY="1"
+          elif [ "$EVENT_NAME" = "issues" ] && [ "$EVENT_ACTION" = "labeled" ]; then
+            exit 0
+          fi
+
+          if [ "$SHOULD_APPLY" = "1" ]; then
+            node scripts/mods-registry-build.mjs --from-issue-body ../issue-body.md --registry-dir ../registry --apply --repo "${{ github.repository }}" --branch mods-registry --report-file ../issue-report.md
+            cd ../registry
+            if [ -n "$(git status --porcelain)" ]; then
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git add extensions packages index.json README.md
+              git commit -m "feat(mods-registry): publish mod from issue #${{ github.event.issue.number }} [skip ci]"
+              git push origin HEAD:mods-registry
+              echo "published=1" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            node scripts/mods-registry-build.mjs --from-issue-body ../issue-body.md --registry-dir ../registry --repo "${{ github.repository }}" --branch mods-registry --report-file ../issue-report.md || true
+          fi
+
+      - name: Post report & close Issue when published
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('node:fs');
+            if (!fs.existsSync('issue-report.md')) return;
+            const body = fs.readFileSync('issue-report.md', 'utf8');
+            if (!body.trim()) return;
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body,
+            });
+            if ('${{ steps.run_bot.outputs.published }}' === '1') {
+              await github.rest.issues.update({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                state: 'closed',
+              });
+            }

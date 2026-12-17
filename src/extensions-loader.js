@@ -34,6 +34,15 @@ export { MARKET_SOURCE_FILE };
 
 const HOOK_TIMEOUT_MS = 3000;
 const ACTION_TIMEOUT_MS = 10_000;
+const MAX_HOOK_EXTRA_PROMPT_CHARS = 500;
+const MAX_TOTAL_HOOK_EXTRA_PROMPT_CHARS = 1200;
+
+function sanitizeHookExtraPrompt(raw) {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim();
+  if (!cleaned) return '';
+  return cleaned.slice(0, MAX_HOOK_EXTRA_PROMPT_CHARS);
+}
 
 /**
  * 创建热插拔扩展管理器（默认运行于无密钥子进程沙箱）。
@@ -1106,7 +1115,22 @@ export function createExtensionManager({
     let blocked = false;
     let skip = false;
     const replies = [];
-    if (!hasActiveHook(hookName)) return { blocked, skip, replies };
+    const extraPrompts = [];
+    let extraPromptChars = 0;
+    const collectExtraPrompt = (extensionId, rawExtra) => {
+      if (hookName !== 'onBeforeWake' || extraPromptChars >= MAX_TOTAL_HOOK_EXTRA_PROMPT_CHARS) return;
+      const text = sanitizeHookExtraPrompt(rawExtra);
+      if (!text) return;
+      const remaining = MAX_TOTAL_HOOK_EXTRA_PROMPT_CHARS - extraPromptChars;
+      if (remaining <= 0) return;
+      const clipped = text.length > remaining ? text.slice(0, remaining) : text;
+      if (!clipped) return;
+      extraPrompts.push({ extensionId, text: clipped });
+      extraPromptChars += clipped.length;
+    };
+    if (!hasActiveHook(hookName)) {
+      return hookName === 'onBeforeWake' ? { blocked, skip, replies, extraPrompts } : { blocked, skip, replies };
+    }
 
     if (useSandbox) {
       try {
@@ -1136,12 +1160,13 @@ export function createExtensionManager({
             if (typeof out.reply === 'string' && out.reply.trim()) {
               replies.push({ extensionId: item.pluginId, reply: out.reply.trim() });
             }
+            collectExtraPrompt(item.pluginId, out.extraPrompt);
           }
         }
       } catch (err) {
         log(`[extensions] 沙箱钩子 ${hookName} 调用异常: ${err?.message ?? err}`);
       }
-      return { blocked, skip, replies };
+      return hookName === 'onBeforeWake' ? { blocked, skip, replies, extraPrompts } : { blocked, skip, replies };
     }
 
     for (const rec of registry.values()) {
@@ -1162,6 +1187,7 @@ export function createExtensionManager({
           if (typeof res.reply === 'string' && res.reply.trim()) {
             replies.push({ extensionId: rec.id, reply: res.reply.trim() });
           }
+          collectExtraPrompt(rec.id, res.extraPrompt);
         }
       } catch (err) {
         rec.errorCount = (rec.errorCount || 0) + 1;
@@ -1169,7 +1195,7 @@ export function createExtensionManager({
         log(`[extensions] 钩子 ${hookName} 执行异常 (${rec.id}): ${rec.lastError}`);
       }
     }
-    return { blocked, skip, replies };
+    return hookName === 'onBeforeWake' ? { blocked, skip, replies, extraPrompts } : { blocked, skip, replies };
   }
 
   function getStats() {

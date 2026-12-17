@@ -156,3 +156,21 @@ export function compactJsPreservingTemplates(jsText) {
   }
   return out.join('');
 }
+
+export function compactHtmlPreservingBlocks(htmlText) {
+  const src = String(htmlText || '');
+  const protectedBlocks = [];
+  const tokenPrefix = '__HAKIMI_HTML_BLK_';
+  const masked = src.replace(/<(script|style|pre|textarea)\b[^>]*>[\s\S]*?<\/\1>/gi, (m) => {
+    const idx = protectedBlocks.length;
+    protectedBlocks.push(m);
+    return `${tokenPrefix}${idx}__`;
+  });
+  const compacted = masked
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .split('\n')
+    .map((line) => line.replace(/^[ \t]+/, '').replace(/[ \t]+$/g, ''))
+    .filter(Boolean)
+    .join('\n');
+  return compacted.replace(/__HAKIMI_HTML_BLK_(\d+)__/g, (_m, idxStr) => protectedBlocks[Number(idxStr)] || '');
+}

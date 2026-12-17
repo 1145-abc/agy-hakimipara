@@ -14,7 +14,7 @@ import { safeFetchBuffer } from '../safe-fetch.js';
 import { getImageDimensions, mimeFromBuffer } from './media-pipeline.js';
 import { resolveAudioProcessing } from '../send-voice-lib.js';
 import { normalizeTtsConfig, stripTtsPerformanceMarkup, synthesizeSpeech } from '../tts-engine.js';
-import { createAutoVoiceAbortError } from './outbound-reply-pipeline.js';
+import { createAutoVoiceAbortError, hasRecentCrossChannelEcho } from './outbound-reply-pipeline.js';
 import {
   buildResearchPrompt,
   parseResearchJson,
@@ -201,7 +201,7 @@ export function createMediaAndVoiceActions(deps) {
   const recentSpeakDedup = new Map();
   const SPEAK_DEDUP_WINDOW_MS = 30_000;
 
-  async function speakVoiceV2(key, text, { throughSeq = null, instructions = '', signal = null, fetchImpl = undefined } = {}) {
+  async function speakVoiceV2(key, text, { throughSeq = null, instructions = '', signal = null, autoVoiceGuard = null, isAutoVoice = false, allowRepeatText = false, fetchImpl = undefined } = {}) {
     const liveState = typeof getState === 'function' ? getState() : state;
     const ttsCfg = normalizeTtsConfig(cfg.socialV2?.voice?.tts ?? {});
     if (!ttsCfg.enabled) {
@@ -278,8 +278,27 @@ export function createMediaAndVoiceActions(deps) {
       }
     };
 
+    const avGuard = autoVoiceGuard || signal?._autoVoiceGuard || null;
+    if (!allowRepeatText) {
+      const stForEcho = getSocialV2State(key);
+      if (hasRecentCrossChannelEcho(stForEcho?.recentMessages, safeText, { targetChannel: 'voice', nowMs })) {
+        const readResEcho = advanceSeqIfNeeded();
+        log(`[tts] ${key} 检测到 20 秒内已发送相同文字气泡，已拦截重复语音复述: ${normText.slice(0, 40)}`);
+        return {
+          ok: true,
+          key,
+          deduplicated: true,
+          deduplicatedAgainstText: true,
+          skippedEcho: true,
+          fallbackText: false,
+          markedRead: readResEcho.markedRead,
+          markedCount: readResEcho.markedCount,
+        };
+      }
+    }
+
     try {
-      if (signal?.aborted) throw createAutoVoiceAbortError(signal);
+      if (signal?.aborted || avGuard?.cancelled || avGuard?.textFallbackCommitted) throw createAutoVoiceAbortError(signal);
       voiceBudgetCheck(key, vc);
       const cacheDir = path.join(STATE_DIR, 'voice-cache');
       const synth = await synthesizeSpeech({
@@ -292,8 +311,8 @@ export function createMediaAndVoiceActions(deps) {
         signal,
         log,
       });
-      if (signal?.aborted) throw createAutoVoiceAbortError(signal);
-      const sent = await sendVoiceV2(key, synth.filePath, { guard: true, audit: false, signal });
+      if (signal?.aborted || avGuard?.cancelled || avGuard?.textFallbackCommitted) throw createAutoVoiceAbortError(signal);
+      const sent = await sendVoiceV2(key, synth.filePath, { guard: true, audit: false, signal, autoVoiceGuard: avGuard });
       voiceBudgetCommit(key);
       rememberSelfSentMessageId(key, sent.messageId);
       if (liveState.sessions?.[key]) {
@@ -328,12 +347,14 @@ export function createMediaAndVoiceActions(deps) {
     } catch (err) {
       const isAborted = Boolean(
         signal?.aborted
+        || avGuard?.cancelled
+        || avGuard?.textFallbackCommitted
         || err?.name === 'AbortError'
         || err?.code === 'AUTO_VOICE_TIMEOUT'
         || err?.code === 'AUTO_VOICE_ABORTED'
         || err?.code === 'ABORT_ERR'
       );
-      if (isAborted || !ttsCfg.fallbackToText) throw err;
+      if (isAborted || isAutoVoice || !ttsCfg.fallbackToText) throw err;
       const reason = err?.message ?? String(err);
       log(`[tts] ${key} 语音合成/发送失败（${reason}），按兜底策略降级改发文字`);
       const fallbackMsg = cleanTextForTtsFallback(safeText);

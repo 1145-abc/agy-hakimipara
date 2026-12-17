@@ -455,7 +455,7 @@ export const UI = {
     update_done: "Freshly updated to v{version}! Same me, shinier fur, nya.",
     hide: "Hide for 1 hour",
     section_licenses: "Credits and licenses",
-    license_code: "Floating engine upstream: KCFindstr/hagemi-pet-agy (MIT).",
+    license_code: "Floating engine upstream: KCFindstr/hagemi-pet-agy (MIT) · Bilibili @Shimatsukaze.",
     license_art:
       "Character art: from CrossPet, under CC BY-NC-SA 4.0. Non-commercial only, and adaptations stay under the same license.",
     license_inspired:
@@ -625,7 +625,7 @@ export const UI = {
     update_done: "本喵刚升级到 v{version} 啦！还是那个本喵，毛更亮了喵~",
     hide: "隐藏 1 小时",
     section_licenses: "致谢与许可",
-    license_code: "桌面悬浮引擎上游：KCFindstr/hagemi-pet-agy（MIT）。",
+    license_code: "桌面悬浮引擎上游：KCFindstr/hagemi-pet-agy（MIT）· B站 @Shimatsukaze。",
     license_art:
       "角色美术：来自 CrossPet，采用 CC BY-NC-SA 4.0。仅限非商业使用，衍生作品须使用相同许可。",
     license_inspired:

@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
-const source = readFileSync(new URL('../public/views/market.js', import.meta.url), 'utf8');
+const source = readFileSync(new URL('../public/views/market.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../public/views/market-publish.js', import.meta.url), 'utf8');
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const list = (id) => ({ ok: true, extensions: [{ id }], list: [{ id }], updatesCount: 1 });
 

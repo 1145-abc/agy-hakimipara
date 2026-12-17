@@ -1367,6 +1367,14 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     });
   }
   currentConsolePage = page;
+  const footerCreditEl = document.getElementById('footerPageCreditLine');
+  if (footerCreditEl) {
+    const pageCreditText = page === 'ncm'
+      ? '网易云音乐接入功能致谢：群友嗯嗯'
+      : (page === 'market' ? '插件商店功能致谢：管理猫猫修理工' : '');
+    footerCreditEl.textContent = pageCreditText;
+    footerCreditEl.hidden = !pageCreditText;
+  }
   const isExtPage = page.startsWith('ext:');
   const activeExtId = isExtPage ? page.slice(4) : '';
   const activeExt = isExtPage && window.__installedExtensionsMap instanceof Map

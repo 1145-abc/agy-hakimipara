@@ -401,6 +401,20 @@ function resolveWindowsDefaultBrowserExe() {
   return '';
 }
 
+export function resolveAllowedLocalOpenUrl(raw) {
+  const txt = String(raw || '').trim();
+  if (!txt || txt.length > 512 || /[\r\n]/.test(txt)) return '';
+  try {
+    const parsed = new URL(txt);
+    const host = parsed.hostname.toLowerCase();
+    if (parsed.protocol !== 'http:') return '';
+    if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(host)) return '';
+    return parsed.href;
+  } catch {
+    return '';
+  }
+}
+
 export function createConsoleAdminRoutes(ctx) {
   let wallpaperHandler = null;
   const getWallpaperHandler = () => {
@@ -1100,9 +1114,11 @@ export function createConsoleAdminRoutes(ctx) {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/open-browser') {
-      const targetUrl = ctx.consoleToken
+      const body = await readBody().catch(() => ({}));
+      const defaultUrl = ctx.consoleToken
         ? `http://127.0.0.1:${ctx.boundBridgePort}/?token=${encodeURIComponent(ctx.consoleToken)}`
         : `http://127.0.0.1:${ctx.boundBridgePort}/`;
+      const targetUrl = resolveAllowedLocalOpenUrl(body?.url) || defaultUrl;
       if (process.platform === 'win32') {
         const launchPsFallback = () => {
           try {

@@ -21,6 +21,7 @@ import {
 } from './extension-modules.js';
 import { MARKET_SOURCE_FILE } from './extensions-loader.js';
 import { createExtensionPublisher, normalizeLocalExtensionInput } from './extension-publisher.js';
+import { isRemoteExtensionSpec, resolveRemoteExtensionInput } from './market-remote-import.js';
 import { proxyAwareFetch } from './system-proxy.js';
 
 export const MARKET_SCHEMA_VERSION = 1;
@@ -1118,11 +1119,26 @@ export function createExtensionMarket({
 
     let normalized = null;
     let staged = approvalId ? localStagedApprovals.get(approvalId) : null;
+    let remoteSource = null;
     if (staged) {
       normalized = staged.normalized;
+      remoteSource = staged.remoteSource || null;
     } else {
       try {
-        normalized = normalizeLocalExtensionInput({ ...input, pluginVersion });
+        let effectiveInput = { ...input };
+        const remoteSpec = String(input?.remoteUrl || (isRemoteExtensionSpec(input?.localPath) ? input.localPath : '')).trim();
+        if (remoteSpec) {
+          const pubCfg = publisher.getPublishConfig();
+          const fetched = await resolveRemoteExtensionInput(remoteSpec, {
+            fetcher,
+            defaultRepo: pubCfg?.repo,
+            overrideId: input?.overrideId || '',
+            overrideName: input?.overrideName || '',
+          });
+          remoteSource = fetched.remoteSource || { kind: 'remote', spec: remoteSpec };
+          effectiveInput = { ...effectiveInput, ...fetched, localPath: '' };
+        }
+        normalized = normalizeLocalExtensionInput({ ...effectiveInput, pluginVersion });
       } catch (err) {
         return { ok: false, status: 400, error: err?.message || String(err) };
       }
@@ -1151,7 +1167,7 @@ export function createExtensionMarket({
       if (localStagedApprovals.size >= 16 && !localStagedApprovals.has(nextApprovalId)) {
         localStagedApprovals.delete(localStagedApprovals.keys().next().value);
       }
-      localStagedApprovals.set(nextApprovalId, { normalized, until: now + 300_000 });
+      localStagedApprovals.set(nextApprovalId, { normalized, remoteSource, until: now + 300_000 });
       return {
         ok: false,
         status: 200,
@@ -1176,6 +1192,7 @@ export function createExtensionMarket({
       }
       localStagedApprovals.set(nextApprovalId, {
         normalized,
+        remoteSource,
         overwriteApproved: Boolean(overwrite || !existsAlready),
         until: now + 300_000,
       });
@@ -1220,6 +1237,7 @@ export function createExtensionMarket({
       module: normalized.module,
       moduleLabel: normalized.moduleLabel,
       autoWrapped: normalized.autoWrapped,
+      ...(remoteSource ? { remoteSource } : {}),
       message: `本地插件「${normalized.manifest.name}」v${normalized.manifest.version} 安装成功（已挂载至「${normalized.moduleLabel}」）`,
     };
   });

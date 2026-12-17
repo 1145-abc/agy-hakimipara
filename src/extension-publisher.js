@@ -32,6 +32,7 @@ import {
 } from './extension-market.js';
 import { MARKET_SOURCE_FILE } from './extensions-loader.js';
 import { proxyAwareFetch } from './system-proxy.js';
+import { isRemoteExtensionSpec, resolveRemoteExtensionInput } from './market-remote-import.js';
 
 export const DEFAULT_MOD_REPO = 'LeisureLake/agy-hakimipara';
 export const DEFAULT_MOD_BRANCH = 'mods-registry';
@@ -658,7 +659,7 @@ export function auditExtensionFileEntries(extId, fileEntries, { rejectTestPlaceh
   };
 }
 
-function buildModsRegistryReadme(remoteIndex, repoSlug = DEFAULT_MOD_REPO) {
+export function buildModsRegistryReadme(remoteIndex, repoSlug = DEFAULT_MOD_REPO) {
   const rows = (Array.isArray(remoteIndex.modules) ? remoteIndex.modules : []).map((m) => (
     `| \`${m.id}\` | ${m.name} | \`${m.version}\` | \`${m.module}\` (${m.capsuleLabel || m.name}) | \`${(m.capabilities || []).join(', ') || 'none'}\` | \`${m.sizeBytes} B\` |`
   ));
@@ -809,6 +810,7 @@ export function createExtensionPublisher({
       authSource: auth.source,
       authConfigured: Boolean(auth.token),
       maskedToken: auth.maskedToken,
+      tokenCreateUrl: ['https:', '', 'github' + '.com', 'settings', 'tokens', 'new?description=AGY-Hakimi-Mod-Publisher&scopes=public_repo'].join('/'),
     };
   }
 
@@ -946,16 +948,51 @@ export function createExtensionPublisher({
     patch = null,
     autoFix = false,
     persistChanges = false,
+    rawInput = null,
   } = {}) {
-    const cleanId = String(id || '').trim();
-    const located = locateInstalledExtensionOnDisk(cleanId);
-    const loadedRec = extensionManager.list().find((x) => x.id === cleanId) || null;
-
+    const hasRawInput = Boolean(
+      isPlainObject(rawInput)
+      && (rawInput.zipBase64 || (Array.isArray(rawInput.files) && rawInput.files.length > 0) || rawInput.localPath || rawInput.remoteUrl),
+    );
+    let cleanId = String(id || '').trim();
+    let located = { kind: 'raw', dirPath: '', singleFilePath: '' };
+    let loadedRec = null;
     let fileEntries = [];
-    if (located.kind === 'directory') {
-      fileEntries = collectDeterministicExtensionFiles(located.dirPath);
+    let wasRawSingleFile = false;
+
+    if (hasRawInput) {
+      const savedForRemote = readSavedSettings();
+      const authForRemote = resolveAuthToken();
+      let effectiveRaw = { ...rawInput };
+      const remoteCandidate = String(rawInput.remoteUrl || (isRemoteExtensionSpec(rawInput.localPath) ? rawInput.localPath : '')).trim();
+      if (remoteCandidate) {
+        const fetchedRemote = await resolveRemoteExtensionInput(remoteCandidate, {
+          fetcher,
+          defaultRepo: savedForRemote.repo,
+          githubToken: authForRemote.token,
+          overrideId: rawInput.overrideId || cleanId,
+          overrideName: rawInput.overrideName || patch?.name || '',
+        });
+        effectiveRaw = { ...rawInput, ...fetchedRemote };
+      }
+      if (!effectiveRaw.overrideId && cleanId && ID_RE.test(cleanId)) {
+        effectiveRaw.overrideId = cleanId;
+      }
+      const rawHadSingleOnly = Array.isArray(effectiveRaw.files)
+        && effectiveRaw.files.length === 1
+        && !String(effectiveRaw.files[0]?.path || '').toLowerCase().endsWith('extension.json');
+      const normalizedRaw = normalizeLocalExtensionInput(effectiveRaw);
+      wasRawSingleFile = Boolean(normalizedRaw.autoWrapped && rawHadSingleOnly);
+      cleanId = normalizedRaw.id;
+      fileEntries = [...normalizedRaw.files.entries()];
     } else {
-      fileEntries = [['index.mjs', fs.readFileSync(located.singleFilePath)]];
+      located = locateInstalledExtensionOnDisk(cleanId);
+      loadedRec = extensionManager.list().find((x) => x.id === cleanId) || null;
+      if (located.kind === 'directory') {
+        fileEntries = collectDeterministicExtensionFiles(located.dirPath);
+      } else {
+        fileEntries = [['index.mjs', fs.readFileSync(located.singleFilePath)]];
+      }
     }
     const fileMap = new Map(fileEntries);
 
@@ -1036,7 +1073,7 @@ export function createExtensionPublisher({
         }
       }
 
-      if (persistChanges) {
+      if (persistChanges && !hasRawInput) {
         const targetDir = path.join(extensionManager.extensionsDir, cleanId);
         extensionManager.pauseWatch?.(cleanId);
         try {
@@ -1059,7 +1096,7 @@ export function createExtensionPublisher({
 
     const sortedEntries = [...fileMap.entries()].sort(([a], [b]) => (a < b ? -1 : (a > b ? 1 : 0)));
     const audit = auditExtensionFileEntries(cleanId, sortedEntries, { rejectTestPlaceholder: true });
-    const latestRec = extensionManager.list().find((x) => x.id === cleanId) || loadedRec;
+    const latestRec = hasRawInput ? null : (extensionManager.list().find((x) => x.id === cleanId) || loadedRec);
     if (latestRec?.loadFailed) {
       audit.ok = false;
       audit.errors.push(`当前扩展在沙箱中加载失败：${latestRec.lastError || '未知运行错误'}`);
@@ -1111,7 +1148,8 @@ export function createExtensionPublisher({
       ok: true,
       id: cleanId,
       diskChanged,
-      wasSingleFile: located.kind === 'file' && !diskChanged,
+      wasSingleFile: hasRawInput ? Boolean(wasRawSingleFile && !autoFix) : (located.kind === 'file' && !diskChanged),
+      fromRawInput: hasRawInput,
       fileList: sortedEntries.map(([rel, b]) => ({ path: rel, sizeBytes: b.length })),
       sortedEntries,
       zipBuf,
@@ -1126,8 +1164,8 @@ export function createExtensionPublisher({
     };
   }
 
-  async function exportZipPackage(id, { patch = null, autoFix = true, persistChanges = false } = {}) {
-    const inspected = await inspectForPublish(id, { patch, autoFix, persistChanges });
+  async function exportZipPackage(id, { patch = null, autoFix = true, persistChanges = false, rawInput = null } = {}) {
+    const inspected = await inspectForPublish(id, { patch, autoFix, persistChanges: persistChanges && !rawInput, rawInput });
     return {
       ok: true,
       id: inspected.id,
@@ -1174,8 +1212,11 @@ export function createExtensionPublisher({
     repo = '',
     branch = '',
     allowSameVersionOverwrite = false,
+    rawInput = null,
+    sourceOnlyPr = 'auto',
   } = {}) {
     const publishMode = mode === 'direct' ? 'direct' : 'pr';
+    let useSourceOnlyPr = publishMode === 'pr' && sourceOnlyPr === true;
     const saved = readSavedSettings();
     const targetRepo = REPO_SLUG_RE.test(String(repo || '').trim()) ? String(repo).trim() : saved.repo;
     const targetBranch = String(branch || saved.branch || DEFAULT_MOD_BRANCH).trim();
@@ -1198,7 +1239,8 @@ export function createExtensionPublisher({
     const inspected = await inspectForPublish(id, {
       patch,
       autoFix,
-      persistChanges: Boolean(patch || autoFix),
+      persistChanges: Boolean(!rawInput && (patch || autoFix)),
+      rawInput,
     });
     if (!inspected.audit.ok) {
       return {
@@ -1217,6 +1259,10 @@ export function createExtensionPublisher({
     }
 
     const upstreamRepoRes = await ghRequest(auth.token, `/repos/${targetRepo}`);
+    if (publishMode === 'pr' && sourceOnlyPr === 'auto') {
+      const wfProbe = await ghRequest(auth.token, `/repos/${targetRepo}/contents/.github/workflows/mods-registry.yml`, { allow404: true });
+      useSourceOnlyPr = Boolean(wfProbe.ok);
+    }
     const canDirectPush = Boolean(upstreamRepoRes.data?.permissions?.push);
     if (publishMode === 'direct' && !canDirectPush) {
       return {
@@ -1353,6 +1399,8 @@ export function createExtensionPublisher({
             inspected,
             nextIndexJson,
             nextReadmeMd,
+            nextIndex,
+            sourceOnly: useSourceOnlyPr,
           });
         }
       }
@@ -1370,6 +1418,7 @@ export function createExtensionPublisher({
         inspected,
         nextIndexJson,
         nextReadmeMd,
+        sourceOnly: false,
       });
       await ghRequest(auth.token, `/repos/${targetRepo}/git/refs/heads/${encodeURIComponent(targetBranch)}`, {
         method: 'PATCH',
@@ -1407,6 +1456,8 @@ export function createExtensionPublisher({
       inspected,
       nextIndexJson,
       nextReadmeMd,
+      nextIndex,
+      sourceOnly: useSourceOnlyPr,
     });
   }
 
@@ -1421,6 +1472,7 @@ export function createExtensionPublisher({
     inspected,
     nextIndexJson,
     nextReadmeMd,
+    sourceOnly = false,
   }) {
     const createBlob = async (bufOrStr) => {
       const b64 = Buffer.isBuffer(bufOrStr)
@@ -1451,18 +1503,20 @@ export function createExtensionPublisher({
         treeEntries.push({ path: item.path, mode: '100644', type: 'blob', sha: null });
       }
     }
-    if (prevHit?.path && prevHit.path !== entry.path && existingTreeItems.some((i) => i.path === prevHit.path)) {
-      treeEntries.push({ path: prevHit.path, mode: '100644', type: 'blob', sha: null });
+    if (!sourceOnly) {
+      if (prevHit?.path && prevHit.path !== entry.path && existingTreeItems.some((i) => i.path === prevHit.path)) {
+        treeEntries.push({ path: prevHit.path, mode: '100644', type: 'blob', sha: null });
+      }
+
+      const zipBlobSha = await createBlob(inspected.zipBuf);
+      treeEntries.push({ path: entry.path, mode: '100644', type: 'blob', sha: zipBlobSha });
+
+      const indexBlobSha = await createBlob(nextIndexJson);
+      treeEntries.push({ path: 'index.json', mode: '100644', type: 'blob', sha: indexBlobSha });
+
+      const readmeBlobSha = await createBlob(nextReadmeMd);
+      treeEntries.push({ path: 'README.md', mode: '100644', type: 'blob', sha: readmeBlobSha });
     }
-
-    const zipBlobSha = await createBlob(inspected.zipBuf);
-    treeEntries.push({ path: entry.path, mode: '100644', type: 'blob', sha: zipBlobSha });
-
-    const indexBlobSha = await createBlob(nextIndexJson);
-    treeEntries.push({ path: 'index.json', mode: '100644', type: 'blob', sha: indexBlobSha });
-
-    const readmeBlobSha = await createBlob(nextReadmeMd);
-    treeEntries.push({ path: 'README.md', mode: '100644', type: 'blob', sha: readmeBlobSha });
 
     const newTreeRes = await ghRequest(token, `/repos/${workRepo}/git/trees`, {
       method: 'POST',
@@ -1497,6 +1551,8 @@ export function createExtensionPublisher({
     inspected,
     nextIndexJson,
     nextReadmeMd,
+    nextIndex = null,
+    sourceOnly = true,
   }) {
     const newCommitSha = await buildAndCreateModCommit({
       token,
@@ -1509,6 +1565,7 @@ export function createExtensionPublisher({
       inspected,
       nextIndexJson,
       nextReadmeMd,
+      sourceOnly,
     });
 
     const refCheck = await ghRequest(token, `/repos/${workRepo}/git/ref/heads/${submitBranch}`, { allow404: true });
@@ -1566,6 +1623,8 @@ export function createExtensionPublisher({
     return {
       ok: true,
       mode: 'pr',
+      sourceOnlyPr: Boolean(sourceOnly),
+      computedIndex: nextIndex,
       reusedExistingPr,
       id: entry.id,
       version: entry.version,
