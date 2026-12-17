@@ -150,6 +150,18 @@ export function parseNaturalFarmCommand(rawText = '', farmName = '') {
     return { type: 'command', args: coord ? `收 ${coord}` : '收' };
   }
 
+  // 4.5 播种 / 种菜
+  if (/(?:种|播种|种植|栽)/.test(text)) {
+    const coordForPlant = extractCoordToken(text);
+    const cropHit = findBestAliasInText(text, CROP_ALIASES);
+    if (cropHit) {
+      return {
+        type: 'command',
+        args: coordForPlant ? `种 ${cropHit.item.name} ${coordForPlant}` : `种 ${cropHit.item.name}`,
+      };
+    }
+  }
+
   // 5. 施肥（需指定坐标）
   if (/(?:施肥|施一下肥|施点肥)/.test(text) && coord) {
     return { type: 'command', args: `施肥 ${coord}` };
@@ -169,45 +181,21 @@ export function parseNaturalFarmCommand(rawText = '', farmName = '') {
 }
 
 const PLACEHOLDER_TOKEN_RE = /^(?:作物|花盆|设施名?|数量|坐标|名称|物品)$/;
-const TUTORIAL_PREFIX_RE = /(?:例如|示例|格式|发送|输入|用法)/;
+const TUTORIAL_PREFIX_RE = /(?:例如|示例|格式|发送|输入|用法|标签)/;
 
 function isPlaceholderOrTutorial(rawBody, linePrefix = '') {
-  if (!rawBody || /[<>]/.test(rawBody)) return true;
+  if (!rawBody || /[<>[\]【】]/.test(rawBody)) return true;
   if (TUTORIAL_PREFIX_RE.test(linePrefix)) return true;
   const parts = rawBody.split(/[\s,，]+/).filter(Boolean);
-  return parts.some((p) => PLACEHOLDER_TOKEN_RE.test(p));
+  return parts.some((p) => PLACEHOLDER_TOKEN_RE.test(p.replace(/[[\]<>]/g, '')));
 }
 
-function parseDirectiveTokens(body) {
-  const tokens = body.split(/\s+/).filter(Boolean);
+function parseBuyLikeArgs(tokens, kind) {
   if (tokens.length === 0) return null;
-  const head = tokens[0].toLowerCase();
-
-  let kind = 'buy';
-  let rest = tokens;
-  if (head === '买种' || head === 'buy_seed') {
-    kind = 'buy_seed';
-    rest = tokens.slice(1);
-  } else if (head === '买盆' || head === 'buy_pot') {
-    kind = 'buy_pot';
-    rest = tokens.slice(1);
-  } else if (head === '设施' || head === 'facility') {
-    kind = 'facility';
-    rest = tokens.slice(1);
-    if (rest[0] && ['建', 'build', '安放'].includes(rest[0].toLowerCase())) {
-      rest = rest.slice(1);
-    }
-  } else if (head === '买' || head === '购买' || head === 'buy') {
-    kind = 'buy';
-    rest = tokens.slice(1);
-  }
-
-  if (rest.length === 0) return null;
-
   let count = 1;
   let coord = '';
   const itemParts = [];
-  for (const tok of rest) {
+  for (const tok of tokens) {
     const c = extractCoordToken(tok);
     if (c && itemParts.length > 0 && !coord) {
       coord = c;
@@ -236,14 +224,182 @@ function parseDirectiveTokens(body) {
   return { kind, item, count, coord };
 }
 
-export function parseAiPurchaseDirectives(messagesOrText) {
+function extractTargetCoordOrAll(tokens) {
+  for (const tok of tokens) {
+    if (tok === '全部' || tok === '全' || tok.toLowerCase() === 'all') return '全部';
+    const c = extractCoordToken(tok);
+    if (c) return c;
+  }
+  return '';
+}
+
+function parseDirectiveBody(body, { defaultToBuy = false } = {}) {
+  const tokens = String(body || '').trim().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return null;
+  const head = tokens[0].toLowerCase();
+  const rest = tokens.slice(1);
+
+  if (['拍照', '照相', '拍张照', 'photo', '状态', 'status', '看园'].includes(head)) {
+    return { kind: 'photo' };
+  }
+
+  if (['种', '播', '播种', '种植', 'plant'].includes(head)) {
+    if (rest.length === 0) return null;
+    let coord = '';
+    const itemParts = [];
+    for (const tok of rest) {
+      const c = extractCoordToken(tok);
+      if (c && !coord) {
+        coord = c;
+      } else {
+        itemParts.push(tok);
+      }
+    }
+    const item = itemParts.join(' ').trim().replace(/(?:的)?(?:加速)?(?:种子包?|种包)$/, '').trim();
+    if (!item) return null;
+    return { kind: 'plant', item, coord };
+  }
+
+  if (['浇水', '水', '补水', 'water'].includes(head)) {
+    return { kind: 'water', target: extractTargetCoordOrAll(rest) };
+  }
+
+  if (['收获', '收', '收菜', 'harvest'].includes(head)) {
+    return { kind: 'harvest', target: extractTargetCoordOrAll(rest) };
+  }
+
+  if (['施肥', 'fertilize'].includes(head)) {
+    let coord = '';
+    let count = 1;
+    for (const tok of rest) {
+      const c = extractCoordToken(tok);
+      if (c && !coord) coord = c;
+      else if (/^\d+$/.test(tok) || /^[一二两俩三四五六七八九十]/.test(tok)) {
+        count = parseZhOrNumCount(tok, 1);
+      }
+    }
+    if (!coord) return null;
+    return { kind: 'fertilize', coord, count };
+  }
+
+  if (['堆肥', 'compost'].includes(head)) {
+    const target = rest[0] ? (extractCoordToken(rest[0]) || rest[0]) : '落叶';
+    return { kind: 'compost', target };
+  }
+
+  if (['排水', '排', 'drain'].includes(head)) {
+    let coord = '';
+    let count = 20;
+    for (const tok of rest) {
+      const c = extractCoordToken(tok);
+      if (c && !coord) coord = c;
+      else if (/^\d+$/.test(tok)) count = Number(tok);
+    }
+    if (!coord) return null;
+    return { kind: 'drain', coord, count };
+  }
+
+  if (['移栽', 'transplant'].includes(head)) {
+    const coords = rest.map((t) => extractCoordToken(t)).filter(Boolean);
+    if (coords.length < 2) return null;
+    return { kind: 'transplant', from: coords[0], to: coords[1] };
+  }
+
+  if (['铲除', 'remove'].includes(head)) {
+    const coord = rest.map((t) => extractCoordToken(t)).find(Boolean) || '';
+    if (!coord) return null;
+    return { kind: 'remove', coord };
+  }
+
+  if (['开垦', '开地', 'unlock'].includes(head)) {
+    const coord = rest.map((t) => extractCoordToken(t)).find(Boolean) || '';
+    if (!coord) return null;
+    return { kind: 'unlock', coord };
+  }
+
+  if (['升级', '扩建', 'upgrade'].includes(head)) {
+    return { kind: 'upgrade' };
+  }
+
+  if (['放盆', 'place_pot'].includes(head)) {
+    let coord = '';
+    const itemParts = [];
+    for (const tok of rest) {
+      const c = extractCoordToken(tok);
+      if (c && !coord) coord = c;
+      else itemParts.push(tok);
+    }
+    const item = itemParts.join(' ').trim();
+    if (!item || !coord) return null;
+    return { kind: 'place_pot', item, coord };
+  }
+
+  if (['收盆', 'remove_pot'].includes(head)) {
+    const coord = rest.map((t) => extractCoordToken(t)).find(Boolean) || '';
+    if (!coord) return null;
+    return { kind: 'remove_pot', coord };
+  }
+
+  if (['卖', '出售', 'sell'].includes(head)) {
+    return { kind: 'sell', args: rest.length > 0 ? rest : ['果篮'] };
+  }
+
+  if (['喂薄荷', 'feed'].includes(head)) {
+    return { kind: 'feed' };
+  }
+
+  if (['商店', '货摊', '货架', 'shop'].includes(head)) {
+    return { kind: 'shop' };
+  }
+
+  if (head === '买种' || head === 'buy_seed') {
+    return parseBuyLikeArgs(rest, 'buy_seed');
+  }
+
+  if (head === '买盆' || head === 'buy_pot') {
+    return parseBuyLikeArgs(rest, 'buy_pot');
+  }
+
+  if (head === '设施' || head === 'facility') {
+    if (rest.length === 0) return null;
+    let act = '建';
+    let facTokens = rest;
+    const subAct = rest[0].toLowerCase();
+    if (['建', 'build', '安放', '移', 'move', '开', 'on', '关', 'off'].includes(subAct)) {
+      act = subAct === 'build' || subAct === '安放' ? '建'
+        : (subAct === 'move' ? '移' : (subAct === 'on' ? '开' : (subAct === 'off' ? '关' : rest[0])));
+      facTokens = rest.slice(1);
+    }
+    let coord = '';
+    const itemParts = [];
+    for (const tok of facTokens) {
+      const c = extractCoordToken(tok);
+      if (c && !coord) coord = c;
+      else itemParts.push(tok);
+    }
+    const item = itemParts.join(' ').trim();
+    if (!item) return null;
+    return { kind: 'facility', act, item, coord };
+  }
+
+  if (head === '买' || head === '购买' || head === 'buy') {
+    return parseBuyLikeArgs(rest, 'buy');
+  }
+
+  if (defaultToBuy) {
+    return parseBuyLikeArgs(tokens, 'buy');
+  }
+  return null;
+}
+
+export function parseAiFarmDirectives(messagesOrText) {
   const fullText = Array.isArray(messagesOrText)
     ? messagesOrText.map((x) => String(x ?? '')).join('\n')
     : String(messagesOrText ?? '');
   if (!fullText.trim()) return [];
 
   const directives = [];
-  const tagRe = /[\[【]\s*农场购买\s*[:：]\s*([^\]】\r\n]+?)\s*[\]】]/g;
+  const tagRe = /[\[【]\s*农场(操作|购买)\s*[:：]\s*([^\]】\r\n]+?)\s*[\]】]/g;
 
   for (const line of fullText.split(/\r?\n/)) {
     if (directives.length >= 5) break;
@@ -252,10 +408,11 @@ export function parseAiPurchaseDirectives(messagesOrText) {
     let matchedTagOnLine = false;
     while ((m = tagRe.exec(line)) !== null) {
       matchedTagOnLine = true;
-      const body = String(m[1] || '').trim();
+      const tagKind = m[1];
+      const body = String(m[2] || '').trim();
       const linePrefix = line.slice(0, m.index);
       if (isPlaceholderOrTutorial(body, linePrefix)) continue;
-      const parsed = parseDirectiveTokens(body);
+      const parsed = parseDirectiveBody(body, { defaultToBuy: tagKind === '购买' });
       if (parsed) {
         directives.push({ ...parsed, raw: m[0] });
         if (directives.length >= 5) break;
@@ -263,12 +420,11 @@ export function parseAiPurchaseDirectives(messagesOrText) {
     }
     if (matchedTagOnLine || directives.length >= 5) continue;
 
-    const slashMatch = /^\s*(?:[-*•]\s*)?(\/农场\s+(买种|买盆|买|设施\s+建)\s+(.+))$/.exec(line);
+    const slashMatch = /^\s*(?:[-*•]\s*)?(\/(?:农场|farm|种菜)\s+(.+))$/i.exec(line);
     if (slashMatch) {
-      const subCmd = slashMatch[2].startsWith('设施') ? '设施' : slashMatch[2];
-      const body = `${subCmd} ${slashMatch[3]}`.trim();
+      const body = String(slashMatch[2] || '').trim();
       if (isPlaceholderOrTutorial(body, '')) continue;
-      const parsed = parseDirectiveTokens(body);
+      const parsed = parseDirectiveBody(body, { defaultToBuy: false });
       if (parsed) {
         directives.push({ ...parsed, raw: slashMatch[1].trim() });
       }
@@ -276,4 +432,16 @@ export function parseAiPurchaseDirectives(messagesOrText) {
   }
 
   return directives;
+}
+
+export function parseAiPurchaseDirectives(messagesOrText) {
+  return parseAiFarmDirectives(messagesOrText)
+    .filter((d) => ['buy_seed', 'buy_pot', 'facility', 'buy'].includes(d.kind))
+    .map((d) => ({
+      kind: d.kind,
+      item: d.item,
+      count: d.count || 1,
+      coord: d.coord || '',
+      raw: d.raw,
+    }));
 }

@@ -1,31 +1,82 @@
 /**
  * 本地 SVG -> PNG 光栅化渲染器 (src/render/png-renderer.mjs)
+ * 优先使用本地 @resvg/resvg-js 原生绑定，缺失时自动回退至插件内置跨平台 @resvg/resvg-wasm。
  */
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { readSystemMood } from '../companion-bridge.mjs';
+import { Resvg as WasmResvg, initWasmSync } from '../vendor/resvg-wasm/index.mjs';
 import { buildFarmPosterSvg } from './poster-svg.mjs';
 
 const require = createRequire(import.meta.url);
-let cachedResvgClass;
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const BUNDLED_WASM_PATH = path.resolve(__dirname, '..', 'vendor', 'resvg-wasm', 'index_bg.wasm');
 
-/**
- * 延迟加载 @resvg/resvg-js，保证无 node_modules 的 MOD 商店安装包也能通过导入检查并降级工作。
- */
-export function loadResvgClass() {
-  if (cachedResvgClass !== undefined) return cachedResvgClass;
+let cachedNativeResvgClass;
+let cachedWasmReady;
+
+function tryLoadNativeResvgClass() {
+  if (cachedNativeResvgClass !== undefined) return cachedNativeResvgClass;
   try {
     const mod = require('@resvg/resvg-js');
-    cachedResvgClass = typeof mod?.Resvg === 'function' ? mod.Resvg : null;
+    cachedNativeResvgClass = typeof mod?.Resvg === 'function' ? mod.Resvg : null;
   } catch {
-    cachedResvgClass = null;
+    cachedNativeResvgClass = null;
   }
-  return cachedResvgClass;
+  return cachedNativeResvgClass;
+}
+
+function tryLoadWasmResvgClass() {
+  if (cachedWasmReady === false) return null;
+  if (cachedWasmReady === true) return WasmResvg;
+  try {
+    if (!fs.existsSync(BUNDLED_WASM_PATH)) {
+      cachedWasmReady = false;
+      return null;
+    }
+    const wasmBytes = fs.readFileSync(BUNDLED_WASM_PATH);
+    initWasmSync(wasmBytes);
+    cachedWasmReady = true;
+    return WasmResvg;
+  } catch {
+    cachedWasmReady = false;
+    return null;
+  }
+}
+
+export function loadResvgBackend({ preferBackend = 'auto' } = {}) {
+  if (preferBackend === 'wasm') {
+    const WasmCls = tryLoadWasmResvgClass();
+    if (WasmCls) return { mode: 'wasm', ResvgClass: WasmCls };
+    return { mode: 'none', ResvgClass: null };
+  }
+  if (preferBackend === 'native') {
+    const NativeCls = tryLoadNativeResvgClass();
+    if (NativeCls) return { mode: 'native', ResvgClass: NativeCls };
+    return { mode: 'none', ResvgClass: null };
+  }
+  const NativeCls = tryLoadNativeResvgClass();
+  if (NativeCls) return { mode: 'native', ResvgClass: NativeCls };
+  const WasmCls = tryLoadWasmResvgClass();
+  if (WasmCls) return { mode: 'wasm', ResvgClass: WasmCls };
+  return { mode: 'none', ResvgClass: null };
+}
+
+export function getResvgBackendMode() {
+  if (tryLoadNativeResvgClass()) return 'native';
+  if (fs.existsSync(BUNDLED_WASM_PATH) && cachedWasmReady !== false) return 'wasm';
+  return 'none';
+}
+
+export function loadResvgClass({ preferBackend = 'auto' } = {}) {
+  return loadResvgBackend({ preferBackend }).ResvgClass;
 }
 
 export function isResvgAvailable() {
-  return Boolean(loadResvgClass());
+  return getResvgBackendMode() !== 'none';
 }
 
 const CANDIDATE_FONT_FILES = [
@@ -35,31 +86,66 @@ const CANDIDATE_FONT_FILES = [
   { path: 'C:\\Windows\\Fonts\\Dengb.ttf', family: 'DengXian' },
   { path: '/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc', family: 'Noto Sans CJK SC' },
   { path: '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc', family: 'Noto Sans CJK SC' },
+  { path: '/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc', family: 'Noto Sans CJK SC' },
+  { path: '/usr/share/fonts/wqy-zenhei/wqy-zenhei.ttc', family: 'WenQuanYi Zen Hei' },
   { path: '/System/Library/Fonts/PingFang.ttc', family: 'PingFang SC' },
 ];
 
 let cachedFontSpec = null;
+let cachedFontBuffers = null;
 
 export function detectCjkFontSpec() {
   if (cachedFontSpec) return cachedFontSpec;
+  let matchedPath = '';
+  let family = 'sans-serif';
+  let loadSystemFonts = true;
+
   for (const item of CANDIDATE_FONT_FILES) {
     try {
       if (fs.existsSync(item.path)) {
-        cachedFontSpec = { fontFiles: [item.path], family: item.family, loadSystemFonts: false };
-        return cachedFontSpec;
+        matchedPath = item.path;
+        family = item.family;
+        loadSystemFonts = false;
+        break;
       }
     } catch {}
   }
-  cachedFontSpec = { fontFiles: [], family: 'sans-serif', loadSystemFonts: true };
+
+  const getFontBuffers = () => {
+    if (cachedFontBuffers !== null) return cachedFontBuffers;
+    if (!matchedPath) {
+      cachedFontBuffers = [];
+      return cachedFontBuffers;
+    }
+    try {
+      const raw = fs.readFileSync(matchedPath);
+      cachedFontBuffers = [new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)];
+    } catch {
+      cachedFontBuffers = [];
+    }
+    return cachedFontBuffers;
+  };
+
+  cachedFontSpec = {
+    fontFiles: matchedPath ? [matchedPath] : [],
+    family,
+    loadSystemFonts,
+    getFontBuffers,
+  };
   return cachedFontSpec;
 }
 
-export function renderFarmPosterPng(state, config = {}, nowMs = Date.now(), { saveToDir = '', systemMood = null, allowSvgFallback = false } = {}) {
+export function renderFarmPosterPng(state, config = {}, nowMs = Date.now(), {
+  saveToDir = '',
+  systemMood = null,
+  allowSvgFallback = false,
+  preferBackend = 'auto',
+} = {}) {
   const fontSpec = detectCjkFontSpec();
   const moodSnap = systemMood || readSystemMood({ nowMs });
   const svg = buildFarmPosterSvg(state, config, nowMs, fontSpec.family, moodSnap);
-  const Resvg = loadResvgClass();
-  if (!Resvg) {
+  const backend = loadResvgBackend({ preferBackend });
+  if (!backend.ResvgClass) {
     if (allowSvgFallback) {
       return {
         pngBuffer: null,
@@ -68,22 +154,32 @@ export function renderFarmPosterPng(state, config = {}, nowMs = Date.now(), { sa
         width: 960,
         height: 760,
         fallbackSvg: true,
+        backend: 'none',
       };
     }
-    const err = new Error('本地 PNG 渲染依赖 @resvg/resvg-js 未安装，请在插件目录执行 npm install 后重试');
+    const err = new Error('本地 PNG 渲染引擎不可用（@resvg/resvg-js 与内置 WASM 均未加载）');
     err.code = 'RESVG_MISSING';
     throw err;
   }
 
-  const resvg = new Resvg(svg, {
+  const fontOpts = backend.mode === 'wasm'
+    ? {
+        fontBuffers: fontSpec.getFontBuffers(),
+        loadSystemFonts: false,
+        defaultFontFamily: fontSpec.family,
+      }
+    : {
+        fontFiles: fontSpec.fontFiles,
+        loadSystemFonts: fontSpec.loadSystemFonts,
+        defaultFontFamily: fontSpec.family,
+      };
+
+  const resvg = new backend.ResvgClass(svg, {
     fitTo: { mode: 'width', value: 960 },
-    font: {
-      fontFiles: fontSpec.fontFiles,
-      loadSystemFonts: fontSpec.loadSystemFonts,
-      defaultFontFamily: fontSpec.family,
-    },
+    font: fontOpts,
   });
-  const pngBuffer = resvg.render().asPng();
+  const renderedPng = resvg.render().asPng();
+  const pngBuffer = Buffer.isBuffer(renderedPng) ? renderedPng : Buffer.from(renderedPng);
 
   let savedPath = '';
   if (saveToDir) {
@@ -113,5 +209,6 @@ export function renderFarmPosterPng(state, config = {}, nowMs = Date.now(), { sa
     width: 960,
     height: 760,
     fallbackSvg: false,
+    backend: backend.mode,
   };
 }

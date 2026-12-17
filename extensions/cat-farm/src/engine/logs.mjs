@@ -14,7 +14,7 @@ const SOURCE_LABELS = {
   console: '主人·控制台',
   web: '主人·网页',
   'ai-patrol': '猫猫·巡园',
-  'ai-reply': '猫猫·代购',
+  'ai-reply': '猫猫·操作',
   sim: '菜园·自然',
 };
 

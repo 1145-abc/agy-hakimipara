@@ -94,6 +94,7 @@ export function createInitialFarmState({ farmName = '哈基米的向阳小菜园
   return {
     schemaVersion: STATE_SCHEMA_VERSION,
     farmName: sanitizeFarmName(farmName),
+    lastConfigFarmName: '',
     level: 1,
     coins: 50,
     fertilizer: 1,
@@ -179,6 +180,7 @@ export function normalizeFarmState(raw, { farmNameFallback = '哈基米的向阳
     ...base,
     schemaVersion: STATE_SCHEMA_VERSION,
     farmName: sanitizeFarmName(raw.farmName, base.farmName),
+    lastConfigFarmName: String(raw.lastConfigFarmName || '').trim().slice(0, 24),
     level: Math.max(1, Math.min(4, Math.floor(Number(raw.level) || 1))),
     coins: Math.max(0, Math.min(1_000_000_000, Math.floor(Number(raw.coins) || 0))),
     fertilizer: Math.max(0, Math.floor(Number(raw.fertilizer) || 0)),
