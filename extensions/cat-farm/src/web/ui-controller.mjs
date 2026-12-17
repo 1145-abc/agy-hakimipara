@@ -20,6 +20,7 @@ import {
   addFarmNote,
   buyPot,
   buySeedPack,
+  buyShopItem,
   compostLeavesOrPlant,
   drainTile,
   feedCatnip,
@@ -132,8 +133,9 @@ export function createFarmUiController({
       case 'compost': return compostLeavesOrPlant(state, body.target || '落叶');
       case 'fertilize': return fertilizeTile(state, body.coord, body.portions || 1);
       case 'facility': return manageFacility(state, body.act, body.facility, body.coord);
+      case 'buy': return buyShopItem(state, body.item, body.count ?? body.coord ?? '');
       case 'buy_seed': return buySeedPack(state, body.crop, body.portions || 1);
-      case 'buy_pot': return buyPot(state, body.pot);
+      case 'buy_pot': return buyPot(state, body.pot, body.count || 1);
       case 'place_pot': return placePot(state, body.pot, body.coord);
       case 'remove_pot': return removePot(state, body.coord);
       case 'sell': return sellItems(state, Array.isArray(body.args) ? body.args : []);

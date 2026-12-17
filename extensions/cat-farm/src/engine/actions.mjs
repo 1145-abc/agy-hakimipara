@@ -557,13 +557,53 @@ export function manageFacility(state, actionRaw = '', facInput = '', coordInput 
   return { ok: false, changed: false, shouldPhoto: false, message: '支持操作：建 / 移 / 开 / 关' };
 }
 
+const ZH_COUNT_MAP = Object.freeze({
+  一: 1,
+  二: 2,
+  两: 2,
+  俩: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  七: 7,
+  八: 8,
+  九: 9,
+  十: 10,
+});
+
+export function parseZhOrNumCount(raw, fallback = 1) {
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return fallback;
+    return Math.max(1, Math.min(10, Math.floor(raw)));
+  }
+  const clean = String(raw ?? '').trim();
+  if (!clean) return fallback;
+  const numMatch = /^(\d{1,2})\s*(?:包|份|个|只|袋|颗|棵)?$/.exec(clean);
+  if (numMatch) {
+    return Math.max(1, Math.min(10, Number(numMatch[1])));
+  }
+  const zhMatch = /^([一二两俩三四五六七八九十])\s*(?:包|份|个|只|袋|颗|棵)?$/.exec(clean);
+  if (zhMatch && ZH_COUNT_MAP[zhMatch[1]]) {
+    return ZH_COUNT_MAP[zhMatch[1]];
+  }
+  return fallback;
+}
+
+function resolveCropWithSeedSuffix(rawInput) {
+  const direct = resolveCrop(rawInput);
+  if (direct) return direct;
+  const stripped = String(rawInput || '').trim().replace(/(?:的)?(?:加速)?(?:种子包?|种包)$/, '').trim();
+  return stripped ? resolveCrop(stripped) : null;
+}
+
 export function buySeedPack(state, cropInput, portionsInput = 1) {
-  const crop = resolveCrop(cropInput);
+  const crop = resolveCropWithSeedSuffix(cropInput);
   if (!crop) return { ok: false, changed: false, shouldPhoto: false, message: `未知品种「${cropInput}」。` };
   if (state.level < crop.unlockLevel) {
     return { ok: false, changed: false, shouldPhoto: false, message: `「${crop.name}」种子包需 Lv.${crop.unlockLevel} 解锁！` };
   }
-  const portions = Math.max(1, Math.min(10, Math.floor(Number(portionsInput) || 1)));
+  const portions = parseZhOrNumCount(portionsInput, 1);
   const cost = crop.seedPrice * portions;
   if (state.coins < cost) {
     return { ok: false, changed: false, shouldPhoto: false, message: `购买 ${portions} 包「${crop.name}」需要 ${cost} 猫币（当前 ${state.coins}）。` };
@@ -574,24 +614,106 @@ export function buySeedPack(state, cropInput, portionsInput = 1) {
   return { ok: true, changed: true, shouldPhoto: false, message: `花费 ${cost} 猫币购入 ${portions} 包「${crop.name}」加速种子（现有 ${state.seedPacks[crop.id]} 包）。` };
 }
 
-export function buyPot(state, potInput) {
+export function buyPot(state, potInput, countInput = 1) {
   const pot = resolvePot(potInput);
   if (!pot) return { ok: false, changed: false, shouldPhoto: false, message: `未知花盆「${potInput}」，发 /农场 商店 查看。` };
   if (state.level < pot.unlockLevel) {
     return { ok: false, changed: false, shouldPhoto: false, message: `「${pot.name}」需农场 Lv.${pot.unlockLevel} 解锁！` };
   }
-  if (state.coins < pot.price) {
-    return { ok: false, changed: false, shouldPhoto: false, message: `购买「${pot.name}」需要 ${pot.price} 猫币（当前 ${state.coins}）。` };
+  const count = parseZhOrNumCount(countInput, 1);
+  const totalCost = pot.price * count;
+  if (state.coins < totalCost) {
+    return {
+      ok: false,
+      changed: false,
+      shouldPhoto: false,
+      message: count > 1
+        ? `购买 ${count} 只「${pot.name}」需要 ${totalCost} 猫币（当前 ${state.coins}）。`
+        : `购买「${pot.name}」需要 ${pot.price} 猫币（当前 ${state.coins}）。`,
+    };
   }
   const placedCount = Object.values(state.tiles).filter((t) => t.potId).length;
   const invCount = Object.values(state.potInventory).reduce((s, n) => s + n, 0);
-  if (placedCount + invCount >= 48) {
+  if (placedCount + invCount + count > 48) {
     return { ok: false, changed: false, shouldPhoto: false, message: '花盆库存已达上限（48 只）！' };
   }
-  state.coins -= pot.price;
-  state.potInventory[pot.id] = (state.potInventory[pot.id] || 0) + 1;
+  state.coins -= totalCost;
+  state.potInventory[pot.id] = (state.potInventory[pot.id] || 0) + count;
   state.lastActionAt = Date.now();
-  return { ok: true, changed: true, shouldPhoto: false, message: `花费 ${pot.price} 猫币购入「${pot.name}」（库存 ${state.potInventory[pot.id]} 只），可用 /农场 放盆 ${pot.name} 1,1 摆放。` };
+  return {
+    ok: true,
+    changed: true,
+    shouldPhoto: false,
+    message: count > 1
+      ? `花费 ${totalCost} 猫币购入 ${count} 只「${pot.name}」（库存 ${state.potInventory[pot.id]} 只），可用 /农场 放盆 ${pot.name} 1,1 摆放。`
+      : `花费 ${pot.price} 猫币购入「${pot.name}」（库存 ${state.potInventory[pot.id]} 只），可用 /农场 放盆 ${pot.name} 1,1 摆放。`,
+  };
+}
+
+export function buyShopItem(state, itemInput, arg2 = '') {
+  const rawTokens = Array.isArray(itemInput)
+    ? itemInput.map((x) => String(x ?? '').trim()).filter(Boolean)
+    : [String(itemInput ?? '').trim(), String(arg2 ?? '').trim()].filter(Boolean);
+
+  if (rawTokens.length === 0) {
+    return { ok: false, changed: false, shouldPhoto: false, message: '请指定要购买的物品，例如：/农场 买 草莓 2 或 /农场 买 素陶盆' };
+  }
+
+  let count = 1;
+  let coordArg = '';
+  const nameTokens = [];
+
+  for (const tok of rawTokens) {
+    const pureCountMatch = /^([1-9]|10|[一二两俩三四五六七八九十])\s*(?:包|份|个|只|袋|颗|棵)?$/.exec(tok);
+    if (pureCountMatch) {
+      count = parseZhOrNumCount(pureCountMatch[1], count);
+      continue;
+    }
+    const coord = parseCoordInput(tok);
+    if (coord && nameTokens.length > 0) {
+      coordArg = coord.key;
+      continue;
+    }
+    nameTokens.push(tok);
+  }
+
+  let itemName = nameTokens.join(' ').trim();
+  const leadingCountMatch = /^([1-9]|10|[一二两俩三四五六七八九十])\s*(?:包|份|个|只|袋|颗|棵)?\s*(.+)$/.exec(itemName);
+  if (leadingCountMatch) {
+    count = parseZhOrNumCount(leadingCountMatch[1], count);
+    itemName = leadingCountMatch[2].trim();
+  }
+  const trailingCountMatch = /^(.+?)\s*[×xX*]\s*([1-9]|10)$/.exec(itemName);
+  if (trailingCountMatch) {
+    itemName = trailingCountMatch[1].trim();
+    count = parseZhOrNumCount(trailingCountMatch[2], count);
+  }
+
+  if (!itemName) {
+    return { ok: false, changed: false, shouldPhoto: false, message: '请指定要购买的物品名称，发 /农场 商店 查看在售商品。' };
+  }
+
+  const pot = resolvePot(itemName);
+  if (pot) {
+    return { ...buyPot(state, pot.id, count), actionType: 'buy_pot' };
+  }
+
+  const fac = resolveFacility(itemName);
+  if (fac) {
+    return { ...manageFacility(state, '建', fac.id, coordArg), actionType: 'facility' };
+  }
+
+  const crop = resolveCropWithSeedSuffix(itemName);
+  if (crop) {
+    return { ...buySeedPack(state, crop.id, count), actionType: 'buy_seed' };
+  }
+
+  return {
+    ok: false,
+    changed: false,
+    shouldPhoto: false,
+    message: `未在农场商店找到「${itemName}」，发 /农场 商店 查看在售种子、花盆与设施。`,
+  };
 }
 
 export function placePot(state, potInput, coordInput) {
@@ -812,6 +934,67 @@ export function addFarmNote(state, rawText, nowMs = Date.now()) {
   };
 }
 
+export function getShopCatalogSnapshot(state) {
+  const unlockedTiles = countUnlockedTiles(state);
+  const nextTileCost = getNextTileUnlockCost(state);
+  const nextLv = FARM_LEVELS[state.level + 1] || null;
+  const basket = calculateBasketSummary(state.basket);
+
+  return {
+    farmName: state.farmName,
+    level: state.level,
+    coins: state.coins,
+    unlockedTiles,
+    maxTiles: MAX_TILES,
+    nextTileCost,
+    nextLevel: nextLv
+      ? {
+          level: nextLv.level,
+          name: nextLv.name,
+          requiredRating: nextLv.requiredRating,
+          upgradeCost: nextLv.upgradeCost,
+        }
+      : null,
+    basket,
+    seedPacks: { ...(state.seedPacks || {}) },
+    potInventory: { ...(state.potInventory || {}) },
+    crops: Object.values(CROPS).map((c) => ({
+      id: c.id,
+      name: c.name,
+      category: c.category,
+      price: c.seedPrice,
+      fruitPrice: c.fruitPrice,
+      liveBasePrice: c.liveBasePrice,
+      unlockLevel: c.unlockLevel,
+      unlocked: state.level >= c.unlockLevel,
+      owned: state.seedPacks?.[c.id] || 0,
+      desc: c.desc,
+    })),
+    pots: Object.values(POTS).map((p) => ({
+      id: p.id,
+      name: p.name,
+      price: p.price,
+      unlockLevel: p.unlockLevel,
+      unlocked: state.level >= p.unlockLevel,
+      owned: state.potInventory?.[p.id] || 0,
+      desc: p.desc,
+    })),
+    facilities: Object.values(FACILITIES).map((f) => {
+      const slot = state.facilities?.[f.id];
+      return {
+        id: f.id,
+        name: f.name,
+        cost: f.cost,
+        unlockLevel: f.unlockLevel,
+        unlocked: state.level >= f.unlockLevel,
+        built: Boolean(slot?.built),
+        enabled: Boolean(slot?.enabled),
+        desc: f.desc,
+      };
+    }),
+  };
+}
+
 export function formatShopText(state) {
   const unlockedTiles = countUnlockedTiles(state);
   const nextCost = getNextTileUnlockCost(state);
@@ -829,6 +1012,12 @@ export function formatShopText(state) {
     const owned = state.potInventory[p.id] || 0;
     return `• ${p.name} ${lock} ${p.price}币${owned ? `(背包${owned})` : ''}：${p.desc}`;
   });
+  const facLines = Object.values(FACILITIES).map((f) => {
+    const slot = state.facilities?.[f.id];
+    const lock = state.level < f.unlockLevel ? `[Lv.${f.unlockLevel}解锁]` : '';
+    const st = slot?.built ? (slot.enabled ? '[已建造·启用]' : '[已建造·暂停]') : `${f.cost}币`;
+    return `• ${f.name} ${lock} ${st}：${f.desc}`;
+  });
 
   return [
     `🛒 「${state.farmName}」猫猫货摊（💰 猫币：${state.coins}）`,
@@ -841,7 +1030,10 @@ export function formatShopText(state) {
     '🪴 功能与装饰花盆：',
     ...potLines,
     '',
-    '💡 常用：/农场 买种 <作物> [数量] | /农场 买盆 <花盆> | /农场 放盆 <花盆> <x,y> | /农场 卖 株 <x,y>',
+    '🛠️ 农场设施：',
+    ...facLines,
+    '',
+    '💡 常用：/农场 买 <物品> [数量] | /农场 买种 <作物> [数量] | /农场 买盆 <花盆> | /农场 放盆 <花盆> <x,y> | /农场 卖 株 <x,y>',
   ].join('\n');
 }
 

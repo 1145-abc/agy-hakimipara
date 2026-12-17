@@ -1,12 +1,12 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-16T18:12:25.570Z",
+  "generatedAt": "2026-12-17T09:05:17.353Z",
   "assetsBase": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/",
   "modules": [
     {
       "id": "cat-farm",
       "name": "猫猫农场（测试中）",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "仅限QQ主人私聊的0-Token省额度户外猫猫花园：2×2逐格开垦至4×5，品质驱动成长，支持免斜杠自然语言、定时/条件主动巡园、行为标签双向已读日志、系统心情联动与高清实拍海报。",
       "module": "daily",
       "capsuleId": "cat-farm",
@@ -27,11 +27,11 @@
         "network",
         "onebot"
       ],
-      "path": "packages/cat-farm-v1.1.0.zip",
-      "sha256": "649161f8b3daf396402eaf6f12bf5fa8955734ea724d975fafe7ccf8a40b73ea",
-      "sizeBytes": 802010,
+      "path": "packages/cat-farm-v1.2.0.zip",
+      "sha256": "6d9bc97d2ce26db2e9320aef54bd4cef14019a21103795a0fc76a9c4cc5ffcc9",
+      "sizeBytes": 809187,
       "publishedAt": "2026-12-16",
-      "updatedAt": "2026-12-16"
+      "updatedAt": "2026-12-17"
     },
     {
       "id": "fluidsynth-composer",

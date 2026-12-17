@@ -118,3 +118,54 @@ export async function sendFarmPhotoToOwnerQq({
     clearTimeout(timer);
   }
 }
+
+export async function sendFarmTextToOwnerQq({
+  onebotHttpUrl,
+  accessToken = '',
+  userId,
+  text = '',
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 1800,
+} = {}) {
+  const baseUrl = String(onebotHttpUrl || '').trim().replace(/\/+$/, '');
+  if (!baseUrl || !isAllowedLocalOneBotUrl(baseUrl)) {
+    return { sent: false, reason: 'invalid_or_empty_url' };
+  }
+  const cleanUid = String(userId || '').trim();
+  if (!/^\d+$/.test(cleanUid)) {
+    return { sent: false, reason: 'invalid_qq_user_id' };
+  }
+  const cleanText = String(text || '').trim();
+  if (!cleanText) {
+    return { sent: false, reason: 'empty_text' };
+  }
+
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(new Error('send_private_msg timeout')), timeoutMs);
+  timer.unref?.();
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+    const resp = await fetchImpl(`${baseUrl}/send_private_msg`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        user_id: Number(cleanUid),
+        message: [{ type: 'text', data: { text: cleanText } }],
+      }),
+      signal: ac.signal,
+    });
+    if (!resp.ok) {
+      return { sent: false, reason: `http_${resp.status}` };
+    }
+    const json = await resp.json().catch(() => ({}));
+    if (json?.status === 'failed' || (json?.retcode !== undefined && json.retcode !== 0)) {
+      return { sent: false, reason: json?.wording || `retcode_${json?.retcode}` };
+    }
+    return { sent: true, messageId: json?.data?.message_id || null };
+  } catch (err) {
+    return { sent: false, reason: String(err?.message || err) };
+  } finally {
+    clearTimeout(timer);
+  }
+}

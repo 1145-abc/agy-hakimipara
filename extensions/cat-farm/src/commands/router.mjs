@@ -7,6 +7,7 @@ import {
   addFarmNote,
   buyPot,
   buySeedPack,
+  buyShopItem,
   compostLeavesOrPlant,
   drainTile,
   feedCatnip,
@@ -157,12 +158,16 @@ export function createFarmCommandHandler({
       result = fertilizeTile(state, tokens[1], tokens[2]);
     } else if (sub === '设施' || sub === 'facility') {
       result = manageFacility(state, tokens[1], tokens[2], tokens[3]);
-    } else if (sub === '商店' || sub === '买' || sub === 'shop') {
+    } else if (sub === '商店' || sub === '货摊' || sub === '货架' || sub === 'shop') {
       result = { ok: true, changed: false, shouldPhoto: false, plainOnly: true, message: formatShopText(state) };
+    } else if (sub === '买' || sub === '购买' || sub === 'buy') {
+      result = tokens.length <= 1
+        ? { ok: true, changed: false, shouldPhoto: false, plainOnly: true, message: formatShopText(state) }
+        : buyShopItem(state, tokens.slice(1));
     } else if (sub === '买种' || sub === 'buy_seed') {
       result = buySeedPack(state, tokens[1], tokens[2]);
     } else if (sub === '买盆' || sub === 'buy_pot') {
-      result = buyPot(state, tokens[1]);
+      result = buyPot(state, tokens[1], tokens[2]);
     } else if (sub === '放盆' || sub === 'place_pot') {
       result = placePot(state, tokens[1], tokens[2]);
     } else if (sub === '收盆' || sub === 'remove_pot') {
@@ -249,7 +254,7 @@ export function createFarmCommandHandler({
         appendFarmLog(state, {
           actor: 'owner',
           source: auth.isConsoleTest ? 'console' : 'qq',
-          action: sub || 'action',
+          action: result.actionType || sub || 'action',
           summary: result.noteText ? `主人留言：「${result.noteText}」` : result.message,
           nowMs,
         });
