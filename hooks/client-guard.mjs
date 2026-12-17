@@ -58,6 +58,9 @@ export const PERMISSIVE_AUTO_ALLOW_TOOLS = new Set([
   'run_workflow',
   'schedule',
   'swarm',
+  'read_board',
+  'post_message',
+  'swarm_wait',
 ]);
 
 function getCandidateDataDirs() {
