@@ -650,8 +650,11 @@ export function buildComfyUiWorkflow({
   const { width, height } = resolveComfyUiSize(shape);
   const stepsNum = Math.min(80, Math.max(1, Math.round(Number(steps) || 20)));
   const cfgNum = Math.round(Math.min(20, Math.max(1, Number(cfg) || 7)) * 10) / 10;
-  const seedNum = Number.isInteger(Number(seed)) && Number(seed) >= 0
+  const requestedSeed = typeof seed === 'number' || (typeof seed === 'string' && seed.trim())
     ? Number(seed)
+    : NaN;
+  const seedNum = Number.isInteger(requestedSeed) && requestedSeed >= 0
+    ? requestedSeed
     : crypto.randomInt(1, 2_147_483_647);
 
   const rawWf = String(workflowJson || '').trim();
