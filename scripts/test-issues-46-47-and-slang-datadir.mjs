@@ -828,19 +828,29 @@ test('Issue #48 (2): weapiPost 兼容空响应体 ACK、瞬时断连自动重试
   });
   t.after(() => mgr.stopProcessHook());
 
+  const routeConfig = { ncm: { enabled: false }, socialV2: {} };
   const route = createNcmTogetherRoutes({
     ncmTogether: mgr,
-    cfg: { ncm: { enabled: false }, socialV2: {} },
+    cfg: routeConfig,
     ROOT: tmpDir,
     agentTokenOk: () => true,
     log: () => {},
   });
 
-  const res = await invokeRoute(route, {
+  const queueRequest = {
     method: 'POST',
     urlPath: '/api/ncm/agent/queue',
     body: { action: 'next', songId: '25706282' },
-  });
+  };
+  const blocked = await invokeRoute(route, queueRequest);
+  assert.equal(blocked.handled, true);
+  assert.equal(blocked.statusCode, 403, '关闭一起听后旧 MCP 调用不得触发切歌');
+  assert.equal(transientTriggered, false);
+  assert.equal(mgr.getState().room.songId, '1001');
+
+  // 只启用 HTTP 路由场景；模拟管理器继续关后台心跳，避免干扰故障重试断言。
+  routeConfig.ncm.enabled = true;
+  const res = await invokeRoute(route, queueRequest);
   assert.equal(res.handled, true);
   assert.equal(res.statusCode, 200);
   assert.equal(res.body?.ok, true, `空响应体切歌必须成功，实际: ${JSON.stringify(res.body)}`);
