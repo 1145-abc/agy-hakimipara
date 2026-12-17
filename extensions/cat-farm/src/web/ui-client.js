@@ -3,8 +3,12 @@
  * PVZ 户外花园 5x6 + 右侧资源功能坞与常驻地块详情 + 购买/出售分栏货架 + 5s 自动消隐提示条
  */
 (() => {
-  const API_TOKEN = window.__CAT_FARM_TOKEN__ || '';
+  const BOOT = window.__CAT_FARM_BOOT__ || {};
+  const API_TOKEN = BOOT.token ?? window.__CAT_FARM_TOKEN__ ?? '';
+  const BRIDGE_MODE = BOOT.bridgeMode === 'postMessage' ? 'postMessage' : 'http';
+  const STANDALONE_URL = String(BOOT.standaloneUrl || '');
 
+  let ASSETS_MAP = {};
   let DATA = null;
   let selectedKey = '1,1';
   let openPanel = '';
@@ -15,8 +19,12 @@
   let nameDraft = '';
   let noteDraft = '';
   let qqDraft = '';
+  let posterUrl = '';
+  let posterLoading = false;
   let noticeState = { msg: '', err: false };
   let toastTimer = null;
+  let reqSeq = 0;
+  const pendingHostCalls = new Map();
   let cropFontSize = (() => {
     try {
       const n = Number(window.localStorage?.getItem('cf_crop_font_px'));
@@ -100,12 +108,82 @@
     return j;
   }
 
+  if (BRIDGE_MODE === 'postMessage') {
+    window.addEventListener('message', (ev) => {
+      const d = ev?.data;
+      if (!d || typeof d !== 'object') return;
+      if (d.type === 'hakimi-ext-result' && d.reqId && pendingHostCalls.has(d.reqId)) {
+        const entry = pendingHostCalls.get(d.reqId);
+        pendingHostCalls.delete(d.reqId);
+        clearTimeout(entry.timer);
+        if (d.ok) entry.resolve(d.result);
+        else entry.reject(new Error(d.error || '宿主调用失败'));
+      }
+    });
+  }
+
+  function callHostAction(action, payload) {
+    return new Promise((resolve, reject) => {
+      reqSeq += 1;
+      const reqId = `cf-${Date.now()}-${reqSeq}`;
+      const timer = setTimeout(() => {
+        if (!pendingHostCalls.has(reqId)) return;
+        pendingHostCalls.delete(reqId);
+        reject(new Error('宿主通道响应超时'));
+      }, 12000);
+      pendingHostCalls.set(reqId, { resolve, reject, timer });
+      window.parent.postMessage({
+        type: 'hakimi-ext-action',
+        reqId,
+        action,
+        payload: payload || {},
+      }, '*');
+    });
+  }
+
+  function assetUrl(name) {
+    const clean = String(name || '').replace(/\.webp$/i, '');
+    if (ASSETS_MAP && ASSETS_MAP[clean]) return ASSETS_MAP[clean];
+    return BRIDGE_MODE === 'postMessage' ? '' : `/assets/${clean}.webp`;
+  }
+
+  async function ensureAssets() {
+    if (BRIDGE_MODE !== 'postMessage' || Object.keys(ASSETS_MAP).length > 0) return;
+    try {
+      const r = await callHostAction('uiAssets');
+      if (r?.assets && typeof r.assets === 'object') {
+        ASSETS_MAP = r.assets;
+        if (DATA) renderAll();
+      }
+    } catch {}
+  }
+
+  async function loadPoster() {
+    if (BRIDGE_MODE !== 'postMessage') return;
+    posterLoading = true;
+    renderTabBody();
+    try {
+      const r = await callHostAction('uiPoster');
+      if (r?.dataUrl) posterUrl = r.dataUrl;
+      else if (r?.error) showToast(r.error, true);
+    } catch (err) {
+      showToast(err?.message || '生成海报失败', true);
+    } finally {
+      posterLoading = false;
+      if (openPanel === 'poster') renderTabBody();
+    }
+  }
+
   async function doAction(type, payload) {
     try {
-      const res = await apiPost('/api/action', Object.assign({ type }, payload || {}));
-      if (res.statePayload) DATA = res.statePayload;
+      const body = Object.assign({ type }, payload || {});
+      const res = BRIDGE_MODE === 'postMessage'
+        ? await callHostAction('uiAction', body)
+        : await apiPost('/api/action', body);
+      if (res?.statePayload) DATA = res.statePayload;
       renderAll();
-      if (res.message) showToast(res.message, !res.ok);
+      if (openPanel === 'poster' && BRIDGE_MODE === 'postMessage') void loadPoster();
+      if (res?.message) showToast(res.message, !res.ok);
     } catch (err) {
       showToast(err?.message || '操作失败', true);
     }
@@ -113,7 +191,9 @@
 
   async function refreshState(quiet) {
     try {
-      DATA = await apiGet('/api/state');
+      DATA = BRIDGE_MODE === 'postMessage'
+        ? await callHostAction('uiState')
+        : await apiGet('/api/state');
       if (DATA?.state?.tiles && !DATA.state.tiles[selectedKey]) selectedKey = '1,1';
       renderAll();
       if (!quiet) showToast('农场状态已刷新');
@@ -254,7 +334,8 @@
           const adj = isAdjacentUnlocked(x, y);
           const canSlot = DATA.unlockedCount < lvSpec.maxUnlockedTiles;
           const hl = adj && canSlot;
-          const grassLayer = `<span class="cf-cell-grass-bg ${hl ? '' : 'is-gray'}" style="background-image:url('/assets/tex-grass.webp')"></span>`;
+          const grassImg = assetUrl('tex-grass');
+          const grassLayer = `<span class="cf-cell-grass-bg ${hl ? '' : 'is-gray'}" style="${grassImg ? `background-image:url('${grassImg}')` : ''}"></span>`;
           const costLbl = hl && DATA.nextTileCost ? `⛏️ ${DATA.nextTileCost}币` : (canSlot ? '待相邻' : `Lv.${Math.min(4, s.level + 1)}`);
           cellsHtml.push(`
             <div class="cf-zen-cell ${hl ? 'is-unlockable' : 'is-locked'} ${isSel ? 'is-sel' : ''}" data-tile="${k}">
@@ -266,7 +347,7 @@
         }
 
         const moist = Math.round(t.moisture);
-        const soilTex = moist < 32 ? '/assets/tex-soil-dry.webp' : (moist > 76 ? '/assets/tex-soil-wet.webp' : '/assets/tex-soil-moist.webp');
+        const soilTex = assetUrl(moist < 32 ? 'tex-soil-dry' : (moist > 76 ? 'tex-soil-wet' : 'tex-soil-moist'));
         const p = t.plant;
         const crop = p ? DATA.catalog.crops[p.cropId] : null;
         const tier = p ? getTier(p.qualityScore) : null;
@@ -283,11 +364,13 @@
         const spriteKey = p ? (!p.germinated ? 'crop-seedling' : (p.stage === 0 ? 'crop-sprout' : `crop-${p.cropId}`)) : '';
         const cropSize = p ? (!p.germinated ? 34 : (p.stage === 0 ? 42 : (p.stage === 1 ? 50 : (p.stage === 2 ? 56 : 62)))) : 0;
 
+        const potUrl = assetUrl('icon-zen-pot');
+        const cropImgUrl = spriteKey ? assetUrl(spriteKey) : '';
         let stageVisual = '';
         if (p && crop) {
-          stageVisual = `<div class="cf-cell-stage"><img class="cf-cell-pot" src="/assets/icon-zen-pot.webp" alt="pot" /><img class="cf-cell-crop ${p.germinated && !p.wilted ? 'cf-sway' : ''} ${p.wilted ? 'is-wilted' : ''}" src="/assets/${spriteKey}.webp" style="width:${cropSize}px;height:${cropSize}px" alt="${esc(crop.name)}" /></div>`;
+          stageVisual = `<div class="cf-cell-stage">${potUrl ? `<img class="cf-cell-pot" src="${potUrl}" alt="pot" />` : ''}${cropImgUrl ? `<img class="cf-cell-crop ${p.germinated && !p.wilted ? 'cf-sway' : ''} ${p.wilted ? 'is-wilted' : ''}" src="${cropImgUrl}" style="width:${cropSize}px;height:${cropSize}px" alt="${esc(crop.name)}" />` : ''}</div>`;
         } else if (pot) {
-          stageVisual = `<div class="cf-cell-stage"><img class="cf-cell-pot" src="/assets/icon-zen-pot.webp" alt="${esc(pot.name)}" /></div>`;
+          stageVisual = `<div class="cf-cell-stage">${potUrl ? `<img class="cf-cell-pot" src="${potUrl}" alt="${esc(pot.name)}" />` : ''}</div>`;
         } else {
           stageVisual = '<div class="cf-cell-stage"></div>';
         }
@@ -298,7 +381,7 @@
           : '';
 
         cellsHtml.push(`
-          <div class="cf-zen-cell is-unlocked ${isSel ? 'is-sel' : ''} ${isTarget ? 'is-target' : ''}" data-tile="${k}" style="background-image:url('${soilTex}')">
+          <div class="cf-zen-cell is-unlocked ${isSel ? 'is-sel' : ''} ${isTarget ? 'is-target' : ''}" data-tile="${k}" style="${soilTex ? `background-image:url('${soilTex}')` : ''}">
             <div class="cf-cell-top">
               <span class="cf-cell-coord">${cLbl}·${moist}%</span>
               ${tier ? `<span class="cf-cell-star" style="color:${tier.color}">${tier.starsText}</span>` : ''}
@@ -323,8 +406,14 @@
 
     const stage = document.getElementById('farmStage');
     stage.style.setProperty('--cf-crop-font', `${cropFontSize}px`);
+    const bgImgUrl = assetUrl(isNight ? 'outdoor-bg-night' : 'outdoor-bg-day');
+    const logIconUrl = assetUrl('icon-notebook');
+    const shelfIconUrl = assetUrl('icon-shelf');
+    const openBrowserBtn = (BRIDGE_MODE === 'postMessage' && STANDALONE_URL)
+      ? '<button type="button" class="small" data-ui-cmd="open-browser">🌐 独立窗口 ↗</button>'
+      : '';
     stage.innerHTML = `
-      <img class="cf-zen-bg" src="/assets/${isNight ? 'outdoor-bg-night' : 'outdoor-bg-day'}.webp" alt="户外花园背景" />
+      ${bgImgUrl ? `<img class="cf-zen-bg" src="${bgImgUrl}" alt="户外花园背景" />` : ''}
       <div class="cf-zen-bg-scrim"></div>
       <div class="cf-hud-glass cf-hud-topbar">
         <div class="cf-hud-topbar-left">
@@ -337,6 +426,7 @@
           <span class="pill">${esc(autoBadge)}</span>
           <span class="cf-font-ctrl" title="调节农田作物与坐标字体大小"><span>字</span><button type="button" data-ui-cmd="font-dec" ${cropFontSize <= 10 ? 'disabled' : ''}>A-</button><span>${cropFontSize}px</span><button type="button" data-ui-cmd="font-inc" ${cropFontSize >= 18 ? 'disabled' : ''}>A+</button></span>
           <button type="button" class="small" data-ui-cmd="refresh">🔄 刷新</button>
+          ${openBrowserBtn}
         </div>
       </div>
       <div id="noticeSlot" class="notice-slot is-hidden"></div>
@@ -375,11 +465,11 @@
             </div>
             <div class="cf-flat-grid">
               <button type="button" class="cf-flat-btn ${openPanel === 'logs' ? 'is-open' : ''}" data-open-panel="logs">
-                <img src="/assets/icon-notebook.webp" alt="共同日志" />
+                ${logIconUrl ? `<img src="${logIconUrl}" alt="共同日志" />` : '<span class="cf-flat-ico">📒</span>'}
                 <span class="cf-flat-lbl">日志(${(DATA.logs || []).length})${DATA.unreadLogsForOwner > 0 ? `·新${DATA.unreadLogsForOwner}` : ''}</span>
               </button>
               <button type="button" class="cf-flat-btn ${openPanel === 'shop' && shopTab === 'buy' ? 'is-open' : ''}" data-open-shop="buy">
-                <img src="/assets/icon-shelf.webp" alt="购买货架" />
+                ${shelfIconUrl ? `<img src="${shelfIconUrl}" alt="购买货架" />` : '<span class="cf-flat-ico">🛒</span>'}
                 <span class="cf-flat-lbl">购买商店</span>
               </button>
               <button type="button" class="cf-flat-btn ${openPanel === 'facility' ? 'is-open' : ''}" data-open-panel="facility">
@@ -576,7 +666,13 @@
       const pCond = ec.patrolCondition || 'on_need';
       const pActs = ec.patrolActions || { water: true, harvest: false, compost: false };
       const pRep = ec.patrolReportMode || 'photo_text';
-      const posterUrl = `/api/poster.png?token=${encodeURIComponent(API_TOKEN)}&t=${Date.now()}`;
+      const activePosterUrl = BRIDGE_MODE === 'postMessage'
+        ? posterUrl
+        : `/api/poster.png?token=${encodeURIComponent(API_TOKEN)}&t=${Date.now()}`;
+      const posterImgHtml = activePosterUrl
+        ? `<img class="poster-preview" src="${esc(activePosterUrl)}" alt="猫猫农场实拍海报" />`
+        : `<div class="meta">${posterLoading ? '正在渲染高清实拍海报…' : '点击上方「重拍海报」生成最新实拍预览'}</div>`;
+      const posterDlName = activePosterUrl.startsWith('data:image/svg') ? 'cat-farm.svg' : 'cat-farm.png';
       bodyHtml = `
         <div class="subbox">
           <strong>⏰ 定时 / 条件猫猫主动巡园与汇报</strong>
@@ -612,14 +708,15 @@
         </div>
         <div class="subbox">
           <div class="between">
-            <strong>📸 实时农场实拍海报（960×760 PNG）</strong>
+            <strong>📸 实时农场实拍海报（960×760）</strong>
             <div class="row">
-              <a href="${posterUrl}" download="cat-farm.png" style="text-decoration:none"><button type="button" class="small">⬇️ 下载 PNG</button></a>
+              ${BRIDGE_MODE === 'postMessage' ? '<button type="button" class="small" data-ui-cmd="reload-poster">🔄 重拍海报</button>' : ''}
+              ${activePosterUrl ? `<a href="${esc(activePosterUrl)}" download="${posterDlName}" style="text-decoration:none"><button type="button" class="small">⬇️ 下载海报</button></a>` : ''}
               <input type="text" id="sendQqInput" class="inline-input" placeholder="接收海报 QQ 号" value="${esc(qqDraft || DATA.effectiveConfig.ownerQqForWebPhoto || '')}" style="width:136px" />
               <button type="button" class="small blue" data-ui-cmd="send-qq">📤 发到 QQ</button>
             </div>
           </div>
-          <img class="poster-preview" src="${posterUrl}" alt="猫猫农场实拍海报" />
+          ${posterImgHtml}
         </div>`;
     }
 
@@ -672,8 +769,10 @@
     }
     qqDraft = qq;
     try {
-      const res = await apiPost('/api/send-photo', { ownerQq: qq });
-      showToast(res.message || '已发送到 QQ 私聊！', !res.ok);
+      const res = BRIDGE_MODE === 'postMessage'
+        ? await callHostAction('uiSendPhoto', { ownerQq: qq })
+        : await apiPost('/api/send-photo', { ownerQq: qq });
+      showToast(res?.message || res?.error || '已发送到 QQ 私聊！', !res?.ok);
     } catch (err) {
       showToast(err?.message || '发送失败', true);
     }
@@ -738,6 +837,7 @@
       const pid = panelBtn.dataset.openPanel || '';
       openPanel = openPanel === pid ? '' : pid;
       renderAll();
+      if (openPanel === 'poster' && BRIDGE_MODE === 'postMessage') void loadPoster();
       return;
     }
 
@@ -773,6 +873,10 @@
       else if (cmd === 'start-transplant') { transplantFrom = uiCmdBtn.dataset.coord || ''; renderAll(); }
       else if (cmd === 'note-submit') submitNote();
       else if (cmd === 'send-qq') void sendPosterToQq();
+      else if (cmd === 'reload-poster') void loadPoster();
+      else if (cmd === 'open-browser' && STANDALONE_URL) {
+        window.parent.postMessage({ type: 'hakimi-ext-open-url', url: STANDALONE_URL }, '*');
+      }
       else if (cmd === 'font-dec' || cmd === 'font-inc') {
         cropFontSize = cmd === 'font-dec' ? Math.max(10, cropFontSize - 1) : Math.min(18, cropFontSize + 1);
         try { window.localStorage?.setItem('cf_crop_font_px', String(cropFontSize)); } catch {}
@@ -817,10 +921,12 @@
     }
   });
 
+  void ensureAssets();
   void refreshState(true);
   setInterval(() => {
     if (!document.hidden && openPanel !== 'poster') {
-      void refreshState(true);
+      void ensureAssets();
+  void refreshState(true);
     }
   }, 30000);
 })();

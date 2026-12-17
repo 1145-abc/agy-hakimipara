@@ -8,8 +8,18 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_SCRIPT = fs.readFileSync(path.join(__dirname, 'ui-client.js'), 'utf8').replace(/<\/script>/gi, '<\\/script>');
 
-export function renderInteractiveFarmHtml({ token = '', embedded = false } = {}) {
+export function renderInteractiveFarmHtml({
+  token = '',
+  embedded = false,
+  bridgeMode = 'http',
+  standaloneUrl = '',
+} = {}) {
   const safeTokenJson = JSON.stringify(String(token || ''));
+  const bootConfigJson = JSON.stringify({
+    token: String(token || ''),
+    bridgeMode: bridgeMode === 'postMessage' ? 'postMessage' : 'http',
+    standaloneUrl: String(standaloneUrl || ''),
+  });
   const bodyInitialClass = embedded ? 'embedded' : '';
 
   return `<!DOCTYPE html>
@@ -152,7 +162,7 @@ export function renderInteractiveFarmHtml({ token = '', embedded = false } = {})
   </div>
 </div>
 <div class="toast" id="toast"></div>
-<script>window.__CAT_FARM_TOKEN__ = ${safeTokenJson};</script>
+<script>window.__CAT_FARM_TOKEN__ = ${safeTokenJson}; window.__CAT_FARM_BOOT__ = ${bootConfigJson};</script>
 <script>${CLIENT_SCRIPT}</script>
 </body>
 </html>`;

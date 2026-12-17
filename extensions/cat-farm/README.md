@@ -44,8 +44,9 @@ npm run enable:embed
 ### 方式二：通过控制台「插件商店」安装
 
 1. 在 AGY哈基米控制台 → **「插件商店」** 搜索并安装 `cat-farm`（**猫猫农场（测试中）**）。
-2. 如需本地光栅化渲染 QQ 实拍 PNG 海报，请在扩展目录（`~/.gemini/agy-hakimipara/extensions/cat-farm`）执行一次 `npm install` 安装 `@resvg/resvg-js`（未安装时控制台内仍会自动降级为矢量预览）。
-3. 打开 **「日常工作台 → 猫猫农场（测试中）」** 即可游玩；如需发图到 QQ，在 **插件设置** 中填写本机 OneBot 正向 HTTP 地址（如 `http://127.0.0.1:3000`）并测试连通性。
+2. **`v1.1.0` 通用平台原生适配（零侵入）**：插件已导出 `uiPanelHtml`（`setupGuide.panelAction` 沙箱面板）及按话题门控的 `onBeforeWake.extraPrompt`。当控制台合并上游通用扩展平台 PR 后即可直接获得控制台内嵌互动花园面板与猫猫农场话题感知，同时 100% 向后兼容 `v4.1.3` 原版控制台（外链直达 + `/农场` 指令）。
+3. 如需本地光栅化渲染 QQ 实拍 PNG 海报，请在扩展目录（`~/.gemini/agy-hakimipara/extensions/cat-farm`）执行一次 `npm install` 安装 `@resvg/resvg-js`（未安装时控制台内仍会自动降级为矢量预览）。
+4. 打开 **「日常工作台 → 猫猫农场（测试中）」** 即可游玩；如需发图到 QQ，在 **插件设置** 中填写本机 OneBot 正向 HTTP 地址（如 `http://127.0.0.1:3000`）并测试连通性。
 
 ## 常用 QQ 私聊指令与自然语言示例
 

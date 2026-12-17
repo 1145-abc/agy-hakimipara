@@ -17,7 +17,7 @@ import { calculateBasketSummary, calculateFarmRating } from './src/engine/scorin
 import { getFarmTodoSummary, simulateFarmTo } from './src/engine/simulation.mjs';
 import { countUnlockedTiles, sanitizeFarmName } from './src/engine/state.mjs';
 import { isAllowedLocalOneBotUrl, sendFarmPhotoToOwnerQq, testOneBotHttp } from './src/delivery/onebot-photo.mjs';
-import { appendFarmLog } from './src/engine/logs.mjs';
+import { appendFarmLog, markLogsRead, summarizeUnreadLogsForCat } from './src/engine/logs.mjs';
 import { isResvgAvailable, renderFarmPosterPng } from './src/render/png-renderer.mjs';
 import { createFarmStorage } from './src/storage.mjs';
 import { createFarmCommandHandler, isOwnerQqPrivate, resolveEffectiveConfig } from './src/commands/router.mjs';
@@ -26,6 +26,24 @@ import { buildCatCaption } from './src/commands/persona.mjs';
 import { createFarmUiController } from './src/web/ui-controller.mjs';
 import { createFarmUiServer } from './src/web/ui-server.mjs';
 import { getFarmUiAssetsMap } from './src/web/ui-assets.mjs';
+import { renderInteractiveFarmHtml } from './src/web/ui-html.mjs';
+
+const FARM_TOPIC_RE = /(?:农场|菜园|花园|菜地|种菜|种花|浇水|施肥|播种|收获|摘菜|开垦|猫草|猫薄荷|木天蓼|草莓|番茄|西瓜|甜瓜|向日葵|薰衣草|雏菊|苔藓|罗勒|星空铃兰|果篮|花盆|堆肥|滴灌|巡园|作物)/;
+
+function buildFarmExtraPrompt(state, effConfig, nowMs) {
+  const { rating } = calculateFarmRating(state);
+  const unlocked = countUnlockedTiles(state);
+  const basket = calculateBasketSummary(state.basket);
+  const todo = getFarmTodoSummary(state, effConfig.daylightMode, nowMs);
+  const unread = summarizeUnreadLogsForCat(state);
+  const todoParts = [];
+  if (todo.readyTiles.length > 0) todoParts.push(`待收 ${todo.readyTiles.length} 处`);
+  if (todo.dryTiles.length > 0) todoParts.push(`偏干 ${todo.dryTiles.length} 格`);
+  const careText = todoParts.length > 0 ? todoParts.join('、') : '状态健康';
+  const unreadText = unread.unreadCount > 0 && unread.summaryText ? `；主人未读动态：${unread.summaryText}` : '';
+  const raw = `已安装「猫猫农场(cat-farm)」插件：菜园「${state.farmName}」Lv.${state.level}，已开垦 ${unlocked}/20 格，评级 ${rating}，猫币 ${state.coins}，果篮 ${basket.totalCount} 件，当前${careText}${unreadText}。主人发 /农场 或「拍一张农场的照片给我」即可查看/打理，请自然回应。`;
+  return raw.slice(0, 420);
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -48,7 +66,7 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
   return {
     id: 'cat-farm',
     name: '猫猫农场（测试中）',
-    version: '1.0.1',
+    version: '1.1.0',
     description: '仅限QQ主人私聊的0-Token省额度户外猫猫花园：2×2逐格开垦至4×5，品质驱动成长，支持免斜杠自然语言、定时/条件主动巡园、行为标签双向已读日志、系统心情联动与高清实拍海报。',
     module: 'daily',
     capsuleId: 'cat-farm',
@@ -243,20 +261,53 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
         return {};
       },
 
-      onBeforeWake: async ({ sessionKey, reason, config }) => {
+      onBeforeWake: async ({ sessionKey, reason, config, isOwnerSession, recentUserText }) => {
         const reasonStr = String(reason || '');
+        const sess = String(sessionKey || '');
+        const isQqPrivate = !/^wechat:/i.test(sess) && /^(?:qq:)?private:\d+$/i.test(sess);
+
         if (!reasonStr.startsWith('cat-farm:')) {
-          return { skip: false };
+          if (isOwnerSession !== true || !isQqPrivate) {
+            return { skip: false };
+          }
+          const topicText = String(recentUserText || '').trim();
+          if (!topicText) {
+            return { skip: false };
+          }
+          const nowMs = nowFn();
+          const { state } = storage.loadOwnerFarm({ farmNameFallback: config?.farmName, nowMs });
+          const farmNameHit = typeof state.farmName === 'string' && state.farmName.length >= 2 && topicText.includes(state.farmName);
+          if (!FARM_TOPIC_RE.test(topicText) && !farmNameHit) {
+            return { skip: false };
+          }
+          const effConfig = resolveEffectiveConfig(config, state);
+          const simRes = simulateFarmTo(state, nowMs, effConfig);
+          const extraPrompt = buildFarmExtraPrompt(state, effConfig, nowMs);
+          const marked = markLogsRead(state, 'cat');
+          if (simRes.simulatedHours > 0 || marked > 0) {
+            storage.saveOwnerFarm(state);
+          }
+          return { skip: false, extraPrompt };
         }
+
         // 仅允许 QQ 主人私聊且已开启限频 AI 巡园时放行
-        if (/^wechat:/i.test(String(sessionKey || '')) || !/^(?:qq:)?private:\d+$/i.test(String(sessionKey || ''))) {
+        if (!isQqPrivate) {
           return { skip: true };
         }
         const nowMs = nowFn();
         const { state } = storage.loadOwnerFarm({ farmNameFallback: config?.farmName, nowMs });
         const effConfig = resolveEffectiveConfig(config, state);
         if (reasonStr === 'cat-farm:patrol-report') {
-          return { skip: effConfig.autoCareMode !== 'ai-patrol' };
+          if (effConfig.autoCareMode !== 'ai-patrol') {
+            return { skip: true };
+          }
+          const simRes = simulateFarmTo(state, nowMs, effConfig);
+          const extraPrompt = buildFarmExtraPrompt(state, effConfig, nowMs);
+          const marked = markLogsRead(state, 'cat');
+          if (simRes.simulatedHours > 0 || marked > 0) {
+            storage.saveOwnerFarm(state);
+          }
+          return { skip: false, extraPrompt };
         }
         simulateFarmTo(state, nowMs, effConfig);
         const gate = canTriggerAiPatrol(state, effConfig, nowMs);
@@ -380,6 +431,9 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
         embedUrl: uiInfo.ok ? uiInfo.embedUrl : '',
         embedTitle: `🐾 ${state.farmName} · 互动农场工作台`,
         embedHeight: 780,
+        panelAction: 'uiPanelHtml',
+        panelTitle: `🐾 ${state.farmName} · 互动花园工作台`,
+        panelHeight: 760,
         checks: [
           {
             id: 'interactive-ui',
@@ -523,6 +577,25 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
           ok: true,
           assets: getFarmUiAssetsMap(),
         }),
+      },
+      uiPanelHtml: {
+        label: '获取互动农场沙箱面板 HTML（通用扩展内嵌协议）',
+        hidden: true,
+        timeoutMs: 10_000,
+        run: async ({ config }) => {
+          latestConfig = config && typeof config === 'object' ? { ...config } : {};
+          let uiInfo = { ok: false, url: '' };
+          try {
+            uiInfo = await uiServer.ensureStarted({ preferredPort: config?.webUiPort ?? 3188 });
+          } catch {}
+          const html = renderInteractiveFarmHtml({
+            token: '',
+            embedded: true,
+            bridgeMode: 'postMessage',
+            standaloneUrl: uiInfo.ok ? uiInfo.url : '',
+          });
+          return { ok: true, html };
+        },
       },
       uiSendPhoto: {
         label: '互动农场发送实拍图到 QQ（控制台原生内嵌）',
