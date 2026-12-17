@@ -143,12 +143,27 @@ export function createFarmUiController({
       case 'feed': return feedCatnip(state, nowMs);
       case 'note': return addFarmNote(state, body.text, nowMs);
       case 'mark_logs_read': {
-        const cnt = markLogsRead(state, 'owner');
+        const reader = body.reader === 'cat' ? 'cat' : (body.reader === 'both' ? 'both' : 'owner');
+        const ids = Array.isArray(body.ids)
+          ? body.ids.map((x) => String(x ?? '').trim()).filter(Boolean)
+          : (body.id ? [String(body.id).trim()] : []);
+        const seqs = Array.isArray(body.seqs)
+          ? body.seqs
+          : (body.seq !== undefined && body.seq !== '' ? [body.seq] : []);
+        const hasSelective = ids.length > 0 || seqs.length > 0;
+        const cnt = markLogsRead(state, reader, hasSelective ? { ids, seqs } : (body.throughSeq ?? Infinity));
+        const whoLabel = reader === 'cat' ? '猫猫' : (reader === 'both' ? '双方' : '主人');
+        const msg = cnt > 0
+          ? (hasSelective
+            ? `已将选中的 ${cnt} 条日志标为${whoLabel}已读`
+            : `已将全部 ${cnt} 条未读日志标为${whoLabel}已读`)
+          : (hasSelective ? `选中的日志均已为${whoLabel}已读` : `当前没有${whoLabel}未读日志`);
         return {
           ok: true,
           changed: cnt > 0,
+          markedCount: cnt,
           skipActionLog: true,
-          message: cnt > 0 ? `已将 ${cnt} 条共同日志标为已读` : '所有日志均已读',
+          message: msg,
         };
       }
       case 'patrol_config': return updatePatrolSchedule(state, body);
@@ -257,11 +272,22 @@ export function createFarmUiController({
     };
   }
 
-  function getCatLogSummary(configOverride = null, { limit = 8 } = {}) {
+  function getCatLogSummary(configOverride = null, { limit = 8, markRead = false, ids = [], seqs = [] } = {}) {
     const nowMs = nowFn();
     const { state, systemMood } = loadAndSim(nowMs, configOverride);
+    const idList = Array.isArray(ids) ? ids.filter(Boolean) : [];
+    const seqList = Array.isArray(seqs) ? seqs.filter((x) => x !== undefined && x !== '') : [];
+    const hasSelective = idList.length > 0 || seqList.length > 0;
+    let markedCount = 0;
+    if (markRead || hasSelective) {
+      markedCount = markLogsRead(state, 'cat', hasSelective ? { ids: idList, seqs: seqList } : Infinity);
+    }
+    if (markedCount > 0) {
+      storage.saveOwnerFarm(state);
+    }
     return {
       ok: true,
+      markedCount,
       systemMood,
       ...formatFarmLogsForCat(state, { limit }),
     };

@@ -14,6 +14,7 @@
   let openPanel = '';
   let shopTab = 'buy';
   let logFilter = 'all';
+  let selectedLogIds = new Set();
   let transplantFrom = '';
   let editingName = false;
   let nameDraft = '';
@@ -622,34 +623,83 @@
       panelTitle = '📒 主人 & 猫猫共同农场日志';
       const allLogs = Array.isArray(DATA.logs) ? DATA.logs : [];
       const unreadOwnerCnt = Number(DATA.unreadLogsForOwner) || 0;
+      const unreadCatCnt = Number(DATA.unreadLogsForCat) || 0;
+      const unreadOwnerIdSet = new Set(
+        allLogs.filter((l) => l && !l.readByOwner && l.id).map((l) => String(l.id)),
+      );
+      for (const sid of [...selectedLogIds]) {
+        if (!unreadOwnerIdSet.has(sid)) selectedLogIds.delete(sid);
+      }
       const shown = logFilter === 'unread'
         ? allLogs.filter((l) => !l.readByOwner)
-        : (logFilter === 'all' ? allLogs : allLogs.filter((l) => l.actor === logFilter));
-      const srcNames = { qq: '主人·QQ', console: '主人·控制台', web: '主人·网页', 'auto-rule': '猫猫·管家', 'ai-patrol': '猫猫·巡园', sim: '菜园·自然' };
-      const rowsHtml = shown.length === 0
+        : (logFilter === 'cat_unread'
+          ? allLogs.filter((l) => !l.readByCat)
+          : (logFilter === 'all' ? allLogs : allLogs.filter((l) => l.actor === logFilter)));
+      const visibleSlice = shown.slice(0, 30);
+      const visibleUnreadIds = visibleSlice.filter((l) => !l.readByOwner && l.id).map((l) => String(l.id));
+      const allVisibleSelected = visibleUnreadIds.length > 0 && visibleUnreadIds.every((id) => selectedLogIds.has(id));
+      const srcNames = {
+        qq: '主人·QQ',
+        console: '主人·控制台',
+        web: '主人·网页',
+        'auto-rule': '猫猫·管家',
+        'ai-patrol': '猫猫·巡园',
+        'ai-reply': '猫猫·操作',
+        sim: '菜园·自然',
+      };
+      const rowsHtml = visibleSlice.length === 0
         ? '<div class="meta">暂无符合条件的共同日志，主人在 QQ/控制台操作或猫猫巡园后都会记在这里~</div>'
-        : shown.slice(0, 30).map((l) => {
+        : visibleSlice.map((l) => {
             const dt = new Date(l.at);
             const ts = `${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')} ${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
             const pillCls = l.actor === 'cat' ? 'gold' : (l.actor === 'farm' ? 'green' : 'blue');
             const actTag = l.actionTag || '📝 动态';
-            const readBadge = !l.readByOwner
-              ? '<span class="pill gold">🔴 未读</span>'
-              : (l.actor === 'owner' && !l.readByCat
-                ? '<span class="pill blue">🐱 猫未读</span>'
-                : '<span class="pill green">✓ 已读</span>');
-            return `<div class="between" style="padding:6px 8px;border-bottom:1px solid rgba(148,163,184,0.16);font-size:12.5px"><span><span class="pill ${pillCls}" style="margin-right:4px">${esc(srcNames[l.source] || l.actor)}</span><span class="pill" style="margin-right:6px">${esc(actTag)}</span>${esc(l.summary)}</span><span class="row" style="gap:5px">${readBadge}<span class="meta">${ts}</span></span></div>`;
+            const logId = String(l.id || '');
+            const seqLabel = l.seq ? `#${l.seq}` : '';
+            const readBadge = !l.readByOwner && !l.readByCat
+              ? '<span class="pill gold">🔴 主人未读</span><span class="pill blue">🐱 猫未读</span>'
+              : (!l.readByOwner
+                ? '<span class="pill gold">🔴 主人未读</span>'
+                : (!l.readByCat
+                  ? '<span class="pill blue">🐱 猫未读</span>'
+                  : '<span class="pill green">✓ 双方已读</span>'));
+            const selectBox = !l.readByOwner && logId
+              ? `<input type="checkbox" data-log-select="${esc(logId)}" ${selectedLogIds.has(logId) ? 'checked' : ''} style="cursor:pointer;margin-right:4px;vertical-align:middle" />`
+              : '';
+            const markOneBtn = !l.readByOwner && logId
+              ? `<button type="button" class="small green" data-ui-cmd="mark-one-read" data-log-id="${esc(logId)}">✓ 已读</button>`
+              : '';
+            return [
+              '<div class="between" style="padding:6px 8px;border-bottom:1px solid rgba(148,163,184,0.16);font-size:12.5px">',
+              `<span>${selectBox}${seqLabel ? `<span class="pill" style="margin-right:4px">${esc(seqLabel)}</span>` : ''}`,
+              `<span class="pill ${pillCls}" style="margin-right:4px">${esc(srcNames[l.source] || l.actor)}</span>`,
+              `<span class="pill" style="margin-right:6px">${esc(actTag)}</span>${esc(l.summary)}</span>`,
+              `<span class="row" style="gap:5px">${readBadge}${markOneBtn}<span class="meta">${ts}</span></span>`,
+              '</div>',
+            ].join('');
           }).join('');
+      const readToolbarBtns = unreadOwnerCnt > 0
+        ? [
+            visibleUnreadIds.length > 0
+              ? `<button type="button" class="small" data-ui-cmd="toggle-select-unread-logs">${allVisibleSelected ? '取消全选' : '全选当前未读'}</button>`
+              : '',
+            selectedLogIds.size > 0
+              ? `<button type="button" class="small primary" data-ui-cmd="mark-selected-read">☑️ 标选中已读 (${selectedLogIds.size})</button>`
+              : '',
+            '<button type="button" class="small green" data-act="mark_logs_read">✅ 全部标已读</button>',
+          ].join('')
+        : '<span class="meta">✓ 主人已全读</span>';
       bodyHtml = `
         <div class="subbox">
           <div class="between">
             <div class="row">
               <button type="button" class="small ${logFilter === 'all' ? 'primary' : ''}" data-log-filter="all">全部 (${allLogs.length})</button>
               <button type="button" class="small ${logFilter === 'unread' ? 'primary' : ''}" data-log-filter="unread">未读 (${unreadOwnerCnt})</button>
+              <button type="button" class="small ${logFilter === 'cat_unread' ? 'primary' : ''}" data-log-filter="cat_unread">🐱 猫未读 (${unreadCatCnt})</button>
               <button type="button" class="small ${logFilter === 'owner' ? 'primary' : ''}" data-log-filter="owner">🧑 主人</button>
               <button type="button" class="small ${logFilter === 'cat' ? 'primary' : ''}" data-log-filter="cat">🐱 猫猫</button>
               <button type="button" class="small ${logFilter === 'farm' ? 'primary' : ''}" data-log-filter="farm">🌿 菜园自然</button>
-              ${unreadOwnerCnt > 0 ? '<button type="button" class="small green" data-act="mark_logs_read">✅ 全部标已读</button>' : ''}
+              ${readToolbarBtns}
             </div>
             <div class="row">
               <input type="text" id="noteInput" class="inline-input" maxlength="60" placeholder="给猫猫和自己留一句小记（1–60字）" value="${esc(noteDraft)}" style="width:220px" />
@@ -778,6 +828,18 @@
     }
   }
 
+  document.addEventListener('change', (ev) => {
+    const selEl = ev.target.closest?.('[data-log-select]');
+    if (selEl) {
+      const logId = String(selEl.dataset.logSelect || '');
+      if (logId) {
+        if (selEl.checked) selectedLogIds.add(logId);
+        else selectedLogIds.delete(logId);
+        renderTabBody();
+      }
+    }
+  });
+
   document.addEventListener('input', (ev) => {
     if (ev.target.id === 'renameInput') nameDraft = ev.target.value;
     else if (ev.target.id === 'noteInput') noteDraft = ev.target.value;
@@ -872,6 +934,33 @@
       else if (cmd === 'cancel-transplant') { transplantFrom = ''; renderAll(); }
       else if (cmd === 'start-transplant') { transplantFrom = uiCmdBtn.dataset.coord || ''; renderAll(); }
       else if (cmd === 'note-submit') submitNote();
+      else if (cmd === 'mark-one-read') {
+        const logId = String(uiCmdBtn.dataset.logId || '').trim();
+        if (logId) {
+          selectedLogIds.delete(logId);
+          void doAction('mark_logs_read', { reader: 'owner', ids: [logId] });
+        }
+      } else if (cmd === 'mark-selected-read') {
+        const ids = [...selectedLogIds].filter(Boolean);
+        if (ids.length > 0) {
+          selectedLogIds.clear();
+          void doAction('mark_logs_read', { reader: 'owner', ids });
+        }
+      } else if (cmd === 'toggle-select-unread-logs') {
+        const allLogs = Array.isArray(DATA?.logs) ? DATA.logs : [];
+        const shown = logFilter === 'unread'
+          ? allLogs.filter((l) => !l.readByOwner)
+          : (logFilter === 'cat_unread'
+            ? allLogs.filter((l) => !l.readByCat)
+            : (logFilter === 'all' ? allLogs : allLogs.filter((l) => l.actor === logFilter)));
+        const visIds = shown.slice(0, 30).filter((l) => !l.readByOwner && l.id).map((l) => String(l.id));
+        const allSel = visIds.length > 0 && visIds.every((id) => selectedLogIds.has(id));
+        for (const id of visIds) {
+          if (allSel) selectedLogIds.delete(id);
+          else selectedLogIds.add(id);
+        }
+        renderTabBody();
+      }
       else if (cmd === 'send-qq') void sendPosterToQq();
       else if (cmd === 'reload-poster') void loadPoster();
       else if (cmd === 'open-browser' && STANDALONE_URL) {

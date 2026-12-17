@@ -180,7 +180,7 @@ export function parseNaturalFarmCommand(rawText = '', farmName = '') {
   return null;
 }
 
-const PLACEHOLDER_TOKEN_RE = /^(?:作物|花盆|设施名?|数量|坐标|名称|物品)$/;
+const PLACEHOLDER_TOKEN_RE = /^(?:作物|花盆|设施名?|数量|坐标|名称|物品|编号|编号1|编号2|内容)$/;
 const TUTORIAL_PREFIX_RE = /(?:例如|示例|格式|发送|输入|用法|标签)/;
 
 function isPlaceholderOrTutorial(rawBody, linePrefix = '') {
@@ -346,6 +346,39 @@ function parseDirectiveBody(body, { defaultToBuy = false } = {}) {
 
   if (['喂薄荷', 'feed'].includes(head)) {
     return { kind: 'feed' };
+  }
+
+  if (['已读', '标已读', '标记已读', '读日志', '日志已读', 'mark_read', 'read_log'].includes(head)) {
+    const seqs = [];
+    const wantAll = rest.length === 0
+      || rest.some((t) => ['全部', '全', 'all'].includes(t.toLowerCase()));
+    if (!wantAll) {
+      const seen = new Set();
+      for (const tok of rest) {
+        const nums = String(tok || '').match(/\d+/g) || [];
+        for (const numStr of nums) {
+          const n = Number(numStr);
+          if (Number.isInteger(n) && n > 0 && !seen.has(n)) {
+            seen.add(n);
+            seqs.push(n);
+          }
+        }
+      }
+    }
+    return { kind: 'mark_read', seqs };
+  }
+
+  if (['日志', '查日志', '看日志', 'log', 'logs'].includes(head)) {
+    const unreadOnly = rest.some((t) => ['未读', 'unread'].includes(t.toLowerCase()));
+    const numTok = rest.find((t) => /^\d+$/.test(t));
+    const limit = numTok ? Math.max(1, Math.min(20, Number(numTok))) : 10;
+    return { kind: 'logs', unreadOnly, limit };
+  }
+
+  if (['留言', '记一笔', 'note'].includes(head)) {
+    const text = rest.join(' ').trim();
+    if (!text) return null;
+    return { kind: 'note', text };
   }
 
   if (['商店', '货摊', '货架', 'shop'].includes(head)) {

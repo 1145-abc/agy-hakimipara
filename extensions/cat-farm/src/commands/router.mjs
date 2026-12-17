@@ -31,7 +31,7 @@ import {
   upgradeFarm,
   waterTiles,
 } from '../engine/actions.mjs';
-import { appendFarmLog, formatFarmLogsText, markLogsRead } from '../engine/logs.mjs';
+import { appendFarmLog, countUnreadLogs, formatFarmLogsText, markLogsRead, parseLogSeqList } from '../engine/logs.mjs';
 import { calculateFarmRating } from '../engine/scoring.mjs';
 import { simulateFarmTo } from '../engine/simulation.mjs';
 import { renderFarmPosterPng } from '../render/png-renderer.mjs';
@@ -180,23 +180,66 @@ export function createFarmCommandHandler({
       result = feedCatnip(state, nowMs);
     } else if (sub === '日志' || sub === '记录' || sub === '日记' || sub === 'log') {
       const fArg = String(tokens[1] || '').trim().toLowerCase();
-      let actorFilter = 'all';
-      let limitNum = 12;
-      if (fArg === '主人' || fArg === 'owner') actorFilter = 'owner';
-      else if (fArg === '猫猫' || fArg === 'cat') actorFilter = 'cat';
-      else if (fArg === '菜园' || fArg === 'farm') actorFilter = 'farm';
-      else if (/^\d+$/.test(fArg)) limitNum = Number(fArg);
-      const msg = formatFarmLogsText(state, { actor: actorFilter, limit: limitNum });
-      if (markLogsRead(state, 'owner') > 0) {
-        dirty = true;
+      if (['已读', '标已读', '标记已读', 'read'].includes(fArg)) {
+        const readArgs = tokens.slice(2);
+        const wantAll = readArgs.length === 0
+          || readArgs.some((t) => ['全部', '全', 'all'].includes(String(t || '').trim().toLowerCase()));
+        if (wantAll) {
+          const marked = markLogsRead(state, 'owner', Infinity);
+          if (marked > 0) dirty = true;
+          result = {
+            ok: true,
+            changed: false,
+            shouldPhoto: false,
+            plainOnly: true,
+            message: marked > 0
+              ? `✅ 已将全部 ${marked} 条未读日志标为主人已读。`
+              : '✓ 当前没有主人未读日志。',
+          };
+        } else {
+          const seqs = parseLogSeqList(readArgs);
+          if (seqs.length === 0) {
+            result = {
+              ok: false,
+              changed: false,
+              shouldPhoto: false,
+              plainOnly: true,
+              message: '请提供要标记已读的日志编号，例如：/农场 日志 已读 3 5（或 /农场 日志 已读 全部）',
+            };
+          } else {
+            const marked = markLogsRead(state, 'owner', { seqs });
+            if (marked > 0) dirty = true;
+            const remain = countUnreadLogs(state, 'owner');
+            result = {
+              ok: true,
+              changed: false,
+              shouldPhoto: false,
+              plainOnly: true,
+              message: marked > 0
+                ? `✅ 已将日志 ${seqs.map((n) => `#${n}`).join('、')} 中 ${marked} 条标为主人已读（仍剩未读 ${remain} 条）。`
+                : `ℹ️ 日志 ${seqs.map((n) => `#${n}`).join('、')} 已读或不存在（当前未读 ${remain} 条）。`,
+            };
+          }
+        }
+      } else {
+        let actorFilter = 'all';
+        let unreadOnlyFor = '';
+        let limitNum = 12;
+        if (fArg === '未读' || fArg === 'unread') unreadOnlyFor = 'owner';
+        else if (fArg === '猫未读' || fArg === 'cat_unread') unreadOnlyFor = 'cat';
+        else if (fArg === '主人' || fArg === 'owner') actorFilter = 'owner';
+        else if (fArg === '猫猫' || fArg === 'cat') actorFilter = 'cat';
+        else if (fArg === '菜园' || fArg === 'farm') actorFilter = 'farm';
+        else if (/^\d+$/.test(fArg)) limitNum = Number(fArg);
+        const msg = formatFarmLogsText(state, { actor: actorFilter, limit: limitNum, unreadOnlyFor });
+        result = {
+          ok: true,
+          changed: false,
+          shouldPhoto: false,
+          plainOnly: true,
+          message: msg,
+        };
       }
-      result = {
-        ok: true,
-        changed: false,
-        shouldPhoto: false,
-        plainOnly: true,
-        message: msg,
-      };
     } else if (sub === '留言' || sub === '记一笔' || sub === 'note') {
       result = addFarmNote(state, tokens.slice(1).join(' '), nowMs);
     } else if (sub === '自动打理' || sub === '提醒' || sub === 'autocare') {

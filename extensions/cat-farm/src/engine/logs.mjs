@@ -81,6 +81,9 @@ const ACTION_TAG_MAP = Object.freeze({
   '扩建': { key: 'upgrade', label: '⬆️ 升级', color: '#facc15' },
   remove: { key: 'remove', label: '🗑️ 铲除', color: '#f87171' },
   '铲除': { key: 'remove', label: '🗑️ 铲除', color: '#f87171' },
+  mark_logs_read: { key: 'mark_logs_read', label: '✅ 已读', color: '#22c55e' },
+  mark_read: { key: 'mark_logs_read', label: '✅ 已读', color: '#22c55e' },
+  '已读': { key: 'mark_logs_read', label: '✅ 已读', color: '#22c55e' },
   sim: { key: 'sim', label: '🌿 生长', color: '#4ade80' },
   grow: { key: 'sim', label: '🌿 生长', color: '#4ade80' },
 });
@@ -153,16 +156,57 @@ export function countUnreadLogs(state, reader = 'owner') {
   return count;
 }
 
-export function markLogsRead(state, reader = 'owner', throughSeq = Infinity) {
+export function parseLogSeqList(raw) {
+  const chunks = Array.isArray(raw) ? raw.map((x) => String(x ?? '')) : [String(raw ?? '')];
+  const seen = new Set();
+  const out = [];
+  for (const chunk of chunks) {
+    const matches = chunk.match(/\d+/g) || [];
+    for (const m of matches) {
+      const n = Number(m);
+      if (Number.isInteger(n) && n > 0 && !seen.has(n)) {
+        seen.add(n);
+        out.push(n);
+      }
+    }
+  }
+  return out;
+}
+
+export function markLogsRead(state, reader = 'owner', throughSeqOrOpts = Infinity) {
   const list = Array.isArray(state?.logs) ? state.logs : [];
-  const cap = Number.isFinite(Number(throughSeq)) ? Number(throughSeq) : Infinity;
+  const opts = throughSeqOrOpts && typeof throughSeqOrOpts === 'object' ? throughSeqOrOpts : null;
+  const idSet = new Set(
+    (Array.isArray(opts?.ids) ? opts.ids : [])
+      .map((x) => String(x ?? '').trim())
+      .filter(Boolean),
+  );
+  const seqSet = new Set(parseLogSeqList(opts?.seqs || []));
+  const hasSelectiveFilter = idSet.size > 0 || seqSet.size > 0;
+  const rawCap = opts ? opts.throughSeq : throughSeqOrOpts;
+  const cap = rawCap !== undefined && rawCap !== null && Number.isFinite(Number(rawCap))
+    ? Number(rawCap)
+    : Infinity;
+
   let updated = 0;
   for (const item of list) {
     if (!item || typeof item !== 'object') continue;
     const seq = Number(item.seq) || 0;
-    if (seq > cap) continue;
+    if (hasSelectiveFilter) {
+      const itemId = String(item.id || '').trim();
+      if (!idSet.has(itemId) && !seqSet.has(seq)) continue;
+    } else if (seq > cap) {
+      continue;
+    }
+
     if (reader === 'cat') {
       if (!item.readByCat) {
+        item.readByCat = true;
+        updated += 1;
+      }
+    } else if (reader === 'both') {
+      if (!item.readByOwner || !item.readByCat) {
+        item.readByOwner = true;
         item.readByCat = true;
         updated += 1;
       }
@@ -227,7 +271,7 @@ export function summarizeUnreadLogsForCat(state) {
   const list = Array.isArray(state?.logs) ? state.logs : [];
   const unread = list.filter((item) => item && !item.readByCat);
   if (unread.length === 0) {
-    return { unreadCount: 0, summaryText: '', maxSeq: 0 };
+    return { unreadCount: 0, summaryText: '', maxSeq: 0, unreadSeqs: [], unreadItems: [] };
   }
   let maxSeq = 0;
   const ownerEntries = [];
@@ -243,10 +287,23 @@ export function summarizeUnreadLogsForCat(state) {
   const farmDigest = summarizeActorCounts(farmEntries);
   if (farmDigest) segs.push(`菜园自然发生了${farmDigest}`);
   if (!segs.length) segs.push(`新增 ${unread.length} 条农场动态`);
+  const unreadSeqs = unread.slice(-12).map((e) => Number(e.seq) || 0).filter((n) => n > 0);
+  const unreadItems = unread.slice(-6).map((e) => {
+    const tagMeta = getActionTagMeta(e.action);
+    return {
+      seq: Number(e.seq) || 0,
+      actor: e.actor,
+      action: e.action,
+      actionTag: e.actionTag || tagMeta.label,
+      summary: String(e.summary || '').trim(),
+    };
+  });
   return {
     unreadCount: unread.length,
     summaryText: segs.join('；'),
     maxSeq,
+    unreadSeqs,
+    unreadItems,
   };
 }
 
@@ -267,20 +324,28 @@ export function getLogBadge(entry) {
   return SOURCE_LABELS[entry?.source] || ACTOR_LABELS[entry?.actor] || '记录';
 }
 
-export function formatFarmLogsText(state, { actor = 'all', limit = 12 } = {}) {
-  const rows = queryFarmLogs(state, { actor, limit });
-  const filterName = actor === 'owner' ? '主人记录' : (actor === 'cat' ? '猫猫记录' : (actor === 'farm' ? '菜园自然记录' : '共同日志'));
+export function formatFarmLogsText(state, { actor = 'all', limit = 12, unreadOnlyFor = '' } = {}) {
+  const rows = queryFarmLogs(state, { actor, limit, unreadOnlyFor });
+  const ownerUnread = countUnreadLogs(state, 'owner');
+  const catUnread = countUnreadLogs(state, 'cat');
+  const filterName = unreadOnlyFor === 'owner'
+    ? '主人未读日志'
+    : (unreadOnlyFor === 'cat'
+      ? '猫未读日志'
+      : (actor === 'owner' ? '主人记录' : (actor === 'cat' ? '猫猫记录' : (actor === 'farm' ? '菜园自然记录' : '共同日志'))));
   if (rows.length === 0) {
-    return `📜 「${state.farmName}」${filterName}暂无记录。\n主人在 QQ/控制台打理菜园，或猫猫巡园后，都会记在这里方便互相查看！`;
+    return `📜 「${state.farmName}」${filterName}暂无记录（主人未读 ${ownerUnread} 条 · 猫未读 ${catUnread} 条）。\n主人在 QQ/控制台打理菜园，或猫猫巡园后，都会记在这里方便互相查看！`;
   }
   const lines = rows.map((r) => {
-    const readNote = !r.readByOwner ? '未读' : (!r.readByCat ? '猫未读' : '双方已读');
-    return `• [${formatLogTime(r.at)} · ${getLogBadge(r)} · ${r.actionTag} · ${readNote}] ${r.summary}`;
+    const readNote = !r.readByOwner && !r.readByCat
+      ? '双方未读'
+      : (!r.readByOwner ? '主人未读' : (!r.readByCat ? '猫未读' : '双方已读'));
+    return `• [#${r.seq} · ${formatLogTime(r.at)} · ${getLogBadge(r)} · ${r.actionTag} · ${readNote}] ${r.summary}`;
   });
   return [
-    `📜 「${state.farmName}」${filterName}（最近 ${rows.length} 条）：`,
+    `📜 「${state.farmName}」${filterName}（最近 ${rows.length} 条 · 主人未读 ${ownerUnread} / 猫未读 ${catUnread}）：`,
     ...lines,
-    '💡 可发：/农场 日志 主人 | /农场 日志 猫猫 | /农场 留言 <内容>',
+    '💡 用法：/农场 日志 [未读|猫未读|主人|猫猫|菜园] | /农场 日志 已读 <编号|全部> | /农场 留言 <内容>',
   ].join('\n');
 }
 
@@ -295,8 +360,10 @@ export function formatFarmLogsForCat(state, { limit = 8 } = {}) {
     catName: state.cat?.name || '',
     unreadCount: unreadDigest.unreadCount,
     unreadSummary: unreadDigest.summaryText,
-    ownerRecentActions: recentOwner.map((r) => `[${formatLogTime(r.at)} ${r.actionTag}] ${r.summary}`),
-    catRecentActions: recentCat.map((r) => `[${formatLogTime(r.at)} ${r.actionTag}] ${r.summary}`),
-    timelineText: recentAll.map((r) => `[${formatLogTime(r.at)} ${getLogBadge(r)} ${r.actionTag}] ${r.summary}`).join('\n') || '暂无农场日志',
+    unreadSeqs: unreadDigest.unreadSeqs,
+    unreadItems: unreadDigest.unreadItems,
+    ownerRecentActions: recentOwner.map((r) => `[#${r.seq} ${formatLogTime(r.at)} ${r.actionTag}] ${r.summary}`),
+    catRecentActions: recentCat.map((r) => `[#${r.seq} ${formatLogTime(r.at)} ${r.actionTag}] ${r.summary}`),
+    timelineText: recentAll.map((r) => `[#${r.seq} ${formatLogTime(r.at)} ${getLogBadge(r)} ${r.actionTag}] ${r.summary}`).join('\n') || '暂无农场日志',
   };
 }

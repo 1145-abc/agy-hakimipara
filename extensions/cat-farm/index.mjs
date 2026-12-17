@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { CROPS, GRID_COLS, GRID_ROWS } from './src/constants.mjs';
 import { nudgeSystemMood } from './src/companion-bridge.mjs';
 import {
+  addFarmNote,
   buyPot,
   buySeedPack,
   buyShopItem,
@@ -43,7 +44,7 @@ import {
   sendFarmTextToOwnerQq,
   testOneBotHttp,
 } from './src/delivery/onebot-photo.mjs';
-import { appendFarmLog, markLogsRead, summarizeUnreadLogsForCat } from './src/engine/logs.mjs';
+import { appendFarmLog, countUnreadLogs, formatFarmLogsText, markLogsRead, queryFarmLogs, summarizeUnreadLogsForCat } from './src/engine/logs.mjs';
 import { getResvgBackendMode, isResvgAvailable, renderFarmPosterPng } from './src/render/png-renderer.mjs';
 import { createFarmStorage } from './src/storage.mjs';
 import { createFarmCommandHandler, isOwnerQqPrivate, resolveEffectiveConfig } from './src/commands/router.mjs';
@@ -54,12 +55,14 @@ import { createFarmUiServer } from './src/web/ui-server.mjs';
 import { getFarmUiAssetsMap } from './src/web/ui-assets.mjs';
 import { renderInteractiveFarmHtml } from './src/web/ui-html.mjs';
 
-const FARM_TOPIC_RE = /(?:农场|菜园|花园|菜地|种菜|种花|浇水|施肥|播种|种植|收获|摘菜|开垦|开地|猫草|猫薄荷|木天蓼|草莓|番茄|西瓜|甜瓜|向日葵|薰衣草|雏菊|苔藓|罗勒|星空铃兰|果篮|花盆|堆肥|滴灌|巡园|作物|农田|猫币|货摊|买种|买盆|素陶盆|青瓷盆|缓时盆|蓄露盆|透雨盆|春醒盆|苔荫盆|养叶盆|留景盆|保湿覆盖|堆肥桶|遮阴棚|育苗灯)/;
+const FARM_TOPIC_RE = /(?:农场|菜园|花园|菜地|种菜|种花|浇水|施肥|播种|种植|收获|摘菜|开垦|开地|猫草|猫薄荷|木天蓼|草莓|番茄|西瓜|甜瓜|向日葵|薰衣草|雏菊|苔藓|罗勒|星空铃兰|果篮|花盆|堆肥|滴灌|巡园|作物|农田|猫币|货摊|买种|买盆|素陶盆|青瓷盆|缓时盆|蓄露盆|透雨盆|春醒盆|苔荫盆|养叶盆|留景盆|保湿覆盖|堆肥桶|遮阴棚|育苗灯|农场日志|菜园日志|花园日志|农场留言|菜园留言|共同日志|农场记录)/;
+const LOG_INTENT_RE = /(?:日志|留言|日记|已读|未读)/;
 const SHOP_INTENT_RE = /(?:商店|货摊|货架|购买|买|卖什么|种子|花盆|盆|设施|价格|多少钱|猫币|推荐|挑|选|库存|背包|素陶|青瓷|缓时|蓄露|透雨|春醒|苔荫|养叶|留景|保湿覆盖|堆肥桶|遮阴棚|育苗灯)/;
-const FARM_FOLLOWUP_RE = /(?:商店|货摊|货架|购买|买|卖什么|种子|花盆|盆|设施|猫币|多少钱|包|只|个|那就|就这|帮我|来[一二两三四五六七八九十\d]|拍[张个]?照|看看图|种|浇|收|施|开垦|升级)/;
+const FARM_FOLLOWUP_RE = /(?:商店|货摊|货架|购买|买|卖什么|种子|花盆|盆|设施|猫币|多少钱|包|只|个|那就|就这|帮我|来[一二两三四五六七八九十\d]|拍[张个]?照|看看图|种|浇|收|施|开垦|升级|日志|留言|日记|已读|未读)/;
 const FARM_TOPIC_TTL_MS = 5 * 60_000;
 const SHOP_DIRECTIVE_TAIL = '【严禁调生图冒充农场拍照】需执行请附:[农场操作:拍照]/[农场操作:种 作物 [坐标]]/[农场操作:买种 作物 数量]/[农场操作:买盆 花盆 数量]/[农场操作:设施 名称 坐标](可多行，勿只口头答应)。';
-const GENERAL_DIRECTIVE_TAIL = '【严禁调生图冒充农场拍照】执行请附:[农场操作:拍照]/[农场操作:种 作物 [坐标]]/[农场操作:浇水 [坐标]]/[农场操作:收获]/[农场操作:商店]/[农场操作:买 物品 [数量]]/[农场操作:卖 果篮]/[农场操作:喂薄荷](可多行，勿只口头答应)。';
+const LOG_DIRECTIVE_TAIL = '【严禁调生图】读完日志需标已读请附:[农场操作:已读]或[农场操作:已读 编号1,编号2];查看请附:[农场操作:日志];回留言请附:[农场操作:留言 内容](勿只口头答应)。';
+const GENERAL_DIRECTIVE_TAIL = '【严禁调生图冒充农场拍照】执行请附:[农场操作:拍照]/[农场操作:种 作物 [坐标]]/[农场操作:浇水 [坐标]]/[农场操作:收获]/[农场操作:商店]/[农场操作:买 物品 [数量]]/[农场操作:卖 果篮]/[农场操作:喂薄荷]/[农场操作:已读](可多行，勿只口头答应)。';
 
 function buildShopExtraPrompt(state, effConfig, nowMs, unread) {
   const snap = getShopCatalogSnapshot(state);
@@ -110,10 +113,32 @@ function isShopTopicText(topicText = '') {
   return true;
 }
 
-function buildFarmExtraPrompt(state, effConfig, nowMs, { topicText = '', forceShop = false } = {}) {
+function buildLogExtraPrompt(state, unread) {
+  const ownerUnread = countUnreadLogs(state, 'owner');
+  const header = `猫猫农场(cat-farm)「${state.farmName}」共同日志：猫未读${unread.unreadCount}条，主人未读${ownerUnread}条。`;
+  let detailText = '';
+  if (unread.unreadItems && unread.unreadItems.length > 0) {
+    detailText = `猫未读:${unread.unreadItems.map((it) => `#${it.seq}(${it.summary.slice(0, 26)})`).join('/')}。`;
+  } else {
+    const recent = queryFarmLogs(state, { actor: 'all', limit: 3 });
+    detailText = recent.length > 0
+      ? `最近:${recent.map((it) => `#${it.seq}(${it.readByCat ? '猫已读' : '猫未读'}:${String(it.summary || '').slice(0, 22)})`).join('/')}。`
+      : '当前暂无共同日志。';
+  }
+  const maxTotal = 495;
+  const maxBody = maxTotal - LOG_DIRECTIVE_TAIL.length;
+  let body = `${header}${detailText}`;
+  if (body.length > maxBody) body = body.slice(0, maxBody);
+  return `${body}${LOG_DIRECTIVE_TAIL}`;
+}
+
+function buildFarmExtraPrompt(state, effConfig, nowMs, { topicText = '', forceShop = false, forceLog = false } = {}) {
   const unread = summarizeUnreadLogsForCat(state);
   if (forceShop || isShopTopicText(topicText)) {
     return buildShopExtraPrompt(state, effConfig, nowMs, unread);
+  }
+  if (forceLog || LOG_INTENT_RE.test(topicText)) {
+    return buildLogExtraPrompt(state, unread);
   }
   const { rating } = calculateFarmRating(state);
   const unlocked = countUnlockedTiles(state);
@@ -220,7 +245,7 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
   return {
     id: 'cat-farm',
     name: '猫猫农场（测试中）',
-    version: '1.2.1',
+    version: '1.2.2',
     description: '仅限QQ主人私聊的户外猫猫花园：/农场 全程0-Token、自然语言交由猫猫精准操控、内置跨平台WASM高清实拍海报、2×2逐格开垦至4×5、品质驱动成长、定时巡园与共同日志。',
     module: 'daily',
     capsuleId: 'cat-farm',
@@ -398,7 +423,9 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
           const farmNameHit = typeof state.farmName === 'string' && state.farmName.length >= 2 && topicText.includes(state.farmName);
           const isDirectTopic = FARM_TOPIC_RE.test(topicText) || farmNameHit;
           const isFollowup = !isDirectTopic && hasRecentFarmTopic(sess, nowMs) && FARM_FOLLOWUP_RE.test(topicText);
-          if (!isDirectTopic && !isFollowup) {
+          const hasLogIntent = LOG_INTENT_RE.test(topicText);
+          const isLogTopic = hasLogIntent && (isDirectTopic || isFollowup || countUnreadLogs(state, 'cat') > 0);
+          if (!isDirectTopic && !isFollowup && !isLogTopic) {
             return { skip: false };
           }
           markFarmTopicActive(sess, nowMs);
@@ -407,11 +434,14 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
           const isShopFollowup = isFollowup && (
             SHOP_INTENT_RE.test(topicText) || /(?:包|只|多少钱|买)/.test(topicText)
           );
+          const isExplicitShop = isShopFollowup || isShopTopicText(topicText);
           const extraPrompt = buildFarmExtraPrompt(state, effConfig, nowMs, {
             topicText,
             forceShop: isShopFollowup,
+            forceLog: isLogTopic && !isExplicitShop,
           });
-          const marked = markLogsRead(state, 'cat');
+          // 当用户明确讨论日志/已读/留言时，保留猫未读状态交给猫猫通过 [农场操作:已读] 自主勾选落盘；日常泛聊农场顺便汇总后标已读
+          const marked = isLogTopic && !isExplicitShop ? 0 : markLogsRead(state, 'cat');
           if (simRes.simulatedHours > 0 || marked > 0) {
             storage.saveOwnerFarm(state);
           }
@@ -480,15 +510,56 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
 
         const results = [];
         let changedCount = 0;
+        let dirtyLogs = false;
         let wantsPhoto = false;
         let shopOnlyText = '';
+        let logsOnlyText = '';
 
         for (const d of directives) {
           let res;
           let actionType = d.kind;
+          let skipAppendLog = false;
           if (d.kind === 'photo') {
             wantsPhoto = true;
             res = { ok: true, changed: false, shouldPhoto: true, message: `「${state.farmName}」最新实拍` };
+          } else if (d.kind === 'mark_read') {
+            const seqs = Array.isArray(d.seqs) ? d.seqs : [];
+            const marked = markLogsRead(state, 'cat', seqs.length > 0 ? { seqs } : Infinity);
+            const remain = countUnreadLogs(state, 'cat');
+            if (marked > 0) dirtyLogs = true;
+            skipAppendLog = true;
+            const msg = marked > 0
+              ? (seqs.length > 0
+                ? `已将日志 ${seqs.map((n) => `#${n}`).join('、')} 中 ${marked} 条标为猫猫已读（仍剩猫未读 ${remain} 条）`
+                : `已将全部 ${marked} 条未读日志标为猫猫已读`)
+              : (seqs.length > 0
+                ? `指定日志 ${seqs.map((n) => `#${n}`).join('、')} 已为猫猫已读或不存在（仍剩猫未读 ${remain} 条）`
+                : '当前没有猫猫未读日志');
+            res = { ok: true, changed: marked > 0, shouldPhoto: false, message: msg };
+          } else if (d.kind === 'logs') {
+            const txt = formatFarmLogsText(state, {
+              limit: d.limit || 10,
+              unreadOnlyFor: d.unreadOnly ? 'cat' : '',
+            });
+            logsOnlyText = txt;
+            skipAppendLog = true;
+            res = { ok: true, changed: false, shouldPhoto: false, message: txt };
+          } else if (d.kind === 'note') {
+            const noteRes = addFarmNote(state, d.text, nowMs);
+            skipAppendLog = true;
+            if (noteRes.ok) {
+              appendFarmLog(state, {
+                actor: 'cat',
+                source: 'ai-reply',
+                action: 'note',
+                summary: `猫猫留言：「${noteRes.noteText}」`,
+                nowMs,
+              });
+              dirtyLogs = true;
+              res = { ok: true, changed: true, shouldPhoto: false, message: `猫猫已在共同日志留言：「${noteRes.noteText}」` };
+            } else {
+              res = { ok: false, changed: false, shouldPhoto: false, message: noteRes.message };
+            }
           } else if (d.kind === 'plant') {
             res = plantCrop(state, d.item, d.coord || '', nowMs);
             actionType = 'plant';
@@ -555,13 +626,15 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
           if (res.shouldPhoto) wantsPhoto = true;
           if (res.changed) {
             changedCount += 1;
-            appendFarmLog(state, {
-              actor: 'cat',
-              source: 'ai-reply',
-              action: actionType,
-              summary: `猫猫操作：${res.message}`,
-              nowMs,
-            });
+            if (!skipAppendLog) {
+              appendFarmLog(state, {
+                actor: 'cat',
+                source: 'ai-reply',
+                action: actionType,
+                summary: `猫猫操作：${res.message}`,
+                nowMs,
+              });
+            }
             if (res.moodDelta) {
               try {
                 nudgeSystemMood({ ...res.moodDelta, nowMs });
@@ -580,17 +653,23 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
           });
         }
 
-        if (changedCount > 0 || simRes.simulatedHours > 0) {
+        if (changedCount > 0 || dirtyLogs || simRes.simulatedHours > 0) {
           storage.saveOwnerFarm(state);
         }
         markFarmTopicActive(sess, nowMs);
 
         const isPureShopQuery = results.length === 1 && results[0].kind === 'shop' && shopOnlyText;
+        const isPureLogsQuery = results.length === 1 && results[0].kind === 'logs' && logsOnlyText;
+        const isLogOnlyOps = results.every((r) => ['mark_read', 'note', 'logs'].includes(r.kind));
         const lines = results.map((r) => `${r.ok ? '✅' : '⚠️'} ${r.message}`);
-        lines.push(`💰 当前剩余猫币：${state.coins}`);
+        if (!isLogOnlyOps) {
+          lines.push(`💰 当前剩余猫币：${state.coins}`);
+        }
         const receiptText = isPureShopQuery
           ? shopOnlyText
-          : `🐾 猫猫农场操作回执：\n${lines.join('\n')}`;
+          : (isPureLogsQuery
+            ? logsOnlyText
+            : `🐾 猫猫农场操作回执：\n${lines.join('\n')}`);
 
         const targetQq = extractQqPrivateUserId(sess, ctx?.triggerUserId);
         let photoSent = false;
@@ -821,7 +900,33 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
         hidden: true,
         run: async ({ config, payload }) => {
           latestConfig = config && typeof config === 'object' ? { ...config } : {};
-          return controller.getCatLogSummary(latestConfig, { limit: payload?.limit || 8 });
+          return controller.getCatLogSummary(latestConfig, {
+            limit: payload?.limit || 8,
+            markRead: payload?.markRead === true,
+            ids: Array.isArray(payload?.ids) ? payload.ids : [],
+            seqs: Array.isArray(payload?.seqs) ? payload.seqs : [],
+          });
+        },
+      },
+      markLogsRead: {
+        label: '标记农场共同日志已读（猫猫/主人）',
+        hidden: true,
+        run: async ({ config, payload }) => {
+          latestConfig = config && typeof config === 'object' ? { ...config } : {};
+          const reader = payload?.reader === 'owner' ? 'owner' : (payload?.reader === 'both' ? 'both' : 'cat');
+          const res = controller.runAction({
+            type: 'mark_logs_read',
+            reader,
+            ids: Array.isArray(payload?.ids) ? payload.ids : (payload?.id ? [payload.id] : []),
+            seqs: Array.isArray(payload?.seqs) ? payload.seqs : (payload?.seq !== undefined ? [payload.seq] : []),
+            throughSeq: payload?.throughSeq,
+          }, latestConfig, { source: reader === 'cat' ? 'ai-reply' : 'console' });
+          return {
+            ok: Boolean(res.ok),
+            message: res.message,
+            unreadLogsForOwner: res.statePayload?.unreadLogsForOwner ?? 0,
+            unreadLogsForCat: res.statePayload?.unreadLogsForCat ?? 0,
+          };
         },
       },
       runScheduledPatrol: {
