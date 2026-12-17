@@ -261,6 +261,7 @@ export function createWhaleWeChatBridgeInstance({
     companionState,
     agyDailySchedule,
     silenceJudge,
+    semanticAux,
     reminderStore,
     trpgStore,
     wechatHealth,

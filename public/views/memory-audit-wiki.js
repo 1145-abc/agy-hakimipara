@@ -935,11 +935,12 @@ document.getElementById('semAuxEmbedBackend')?.addEventListener('change', syncSe
 function collectSemanticAuxFormPayload() {
   const kOpenai = document.getElementById('semAuxOpenaiKey')?.value?.trim() || '';
   const kEmbed = document.getElementById('semAuxEmbedKey')?.value?.trim() || '';
+  const embedEnabled = Boolean(document.getElementById('semAuxEmbedEnabled')?.checked);
   return {
-    enabled: Boolean(document.getElementById('semAuxEnabled')?.checked),
+    enabled: Boolean(document.getElementById('semAuxEnabled')?.checked || embedEnabled),
     llmSilenceJudgeEnabled: Boolean(document.getElementById('semAuxSilenceLlm')?.checked),
     sleepLlmEnabled: Boolean(document.getElementById('semAuxSleepLlm')?.checked),
-    embeddingEnabled: Boolean(document.getElementById('semAuxEmbedEnabled')?.checked),
+    embeddingEnabled: embedEnabled,
     backend: document.getElementById('semAuxBackend')?.value || 'antigravity',
     antigravityModel: document.getElementById('semAuxAgyModel')?.value?.trim() || 'gemini-4-hydrogen-low',
     openaiBaseUrl: document.getElementById('semAuxOpenaiUrl')?.value?.trim() || '',

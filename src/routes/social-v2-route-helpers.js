@@ -407,6 +407,7 @@ export function createSocialV2RouteHelpers(ctx) {
       v2Snap.silenceJudge = {
         ...(v2Snap.silenceJudge.mode !== undefined ? { mode: String(v2Snap.silenceJudge.mode) } : {}),
         ...(Number.isFinite(Number(v2Snap.silenceJudge.threshold)) ? { threshold: Number(v2Snap.silenceJudge.threshold) } : {}),
+        ...(v2Snap.silenceJudge.judgeDriver !== undefined ? { judgeDriver: String(v2Snap.silenceJudge.judgeDriver) } : {}),
       };
     }
     if (isPlainObj(v2Snap.wake)) {

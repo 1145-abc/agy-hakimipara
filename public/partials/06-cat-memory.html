@@ -584,33 +584,36 @@
       </details>
     </section>
     <section id="section-semantic-aux" data-page="memory" class="card span-all" hidden>
-      <div class="row" style="justify-content:space-between;align-items:center">
+      <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
         <div>
-          <h2 class="u-m-0">语义增强（可选）</h2>
-          <div class="meta">按需开启灰区二审、夜间语义归纳与向量检索通道，异常时无感回退纯规则。</div>
+          <h2 class="u-m-0">向量 Embedding 检索通道（可选）</h2>
+          <div class="meta">为长期记忆开启第三路向量召回（默认纯本地 256 维零 Token 向量）；对话小模型与唤醒预判已统一合并至运行总览。</div>
         </div>
-        <label class="row" style="flex:0 0 auto;gap:6px;align-items:center;margin:0">
-          <input class="u-w-auto" type="checkbox" id="semAuxEnabled">
-          <b>启用语义增强</b>
-        </label>
+        <div class="row" style="flex:0 0 auto;gap:10px;align-items:center;margin:0">
+          <button type="button" class="small" data-jump-small-model-hub="1">去配置小模型与唤醒预判 →</button>
+          <label class="row" style="flex:0 0 auto;gap:6px;align-items:center;margin:0">
+            <input class="u-w-auto" type="checkbox" id="semAuxEmbedEnabled">
+            <b>启用向量检索通道</b>
+          </label>
+        </div>
       </div>
-      <div class="apple-check-chip-grid u-mt-10">
-        <label class="apple-check-chip"><input class="u-w-auto" type="checkbox" id="semAuxSilenceLlm"><span>沉默判官灰区轻量二审（评分 0.20~0.68 触发）</span></label>
-        <label class="apple-check-chip"><input class="u-w-auto" type="checkbox" id="semAuxSleepLlm"><span>夜间 Sleep 离线语义归纳（按会话严格隔离）</span></label>
-        <label class="apple-check-chip"><input class="u-w-auto" type="checkbox" id="semAuxEmbedEnabled"><span>向量 Embedding 第三召回通道</span></label>
+      <!-- 保留隐藏镜像控件，确保旧状态同步与总览小模型中枢互不覆盖 -->
+      <div hidden aria-hidden="true">
+        <input type="checkbox" id="semAuxEnabled">
+        <input type="checkbox" id="semAuxSilenceLlm">
+        <input type="checkbox" id="semAuxSleepLlm">
+        <select id="semAuxBackend">
+          <option value="antigravity">antigravity</option>
+          <option value="openai-compatible">openai-compatible</option>
+        </select>
+        <input type="text" id="semAuxAgyModel">
+        <div id="semAuxOpenaiFields">
+          <input type="text" id="semAuxOpenaiUrl">
+          <input type="password" id="semAuxOpenaiKey">
+          <input type="text" id="semAuxOpenaiModel">
+        </div>
       </div>
       <div class="row" style="margin-top:10px;gap:10px;flex-wrap:wrap;align-items:flex-end">
-        <div style="flex:1;min-width:210px">
-          <label for="semAuxBackend">推理模型后端</label>
-          <select id="semAuxBackend">
-            <option value="antigravity">复用 Antigravity 轻量模型（免配置 Key）</option>
-            <option value="openai-compatible">自定义 OpenAI 兼容 API / 本地 Ollama</option>
-          </select>
-        </div>
-        <div style="flex:1;min-width:190px">
-          <label for="semAuxAgyModel">Antigravity 轻量模型 ID</label>
-          <input type="text" id="semAuxAgyModel" placeholder="留空默认 gemini-4-hydrogen-low">
-        </div>
         <div class="u-flex-1-min200">
           <label for="semAuxEmbedBackend">向量 Embedding 后端</label>
           <select id="semAuxEmbedBackend">
@@ -619,18 +622,13 @@
           </select>
         </div>
       </div>
-      <div id="semAuxOpenaiFields" class="row" style="margin-top:8px;gap:10px;flex-wrap:wrap">
-        <div style="flex:2;min-width:220px"><label for="semAuxOpenaiUrl">对话 API Base URL</label><input type="text" id="semAuxOpenaiUrl" placeholder="例如 http://127.0.0.1:11434/v1"></div>
-        <div style="flex:1;min-width:170px"><label for="semAuxOpenaiKey">对话 API Key（可选，留空保留已存）</label><input type="password" id="semAuxOpenaiKey" placeholder="sk-... 或留空" autocomplete="new-password"></div>
-        <div class="u-flex-1-min160"><label for="semAuxOpenaiModel">对话模型名</label><input type="text" id="semAuxOpenaiModel" placeholder="qwen2.5:7b / gpt-4o-mini"></div>
-      </div>
       <div id="semAuxEmbedRemoteFields" class="row" style="margin-top:8px;gap:10px;flex-wrap:wrap">
-        <div style="flex:2;min-width:220px"><label for="semAuxEmbedUrl">Embedding API Base URL（留空则复用上方 URL）</label><input type="text" id="semAuxEmbedUrl" placeholder="例如 http://127.0.0.1:11434/v1"></div>
+        <div style="flex:2;min-width:220px"><label for="semAuxEmbedUrl">Embedding API Base URL（留空则复用小模型 URL）</label><input type="text" id="semAuxEmbedUrl" placeholder="例如 http://127.0.0.1:11434/v1"></div>
         <div style="flex:1;min-width:170px"><label for="semAuxEmbedKey">Embedding Key（可选，留空保留已存）</label><input type="password" id="semAuxEmbedKey" placeholder="留空则复用或保持已存" autocomplete="new-password"></div>
         <div class="u-flex-1-min160"><label for="semAuxEmbedModel">Embedding 模型名</label><input type="text" id="semAuxEmbedModel" placeholder="gemini-embedding-001 / bge-m3 / text-embedding-3-small"></div>
       </div>
       <div class="row u-row-wrap-mt">
-        <button type="button" class="small primary" id="semAuxSaveBtn">保存语义增强配置</button>
+        <button type="button" class="small primary" id="semAuxSaveBtn">保存向量检索配置</button>
         <button type="button" class="small" id="semAuxTestBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v5M15 3v5"/><path d="M6 8h12v3.5a6 6 0 0 1-12 0Z"/><path d="M12 17.5V21"/></svg>测试连通性</button>
         <button type="button" class="small" id="semAuxSyncEmbedBtn" title="补全缺失向量，并自动将旧模型异构向量（如 local-hash-256d）对齐到当前模型">补全缺失向量索引</button>
         <button type="button" class="small" id="semAuxRebuildEmbedBtn" title="将全部有效事实统一重新生成当前模型的向量"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>全量重建向量</button>

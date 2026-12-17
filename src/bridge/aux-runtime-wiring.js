@@ -308,6 +308,7 @@ const adminOnlyV2Paths = [
   '/api/socialV2/initial-prompt',
   '/api/permissions',
   '/api/silence-judge',
+  '/api/small-model-hub',
 ];
 export const ADMIN_ONLY_V2_PATHS = Object.freeze(adminOnlyV2Paths);
 

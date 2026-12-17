@@ -145,6 +145,8 @@ export const DEFAULT_UI_SIDEBAR = Object.freeze({
   orderByModule: Object.freeze({}),
   expandedByModule: Object.freeze({}),
   hiddenPlugins: Object.freeze([]),
+  hiddenViews: Object.freeze([]),
+  disabledFeatures: Object.freeze([]),
 });
 
 function sanitizeUiSidebarOrderMap(rawMap, fallbackMap) {
@@ -215,6 +217,20 @@ function sanitizeUiHiddenPlugins(rawArr, fallbackArr) {
   return out;
 }
 
+function sanitizeUiIdList(rawArr, fallbackArr, maxItems = 64) {
+  const source = Array.isArray(rawArr) ? rawArr : (Array.isArray(fallbackArr) ? fallbackArr : []);
+  const out = [];
+  const seen = new Set();
+  for (const item of source) {
+    const s = typeof item === 'string' ? item.trim() : '';
+    if (!s || !/^[a-z0-9][a-z0-9:_-]{0,63}$/i.test(s) || seen.has(s)) continue;
+    seen.add(s);
+    out.push(s);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
 export function normalizeUiSidebar(input = {}, base = DEFAULT_UI_SIDEBAR) {
   const src = (input && typeof input === 'object' && !Array.isArray(input)) ? input : {};
   const fb = (base && typeof base === 'object' && !Array.isArray(base)) ? base : DEFAULT_UI_SIDEBAR;
@@ -234,6 +250,8 @@ export function normalizeUiSidebar(input = {}, base = DEFAULT_UI_SIDEBAR) {
     orderByModule: sanitizeUiSidebarOrderMap(src.orderByModule, fb.orderByModule),
     expandedByModule: sanitizeUiSidebarExpandedMap(src.expandedByModule, fb.expandedByModule),
     hiddenPlugins: sanitizeUiHiddenPlugins(src.hiddenPlugins, fb.hiddenPlugins),
+    hiddenViews: sanitizeUiIdList(src.hiddenViews, fb.hiddenViews),
+    disabledFeatures: sanitizeUiIdList(src.disabledFeatures, fb.disabledFeatures),
   };
 }
 
@@ -1531,7 +1549,7 @@ export function createConsoleAdminRoutes(ctx) {
         const hasSubPrefsOnly = Boolean(
           !hasPrefsObj
           && bodyKeys.length > 0
-          && bodyKeys.every((k) => k === 'optics' || k === 'wallpaper' || k === 'sidebar')
+          && bodyKeys.every((k) => k === 'optics' || k === 'wallpaper' || k === 'sidebar' || k === 'featureToggles')
         );
         const incomingPrefs = hasPrefsObj ? body.prefs : (hasSubPrefsOnly ? {} : (body || {}));
         const incomingOptics = (body && typeof body.optics === 'object' && !Array.isArray(body.optics))
@@ -1550,6 +1568,42 @@ export function createConsoleAdminRoutes(ctx) {
         const nextSidebar = (body && typeof body.sidebar === 'object' && !Array.isArray(body.sidebar))
           ? normalizeUiSidebar(body.sidebar, prevSidebar)
           : prevSidebar;
+        if (body && body.featureToggles && typeof body.featureToggles === 'object' && !Array.isArray(body.featureToggles)) {
+          const ft = body.featureToggles;
+          const configFile = path.join(ROOT, 'config.json');
+          const file = readConfigObject(configFile);
+          let cfgDirty = false;
+          const applyBoolFlag = (key, applyFn) => {
+            if (typeof ft[key] !== 'boolean') return;
+            applyFn(ft[key]);
+            cfgDirty = true;
+          };
+          applyBoolFlag('bilibili', (en) => {
+            cfg.bilibili = { ...(cfg.bilibili ?? {}), enabled: en };
+            file.bilibili = { ...(file.bilibili ?? {}), enabled: en };
+            try { ctx.scheduleBiliWatch?.(); } catch {}
+          });
+          applyBoolFlag('douyin', (en) => {
+            cfg.douyin = { ...(cfg.douyin ?? {}), enabled: en };
+            file.douyin = { ...(file.douyin ?? {}), enabled: en };
+            try { ctx.scheduleDouyinWatch?.(); } catch {}
+          });
+          applyBoolFlag('ncm', (en) => {
+            cfg.ncm = { ...(cfg.ncm ?? {}), enabled: en };
+            file.ncm = { ...(file.ncm ?? {}), enabled: en };
+            try { ctx.ncmTogether?.syncProcessHook?.(); } catch {}
+          });
+          applyBoolFlag('slang', (en) => {
+            cfg.slang = { ...(cfg.slang ?? {}), enabled: en };
+            file.slang = { ...(file.slang ?? {}), enabled: en };
+          });
+          applyBoolFlag('wechat', (en) => {
+            cfg.wechat = { ...(cfg.wechat ?? {}), enabled: en };
+            file.wechat = { ...(file.wechat ?? {}), enabled: en };
+            if (!en) { try { ctx.whaleWechatAdapter?.stopAll?.(); } catch {} }
+          });
+          if (cfgDirty) atomicWriteJson(configFile, file);
+        }
         const updatedAt = Date.now();
         atomicWriteJson(uiPrefsPath, {
           ...nextPrefs,

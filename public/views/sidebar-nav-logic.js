@@ -386,10 +386,69 @@
     return '<svg class="' + cls + '" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' + inner + '</svg>';
   }
 
+  var BUILTIN_SIDEBAR_ITEMS = [
+    { id: 'overview', label: '运行总览', module: 'daily', featureKey: '', minimalKeep: true },
+    { id: 'live', label: '实时围观', module: 'daily', featureKey: '', minimalKeep: true },
+    { id: 'persona', label: '猫猫形象', module: 'daily', featureKey: '', minimalKeep: true },
+    { id: 'memory', label: '长期记忆', module: 'daily', featureKey: '', minimalKeep: true },
+    { id: 'social-v2', label: '发言模式', module: 'behavior', featureKey: '', minimalKeep: false },
+    { id: 'slang', label: '黑话词库', module: 'behavior', featureKey: 'slang', featureHint: '停用自动学梗与查梗注入', minimalKeep: false },
+    { id: 'onboarding', label: '机器人接入', module: 'channels', featureKey: '', minimalKeep: true },
+    { id: 'sessions', label: '群聊与权限', module: 'channels', featureKey: '', minimalKeep: true },
+    { id: 'wechat', label: '微信接入', module: 'channels', featureKey: 'wechat', featureHint: '停用微信 4.x 桥接通道', minimalKeep: false },
+    { id: 'bilibili', label: 'B站接入', module: 'channels', featureKey: 'bilibili', featureHint: '停用 B 站后台动态与私信巡检', minimalKeep: false },
+    { id: 'douyin', label: '刷抖音', module: 'channels', featureKey: 'douyin', featureHint: '停用抖音后台作品巡检', minimalKeep: false },
+    { id: 'ncm', label: '网易云接入', module: 'channels', featureKey: 'ncm', featureHint: '停用一起听心跳与进程钩子', minimalKeep: false },
+    { id: 'market', label: '插件商店', module: 'ops', featureKey: '', minimalKeep: false },
+    { id: 'usage', label: '令牌与花费', module: 'ops', featureKey: '', minimalKeep: false },
+    { id: 'operations', label: '设置与维护', module: 'ops', featureKey: '', minimalKeep: false },
+  ];
+
+  var MINIMAL_SIDEBAR_VISIBLE_VIEWS = BUILTIN_SIDEBAR_ITEMS
+    .filter(function (item) { return item.minimalKeep; })
+    .map(function (item) { return item.id; });
+
+  /**
+   * Sanitize user-hidden view IDs across all 15+ sidebar items.
+   * Every single sidebar item is eligible to be hidden, subject only to keeping at least 1 item visible
+   * when allCandidateIds is non-empty so the console never lands on an empty screen.
+   */
+  function sanitizeHiddenViews(rawHidden, allCandidateIds) {
+    var list = Array.isArray(rawHidden) ? rawHidden : [];
+    var seen = new Set();
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      var s = String(list[i] || '').trim();
+      if (!s || !/^[a-zA-Z0-9:_-]{1,64}$/.test(s) || seen.has(s)) continue;
+      seen.add(s);
+      out.push(s);
+    }
+    var candidates = Array.isArray(allCandidateIds)
+      ? allCandidateIds.map(function (x) { return String(x || '').trim(); }).filter(Boolean)
+      : [];
+    if (candidates.length > 0) {
+      var remaining = candidates.filter(function (id) { return !seen.has(id); });
+      if (remaining.length === 0) {
+        var keepId = candidates.indexOf('overview') >= 0 ? 'overview' : candidates[0];
+        out = out.filter(function (id) { return id !== keepId; });
+      }
+    }
+    return out;
+  }
+
+  function filterOutHiddenViews(ids, hiddenViews) {
+    var src = Array.isArray(ids) ? ids : [];
+    if (!Array.isArray(hiddenViews) || hiddenViews.length === 0) return src.slice();
+    var hiddenSet = new Set(hiddenViews.map(function (x) { return String(x || '').trim(); }));
+    return src.filter(function (id) { return !hiddenSet.has(String(id || '').trim()); });
+  }
+
   var api = {
     MAX_VISIBLE_CAPSULES: MAX_VISIBLE_CAPSULES,
     SIDEBAR_MODULES: SIDEBAR_MODULES,
     DEFAULT_VIEW_TO_MODULE: DEFAULT_VIEW_TO_MODULE,
+    BUILTIN_SIDEBAR_ITEMS: BUILTIN_SIDEBAR_ITEMS,
+    MINIMAL_SIDEBAR_VISIBLE_VIEWS: MINIMAL_SIDEBAR_VISIBLE_VIEWS,
     PLUGIN_ICON_PATHS: PLUGIN_ICON_PATHS,
     normalizeSidebarMode: normalizeSidebarMode,
     normalizeModuleId: normalizeModuleId,
@@ -403,6 +462,8 @@
     resolveDrawerModuleForView: resolveDrawerModuleForView,
     partitionPluginCapsules: partitionPluginCapsules,
     computeHiddenSectionState: computeHiddenSectionState,
+    sanitizeHiddenViews: sanitizeHiddenViews,
+    filterOutHiddenViews: filterOutHiddenViews,
     stepSpring1D: stepSpring1D,
     computeRubberBandOffset: computeRubberBandOffset,
     computeDragTiltDeg: computeDragTiltDeg,

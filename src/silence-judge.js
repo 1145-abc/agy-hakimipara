@@ -14,6 +14,7 @@
 export const DEFAULT_SILENCE_JUDGE_CONFIG = Object.freeze({
   mode: 'shadow', // 'off' | 'shadow' | 'active'
   threshold: 0.45,
+  judgeDriver: 'hybrid', // 'hybrid' (0-Token 规则初筛 + 灰区小模型精判) | 'llm-all' (全量软触发直交小模型) | 'rule-only' (纯 0-Token 规则)
 });
 
 export function normalizeSilenceJudgeConfig(raw = {}) {
@@ -21,7 +22,10 @@ export function normalizeSilenceJudgeConfig(raw = {}) {
   const mode = ['off', 'shadow', 'active'].includes(src.mode) ? src.mode : DEFAULT_SILENCE_JUDGE_CONFIG.mode;
   const rawTh = Number(src.threshold);
   const threshold = Number.isFinite(rawTh) ? Math.min(0.95, Math.max(0.1, Number(rawTh.toFixed(2)))) : DEFAULT_SILENCE_JUDGE_CONFIG.threshold;
-  return { mode, threshold };
+  const judgeDriver = ['hybrid', 'llm-all', 'rule-only'].includes(src.judgeDriver)
+    ? src.judgeDriver
+    : DEFAULT_SILENCE_JUDGE_CONFIG.judgeDriver;
+  return { mode, threshold, judgeDriver };
 }
 
 const NOISE_ONLY_RE = /^(?:[哈啊哦嗯哼啧呃额呵嘿嘻呀哇草艹卧槽牛批nb6？?！!。.、,~～]+|\[(?:表情|动画表情|图片|语音|视频)[^\]]*\]|\d{1,6}|[a-zA-Z]{1,3}|[+＋]1|确实|好耶|收到|行吧|可以|懂了|乐|典|绷|急|寄|笑死|哈哈+|[123456]+)$/i;
@@ -166,10 +170,10 @@ export function createSilenceJudge(initialConfig = DEFAULT_SILENCE_JUDGE_CONFIG)
     backgroundShadow = false,
   } = {}) {
     const base = evaluate({ key, reason, text, recentMessages, isDirect, nowMs });
-    if (base.bypassed || typeof llmJudge !== 'function') {
+    if (base.bypassed || config.judgeDriver === 'rule-only' || typeof llmJudge !== 'function') {
       return base;
     }
-    if (base.score < 0.20 || base.score > 0.68) {
+    if (config.judgeDriver !== 'llm-all' && (base.score < 0.20 || base.score > 0.68)) {
       return base;
     }
 
@@ -238,6 +242,7 @@ export function createSilenceJudge(initialConfig = DEFAULT_SILENCE_JUDGE_CONFIG)
     return {
       mode: config.mode,
       threshold: config.threshold,
+      judgeDriver: config.judgeDriver,
       totalEvaluated: evalCnt,
       directBypassed: stats.directBypassed,
       wouldSkip: stats.wouldSkip,

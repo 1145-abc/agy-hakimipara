@@ -502,7 +502,7 @@ export function createConfigAndTokenGuard({
         longForward: { ...DEFAULT_LONG_FORWARD_CONFIG },
         groupWelcome: { ...DEFAULT_GROUP_WELCOME_CONFIG },
         smartChime: { ...DEFAULT_SMART_CHIME_CONFIG },
-        silenceJudge: { mode: 'shadow', threshold: 0.45 },
+        silenceJudge: { mode: 'shadow', threshold: 0.45, judgeDriver: 'hybrid' },
         memoryV2: { enabled: true, sleepHour: 3, sleepMinute: 30, groupEpisodes: true, injectMaxChars: 420, ...(file.socialV2?.memoryV2 ?? {}) },
         feedback: {
           maxLength: 500,

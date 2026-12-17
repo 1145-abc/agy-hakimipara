@@ -1547,7 +1547,12 @@ export function createIncomingCommandAndChatHandler({
             || explicitAtSelfForRepeat
             || Boolean(quoteTargetIsSelf)
             || isDirectedWakeReason(reason);
-          const useLlmSilence = Boolean(cfg.semanticAux?.enabled && cfg.semanticAux?.llmSilenceJudgeEnabled);
+          const sjDriver = cfg.socialV2?.silenceJudge?.judgeDriver || 'hybrid';
+          const useLlmSilence = Boolean(
+            sjDriver !== 'rule-only'
+            && cfg.semanticAux?.enabled
+            && (cfg.semanticAux?.llmSilenceJudgeEnabled || sjDriver === 'llm-all')
+          );
           const judge = await silenceJudge.evaluateAsync({
             backgroundShadow: true,
             key,

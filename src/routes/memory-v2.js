@@ -90,8 +90,110 @@ export function createMemoryV2Routes(ctx) {
         atomicWriteJson(configFile, file);
         if (!cfg.socialV2 || typeof cfg.socialV2 !== 'object') cfg.socialV2 = {};
         cfg.socialV2.silenceJudge = next;
-        log(`控制台：沉默轮旁路判官已更新 (mode=${next.mode}, threshold=${next.threshold})`);
+        log(`控制台：沉默轮旁路判官已更新 (mode=${next.mode}, threshold=${next.threshold}, driver=${next.judgeDriver})`);
         sendJson({ ok: true, config: next, stats: silenceJudge.getStats() });
+        return true;
+      }
+    }
+
+    if (url.pathname === '/api/small-model-hub') {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      const normFn = typeof normalizeSemanticAuxConfig === 'function' ? normalizeSemanticAuxConfig : ((x) => x);
+      const maskFn = typeof maskSemanticAuxConfig === 'function' ? maskSemanticAuxConfig : ((x) => x);
+      const buildSnapshot = () => {
+        const cg = cfg.socialV2?.contextGovernance || {};
+        const aff = cfg.socialV2?.affection || {};
+        return {
+          ok: true,
+          semanticAux: maskFn(cfg.semanticAux),
+          silenceJudge: silenceJudge.getConfig(),
+          silenceStats: silenceJudge.getStats(),
+          tasks: {
+            sleepLlmEnabled: Boolean(cfg.semanticAux?.sleepLlmEnabled),
+            rolloverAutoSummary: cg.compressMode !== 'zero_token',
+            affectionAutoBg: Boolean(aff.autoBackgroundEval),
+          },
+        };
+      };
+      if (req.method === 'GET') {
+        sendJson(buildSnapshot());
+        return true;
+      }
+      if (req.method === 'POST') {
+        const body = (await readBody()) || {};
+        if (body.resetStats === true) silenceJudge.resetStats();
+
+        const configFile = path.join(ROOT, 'config.json');
+        const file = readConfigObject(configFile);
+
+        if (body.silenceJudge && typeof body.silenceJudge === 'object' && !Array.isArray(body.silenceJudge)) {
+          const nextSj = silenceJudge.updateConfig(body.silenceJudge);
+          if (!cfg.socialV2 || typeof cfg.socialV2 !== 'object') cfg.socialV2 = {};
+          cfg.socialV2.silenceJudge = nextSj;
+          file.socialV2 = { ...(file.socialV2 ?? {}), silenceJudge: nextSj };
+        }
+
+        if (body.semanticAux && typeof body.semanticAux === 'object' && !Array.isArray(body.semanticAux)) {
+          // 仅更新对话小模型与相关开关，严格保留现有的向量 Embedding 字段不被覆盖
+          const prevSem = cfg.semanticAux || {};
+          const patchSem = { ...prevSem, ...body.semanticAux };
+          if (!Object.hasOwn(body.semanticAux, 'embeddingEnabled')) patchSem.embeddingEnabled = prevSem.embeddingEnabled;
+          if (!Object.hasOwn(body.semanticAux, 'embeddingBackend')) patchSem.embeddingBackend = prevSem.embeddingBackend;
+          if (!Object.hasOwn(body.semanticAux, 'embeddingBaseUrl')) patchSem.embeddingBaseUrl = prevSem.embeddingBaseUrl;
+          if (!Object.hasOwn(body.semanticAux, 'embeddingModel')) patchSem.embeddingModel = prevSem.embeddingModel;
+          if (!body.semanticAux.openaiApiKey) delete patchSem.openaiApiKey;
+          if (!body.semanticAux.embeddingApiKey) delete patchSem.embeddingApiKey;
+          const nextSem = normFn(patchSem, prevSem);
+          cfg.semanticAux = nextSem;
+          file.semanticAux = nextSem;
+        }
+
+        if (body.tasks && typeof body.tasks === 'object' && !Array.isArray(body.tasks)) {
+          if (typeof body.tasks.sleepLlmEnabled === 'boolean') {
+            const nextSem = normFn({ ...(cfg.semanticAux || {}), sleepLlmEnabled: body.tasks.sleepLlmEnabled }, cfg.semanticAux);
+            cfg.semanticAux = nextSem;
+            file.semanticAux = nextSem;
+          }
+          if (typeof body.tasks.rolloverAutoSummary === 'boolean') {
+            const modeVal = body.tasks.rolloverAutoSummary ? 'auto' : 'zero_token';
+            if (!cfg.socialV2 || typeof cfg.socialV2 !== 'object') cfg.socialV2 = {};
+            cfg.socialV2.contextGovernance = {
+              ...(cfg.socialV2.contextGovernance ?? {}),
+              compressMode: modeVal,
+              privateCompressMode: modeVal,
+            };
+            file.socialV2 = {
+              ...(file.socialV2 ?? {}),
+              contextGovernance: {
+                ...(file.socialV2?.contextGovernance ?? {}),
+                compressMode: modeVal,
+                privateCompressMode: modeVal,
+              },
+            };
+          }
+          if (typeof body.tasks.affectionAutoBg === 'boolean') {
+            if (!cfg.socialV2 || typeof cfg.socialV2 !== 'object') cfg.socialV2 = {};
+            cfg.socialV2.affection = {
+              ...(cfg.socialV2.affection ?? {}),
+              autoBackgroundEval: body.tasks.affectionAutoBg,
+            };
+            ctx.sqliteMemory?.setAffectionConfig?.(cfg.socialV2.affection);
+            file.socialV2 = {
+              ...(file.socialV2 ?? {}),
+              affection: {
+                ...(file.socialV2?.affection ?? {}),
+                autoBackgroundEval: body.tasks.affectionAutoBg,
+              },
+            };
+          }
+        }
+
+        atomicWriteJson(configFile, file);
+        log(`控制台：小模型与唤醒预判中枢已更新 (aux=${Boolean(cfg.semanticAux?.enabled)}, sj=${cfg.socialV2?.silenceJudge?.mode}/${cfg.socialV2?.silenceJudge?.judgeDriver})`);
+        sendJson(buildSnapshot());
         return true;
       }
     }

@@ -474,6 +474,79 @@
 
           <div class="meta" id="dshEffortSideEffect" style="margin-top:2px;font-size:11px"></div>
 
+          <div class="smh-panel" id="smallModelHubPanel">
+            <div class="smh-grid-2col">
+              <div class="smh-col">
+                <label class="smh-label" for="smhModelSelect">小模型（唤醒预判 &amp; 轻量后台）</label>
+                <select id="smhModelSelect" data-no-autosave="1" aria-label="选择唤醒预判与后台轻量任务小模型">
+                  <option value="off">不使用小模型（纯 0-Token 本地规则）</option>
+                  <option value="agy:gemini-3.8-flash">Gemini 3.8 Flash · 极速轻量（推荐）</option>
+                  <option value="agy:gemini-4-hydrogen-low">Gemini 4 Hydrogen (Low) · 均衡省流</option>
+                  <option value="custom-openai">自定义 OpenAI 兼容 API / 免费 Flash 渠道…</option>
+                </select>
+                <div class="meta smh-subhint" id="smhCurrentModelHint">只输出 YES/NO 或极短 JSON，实测约 100 Token/次；选最便宜的 Flash/Low 档即可。</div>
+              </div>
+              <div class="smh-col">
+                <label class="smh-label" for="smhStrategySelect">预判范围与策略</label>
+                <select id="smhStrategySelect" data-no-autosave="1" aria-label="选择唤醒预判范围与拦截策略">
+                  <option value="hybrid_active">只判软触发 · 规则初筛 + 小模型灰区精判（推荐）</option>
+                  <option value="llm_all_active">只判软触发 · 全量小模型直判（适合免费 Flash）</option>
+                  <option value="rule_active">只判软触发 · 纯 0-Token 规则拦截</option>
+                  <option value="shadow">仅试跑统计（先观察命中率，不实际拦截）</option>
+                  <option value="off">关闭唤醒预判</option>
+                </select>
+                <div class="meta smh-subhint">硬触发（@ / 叫名字 / 引用 / 拍一拍 / 私聊）默认直接唤醒，不浪费判断 Token。</div>
+              </div>
+            </div>
+
+            <div id="smhOpenaiBox" class="smh-openai-row" hidden>
+              <div style="flex:2;min-width:190px">
+                <label for="smhOpenaiUrl">小模型 API Base URL（留空复用主 API）</label>
+                <input type="text" id="smhOpenaiUrl" data-no-autosave="1" placeholder="例如 https://api.siliconflow.cn/v1 或 http://127.0.0.1:11434/v1">
+              </div>
+              <div style="flex:1.2;min-width:150px">
+                <label for="smhOpenaiModel">小模型名称</label>
+                <input type="text" id="smhOpenaiModel" data-no-autosave="1" placeholder="如 gemini-2.5-flash / Qwen2.5-7B">
+              </div>
+              <div style="flex:1.2;min-width:150px">
+                <label for="smhOpenaiKey">独立 API Key（可选）</label>
+                <input type="password" id="smhOpenaiKey" data-no-autosave="1" placeholder="留空自动复用主 API Key" autocomplete="new-password">
+              </div>
+              <div class="smh-openai-actions">
+                <button type="button" class="small primary" id="smhOpenaiSaveBtn">保存</button>
+                <button type="button" class="small" id="smhTestBtn">测速</button>
+              </div>
+            </div>
+
+            <div class="smh-stats-bar">
+              <div class="smh-stats-left">
+                <strong class="smh-stats-title">判据统计</strong>
+                <span class="meta" id="smhStatsSummary">读取中…</span>
+              </div>
+              <div class="smh-stats-right">
+                <span class="meta" id="smhSaveStatus" role="status"></span>
+                <button type="button" class="small" id="smhResetStatsBtn">清空统计</button>
+              </div>
+            </div>
+
+            <details class="smh-tasks-drawer" id="smhTasksDetails">
+              <summary>小模型顺带接管的后台任务与规则阈值</summary>
+              <div class="smh-tasks-body">
+                <div class="apple-check-chip-grid">
+                  <label class="apple-check-chip"><input class="u-w-auto" type="checkbox" id="smhTaskSleepChk" data-no-autosave="1"><span>夜间 Sleep 记忆离线归纳（跨天提炼群友画像）</span></label>
+                  <label class="apple-check-chip"><input class="u-w-auto" type="checkbox" id="smhTaskRolloverChk" data-no-autosave="1" checked><span>长会话换窗智能前情摘要（未配自动回退 0-Token）</span></label>
+                  <label class="apple-check-chip"><input class="u-w-auto" type="checkbox" id="smhTaskAffectionChk" data-no-autosave="1"><span>好感度后台异步复评（未内联打分回合自动微调）</span></label>
+                </div>
+                <div class="smh-threshold-row">
+                  <label for="smhThresholdSlider">0-Token 规则初筛严格度</label>
+                  <input type="range" id="smhThresholdSlider" class="lg-slider" data-no-autosave="1" min="15" max="85" step="5" value="45" style="max-width:180px">
+                  <strong class="u-accent" id="smhThresholdVal">0.45</strong>
+                  <span class="meta">（越往右拦水话越严格）</span>
+                </div>
+              </div>
+            </details>
+          </div>
+
           <details class="settings-group ms-engine-details" id="obAgyEngineDetails">
             <summary><span style="display:inline-flex;align-items:center;gap:6px"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></svg>高级 · AI 推理引擎与 API</span></summary>
             <div class="settings-content">
@@ -965,4 +1038,4 @@
       </section>
       <div class="overview-footnote" data-page="overview"><span id="accessSummary">正在读取访问范围…</span><button class="text-button" data-view="sessions">管理访问范围 →</button></div>
       <section class="card ext-capsule-page span-all" id="extCapsulePage" data-page="__ext__" hidden></section>
-      <footer class="page-footer"><span style="display:flex;flex-direction:column;gap:4px"><span id="footerPageCreditLine" hidden></span><span>AGY哈基米控制台 <b id="footerVerBadge">v4.1.6</b> · 作者：Bilibili 陆嘉静 · <button type="button" class="text-button" id="footerFeedbackBtn" style="padding:0;font-size:inherit">交流反馈 QQ 群：1139415109</button></span></span><span id="lastUpdated" style="align-self:flex-end">等待首次同步</span></footer>
+      <footer class="page-footer"><span style="display:flex;flex-direction:column;gap:4px"><span id="footerPageCreditLine" hidden></span><span>AGY哈基米控制台 <b id="footerVerBadge">v4.1.7</b> · 作者：Bilibili 陆嘉静 · <button type="button" class="text-button" id="footerFeedbackBtn" style="padding:0;font-size:inherit">交流反馈 QQ 群：1139415109</button></span></span><span id="lastUpdated" style="align-self:flex-end">等待首次同步</span></footer>

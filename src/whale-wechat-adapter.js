@@ -77,6 +77,7 @@ export function createWhaleWeChatAdapter({
   companionState = null,
   agyDailySchedule = null,
   silenceJudge = null,
+  semanticAux = null,
   reminderStore = null,
   trpgStore = null,
   wechatHealth = null,
@@ -942,14 +943,26 @@ export function createWhaleWeChatAdapter({
           ignoreReason = 'group_require_at';
         }
       }
-      if (!ignoreReason && silenceJudge && typeof silenceJudge.evaluate === 'function') {
-        const sj = silenceJudge.evaluate({
-          text: effectiveText,
-          isPrivate: false,
-          isDirectAt: false,
-          isNameMention: false,
-        });
-        if (sj?.shouldSilence) {
+      if (!ignoreReason && silenceJudge) {
+        const liveCfg = typeof getCfg === 'function' ? getCfg() : {};
+        const sjDriver = liveCfg?.socialV2?.silenceJudge?.judgeDriver || 'hybrid';
+        const useLlmSj = Boolean(
+          sjDriver !== 'rule-only'
+          && liveCfg?.semanticAux?.enabled
+          && (liveCfg?.semanticAux?.llmSilenceJudgeEnabled || sjDriver === 'llm-all')
+          && typeof semanticAux?.judgeSilenceWithLlm === 'function'
+        );
+        const sj = typeof silenceJudge.evaluateAsync === 'function'
+          ? await silenceJudge.evaluateAsync({
+              backgroundShadow: true,
+              key: sessionKey,
+              reason: 'wechat_free_chat',
+              text: effectiveText,
+              isDirect: false,
+              llmJudge: useLlmSj ? (args) => semanticAux.judgeSilenceWithLlm(args) : null,
+            })
+          : silenceJudge.evaluate?.({ key: sessionKey, reason: 'wechat_free_chat', text: effectiveText, isDirect: false });
+        if (sj?.blocked || sj?.shouldSilence) {
           ignoreReason = 'silence_judge';
         }
       }

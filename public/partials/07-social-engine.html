@@ -408,10 +408,11 @@
         <div id="v2SilenceJudgePanel" class="wake-monitor-panel sj-single-row-panel">
           <div class="wake-monitor-head">
             <div>
-              <strong style="font-size:13px">水话过滤（0 Token 预审）</strong>
+              <strong style="font-size:13px">水话过滤与唤醒预判</strong>
               <span class="meta u-ml-8" id="sjStatsSummary">统计读取中…</span>
             </div>
             <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+              <button type="button" class="small" data-jump-small-model-hub="1" title="前往运行总览「模型与思考强度」一站式选择唤醒预判小模型与范围">配小模型精判 →</button>
               <div class="sj-inline-slider" title="本地对普通群消息含金量打分（0~1），低于门槛跳过唤醒；私聊、@、引用与拍一拍直放不拦。越往右拦得越多越省钱。">
                 <label class="u-m-0-bold" for="sjThresholdSlider">严格度</label>
                 <input type="range" id="sjThresholdSlider" class="lg-slider" min="15" max="85" step="5" value="45">
