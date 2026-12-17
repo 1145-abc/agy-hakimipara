@@ -179,7 +179,7 @@ test('Issue #57.4 & PR #58.3: Windows cold-start avoids flashing CMD windows & d
 
   const ncmSrc = fs.readFileSync(path.join(ROOT, 'src', 'ncm-together.js'), 'utf8');
   assert.equal(ncmSrc.includes("'-WindowStyle', 'Hidden'"), false, 'avoid -WindowStyle Hidden console handle flash');
-  assert.match(ncmSrc, /spawn\('powershell\.exe',\s*\['-NoProfile',\s*'-NonInteractive',\s*'-Command'/);
+  assert.match(ncmSrc, /spawnImpl\('powershell\.exe',\s*\['-NoProfile',\s*'-NonInteractive',\s*'-Command',\s*psScript\],\s*\{\s*windowsHide:\s*true/, '网易云启动监听不能闪出 PowerShell 窗口');
 });
 
 test('Issue #57.5, #57.6 & #57.7: 猫的记忆 layout stability, partial profile save, auto-save & reversible joke archiving', async () => {

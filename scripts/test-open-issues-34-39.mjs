@@ -5258,6 +5258,8 @@ test('Test 57: 前端优化批次 A + B + C 全闭环（ext 路由 hashchange、
       'blur', 'cardOpacity', 'fileName', 'fit', 'frostedBlur', 'scrim', 'simpleCardOpacity', 'styleMode', 'theme',
     ], 'prefs 顶层键集合必须保持原有 9 项不变');
     assert.deepEqual(init.payload.sidebar, {
+      hiddenViews: [],
+      disabledFeatures: [],
       mode: 'list',
       activeDrawerModule: 'daily',
       hiddenPluginsCollapsed: true,
@@ -5283,12 +5285,16 @@ test('Test 57: 前端优化批次 A + B + C 全闭环（ext 路由 hashchange、
         },
         expandedByModule: { ops: true, daily: 'not-bool' },
         hiddenPlugins: ['persona-fortune', 'persona-fortune', '../bad-path'],
+        hiddenViews: ['memory', '../bad-path', 'memory'],
+        disabledFeatures: ['bili', 'bad$id!', 'bili'],
       },
     });
     assert.equal(sbSave.payload.prefs.styleMode, 'frosted', '仅提交 sidebar 时不得覆盖已有 styleMode');
     assert.equal(sbSave.payload.prefs.theme, 'light', '仅提交 sidebar 时不得覆盖已有 theme');
     assert.equal(sbSave.payload.optics.refract, 1.45, '仅提交 sidebar 时不得覆盖已有 optics');
     assert.deepEqual(sbSave.payload.sidebar, {
+      hiddenViews: ['memory'],
+      disabledFeatures: ['bili'],
       mode: 'drawer',
       activeDrawerModule: 'channels',
       hiddenPluginsCollapsed: false,
@@ -5301,6 +5307,8 @@ test('Test 57: 前端优化批次 A + B + C 全闭环（ext 路由 hashchange、
     const afterClear = await callPrefs('GET', '/api/ui-prefs');
     assert.equal(afterClear.payload.sidebar.mode, 'drawer', '清除背景图不得丢失已持久化的侧边栏偏好');
     assert.deepEqual(afterClear.payload.sidebar.hiddenPlugins, ['persona-fortune']);
+    assert.deepEqual(afterClear.payload.sidebar.hiddenViews, ['memory']);
+    assert.deepEqual(afterClear.payload.sidebar.disabledFeatures, ['bili']);
   } finally {
     fs.rmSync(tmpStateDir, { recursive: true, force: true });
   }

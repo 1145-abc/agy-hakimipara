@@ -761,10 +761,13 @@ test('live-inject & v2 non-standard prompts: inject target key, token header and
   const opSlice = sessionsLiveSrc.slice(Math.max(0, opIdx - 900), opIdx + 100);
   assert.match(opSlice, /(?:ctx\.)?buildV2TargetTokenHeader\((?:targetKey|key), stV2\.agentToken\)/);
 
-  const roamIdx = bridgeSrc.indexOf('[bili-roam]');
-  assert.ok(roamIdx > 0);
-  const roamSlice = bridgeSrc.slice(Math.max(0, roamIdx - 1200), roamIdx);
-  assert.match(roamSlice, /buildV2TargetTokenHeader\(rawTarget, stV2\.agentToken\)/);
+  const biliSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge', 'bili-and-reminder-scheduler.js'), 'utf8');
+  const roamPrompt = '${roleLine}${tokenLine}【自主逛 B 站发现的新鲜视频';
+  const roamPromptIdx = biliSrc.indexOf(roamPrompt);
+  const roamTargetIdx = biliSrc.lastIndexOf('for (const rawTarget of validQqTargets)', roamPromptIdx);
+  assert.ok(roamPromptIdx > 0 && roamTargetIdx >= 0);
+  const roamSlice = biliSrc.slice(roamTargetIdx, roamPromptIdx + roamPrompt.length);
+  assert.match(roamSlice, /tokenLine = buildV2TargetTokenHeader\(rawTarget, stV2\.agentToken\)/);
 
   const reminderIdx = bridgeSrc.indexOf('function buildWakeReminderPromptV2(key)');
   assert.ok(reminderIdx > 0);
@@ -9432,6 +9435,19 @@ test('agy-image-studio local comfyui: 127.0.0.x 白名单校验、工作流占�
   assert.equal(customWf['4'].inputs.steps, 28);
   assert.equal(customWf['4'].inputs.cfg, 7.5);
 
+  // 未指定或无效 seed 时取正整数；明确传 0 时不得改成随机值。
+  for (const seed of [undefined, null, '', '   ', false, [], -1, 0.5]) {
+    const builtInSeed = buildComfyUiWorkflow({ prompt: 'seed regression', checkpoint: 'model_a.safetensors', seed })['3'].inputs.seed;
+    const customSeed = buildComfyUiWorkflow({ prompt: 'seed regression', checkpoint: 'model_a.safetensors', seed, workflowJson: tplJson })['4'].inputs.seed;
+    for (const value of [builtInSeed, customSeed]) {
+      assert.ok(Number.isInteger(value) && value > 0 && value < 2_147_483_647);
+    }
+  }
+  for (const seed of [0, '0']) {
+    assert.equal(buildComfyUiWorkflow({ prompt: 'seed regression', checkpoint: 'model_a.safetensors', seed })['3'].inputs.seed, 0);
+    assert.equal(buildComfyUiWorkflow({ prompt: 'seed regression', checkpoint: 'model_a.safetensors', seed, workflowJson: tplJson })['4'].inputs.seed, 0);
+  }
+
   // 3. 端到端 mock probeLocalComfyUi 与 generateImageViaComfyUi（含参考图上传、轮询 history、校验 PNG 魔数）
   const validPng = Buffer.from([
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
@@ -9494,6 +9510,8 @@ test('agy-image-studio local comfyui: 127.0.0.x 白名单校验、工作流占�
     });
     assert.equal(uploadedSeen, true);
     assert.equal(submittedPrompt.prompt['1'].inputs.image, 'agy/uploaded_ref.png');
+    const submittedSeed = submittedPrompt.prompt['4'].inputs.seed;
+    assert.ok(Number.isInteger(submittedSeed) && submittedSeed > 0 && submittedSeed < 2_147_483_647);
     assert.equal(genRes.provider, 'comfyui');
     assert.equal(genRes.mimeType, 'image/png');
     assert.ok(fs.existsSync(genRes.outputPath));
