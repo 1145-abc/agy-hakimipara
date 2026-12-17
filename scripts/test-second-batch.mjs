@@ -761,10 +761,13 @@ test('live-inject & v2 non-standard prompts: inject target key, token header and
   const opSlice = sessionsLiveSrc.slice(Math.max(0, opIdx - 900), opIdx + 100);
   assert.match(opSlice, /(?:ctx\.)?buildV2TargetTokenHeader\((?:targetKey|key), stV2\.agentToken\)/);
 
-  const roamIdx = bridgeSrc.indexOf('[bili-roam]');
-  assert.ok(roamIdx > 0);
-  const roamSlice = bridgeSrc.slice(Math.max(0, roamIdx - 1200), roamIdx);
-  assert.match(roamSlice, /buildV2TargetTokenHeader\(rawTarget, stV2\.agentToken\)/);
+  const biliSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge', 'bili-and-reminder-scheduler.js'), 'utf8');
+  const roamPrompt = '${roleLine}${tokenLine}【自主逛 B 站发现的新鲜视频';
+  const roamPromptIdx = biliSrc.indexOf(roamPrompt);
+  const roamTargetIdx = biliSrc.lastIndexOf('for (const rawTarget of validQqTargets)', roamPromptIdx);
+  assert.ok(roamPromptIdx > 0 && roamTargetIdx >= 0);
+  const roamSlice = biliSrc.slice(roamTargetIdx, roamPromptIdx + roamPrompt.length);
+  assert.match(roamSlice, /tokenLine = buildV2TargetTokenHeader\(rawTarget, stV2\.agentToken\)/);
 
   const reminderIdx = bridgeSrc.indexOf('function buildWakeReminderPromptV2(key)');
   assert.ok(reminderIdx > 0);
