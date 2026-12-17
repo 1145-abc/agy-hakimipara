@@ -33,6 +33,7 @@ import {
   normalizeWallpaperPrefs,
 } from '../wallpaper-engine.js';
 import { createWallpaperRoutes } from './wallpaper-routes.js';
+import { normalizeFfmpegPathInput, resetFfmpegProbeCache } from '../voice-core.js';
 import {
   AGY_BACKEND_MODES,
   buildIsolatedAgyLoginCommand,
@@ -1184,6 +1185,12 @@ export function createConsoleAdminRoutes(ctx) {
             cfg.bilibili = normalizeBiliConfig(fresh.bilibili);
             ctx.scheduleBiliWatch();
           }
+          if (fresh.socialV2?.voice && Object.prototype.hasOwnProperty.call(fresh.socialV2.voice, 'ffmpegPath')) {
+            if (!cfg.socialV2 || typeof cfg.socialV2 !== 'object') cfg.socialV2 = {};
+            if (!cfg.socialV2.voice || typeof cfg.socialV2.voice !== 'object') cfg.socialV2.voice = {};
+            cfg.socialV2.voice.ffmpegPath = normalizeFfmpegPathInput(fresh.socialV2.voice.ffmpegPath);
+          }
+          resetFfmpegProbeCache();
           await ctx.checkDsh();
         } catch (err) {
           log('控制台热重载提示:', err?.message ?? err);

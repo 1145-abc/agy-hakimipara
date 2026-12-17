@@ -60,7 +60,7 @@ import { SENSITIVE_RE } from './sensitive.js';
 import { compactModelMessage, describeAge, sanitizeUntrustedText } from './qq-model-view.js';
 import { safeFetchBuffer } from './safe-fetch.js';
 import { createMediaPipeline, getImageDimensions, mimeFromBuffer, mimeFromUrl } from './bridge/media-pipeline.js';
-import { probeFfmpegExecutable } from './voice-core.js';
+import { probeFfmpegExecutable, syncLiveFfmpegPathFromDisk } from './voice-core.js';
 import {
   DEFAULT_TTS_CONFIG, DOUBAO_TTS_VOICES, EDGE_TTS_VOICES, GOOGLECLOUD_TTS_VOICES, maskTtsConfig,
   normalizeTtsConfig, synthesizeSpeech,
@@ -517,6 +517,7 @@ async function main() {
     MEDIA_FETCH_ALLOW_PORTS, toModelMedia, fetchOneBotImage, fetchOneBotAvBuffer,
     fetchFaceMedia, resolveMediaList, fetchMediaData, mediaHintFor, findMessageMedia,
   } = createMediaPipeline({
+    rootDir: ROOT,
     getCfg: () => cfg,
     getCurrentMode: () => currentMode,
     getBot: () => bot,
@@ -593,7 +594,7 @@ async function main() {
   };
 
   cfg.bilibili = normalizeBiliConfig(cfg.bilibili);
-  const biliClient = createBiliClient({ dataDir: ROOT });
+  const biliClient = createBiliClient({ dataDir: ROOT, getFfmpegPath: () => syncLiveFfmpegPathFromDisk(cfg, ROOT), getExtraRoots: () => [cfg.wechat?.whaleWebhook?.managedLauncher?.installDir || ''] });
   const musicClient = createMusicClient({ dataDir: ROOT, log });
   const repeatChain = createRepeatChainTracker();
   const groupWelcomeTracker = createGroupWelcomeTracker();

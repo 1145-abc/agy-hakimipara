@@ -375,47 +375,236 @@ export function resolveAudioProcessing({ volume = 1, normalize = false, loudness
 }
 
 /**
- * 定位 ffmpeg：显式参数 → 环境变量 → PATH。
- *
- * 优先级按**实现**写文档：config.json 的 socialV2.voice.ffmpegPath 是"这台机器上 ffmpeg 在哪"的
- * 显式配置，比环境变量更具体，所以参数优先（旧注释写成"环境变量 → 参数"，与代码相反，
- * 照着注释去改代码就会把用户的显式配置降级成环境变量兜底）。
- *
- * 只返回**确实存在**的文件路径。两个候选都没 stat 成功时返回裸命令名 'ffmpeg'，交给 spawn 按 PATH
- * 解析；旧实现在这种情况下返回 `candidates[0]`，哪怕那个路径根本不存在 —— 调用方于是拿到一句
- * 无信息量的"启动失败"，而不是 ENOENT 分支里那句"请设置 FFMPEG_PATH 或在 config.json 里指定"。
+ * 规范化用户或工具写入的 ffmpeg / ffprobe 路径：
+ * 剥离首尾引号与控制字符，折叠非 UNC 前缀的多余双斜杠（如冗余双反斜杠或双正斜杠）。
  */
-export function resolveFfmpeg({ ffmpegPath = null, envVar = 'FFMPEG_PATH' } = {}) {
-  const envVal = process.env[envVar];
-  const candidates = [ffmpegPath, envVal].filter(Boolean);
-  for (const c of candidates) {
+export function normalizeFfmpegPathInput(raw, { platform = process.platform } = {}) {
+  let s = String(raw ?? '').replace(/[\0\r\n]+/g, '').trim();
+  if (!s) return '';
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    s = s.slice(1, -1).trim();
+  }
+  if (!s) return '';
+  const isWinStyle = platform === 'win32' || /^[A-Za-z]:[\\/]/.test(s) || s.includes('\\');
+  if (isWinStyle) {
+    const isUnc = /^\\\\[^\\/?*]/.test(s);
+    const body = isUnc ? s.slice(2) : s;
+    const collapsed = body.replace(/[\\/]{2,}/g, '\\');
+    return path.win32.normalize(isUnc ? `\\\\${collapsed}` : collapsed);
+  }
+  return path.posix.normalize(s.replace(/\/{2,}/g, '/'));
+}
+
+function findImageioFfmpegInRoot(rawRoot) {
+  const root = String(rawRoot || '').trim();
+  if (!root) return '';
+  const binDirs = [
+    path.join(root, 'runtime', 'python', 'Lib', 'site-packages', 'imageio_ffmpeg', 'binaries'),
+    path.join(root, 'python', 'Lib', 'site-packages', 'imageio_ffmpeg', 'binaries'),
+    path.join(root, '.venv', 'Lib', 'site-packages', 'imageio_ffmpeg', 'binaries'),
+    path.join(root, 'venv', 'Lib', 'site-packages', 'imageio_ffmpeg', 'binaries'),
+    path.join(root, 'Lib', 'site-packages', 'imageio_ffmpeg', 'binaries'),
+    path.join(root, 'imageio_ffmpeg', 'binaries'),
+    path.join(root, 'binaries'),
+  ];
+  for (const bDir of binDirs) {
+    try {
+      if (!fs.existsSync(bDir) || !fs.statSync(bDir).isDirectory()) continue;
+      const hits = fs.readdirSync(bDir)
+        .filter((f) => /^ffmpeg(?:[-_.][a-z0-9._-]+)?(?:\.exe)?$/i.test(f) && !/\.(?:dll|txt|md|py|json)$/i.test(f))
+        .sort((a, b) => b.localeCompare(a, undefined, { numeric: true, sensitivity: 'base' }));
+      for (const fname of hits) {
+        const full = path.join(bDir, fname);
+        try {
+          if (fs.statSync(full).isFile()) return full;
+        } catch {}
+      }
+    } catch {}
+  }
+  return '';
+}
+
+/**
+ * 在未显式配置且系统 PATH 未命中时，自动探测本机已有的 FFmpeg（含 macOS Homebrew、Windows Winget/Scoop/Choco
+ * 以及本机已安装的 whale-girl / Webrige 内置 imageio_ffmpeg 二进制）。
+ */
+export function discoverLocalFfmpegBinary({
+  platform = process.platform,
+  env = process.env,
+  homeDir = os.homedir(),
+  extraRoots = [],
+  includeDriveScan = true,
+} = {}) {
+  for (const extra of (Array.isArray(extraRoots) ? extraRoots : [])) {
+    const cleanExtra = normalizeFfmpegPathInput(extra, { platform });
+    if (!cleanExtra) continue;
+    try {
+      if (fs.existsSync(cleanExtra) && fs.statSync(cleanExtra).isFile()) {
+        return { path: cleanExtra, via: 'extra-root' };
+      }
+    } catch {}
+    const bundled = findImageioFfmpegInRoot(cleanExtra);
+    if (bundled) return { path: bundled, via: 'whale-bundled' };
+  }
+
+  if (platform === 'darwin') {
+    for (const brewCand of ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg']) {
+      try {
+        if (fs.statSync(brewCand).isFile()) return { path: brewCand, via: 'homebrew' };
+      } catch {}
+    }
+    return null;
+  }
+
+  if (platform !== 'win32') return null;
+
+  const home = homeDir || env.USERPROFILE || '';
+  const localAppData = env.LOCALAPPDATA || (home ? path.join(home, 'AppData', 'Local') : '');
+  const programFiles = env.ProgramFiles || 'C:\\Program Files';
+  const programFilesX86 = env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+
+  const directWinBins = [
+    localAppData ? { p: path.join(localAppData, 'Microsoft', 'WinGet', 'Links', 'ffmpeg.exe'), via: 'winget' } : null,
+    home ? { p: path.join(home, 'scoop', 'shims', 'ffmpeg.exe'), via: 'scoop' } : null,
+    home ? { p: path.join(home, 'scoop', 'apps', 'ffmpeg', 'current', 'bin', 'ffmpeg.exe'), via: 'scoop' } : null,
+    { p: 'C:\\ProgramData\\chocolatey\\bin\\ffmpeg.exe', via: 'chocolatey' },
+    ...['C:', 'D:'].map((drv) => ({ p: path.win32.join(`${drv}\\`, 'ffmpeg', 'bin', 'ffmpeg.exe'), via: 'system' })),
+    { p: path.join(programFiles, 'ffmpeg', 'bin', 'ffmpeg.exe'), via: 'system' },
+  ].filter(Boolean);
+
+  for (const item of directWinBins) {
+    try {
+      if (fs.statSync(item.p).isFile()) return { path: item.p, via: item.via };
+    } catch {}
+  }
+
+  if (localAppData) {
+    const wingetPkgs = path.join(localAppData, 'Microsoft', 'WinGet', 'Packages');
+    try {
+      if (fs.existsSync(wingetPkgs)) {
+        for (const pkgName of fs.readdirSync(wingetPkgs)) {
+          if (!/^(?:Gyan\.FFmpeg|BtbN\.FFmpeg)/i.test(pkgName)) continue;
+          const pkgDir = path.join(wingetPkgs, pkgName);
+          const directBin = path.join(pkgDir, 'bin', 'ffmpeg.exe');
+          try { if (fs.statSync(directBin).isFile()) return { path: directBin, via: 'winget' }; } catch {}
+          for (const sub of fs.readdirSync(pkgDir)) {
+            const nestedBin = path.join(pkgDir, sub, 'bin', 'ffmpeg.exe');
+            try { if (fs.statSync(nestedBin).isFile()) return { path: nestedBin, via: 'winget' }; } catch {}
+          }
+        }
+      }
+    } catch {}
+  }
+
+  const whaleParents = [
+    localAppData ? path.join(localAppData, 'Programs') : '',
+    localAppData,
+    programFiles,
+    programFilesX86,
+    home,
+    home ? path.join(home, 'Desktop') : '',
+    home ? path.join(home, 'Downloads') : '',
+    home ? path.join(home, 'Documents') : '',
+  ].filter(Boolean);
+
+  if (includeDriveScan) {
+    for (const drive of ['C:', 'D:', 'E:', 'F:', 'G:']) {
+      const dRoot = `${drive}\\`;
+      try {
+        if (!fs.existsSync(dRoot)) continue;
+        whaleParents.push(dRoot);
+        for (const sub of ['Programs', 'Tools', 'Softwares', 'AI']) {
+          const subDir = path.join(dRoot, sub);
+          if (fs.existsSync(subDir)) whaleParents.push(subDir);
+        }
+      } catch {}
+    }
+  }
+
+  const seenParents = new Set();
+  for (const parent of whaleParents) {
+    const key = parent.toLowerCase();
+    if (seenParents.has(key)) continue;
+    seenParents.add(key);
+    try {
+      if (!fs.existsSync(parent)) continue;
+      for (const entry of fs.readdirSync(parent)) {
+        if (!/^(?:whale[-_]?girl|webrige)/i.test(entry)) continue;
+        const found = findImageioFfmpegInRoot(path.join(parent, entry));
+        if (found) return { path: found, via: 'whale-bundled' };
+      }
+    } catch {}
+  }
+
+  return null;
+}
+
+/**
+ * 定位 ffmpeg：显式参数 → 环境变量 → PATH → 本机自动探测（Homebrew / Winget / whale-girl 内置 FFmpeg）。
+ *
+ * 只返回**确实存在**的文件路径；候选均未命中时返回裸命令名 'ffmpeg'，交给 spawn 按 PATH 解析。
+ */
+export function resolveFfmpeg({
+  ffmpegPath = null,
+  envVar = 'FFMPEG_PATH',
+  extraRoots = [],
+  platform = process.platform,
+  env = process.env,
+  homeDir = os.homedir(),
+  includeDriveScan = true,
+} = {}) {
+  const cleanArg = normalizeFfmpegPathInput(ffmpegPath, { platform });
+  const cleanEnv = normalizeFfmpegPathInput(env?.[envVar], { platform });
+  for (const c of [cleanArg, cleanEnv].filter(Boolean)) {
     try {
       if (fs.statSync(c).isFile()) return c;
     } catch {}
   }
-  if (!ffmpegPath && !envVal && process.platform === 'darwin') {
-    for (const brewCand of ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg']) {
-      try {
-        if (fs.statSync(brewCand).isFile()) return brewCand;
-      } catch {}
-    }
+  if (!cleanArg && !cleanEnv) {
+    const probed = probeFfmpegExecutable({
+      ffmpegPath: null,
+      envVar,
+      extraRoots,
+      platform,
+      env,
+      homeDir,
+      includeDriveScan,
+    });
+    if (probed?.available && probed.path) return probed.path;
+  } else if (Array.isArray(extraRoots) && extraRoots.length > 0) {
+    const discovered = discoverLocalFfmpegBinary({ platform, env, homeDir, extraRoots, includeDriveScan: false });
+    if (discovered?.path) return discovered.path;
   }
-  // PATH 里找（不真正执行，交给 spawn 时再报错）；绝不再回退到不存在的候选路径。
   return 'ffmpeg';
 }
 
 let _ffmpegProbeCache = { sig: '', at: 0, result: null };
 
+export function resetFfmpegProbeCache() {
+  _ffmpegProbeCache = { sig: '', at: 0, result: null };
+}
+
 /**
- * 零子进程探测本机 ffmpeg 可执行文件是否实际就绪（兼顾显式路径、环境变量与 Windows/POSIX PATH）。
+ * 零子进程探测本机 ffmpeg 可执行文件是否实际就绪（兼顾显式路径、环境变量、系统 PATH 与 whale-girl/包管理器自动发现）。
  * 带 60 秒轻量缓存，适合在 /api/status 与 /api/doctor 高频调用而不产生进程开销。
  */
-export function probeFfmpegExecutable({ ffmpegPath = null, envVar = 'FFMPEG_PATH' } = {}) {
-  const envVal = String(process.env[envVar] || '').trim();
-  const pathVal = String(process.env.PATH || process.env.Path || '');
-  const sig = `${String(ffmpegPath || '').trim()}|${envVal}|${pathVal}`;
+export function probeFfmpegExecutable({
+  ffmpegPath = null,
+  envVar = 'FFMPEG_PATH',
+  extraRoots = [],
+  platform = process.platform,
+  env = process.env,
+  homeDir = os.homedir(),
+  includeDriveScan = true,
+  bypassCache = false,
+} = {}) {
+  const cleanArg = normalizeFfmpegPathInput(ffmpegPath, { platform });
+  const cleanEnv = normalizeFfmpegPathInput(env?.[envVar], { platform });
+  const pathVal = String(env?.PATH || env?.Path || '');
+  const rootsSig = Array.isArray(extraRoots) ? extraRoots.filter(Boolean).join(';') : '';
+  const sig = `${platform}|${cleanArg}|${cleanEnv}|${pathVal}|${rootsSig}|${homeDir}`;
   const now = Date.now();
-  if (_ffmpegProbeCache.result && _ffmpegProbeCache.sig === sig && (now - _ffmpegProbeCache.at) < 60_000) {
+  if (!bypassCache && _ffmpegProbeCache.result && _ffmpegProbeCache.sig === sig && (now - _ffmpegProbeCache.at) < 60_000) {
     return _ffmpegProbeCache.result;
   }
 
@@ -424,20 +613,20 @@ export function probeFfmpegExecutable({ ffmpegPath = null, envVar = 'FFMPEG_PATH
     return res;
   };
 
-  for (const [raw, via] of [[ffmpegPath, 'config'], [envVal, envVar]]) {
-    const s = String(raw || '').trim();
+  for (const [s, via] of [[cleanArg, 'config'], [cleanEnv, envVar]]) {
     if (!s) continue;
     try {
       if (fs.statSync(s).isFile()) return save({ available: true, path: s, via });
     } catch {}
   }
 
-  const isWin = process.platform === 'win32';
+  const isWin = platform === 'win32';
   const exts = isWin
-    ? (String(process.env.PATHEXT || '.EXE;.CMD;.BAT').split(';').filter(Boolean).map((e) => e.toLowerCase()))
+    ? (String(env?.PATHEXT || '.EXE;.CMD;.BAT').split(';').filter(Boolean).map((e) => e.toLowerCase()))
     : [''];
-  const dirs = pathVal.split(path.delimiter).map((d) => d.trim().replace(/^"+|"+$/g, '')).filter(Boolean);
-  if (process.platform === 'darwin' && !ffmpegPath && !envVal) {
+  const delim = isWin ? ';' : path.delimiter;
+  const dirs = pathVal.split(delim).map((d) => d.trim().replace(/^"+|"+$/g, '')).filter(Boolean);
+  if (platform === 'darwin' && !cleanArg && !cleanEnv) {
     for (const extraDir of ['/opt/homebrew/bin', '/usr/local/bin']) {
       if (!dirs.includes(extraDir)) dirs.push(extraDir);
     }
@@ -451,7 +640,59 @@ export function probeFfmpegExecutable({ ffmpegPath = null, envVar = 'FFMPEG_PATH
     }
   }
 
+  const discovered = discoverLocalFfmpegBinary({
+    platform,
+    env,
+    homeDir,
+    extraRoots,
+    includeDriveScan,
+  });
+  if (discovered?.path) {
+    return save({ available: true, path: discovered.path, via: discovered.via });
+  }
+
   return save({ available: false, path: '', via: 'missing' });
+}
+
+const _diskFfmpegSyncCache = new Map();
+
+/**
+ * 轻量按 mtimeMs/size 热同步磁盘 config.json 中的 socialV2.voice.ffmpegPath：
+ * 当用户或助手直接在磁盘编辑 config.json（因 HTTP 接口出于安全策略拒绝远程改写可执行路径）时，
+ * 无需重启桥接即可自动清理冗余双斜杠、更新内存配置并刷新探测缓存。
+ */
+export function syncLiveFfmpegPathFromDisk(cfg, rootDir = '') {
+  const baseDir = String(rootDir || '').trim();
+  if (!baseDir || !cfg || typeof cfg !== 'object') {
+    return normalizeFfmpegPathInput(cfg?.socialV2?.voice?.ffmpegPath || '');
+  }
+  const configFile = path.join(baseDir, 'config.json');
+  try {
+    const st = fs.statSync(configFile);
+    const prev = _diskFfmpegSyncCache.get(configFile);
+    if (prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size) {
+      return normalizeFfmpegPathInput(cfg?.socialV2?.voice?.ffmpegPath || '');
+    }
+    const raw = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    _diskFfmpegSyncCache.set(configFile, { mtimeMs: st.mtimeMs, size: st.size });
+    if (
+      raw
+      && typeof raw === 'object'
+      && raw.socialV2?.voice
+      && typeof raw.socialV2.voice === 'object'
+      && Object.prototype.hasOwnProperty.call(raw.socialV2.voice, 'ffmpegPath')
+    ) {
+      const nextPath = normalizeFfmpegPathInput(raw.socialV2.voice.ffmpegPath);
+      if (!cfg.socialV2 || typeof cfg.socialV2 !== 'object') cfg.socialV2 = {};
+      if (!cfg.socialV2.voice || typeof cfg.socialV2.voice !== 'object') cfg.socialV2.voice = {};
+      if (cfg.socialV2.voice.ffmpegPath !== nextPath) {
+        cfg.socialV2.voice.ffmpegPath = nextPath;
+        resetFfmpegProbeCache();
+      }
+      return nextPath;
+    }
+  } catch {}
+  return normalizeFfmpegPathInput(cfg?.socialV2?.voice?.ffmpegPath || '');
 }
 
 /**

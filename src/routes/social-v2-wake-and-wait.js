@@ -23,6 +23,7 @@ import { buildAssistantStickerRecord, prepareOutboundV2Messages, raceAutoVoiceWi
  */
 import path from 'node:path';
 import { normalizeAffectionConfig } from '../affection-system.js';
+import { syncLiveFfmpegPathFromDisk } from '../voice-core.js';
 import { normalizeTrpgConfig } from '../trpg-dice.js';
 import { normalizeTabletopConfig } from '../tabletop-games.js';
 import { normalizeFactCheckConfig } from '../fact-check.js';
@@ -106,6 +107,7 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
 
   return async function handleSocialV2WakeAndWaitRoutes(req, res, url, { readBody, sendJson }) {
     if (req.method === 'GET' && url.pathname === '/api/socialV2/config') {
+      syncLiveFfmpegPathFromDisk(ctx.cfg, ctx.ROOT);
       const maxConcurrentTurns = normalizeMaxConcurrentTurns(ctx.cfg.agy?.maxConcurrentTurns, 2);
       const nowMs = Date.now();
       let usedMax = 0;

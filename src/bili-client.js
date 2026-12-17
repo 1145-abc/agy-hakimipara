@@ -15,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { renderQrDataUrl } from './bili-qr.js';
 import { resolveDataDir } from './runtime-paths.js';
+import { probeFfmpegExecutable } from './voice-core.js';
 
 export class BiliAuthError extends Error {
   constructor(message) {
@@ -476,28 +477,12 @@ const IMAGE_SHORT_TYPE = {
 
 const SAFE_BILI_MEDIA_HOST_RE = /(?:^|\.)(?:hdslb\.com|bilivideo\.com|bilivideo\.cn|akamaized\.net|biliimg\.com)$/i;
 
-let cachedFfmpegBin = undefined;
-
-export function detectFfmpegBinary(explicitPath = '') {
-  const custom = String(explicitPath || process.env.FFMPEG_PATH || '').trim();
-  if (custom && fs.existsSync(custom)) return custom;
-  if (cachedFfmpegBin !== undefined) return cachedFfmpegBin;
-
-  const binNames = process.platform === 'win32' ? ['ffmpeg.exe', 'ffmpeg'] : ['ffmpeg'];
-  const pathDirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
-  for (const dir of pathDirs) {
-    for (const name of binNames) {
-      const full = path.join(dir, name);
-      try {
-        if (fs.existsSync(full) && fs.statSync(full).isFile()) {
-          cachedFfmpegBin = full;
-          return full;
-        }
-      } catch {}
-    }
-  }
-  cachedFfmpegBin = '';
-  return '';
+export function detectFfmpegBinary(explicitPath = '', { extraRoots = [] } = {}) {
+  const probed = probeFfmpegExecutable({
+    ffmpegPath: explicitPath || null,
+    extraRoots,
+  });
+  return probed.available ? probed.path : '';
 }
 
 function runFfmpegArgs(ffmpegBin, args, timeoutMs = 25_000) {
@@ -523,7 +508,13 @@ export function createBiliClient({
   now = () => Date.now(),
   throttleGapMs = THROTTLE_GAP_MS,
   ffmpegPath = '',
+  getFfmpegPath = null,
+  getExtraRoots = null,
 } = {}) {
+  const resolveLiveFfmpeg = () => detectFfmpegBinary(
+    typeof getFfmpegPath === 'function' ? getFfmpegPath() : ffmpegPath,
+    { extraRoots: typeof getExtraRoots === 'function' ? getExtraRoots() : [] },
+  );
   const getStateDir = () => path.join(dataDir ? path.resolve(dataDir) : resolveDataDir(), 'state');
   const credFile = () => path.join(getStateDir(), 'bili-credentials.json');
   const buvidFile = () => path.join(getStateDir(), 'bili-buvid.json');
@@ -1047,7 +1038,7 @@ export function createBiliClient({
     const cred = loadStoredCred();
     const banLeftMin = banState.until > now() ? Math.ceil((banState.until - now()) / 60_000) : 0;
     const quota = getTodayQuota(dailyCommentLimit);
-    const resolvedFfmpeg = detectFfmpegBinary(ffmpegPath);
+    const resolvedFfmpeg = resolveLiveFfmpeg();
     const todayStr = new Date(now()).toLocaleDateString('sv-SE');
     const roamStore = readJsonSafe(roamFile(), { date: todayStr, count: 0, seenBvids: [] }) || {};
     const roamUsedToday = roamStore.date === todayStr ? (Number(roamStore.count) || 0) : 0;
@@ -1202,7 +1193,7 @@ export function createBiliClient({
   }
 
   async function buildVideoVisual({ bvid, cid, durationSec, coverUrl, cred, wbiImg, referer, mode = 'grid' }) {
-    const resolvedFfmpeg = detectFfmpegBinary(ffmpegPath);
+    const resolvedFfmpeg = resolveLiveFfmpeg();
     if (mode === 'grid' && resolvedFfmpeg && bvid && cid && wbiImg) {
       let tmpDir = '';
       try {

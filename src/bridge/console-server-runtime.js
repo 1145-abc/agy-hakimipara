@@ -3,6 +3,7 @@ import { createRoleCoCreateLlmRunner } from '../role-cocreate-and-share.js';
 import { assembleConsoleTemplate } from '../console-template-assembler.js';
 import { readConsoleHtmlCached } from '../console-template-assembler.js';
 import { isAllowedDockerBridgeHostHeader, isWhaleProtocolPath } from '../whale-wechat-adapter.js';
+import { syncLiveFfmpegPathFromDisk } from '../voice-core.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
@@ -1671,7 +1672,11 @@ export function startConsoleServerRuntime(deps) {
           onebot: onebotHealthSnapshot(),
           wechat: wechatHealthSnapshot(),
           ...(() => {
-            const ffmpegInfo = probeFfmpegExecutable({ ffmpegPath: cfg.socialV2?.voice?.ffmpegPath || null });
+            const liveFfmpegPath = syncLiveFfmpegPathFromDisk(cfg, STATE_DIR ? path.dirname(STATE_DIR) : '');
+            const ffmpegInfo = probeFfmpegExecutable({
+              ffmpegPath: liveFfmpegPath || null,
+              extraRoots: [cfg.wechat?.whaleWebhook?.managedLauncher?.installDir || ''],
+            });
             return {
               ffmpeg: ffmpegInfo,
               observability: runtimeMetrics.getSnapshot({

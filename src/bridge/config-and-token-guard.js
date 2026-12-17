@@ -22,6 +22,7 @@ import { normalizeGroupStyleConfig } from '../group-style.js';
 import { DEFAULT_DOUYIN_CONFIG, normalizeDouyinConfig } from '../douyin-watch.js';
 import { normalizeSharedMemoryConfig } from '../shared-memory.js';
 import { normalizeGenericChannelConfig } from '../generic-adapter.js';
+import { normalizeFfmpegPathInput } from '../voice-core.js';
 import {
   DEFAULT_GROUP_WELCOME_CONFIG,
   DEFAULT_LONG_FORWARD_CONFIG,
@@ -760,6 +761,7 @@ export function createConfigAndTokenGuard({
       ...(cfg.socialV2?.voice ?? {}),
       tts: normalizeTtsConfig(cfg.socialV2?.voice?.tts ?? {}),
     };
+    cfg.socialV2.voice.ffmpegPath = normalizeFfmpegPathInput(cfg.socialV2.voice.ffmpegPath);
 
     cfg.socialV2.sticker = {
       enabled: true,

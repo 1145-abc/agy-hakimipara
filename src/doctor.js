@@ -23,6 +23,7 @@ import { resolveAgyBinary, resolveEffectiveBotAgyHome, inspectBotAgyHomeCredenti
 import { isExternalChatBackendMode, maskExternalApiConfig } from './external-chat-backend.js';
 import { createPinnedLookup, isPrivateIp } from './safe-fetch.js';
 import { HIGH_RISK_PERMISSION_ACTIONS, PERMISSION_ACTIONS } from './bot-permissions.js';
+import { probeFfmpegExecutable } from './voice-core.js';
 
 function parseSemver(verStr) {
   const m = /v?(\d+)\.(\d+)(?:\.(\d+))?/.exec(String(verStr || '').trim());
@@ -475,18 +476,27 @@ export async function runSystemDoctor({
 
   // 7. FFmpeg 媒体与雪碧图工具链
   {
-    const candidateFfmpeg = String(ffmpegBin || effectiveCfg?.socialV2?.voice?.ffmpegPath || process.env.FFMPEG_PATH || 'ffmpeg').trim();
+    const autoFf = probeFfmpegExecutable({
+      ffmpegPath: ffmpegBin || effectiveCfg?.socialV2?.voice?.ffmpegPath || null,
+      extraRoots: [effectiveCfg?.wechat?.whaleWebhook?.managedLauncher?.installDir || ''],
+    });
+    const candidateFfmpeg = autoFf.available
+      ? autoFf.path
+      : String(ffmpegBin || effectiveCfg?.socialV2?.voice?.ffmpegPath || process.env.FFMPEG_PATH || 'ffmpeg').trim();
     const ffProbe = await probeBinaryVersion(candidateFfmpeg, ['-version'], 2000);
+    const viaHint = ffProbe.ok && autoFf.available && autoFf.via && autoFf.via !== 'PATH'
+      ? ` [${autoFf.via}]`
+      : '';
     pushCheck(checks, {
       id: 'ffmpeg_media',
       title: 'FFmpeg 语音转码与分镜雪碧图工具链',
       status: ffProbe.ok ? 'ok' : 'warn',
       detail: ffProbe.ok
-        ? ffProbe.version
+        ? `${ffProbe.version}${viaHint}`
         : `未检出 ffmpeg (${ffProbe.error} · GIF 动图已自动启用纯 JS 首帧 PNG 识别兜底)`,
       advice: ffProbe.ok
         ? ''
-        : '安装 FFmpeg 加入系统 PATH 后可解锁 QQ 语音收发转码、GIF 多帧网格与 B 站 3×3 九宫格分镜看片。',
+        : '安装 FFmpeg 加入系统 PATH（或启动内置 whale-girl 运行时）后可解锁 QQ 语音收发转码、GIF 多帧网格与 B 站 3×3 九宫格分镜看片。',
     });
   }
 

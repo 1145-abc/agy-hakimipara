@@ -445,19 +445,26 @@ export async function generateImageViaOpenAiCompat({
   const startedAt = Date.now();
   const totalBudgetMs = Math.max(5000, Number(timeoutMs) || 160_000);
 
-  const sendOnce = async (_attemptIdx, { forceGenerationsOnly = false } = {}) => {
+  const sendOnce = async (_attemptIdx, {
+    forceGenerationsOnly = false,
+    imageFieldName = '',
+    maxRefs = refs.length,
+  } = {}) => {
     const elapsed = Date.now() - startedAt;
     const remMs = Math.max(4000, totalBudgetMs - elapsed);
-    if (refs.length > 0 && !forceGenerationsOnly) {
+    const activeRefs = refs.slice(0, Math.max(0, maxRefs));
+    if (activeRefs.length > 0 && !forceGenerationsOnly) {
       const fd = new FormData();
       fd.append('model', cleanModel);
       fd.append('prompt', cleanPrompt.slice(0, 3000));
       fd.append('size', size);
       fd.append('n', '1');
-      for (let i = 0; i < refs.length; i += 1) {
-        const mime = refs[i].mimeType || 'image/png';
+      // OpenAI /v1/images/edits 在传入 2 张及以上参考图时要求字段名为 image[]（重复传 image 会报 HTTP 400 Duplicate parameter: 'image'）；单图保持 image。
+      const fieldKey = imageFieldName || (activeRefs.length > 1 ? 'image[]' : 'image');
+      for (let i = 0; i < activeRefs.length; i += 1) {
+        const mime = activeRefs[i].mimeType || 'image/png';
         const ext = MIME_TO_EXT[mime] || '.png';
-        fd.append('image', new Blob([refs[i].buffer], { type: mime }), `ref_${i + 1}${ext}`);
+        fd.append(fieldKey, new Blob([activeRefs[i].buffer], { type: mime }), `ref_${i + 1}${ext}`);
       }
       return fetchImpl(`${endpointRoot}/images/edits`, {
         method: 'POST',
@@ -483,6 +490,8 @@ export async function generateImageViaOpenAiCompat({
     });
   };
 
+  let usedEditEndpoint = refs.length > 0;
+  let usedReferenceCount = refs.length;
   let res;
   try {
     res = await sendOnce(0);
@@ -505,11 +514,27 @@ export async function generateImageViaOpenAiCompat({
     && (Date.now() - startedAt + 4500) < totalBudgetMs
   ) {
     try { await res.body?.cancel?.(); } catch {}
+    usedEditEndpoint = false;
+    usedReferenceCount = 0;
     res = await sendOnce(1, { forceGenerationsOnly: true });
   }
 
-  const rawBuf = await readResponseBytesLimited(res, 32 * 1024 * 1024, '生图接口响应');
-  const rawText = rawBuf.toString('utf8');
+  let rawBuf = await readResponseBytesLimited(res, 32 * 1024 * 1024, '生图接口响应');
+  let rawText = rawBuf.toString('utf8');
+
+  // 兼容极少数仅支持单张 image 字段的旧版第三方 /images/edits 中转：若多图发送 image[] 被报缺 image 或未知 image[]，自动降级主参考图单图重试一次
+  if (
+    refs.length > 1
+    && (res.status === 400 || res.status === 422)
+    && /(?:image\[\]|missing.*['"`]?image['"`]?|field.*['"`]?image['"`]?.*required)/i.test(rawText)
+    && (Date.now() - startedAt + 4500) < totalBudgetMs
+  ) {
+    usedReferenceCount = 1;
+    res = await sendOnce(1, { imageFieldName: 'image', maxRefs: 1 });
+    rawBuf = await readResponseBytesLimited(res, 32 * 1024 * 1024, '生图接口响应');
+    rawText = rawBuf.toString('utf8');
+  }
+
   let json = null;
   try {
     json = rawText ? JSON.parse(rawText) : {};
@@ -563,6 +588,8 @@ export async function generateImageViaOpenAiCompat({
     outputPath: outPath,
     bytes: outBuf.length,
     mimeType: outMime,
+    usedEditEndpoint,
+    usedReferenceCount,
     elapsedMs: Date.now() - startedAt,
   };
 }

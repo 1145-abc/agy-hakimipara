@@ -29,28 +29,77 @@ function commandTokens(commandLine) {
     .map((token) => token.replace(/^"|"$/g, ''));
 }
 
-function nodeScript(commandLine) {
-  const tokens = commandTokens(commandLine);
-  // tokens[0] 是 node 可执行文件；选项（--inspect 等）之后第一个非选项参数才是脚本。
-  return tokens.slice(1).find((token) => !token.startsWith('-')) ?? '';
+export const BRIDGE_HOST_PROCESS_NAMES = Object.freeze([
+  'node',
+  'node.exe',
+  'antigravity',
+  'antigravity.exe',
+  'agy',
+  'agy.exe',
+  'electron',
+  'electron.exe',
+]);
+
+export function isBridgeHostProcessName(rawName) {
+  return BRIDGE_HOST_PROCESS_NAMES.includes(String(rawName ?? '').trim().toLowerCase());
+}
+
+function extractBridgeScriptFromCommandLine(commandLine) {
+  const raw = String(commandLine ?? '');
+  const tokens = commandTokens(raw);
+  for (let i = 1; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (tok === '-e' || tok === '--eval' || tok === '--input-type' || tok === '-r' || tok === '--require' || tok === '--import') {
+      const val = tokens[i + 1] ?? '';
+      if (tok === '-e' || tok === '--eval') {
+        const fileUrlMatch = /file:\/\/\/[^"'\s)]+?bridge\.js/i.exec(val) || /file:\/\/\/[^"'\s)]+?bridge\.js/i.exec(raw);
+        if (fileUrlMatch) {
+          try {
+            const u = new URL(fileUrlMatch[0]);
+            let p = decodeURIComponent(u.pathname);
+            if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1).replace(/\//g, '\\');
+            return p;
+          } catch {}
+        }
+      }
+      i += 1;
+      continue;
+    }
+    if (tok.startsWith('-')) continue;
+    return tok;
+  }
+  return '';
+}
+
+function isAbsoluteAnyPlatform(p) {
+  const s = String(p ?? '');
+  return path.isAbsolute(s) || /^[A-Za-z]:[\\/]/.test(s);
+}
+
+function normalizeComparePath(p) {
+  const s = String(p ?? '').trim();
+  if (/^[A-Za-z]:[\\/]/.test(s)) {
+    return path.win32.normalize(s).toLowerCase();
+  }
+  return path.resolve(s).toLowerCase();
 }
 
 function samePath(left, right) {
-  return path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase();
+  return normalizeComparePath(left) === normalizeComparePath(right);
 }
 
-/** 命令行里是否真的以 bridge.js 作为 node 的脚本入口（排除把 bridge.js 当参数/数据的情况）。 */
+/** 命令行里是否真的以 bridge.js 作为 node / Antigravity(ELECTRON_RUN_AS_NODE) 的脚本入口。 */
 export function isBridgeCommandLine(commandLine) {
-  return /(^|[\\/])bridge\.js$/i.test(nodeScript(commandLine));
+  return /(^|[\\/])bridge\.js$/i.test(extractBridgeScriptFromCommandLine(commandLine));
 }
 
 export function isBridgeProcess(proc, root = DEFAULT_ROOT) {
   if (!proc) return false;
-  const name = String(proc.name ?? '').toLowerCase();
-  if (name !== 'node.exe' && name !== 'node') return false;
-  const script = nodeScript(proc.commandLine);
-  if (!/(^|[\\/])bridge\.js$/i.test(script) || !path.isAbsolute(script)) return false;
+  if (!isBridgeHostProcessName(proc.name)) return false;
+  const script = extractBridgeScriptFromCommandLine(proc.commandLine);
+  if (!/(^|[\\/])bridge\.js$/i.test(script) || !isAbsoluteAnyPlatform(script)) return false;
   if (samePath(script, path.join(root, 'src', 'bridge.js'))) return true;
+  if (/(?:^|[\\/])plugins[\\/]agy-hakimipara[\\/]src[\\/]bridge\.js$/i.test(script.replace(/\//g, '\\'))) return true;
   try {
     const installedDir = getInstalledPluginDir();
     if (installedDir && samePath(script, path.join(installedDir, 'src', 'bridge.js'))) return true;
@@ -150,7 +199,8 @@ export function parseNetstatListenerPid(stdout, port) {
 /** Windows PowerShell 5.1 兼容：逐行输出 pid|ppid|name|base64(CommandLine)，避免 ConvertTo-Json 单元素退化。 */
 const PROCESS_QUERY = [
   "$ErrorActionPreference = 'Stop'",
-  "Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'node.exe' -or $_.Name -eq 'node' -or $_.Name -eq 'cmd.exe' -or $_.Name -eq 'cmd' } | ForEach-Object {",
+  "$names = @('node.exe','node','antigravity.exe','antigravity','agy.exe','agy','electron.exe','electron','cmd.exe','cmd')",
+  "Get-CimInstance Win32_Process | Where-Object { $_.Name -and ($names -contains $_.Name.ToLowerInvariant()) } | ForEach-Object {",
   "  $cmd = [string]$_.CommandLine",
   "  $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($cmd))",
   "  '{0}|{1}|{2}|{3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $b64",

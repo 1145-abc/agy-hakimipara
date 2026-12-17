@@ -310,7 +310,25 @@ async function hotReloadInstalledRuntime(dstDir, dataDir) {
       if (Number.isInteger(lockPid) && lockPid > 1 && lockPid !== process.pid) {
         let cmdLine = '';
         let parentCmd = '';
-        if (process.platform !== 'win32') {
+        if (process.platform === 'win32') {
+          try {
+            const psOut = execFileSync(
+              'powershell.exe',
+              [
+                '-NoProfile',
+                '-NonInteractive',
+                '-WindowStyle',
+                'Hidden',
+                '-Command',
+                `$p = Get-CimInstance Win32_Process -Filter "ProcessId = ${lockPid}" -ErrorAction SilentlyContinue; if ($p) { $pp = if ($p.ParentProcessId) { Get-CimInstance Win32_Process -Filter "ProcessId = $($p.ParentProcessId)" -ErrorAction SilentlyContinue } else { $null }; [Console]::Out.WriteLine([string]$p.CommandLine); [Console]::Out.WriteLine([string]($pp.CommandLine)) }`,
+              ],
+              { encoding: 'utf8', windowsHide: true, timeout: 3000 },
+            );
+            const lines = psOut.split(/\r?\n/);
+            cmdLine = String(lines[0] || '').trim();
+            parentCmd = String(lines[1] || '').trim();
+          } catch {}
+        } else {
           try {
             cmdLine = execFileSync('ps', ['-p', String(lockPid), '-o', 'command='], { encoding: 'utf8', timeout: 2000 }).trim();
             const ppid = Number(execFileSync('ps', ['-p', String(lockPid), '-o', 'ppid='], { encoding: 'utf8', timeout: 2000 }).trim());
@@ -319,7 +337,7 @@ async function hotReloadInstalledRuntime(dstDir, dataDir) {
             }
           } catch {}
         }
-        if (cmdLine && /(?:^|[\\/])bridge\.js\b/.test(cmdLine)) {
+        if (cmdLine && /(?:^|[\\/\s"'])bridge\.js\b/i.test(cmdLine)) {
           const managedBySidecar = /sidecars[\\/]cat_studio[\\/]main\.mjs\b/.test(parentCmd);
           try { process.kill(lockPid, 'SIGTERM'); } catch {}
           for (let i = 0; i < 20; i += 1) {

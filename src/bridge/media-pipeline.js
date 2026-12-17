@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { safeFetchBuffer, looksLikeImageBuffer } from '../safe-fetch.js';
 import { normalizeImageForModel } from '../media-normalize.js';
+import { resolveFfmpeg, syncLiveFfmpegPathFromDisk } from '../voice-core.js';
 
 /**
  * Antigravity 客户端 MCP 工具内联返回总原始字节安全预算（120 KB raw ≈ 160 KB base64）：
@@ -161,6 +162,7 @@ export function isSafeLocalMediaPath(_filePath) {
  */
 export function createMediaPipeline(ctx) {
   const {
+    rootDir = '',
     getCfg,
     getCurrentMode,
     getBot,
@@ -189,8 +191,15 @@ export function createMediaPipeline(ctx) {
   const MAX_MEDIA_STORE_PER_KEY = 500;
   const MAX_AV_FETCH_BYTES = 50 * 1024 * 1024;
 
-  const modelMediaLimits = (() => {
-    const m = cfgInit.socialV2?.media ?? {};
+  function getModelMediaLimits() {
+    const liveCfg = (typeof getCfg === 'function' ? getCfg() : null) || cfgInit || {};
+    const liveFfmpegPath = syncLiveFfmpegPathFromDisk(liveCfg, rootDir);
+    const extraRoot = String(liveCfg.wechat?.whaleWebhook?.managedLauncher?.installDir || '').trim();
+    const resolvedFfmpeg = resolveFfmpeg({
+      ffmpegPath: process.env.FFMPEG_PATH || liveFfmpegPath || null,
+      extraRoots: extraRoot ? [extraRoot] : [],
+    });
+    const m = liveCfg.socialV2?.media ?? {};
     return {
       enabled: m.normalize !== false,
       maxModelBytes: m.maxModelBytes,
@@ -198,14 +207,15 @@ export function createMediaPipeline(ctx) {
       gifFrames: m.gifFrames,
       gifTile: m.gifTile,
       timeoutMs: m.normalizeTimeoutMs,
-      ffmpegPath: process.env.FFMPEG_PATH || cfgInit.socialV2?.voice?.ffmpegPath || null,
+      ffmpegPath: resolvedFfmpeg || null,
     };
-  })();
+  }
 
   async function toModelMedia(buffer, mimeType, label = '图片', limitOverrides = null) {
+    const baseLimits = getModelMediaLimits();
     const effLimits = limitOverrides && typeof limitOverrides === 'object'
-      ? { ...modelMediaLimits, ...limitOverrides, label }
-      : { ...modelMediaLimits, label };
+      ? { ...baseLimits, ...limitOverrides, label }
+      : { ...baseLimits, label };
     const out = await normalizeImageForModel(buffer, mimeType, effLimits);
     if (!out.ok) {
       log(`[media] ${label} 不提供：${out.error}`);
@@ -544,7 +554,7 @@ export function createMediaPipeline(ctx) {
             visualCount: visualTotal,
             remainingCount,
             remainingTotalBytes: Math.max(18 * 1024, inlineTotalCap - totalBytes),
-            baseLimits: modelMediaLimits,
+            baseLimits: getModelMediaLimits(),
           })
         : null;
       const current = pending || download(media);

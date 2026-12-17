@@ -543,14 +543,27 @@ test('Managed whale_girl config.json explicitly enables vision feature flags', a
       spawnImpl: () => {
         spawned = true;
         const listeners = new Map();
+        const emitExit = () => {
+          for (const cb of [...(listeners.get('exit') || [])]) cb(0, null);
+        };
         return {
           pid: 42424,
-          stdin: { destroyed: false, write: () => {}, end: () => {} },
+          stdin: { destroyed: false, write: () => {}, end: () => { queueMicrotask(emitExit); } },
           stdout: { setEncoding: () => {}, on: () => {} },
           stderr: { setEncoding: () => {}, on: () => {} },
-          on(ev, cb) { listeners.set(ev, cb); },
-          once(ev, cb) { listeners.set(ev, cb); },
-          kill() { listeners.get('exit')?.(0, null); },
+          on(ev, cb) {
+            if (!listeners.has(ev)) listeners.set(ev, []);
+            listeners.get(ev).push(cb);
+          },
+          once(ev, cb) {
+            const wrapped = (...args) => {
+              const list = listeners.get(ev);
+              if (list) listeners.set(ev, list.filter((fn) => fn !== wrapped));
+              cb(...args);
+            };
+            this.on(ev, wrapped);
+          },
+          kill() { emitExit(); },
         };
       },
     });
