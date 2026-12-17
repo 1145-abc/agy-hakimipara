@@ -373,7 +373,7 @@
         '</div>' +
         '<div class="sbc-preset-bar">' +
           '<div class="sbc-preset-btns">' +
-            '<button type="button" class="small" id="sbcPresetMinimalBtn">✨ 极简纯聊预设（仅留 6 项核心）</button>' +
+            '<button type="button" class="small" id="sbcPresetMinimalBtn">极简纯聊预设（仅留 6 项核心）</button>' +
             '<button type="button" class="small" id="sbcPresetShowAllBtn">全部恢复显示</button>' +
           '</div>' +
           '<span class="meta" id="sbcSummaryMeta">可见 0 / 0 项</span>' +
