@@ -17,6 +17,8 @@
     "model": "gemini-4-hydrogen-low",
     "effort": "low",
     "turnTimeoutMs": 600000,
+    "toolStallTimeoutMs": 150000,
+    "toolStallSlowTimeoutMs": 300000,
     "maxConcurrentTurns": 2,
     "contextGuard": {
       "enabled": true,

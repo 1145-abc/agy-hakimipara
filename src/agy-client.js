@@ -182,6 +182,8 @@ export class AgyApiClient {
     turnTimeoutMs = 600000,
     maxThinkingMs = 75_000,
     maxThinkingChars = 5500,
+    toolStallTimeoutMs = 150_000,
+    toolStallSlowTimeoutMs = 300_000,
     contextGuard = undefined,
     externalApi = undefined,
     maxConcurrentTurns = 2,
@@ -217,6 +219,8 @@ export class AgyApiClient {
     this.workspaceDir = path.resolve(String(workspaceDir || process.cwd()));
     this.defaultModel = String(defaultModel || DEFAULT_AGY_MODEL).trim();
     this.defaultEffort = normalizeEffortValue(defaultEffort, 'low');
+    this.toolStallTimeoutMs = toolStallTimeoutMs;
+    this.toolStallSlowTimeoutMs = toolStallSlowTimeoutMs;
     this.turnTimeoutMs = Number.isFinite(Number(turnTimeoutMs)) && Number(turnTimeoutMs) > 0
       ? Number(turnTimeoutMs)
       : 600000;

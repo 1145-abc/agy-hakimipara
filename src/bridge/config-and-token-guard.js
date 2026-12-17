@@ -251,6 +251,16 @@ export function createConfigAndTokenGuard({
             const n = Number(file.agy?.turnTimeoutMs);
             return Number.isFinite(n) && n >= 10_000 ? Math.round(n) : 600_000;
           })(),
+          toolStallTimeoutMs: (() => {
+            const raw = file.agy?.toolStallTimeoutMs;
+            if (raw === 0) return 0;
+            const n = Number(raw);
+            return Number.isFinite(n) && n >= 10_000 ? Math.min(600_000, Math.round(n)) : 150_000;
+          })(),
+          toolStallSlowTimeoutMs: (() => {
+            const n = Number(file.agy?.toolStallSlowTimeoutMs);
+            return Number.isFinite(n) && n >= 10_000 ? Math.min(600_000, Math.round(n)) : 300_000;
+          })(),
           maxThinkingMs: (() => {
             const raw = file.agy?.maxThinkingMs;
             if (raw === 0) return 0;

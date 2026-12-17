@@ -270,7 +270,7 @@ async function runClientTurn({
   promptText = '',
   guidedWake = false,
   timeoutMs = 600_000,
-  turnState,
+  turnState = {},
   onConversationId,
   onInit,
   onThinking,
@@ -285,6 +285,8 @@ async function runClientTurn({
   liveThinkingProbeIntervalMs = 550,
   maxThinkingMs = 75_000,
   maxThinkingChars = 5500,
+  toolStallTimeoutMs = 150_000,
+  toolStallSlowTimeoutMs = 300_000,
   asyncImageGraceMs = 120_000,
   standbyBootstrap = false,
   standbyCascadeConfig = null,
@@ -631,6 +633,16 @@ async function runClientTurn({
   let thinkingGuardReason = '';
   let thinkingGuardMeta = null;
   const pendingToolBatch = [];
+  let activeToolPlannerStep = null;
+  const regularToolLimit = Number.isFinite(toolStallTimeoutMs) && toolStallTimeoutMs >= 0 ? toolStallTimeoutMs : 150_000;
+  const slowToolLimit = Math.max(regularToolLimit,
+    Number.isFinite(toolStallSlowTimeoutMs) && toolStallSlowTimeoutMs > 0 ? toolStallSlowTimeoutMs : 300_000);
+  const toolTimeoutFor = (name, args) => {
+    const tool = String(name || '').toLowerCase().split('__').at(-1);
+    const agentType = String(args.TypeName || args.typeName || args.type_name || '').toLowerCase().trim();
+    return /^(?:(?:qq_)?(?:codex_|comfyui_)?generate_image|(?:qq_)?(?:read|analyze)_video|bili_read_video|qq_get_message_video)$/.test(tool)
+      || (tool === 'invoke_subagent' && agentType === 'image-generator') ? slowToolLimit : regularToolLimit;
+  };
   let sawRunningOrNewStep = false;
   let idlePollsAfterNewUserInput = 0;
   let finalResponseText = '';
@@ -760,6 +772,8 @@ async function runClientTurn({
         }
         if (fullThinking) streamedThinkingByStep.set(stepNo, fullThinking);
         completedStepThinkingFlushed.add(stepNo);
+        // 新的模型步骤表明先前工具已不再阻塞推理（旧客户端可能漏写回执）。
+        activeToolPlannerStep = stepNo;
         const toolCalls = Array.isArray(entry.tool_calls) ? entry.tool_calls : [];
         if (fullThinking.trim() || toolCalls.length || entry.content) noteFirstDelta();
         if (toolCalls.length) {
@@ -783,7 +797,9 @@ async function runClientTurn({
             sentGeneratedImageInTurn = true;
           }
           onToolCall?.(syntheticStep, rawName, { name: rawName, parameters: argsObj });
-          pendingToolBatch.push({ syntheticStep, rawName });
+          pendingToolBatch.push({
+            syntheticStep, rawName, plannerStep: stepNo, startedAt: Date.now(), timeoutMs: toolTimeoutFor(innerToolName, argsObj),
+          });
         }
 
         const inTok = Number(entry.input_tokens) || 0;
@@ -834,6 +850,9 @@ async function runClientTurn({
           || /Encountered error|permission_denied|blocked by hook|not found|无法执行/i.test(outputText);
         if (pendingToolBatch.length > 0) {
           const item = pendingToolBatch.shift();
+          const next = pendingToolBatch[0];
+          // 同一批可以串行执行，下一项从前一项返回时获得完整预算。
+          if (next?.plannerStep === item.plannerStep) next.startedAt = Date.now();
           if (isError && item.rawName === 'call_mcp_tool' && !mcpRefreshTriggeredInTurn && shouldRefreshMcpOnToolError(outputText)) {
             mcpRefreshTriggeredInTurn = true;
             log(`[client-ls] 本轮 call_mcp_tool 触发 MCP 连接/服务异常（${outputText.slice(0, 120)}），已自动触发客户端 MCP 刷新自愈…`);
@@ -1100,7 +1119,26 @@ async function runClientTurn({
       if (latestTrajSteps && !streamedTrajEarly) {
         processObservedTrajSteps(latestTrajSteps);
       }
-      if (!thinkingGuardReason && runState === 'RUN_STATE_RUNNING') {
+      const pendingTool = pendingToolBatch.find((item) => item.plannerStep === activeToolPlannerStep);
+      const waitingOnApproval = waitingApproval || /WAITING_FOR_(?:APPROVAL|USER)|(?:PENDING|REQUIRES)_APPROVAL/i.test(runState);
+      if (pendingTool && waitingOnApproval) {
+        // 审批是人工等待，不计入工具执行预算，恢复执行后从头计时。
+        for (const item of pendingToolBatch) item.startedAt = Date.now();
+      } else if (regularToolLimit > 0 && pendingTool && runState === 'RUN_STATE_RUNNING') {
+        const elapsedMs = Date.now() - pendingTool.startedAt;
+        if (elapsedMs >= pendingTool.timeoutMs) {
+          await turnState.cancelClientLs?.();
+          const error = new Error(`客户端工具调用超时（${Math.round(elapsedMs / 1000)} 秒），已停止本轮，未自动重试。`);
+          error.toolStallTripped = true;
+          while (pendingToolBatch.length > 0) {
+            const item = pendingToolBatch.shift();
+            onToolResult?.(item.syntheticStep, item.rawName, { output: '', error: error.message }, true);
+          }
+          throw error;
+        }
+      }
+
+      if (!thinkingGuardReason && runState === 'RUN_STATE_RUNNING' && !pendingTool && !waitingOnApproval) {
         checkThinkingDurationOnly();
       }
       if (thinkingGuardReason) {
@@ -1112,7 +1150,7 @@ async function runClientTurn({
         throw guardErr;
       }
 
-      if (runState === 'RUN_STATE_RUNNING' || waitingApproval) {
+      if (runState === 'RUN_STATE_RUNNING' || waitingOnApproval) {
         sawRunningOrNewStep = true;
         idlePollsAfterNewUserInput = 0;
         if (waitingForAsyncImageSubagent) {

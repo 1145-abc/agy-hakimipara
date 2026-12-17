@@ -73,6 +73,29 @@ import {
 } from '../owner-context.js';
 
 
+function parseSnapshotMessageId(value) {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !/^-?\d+$/.test(value))) return null;
+  const id = Number(value);
+  return Number.isSafeInteger(id) ? id : null;
+}
+
+function parseSnapshotContextCount(raw) {
+  const value = raw === null ? 6 : Number(raw);
+  return Math.min(20, Math.max(0, Number.isFinite(value) ? Math.round(value) : 6));
+}
+
+function formatSnapshotHistoryItem(msg) {
+  const id = parseSnapshotMessageId(msg.messageId);
+  return {
+    messageId: id === null ? null : String(id),
+    userId: String(msg.userId ?? ''),
+    nickname: String(msg.sender ?? '').slice(0, 40),
+    text: String(msg.plain ?? msg.text ?? '').slice(0, 280),
+    isSelf: Boolean(msg.isSelf),
+    createdAt: Number(msg.time) || 0,
+  };
+}
+
 /**
  * 创建二代自主社交核心配置、读写、唤醒控制与交互路由处理器。
  * @param {object} ctx - 共享桥接上下文
@@ -394,9 +417,46 @@ export function createSocialV2CoreRoutes(ctx) {
       if (req.headers['x-agent-token'] && !ctx.v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return true; }
       if (req.headers['x-agent-token'] && !ctx.v2ToolEnabled('getRecent')) { sendJson({ ok: false, error: '工具未启用：qq_get_recent_messages' }, 403); return true; }
       const eventId = Number(url.searchParams.get('eventId')) || 0;
+      const rawBefore = url.searchParams.get('before');
+      const rawAfter = url.searchParams.get('after');
+      const rawMessageId = url.searchParams.get('messageId');
+      if (rawMessageId !== null) {
+        const messageId = parseSnapshotMessageId(rawMessageId);
+        if (messageId === null) {
+          sendJson({ ok: false, error: 'messageId 必须是安全整数或整数字符串', items: [] }, 400);
+          return true;
+        }
+        const parsed = parsePlatformKey(key);
+        // 裸 key 只有明确解析为 QQ 时才做快照匹配，不把同号的微信会话当作 QQ。
+        const resolved = parsed && !parsed.explicit ? ctx.resolveSessionPlatform?.(parsed.bareKey) : null;
+        if (parsed?.platform === 'qq' || (resolved?.ok && !resolved.ambiguous && resolved.platform === 'qq')) {
+          const recent = ctx.getSocialV2State(key).recentMessages;
+          const scoped = ctx.ownerContext?.isTargetKey?.(key)
+            ? ctx.ownerContext.filterMessagesForScope(key, recent)
+            : recent;
+          const visible = Array.isArray(scoped) ? scoped.filter((msg) => msg && !msg.recalled) : [];
+          const anchor = visible.findLastIndex((msg) => parseSnapshotMessageId(msg.messageId) === messageId);
+          if (anchor !== -1) {
+            const before = parseSnapshotContextCount(rawBefore);
+            const after = parseSnapshotContextCount(rawAfter);
+            // QQ messageId 与 SQLite eventId 独立。只返回授权快照里的文本窗口，
+            // 不猜数据库 id，也不返回媒体路径等运行时字段。
+            const items = visible.slice(Math.max(0, anchor - before), anchor + after + 1).map(formatSnapshotHistoryItem);
+            sendJson({ ok: true, scope: key, source: 'recent', anchorMessageId: String(messageId), items });
+            return true;
+          }
+        }
+        if (eventId <= 0) {
+          sendJson({
+            ok: false,
+            error: 'message_not_found_in_scope',
+            hint: '当前 QQ 会话的最近快照中找不到这条消息，可用 qq_search_history 搜索更早的聊天，再用返回的 eventId 查询。',
+            items: [],
+          }, 404);
+          return true;
+        }
+      }
       if (eventId > 0) {
-        const rawBefore = url.searchParams.get('before');
-        const rawAfter = url.searchParams.get('after');
         const result = ctx.sqliteMemory.getHistoryContext({
           scope: key,
           eventId,
