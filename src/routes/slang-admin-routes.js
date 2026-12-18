@@ -10,6 +10,7 @@ import {
   SLANG_STATUS,
   createSlangEntry,
   normalizeSlangScope,
+  normalizeSlangExtractMinMessages,
 } from '../slang-learner.js';
 import {
   HIGH_RISK_SLANG_RE,
@@ -366,7 +367,7 @@ export function createSlangAdminRoutes(ctx) {
       if (typeof merged.enabled === 'boolean') merged.enabled = merged.enabled;
       else if (merged.enabled !== undefined) merged.enabled = merged.enabled === true;
       if (merged.autoExtract !== undefined) merged.autoExtract = merged.autoExtract === true;
-      if (merged.extractMinMessages !== undefined) merged.extractMinMessages = Math.max(1, Math.round(Number(merged.extractMinMessages) || 1));
+      if (merged.extractMinMessages !== undefined) merged.extractMinMessages = normalizeSlangExtractMinMessages(merged.extractMinMessages);
       if (merged.extractCooldownMs !== undefined) merged.extractCooldownMs = Math.max(0, Math.round(Number(merged.extractCooldownMs) || 0));
       if (merged.injectMax !== undefined) merged.injectMax = Math.min(30, Math.max(1, Math.round(Number(merged.injectMax) || 1)));
       if (merged.autoResearch !== undefined) merged.autoResearch = merged.autoResearch === true;

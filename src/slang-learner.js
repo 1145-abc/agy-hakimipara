@@ -609,6 +609,13 @@ export function slangScopeVisible(scope, currentKey) {
   return s === normalizeSlangScope(currentKey);
 }
 
+export const SLANG_MAX_EXTRACT_MESSAGES = 200;
+
+export function normalizeSlangExtractMinMessages(value) {
+  const n = Number(value ?? 30);
+  return Number.isFinite(n) ? Math.max(1, Math.min(SLANG_MAX_EXTRACT_MESSAGES, Math.round(n))) : 30;
+}
+
 export function buildExtractionPrompt(messages) {
   const chatLines = (messages || [])
     .map((m, i) => `<message source_id="${i + 1}" speaker="${escapeLearnerText(m.sender ?? '未知')}">${escapeLearnerText(m.text ?? '')}</message>`)

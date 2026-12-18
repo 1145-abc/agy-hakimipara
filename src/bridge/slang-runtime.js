@@ -9,6 +9,7 @@ import {
   buildSlangContext,
   selectConfirmedSlangForPrompt,
   buildExtractionPrompt,
+  normalizeSlangExtractMinMessages,
   parseExtractionJson,
   normalizeSlangScope,
   slangScopeVisible,
@@ -168,15 +169,24 @@ export function createSlangRuntime({
     return Object.assign(promise, { cancel: cancelFn, waiterId });
   }
 
+  function discardExtractedSlangMessages(key, messages) {
+    const win = slangWindows.get(key) ?? [];
+    const cutoff = win.indexOf(messages.at(-1));
+    // The rolling window may already have evicted this batch while the model ran.
+    // In that case all remaining messages are newer; don't remove any of them.
+    if (cutoff >= 0) slangWindows.set(key, win.slice(cutoff + 1));
+  }
+
   async function runSlangExtraction(key) {
     const cfg = getCfg();
     const api = getApi();
     const isAgyBackend = getIsAgyBackend();
     if (cfg.slang?.enabled === false) return;
     if (!getDshReady()) return;
-    const messages = slangWindows.get(key) ?? [];
-    const min = Math.max(1, Number(cfg.slang?.extractMinMessages ?? 10));
-    if (messages.length < min) return;
+    const min = normalizeSlangExtractMinMessages(cfg.slang?.extractMinMessages);
+    const win = slangWindows.get(key) ?? [];
+    if (win.length < min) return;
+    const messages = win.slice(-Math.max(80, min));
 
     let sessionId;
     try {
@@ -200,8 +210,7 @@ export function createSlangRuntime({
       const items = parseExtractionJson(output);
       if (!items.length) {
         log(`黑话提取：${key} 未发现候选`);
-        const win = slangWindows.get(key) ?? [];
-        slangWindows.set(key, win.slice(messages.length));
+        discardExtractedSlangMessages(key, messages);
         return;
       }
       let added = 0;
@@ -230,8 +239,7 @@ export function createSlangRuntime({
           researchCandidates.push(result.entry);
         }
       }
-      const win = slangWindows.get(key) ?? [];
-      slangWindows.set(key, win.slice(messages.length));
+      discardExtractedSlangMessages(key, messages);
       saveSlangStore();
       log(`黑话提取：${key} 新增 ${added} 条，更新 ${updated} 条`);
       if (researchCandidates.length) {
@@ -260,7 +268,7 @@ export function createSlangRuntime({
     const last = slangExtractionCooldowns.get(key) ?? 0;
     if (Date.now() - last < cooldown) return;
     const messages = slangWindows.get(key) ?? [];
-    const min = Math.max(1, Number(cfg.slang?.extractMinMessages ?? 30));
+    const min = normalizeSlangExtractMinMessages(cfg.slang?.extractMinMessages);
     if (messages.length < min) return;
     slangExtractionCooldowns.set(key, Date.now());
     queueSlangTask(() => runSlangExtraction(key));
@@ -276,7 +284,8 @@ export function createSlangRuntime({
     if (!slangWindows.has(key)) slangWindows.set(key, []);
     const win = slangWindows.get(key);
     win.push({ sender: String(sender || '未知'), text: truncateText(text, 200), time: Date.now() });
-    if (win.length > 80) win.splice(0, win.length - 80);
+    const limit = Math.max(80, normalizeSlangExtractMinMessages(cfg.slang?.extractMinMessages));
+    if (win.length > limit) win.splice(0, win.length - limit);
     maybeQueueSlangExtraction(key);
   }
 
