@@ -455,6 +455,8 @@ function startImmortalSidecarProxy(sidecarPort, sidecarToken) {
     const portOpenNow = await isTcpPortOpen(port);
     if (portOpenNow && !initialBootPending && !checkDrift) return port;
     if (bootPromise) return bootPromise;
+    // 新开窗口或已退出的桥接也不能在更新写入期间重启。
+    if (isLiveSelfUpdateLock(CODE_ROOT)) return port;
 
     bootPromise = (async () => {
       try {
@@ -464,8 +466,9 @@ function startImmortalSidecarProxy(sidecarPort, sidecarToken) {
         const tok = readConsoleToken();
         if (await isTcpPortOpen(port)) {
           if (initialBootPending) {
-            initialBootPending = false;
             const verInfo = await probeBridgeVersionInfo({ port, consoleToken: tok, timeoutMs: 1400 });
+            if (isLiveSelfUpdateLock(CODE_ROOT)) return port;
+            initialBootPending = false;
             if (!verInfo || verInfo.ok !== true) {
               const lockCheck = isVerifiedBridgeLockPid(curDir);
               if (!lockCheck.verified && verInfo?.status !== 401 && verInfo?.status !== 403) {
@@ -501,6 +504,10 @@ function startImmortalSidecarProxy(sidecarPort, sidecarToken) {
                   if (!(await isTcpPortOpen(port))) break;
                 }
               } else if (decision.action === 'recycle') {
+                if (isLiveSelfUpdateLock(CODE_ROOT)) {
+                  initialBootPending = true;
+                  return port;
+                }
                 console.log(`[cat_studio] 检测到插件重载或旧桥接残留 (${decision.reason})，正在平滑重启 bridge.js…`);
                 writeSidecarGuardianStamp(stDir, { pid: process.pid, ppid: process.ppid, codeRoot: CODE_ROOT, sidecarPort });
                 await recycleRunningBridge({
@@ -529,8 +536,8 @@ function startImmortalSidecarProxy(sidecarPort, sidecarToken) {
           if (await isTcpPortOpen(port)) return port;
         }
 
+        if (shuttingDown || isLiveSelfUpdateLock(CODE_ROOT)) return port;
         initialBootPending = false;
-        if (shuttingDown) return port;
         if (!managedChild || managedChild.exitCode !== null) {
           writeSidecarGuardianStamp(stDir, { pid: process.pid, ppid: process.ppid, codeRoot: CODE_ROOT, sidecarPort });
           const bridgeScript = path.join(CODE_ROOT, 'src', 'bridge.js');

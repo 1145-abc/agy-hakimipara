@@ -12,6 +12,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -217,6 +218,40 @@ export function resolveNodeRuntimeExecutable({
   };
 }
 
+// Windows 上的共享冲突通常是短暂的。只重试这些错误，不吞掉不同版本的守卫文件。
+const RUNTIME_REPLACE_RETRY_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
+const RUNTIME_REPLACE_RETRY_DELAYS_MS = [20, 50, 100];
+
+function syncRuntimeFileIfChanged(target, content) {
+  const expected = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
+  for (let retry = 0; ; retry += 1) {
+    let stagedFile;
+    try {
+      try {
+        // 每次重试重新比对：另一启动入口可能已完成同一份同步。
+        if (fs.readFileSync(target).equals(expected)) return;
+      } catch (err) {
+        if (err?.code !== 'ENOENT') throw err;
+      }
+      // 先写同目录下的独立临时文件，再原子替换，不直接截断正在被使用的目标。
+      stagedFile = `${target}.${process.pid}.${randomUUID()}.tmp`;
+      fs.writeFileSync(stagedFile, expected, { flag: 'wx', mode: 0o600 });
+      fs.renameSync(stagedFile, target);
+      return;
+    } catch (err) {
+      if (!RUNTIME_REPLACE_RETRY_CODES.has(err?.code) || retry >= RUNTIME_REPLACE_RETRY_DELAYS_MS.length) {
+        if (err?.code === 'ENOSPC' && fs.existsSync(target)) return;
+        throw err;
+      }
+    } finally {
+      if (stagedFile) {
+        try { fs.unlinkSync(stagedFile); } catch { /* 清理失败不覆盖原错误 */ }
+      }
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, RUNTIME_REPLACE_RETRY_DELAYS_MS[retry]);
+  }
+}
+
 /**
  * 确保运行时数据目录、默认 config.json、默认角色卡与隔离 cat-workspace 已就绪。
  * 幂等安全：已存在的用户文件绝不覆盖（仅刷新隔离沙箱的 MCP 脚本路径与守卫钩子，确保插件搬迁后仍指向最新代码）。
@@ -312,11 +347,7 @@ export function ensureRuntimeInitialized(dataDir = resolveDataDir(), runtimeOpts
     const srcFile = path.join(CODE_ROOT, 'cat-workspace', '.agents', 'plugins', 'qq-cat-runtime', fn);
     const dstFile = path.join(dstPluginDir, fn);
     if (fs.existsSync(srcFile)) {
-      try {
-        fs.copyFileSync(srcFile, dstFile);
-      } catch (err) {
-        if (err?.code !== 'ENOSPC' || !fs.existsSync(dstFile)) throw err;
-      }
+      syncRuntimeFileIfChanged(dstFile, fs.readFileSync(srcFile));
     }
   }
 
@@ -348,11 +379,7 @@ export function ensureRuntimeInitialized(dataDir = resolveDataDir(), runtimeOpts
       },
     };
     const dstMcpCfg = path.join(dstPluginDir, 'mcp_config.json');
-    try {
-      fs.writeFileSync(dstMcpCfg, `${JSON.stringify(mcpConfig, null, 2)}\n`, 'utf8');
-    } catch (err) {
-      if (err?.code !== 'ENOSPC' || !fs.existsSync(dstMcpCfg)) throw err;
-    }
+    syncRuntimeFileIfChanged(dstMcpCfg, `${JSON.stringify(mcpConfig, null, 2)}\n`);
   }
 
   return {

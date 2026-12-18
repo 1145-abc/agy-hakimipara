@@ -68,3 +68,55 @@ test('Issue #85: cat_studio drift check skips recycle when self-update lock is l
   assert.match(src, /const selfUpdating = isLiveSelfUpdateLock\(CODE_ROOT\);/);
   assert.match(src, /if \(!installingDeps && !selfUpdating && managedChild/);
 });
+
+test('Issue #85: fresh sidecar defers bridge restart while update lock is live', async () => {
+  const src = fs.readFileSync(path.join(process.cwd(), 'sidecars', 'cat_studio', 'main.mjs'), 'utf8');
+  const start = src.indexOf('  const ensureBackendAlive = async');
+  const end = src.indexOf('\n  for (const stream', start);
+  assert.ok(start >= 0 && end > start);
+  const init = new Function('mocks', `
+    const { path, isLiveSelfUpdateLock, isTcpPortOpen, probeBridgeVersionInfo, recycleRunningBridge } = mocks;
+    const CODE_ROOT = 'code';
+    const sidecarPort = 3130;
+    const readBridgePort = () => 3120;
+    const resolveDataDir = () => 'data';
+    const computeBridgeCodeFingerprint = () => 'disk';
+    const readConsoleToken = () => '';
+    const isVerifiedBridgeLockPid = () => ({ verified: true });
+    const writeSidecarGuardianStamp = () => {};
+    let initialBootPending = true;
+    let shuttingDown = false;
+    let bootPromise = null;
+    ${src.slice(start, end)}
+    return ensureBackendAlive;
+  `);
+
+  let locked = true;
+  let lockDuringProbe = true;
+  let probes = 0;
+  let restarts = 0;
+  const ensureBackendAlive = init({
+    path,
+    isLiveSelfUpdateLock: () => locked,
+    isTcpPortOpen: async () => true,
+    probeBridgeVersionInfo: async () => {
+      probes++;
+      locked = lockDuringProbe;
+      return null;
+    },
+    recycleRunningBridge: async () => { restarts++; },
+  });
+
+  assert.equal(await ensureBackendAlive(), 3120);
+  assert.equal(probes, 0);
+  assert.equal(restarts, 0);
+  locked = false;
+  assert.equal(await ensureBackendAlive(), 3120);
+  assert.equal(probes, 1);
+  assert.equal(restarts, 0);
+  locked = false;
+  lockDuringProbe = false;
+  assert.equal(await ensureBackendAlive(), 3120);
+  assert.equal(probes, 2);
+  assert.equal(restarts, 1);
+});
