@@ -14,12 +14,20 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 /** 插件/代码包根目录（只读模板、静态控制台页面、MCP 脚本与内置贴纸所在位置） */
 export const CODE_ROOT = path.resolve(__dirname, '..');
+
+// v4.1.9 的完整原厂预设（统一 BOM/换行后计算），避免把手改过的文件当成默认模板。
+const LEGACY_STOCK_AGENTS_SHA256 = 'cd3ac4a9039b4b08c296ef3d3560fbc956acd5b9c63d31a22b1d03eea0ac02a6';
+function isLegacyStockAgentsPrompt(text) {
+  const normalized = text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+  return createHash('sha256').update(normalized).digest('hex') === LEGACY_STOCK_AGENTS_SHA256;
+}
 
 /** 读取用户自定义的跨盘数据目录指针（~/.gemini/agy-hakimipara-datadir.json） */
 export function readDataDirRedirect(homeDir = os.homedir()) {
@@ -332,8 +340,8 @@ export function ensureRuntimeInitialized(dataDir = resolveDataDir(), runtimeOpts
         && fs.readdirSync(presetBackupDir).some((name) => name.includes('.AGENTS.md.'));
       if (!hasUserAgentsBackup) {
         const nextText = fs.readFileSync(srcAgentsMd, 'utf8');
-        const curText = fs.existsSync(dstAgentsMd) ? fs.readFileSync(dstAgentsMd, 'utf8') : '';
-        if (nextText !== curText) {
+        const curText = fs.existsSync(dstAgentsMd) ? fs.readFileSync(dstAgentsMd, 'utf8') : null;
+        if (curText === null || (nextText !== curText && isLegacyStockAgentsPrompt(curText))) {
           fs.writeFileSync(dstAgentsMd, nextText, 'utf8');
         }
       }

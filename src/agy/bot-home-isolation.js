@@ -377,9 +377,19 @@ export function buildAgyCliEnv({
   mcpProfile = '',
   mcpAllowedCategories = '',
   baseEnv = process.env,
+  platform = process.platform,
   injectSystemProxy = true,
 } = {}) {
   const safeBase = baseEnv && typeof baseEnv === 'object' ? { ...baseEnv } : { ...process.env };
+  if (platform === 'win32') {
+    // windowsHide only controls our direct child. Don't let a background CLI
+    // start its own updater; ordinary terminals can still run agy update.
+    const key = 'AGY_CLI_DISABLE_AUTO_UPDATE';
+    for (const name of Object.keys(safeBase)) {
+      if (name !== key && name.toUpperCase() === key) delete safeBase[name];
+    }
+    safeBase[key] = 'true';
+  }
   if (dataDir && !safeBase.QQ_CAT_DATA_DIR) {
     safeBase.QQ_CAT_DATA_DIR = path.resolve(String(dataDir));
   }

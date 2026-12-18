@@ -246,6 +246,26 @@ test('Issue #36: 主人私聊主动搭话 (proactiveCheck) 与闹钟 (ownerEvent
     log: () => {},
   });
 
+  // 实际构建的唤醒提示词：关闭通用懒加载后，音乐与闹钟仍按需注入。
+  cfg.socialV2.fastPath.lazyToolGuides = false;
+  cfg.socialV2.proactive = { ownerPrivateEnabled: true };
+  const wakeWithText = (plain) => {
+    ownerSt.unread = [{ seq: 2, userId: '123456789', plain, text: plain }];
+    return scheduler.buildWakePromptV2(ownerKey, 'mention');
+  };
+  const casual = wakeWithText('我刚打开网易云，今天挺开心的');
+  assert.doesNotMatch(casual, /【持久化闹钟|【听歌与点歌|三档事件闹钟控制/);
+  const song = wakeWithText('帮我推荐一首好听的歌吧');
+  assert.match(song, /【听歌与点歌】/);
+  assert.doesNotMatch(song, /【持久化闹钟|三档事件闹钟控制/);
+  const reminder = wakeWithText('明早八点提醒我买菜');
+  assert.match(reminder, /【持久化闹钟\/定时提醒】/);
+  assert.match(reminder, /三档事件闹钟控制/);
+  assert.doesNotMatch(reminder, /【听歌与点歌】/);
+  cfg.socialV2.proactive = { ownerPrivateEnabled: false };
+  assert.doesNotMatch(wakeWithText('明早八点提醒我买菜'), /三档事件闹钟控制/);
+  ownerSt.unread = [];
+
   // 模拟空闲超时自动换新后（rotationInfo.rotated = true）依次触发三种主人定时唤醒
   for (const reason of ['proactiveCheck', 'ownerEventAlarm', 'ownerMorningAlarm']) {
     const promptFresh = scheduler.buildWakePromptV2(ownerKey, reason, {

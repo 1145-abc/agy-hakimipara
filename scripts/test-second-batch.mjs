@@ -9405,8 +9405,6 @@ test('agy-image-studio local comfyui: 127.0.0.x 白名单校验、工作流占�
     seed: 123456,
   });
   assert.equal(builtInWf['4'].inputs.ckpt_name, 'illustrious_v1.safetensors');
-  assert.equal(builtInWf['5'].inputs.width, 1024);
-  assert.equal(builtInWf['5'].inputs.height, 576);
   assert.equal(builtInWf['3'].inputs.steps, 24);
   assert.equal(builtInWf['3'].inputs.cfg, 6.5);
   assert.equal(builtInWf['3'].inputs.seed, 123456);
@@ -9429,11 +9427,31 @@ test('agy-image-studio local comfyui: 127.0.0.x 白名单校验、工作流占�
   });
   assert.equal(customWf['1'].inputs.image, 'agy_ref_1.png');
   assert.equal(customWf['2'].inputs.text, 'masterpiece, cute cat girl');
-  assert.equal(customWf['3'].inputs.width, 576);
-  assert.equal(customWf['3'].inputs.height, 1024);
   assert.equal(customWf['4'].inputs.seed, 9988);
   assert.equal(customWf['4'].inputs.steps, 28);
   assert.equal(customWf['4'].inputs.cfg, 7.5);
+
+  for (const [shape, expected] of [
+    ['16:9 landscape', { width: 1280, height: 720 }],
+    ['9:16 portrait', { width: 720, height: 1280 }],
+    [undefined, { width: 1024, height: 1024 }],
+  ]) {
+    const options = { prompt: 'size regression', checkpoint: 'model_a.safetensors', shape };
+    const builtInSize = buildComfyUiWorkflow(options)['5'].inputs;
+    const customSize = buildComfyUiWorkflow({ ...options, workflowJson: tplJson })['3'].inputs;
+    for (const { width, height } of [builtInSize, customSize]) {
+      assert.deepEqual({ width, height }, expected, shape ?? 'default square');
+    }
+  }
+
+  const fixedSizeTpl = JSON.parse(tplJson);
+  fixedSizeTpl['3'].inputs = { width: 512, height: 768 };
+  const fixedSizeWf = buildComfyUiWorkflow({
+    prompt: 'fixed size regression',
+    shape: '16:9 landscape',
+    workflowJson: JSON.stringify(fixedSizeTpl),
+  });
+  assert.deepEqual(fixedSizeWf['3'].inputs, { width: 512, height: 768 });
 
   // 未指定或无效 seed 时取正整数；明确传 0 时不得改成随机值。
   for (const seed of [undefined, null, '', '   ', false, [], -1, 0.5]) {
@@ -9501,6 +9519,7 @@ test('agy-image-studio local comfyui: 127.0.0.x 白名单校验、工作流占�
     const genRes = await generateImageViaComfyUi({
       baseUrl: 'http://127.0.0.2:8188',
       prompt: 'selfie in cafe',
+      shape: '9:16 portrait',
       workflowJson: tplJson,
       referenceImages: [{ buffer: validPng, mimeType: 'image/png' }],
       outputDir: tmpDir,
@@ -9510,6 +9529,7 @@ test('agy-image-studio local comfyui: 127.0.0.x 白名单校验、工作流占�
     });
     assert.equal(uploadedSeen, true);
     assert.equal(submittedPrompt.prompt['1'].inputs.image, 'agy/uploaded_ref.png');
+    assert.deepEqual(submittedPrompt.prompt['3'].inputs, { width: 720, height: 1280 });
     const submittedSeed = submittedPrompt.prompt['4'].inputs.seed;
     assert.ok(Number.isInteger(submittedSeed) && submittedSeed > 0 && submittedSeed < 2_147_483_647);
     assert.equal(genRes.provider, 'comfyui');
