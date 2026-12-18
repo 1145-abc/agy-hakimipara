@@ -1193,7 +1193,7 @@ function ensurePageBootLoaded(page) {
   } else if (page === 'bilibili') {
     if (typeof refreshBiliAdmin === 'function') void refreshBiliAdmin({ fillForm: true });
   } else if (page === 'wechat') {
-    if (typeof loadWechatDualPanel === 'function') void loadWechatDualPanel({ fillForm: true });
+    if (typeof loadWechatDualPanel === 'function') void loadWechatDualPanel({ fillForm: true, loadContacts: true });
   } else if (page === 'ncm') {
     if (typeof refreshNcmAdmin === 'function') void refreshNcmAdmin({ fillForm: true });
   } else if (page === 'sessions') {
