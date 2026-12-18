@@ -292,7 +292,15 @@
               <strong>已识别的微信会话与快速授权</strong>
               <span class="meta u-m-0" id="wxDualDiscoveredSummary">同步微信 4.x 联系人或启动通道后自动展示会话列表</span>
             </div>
+            <label class="meta">搜索微信会话
+              <input type="search" id="wxDualDiscoveredSearch" placeholder="名称或 ID" maxlength="120" />
+            </label>
             <div id="wxDualDiscoveredList" class="wx-discovered-list"></div>
+            <div class="wx-discovered-actions u-mt-10">
+              <button type="button" class="small" id="wxDualDiscoveredPrev" disabled>上一页</button>
+              <span class="meta" id="wxDualDiscoveredPage" aria-live="polite"></span>
+              <button type="button" class="small" id="wxDualDiscoveredNext" disabled>下一页</button>
+            </div>
           </div>
 
           <details class="settings-group u-mt-10" id="wxLegacy39BridgeDetails">

@@ -966,7 +966,7 @@ export function createConfigAndTokenGuard({
     return false;
   }
 
-  function allowed(kind, id, cfg, platform = '') {
+  function allowed(kind, id, cfg, platform = '', { ownerWechatUid } = {}) {
     const s = String(id);
     const p = String(platform ?? '').trim().toLowerCase();
     const normPlat = SUPPORTED_PLATFORMS.includes(p) ? p : '';
@@ -976,7 +976,7 @@ export function createConfigAndTokenGuard({
       return true;
     }
     if (kind === 'private' && normPlat === 'wechat') {
-      const ownerWx = (typeof resolveOwnerWechatUid === 'function' ? String(resolveOwnerWechatUid() || '').trim() : '')
+      const ownerWx = (ownerWechatUid ?? (typeof resolveOwnerWechatUid === 'function' ? String(resolveOwnerWechatUid() || '').trim() : ''))
         || (() => { const raw = cleanWechatAccountRef(cfg?.wechat?.ownerWechatId ?? ''); return /^\d+$/.test(raw) ? raw : ''; })();
       if (ownerWx && s === ownerWx) return true;
     }

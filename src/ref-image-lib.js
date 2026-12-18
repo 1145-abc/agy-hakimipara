@@ -624,8 +624,9 @@ export function validateLocalComfyUiUrl(rawUrl) {
 
 function resolveComfyUiSize(shape = '1:1 square') {
   const s = String(shape || '').toLowerCase();
-  if (s.includes('16:9')) return { width: 1024, height: 576 };
-  if (s.includes('9:16')) return { width: 576, height: 1024 };
+  // 横竖屏接近 1 MP，同时保持精确比例与 16 像素对齐。
+  if (s.includes('16:9')) return { width: 1280, height: 720 };
+  if (s.includes('9:16')) return { width: 720, height: 1280 };
   return { width: 1024, height: 1024 };
 }
 

@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { sniffOptionalChatToolIntents } from './optional-chat-tool-intents.js';
 import { webImageSearch, webSearch } from './web-search.js';
 
 export const DEFAULT_MAX_EXTERNAL_TOOL_ROUNDS = 4;
@@ -307,8 +308,10 @@ function extractActiveUserTextForToolSniff(promptText = '') {
   const lines = after.split(/\r?\n/);
   const parts = [];
   if (lines[0] && lines[0].startsWith('{')) {
+    let isSnapshotWithMessages = false;
     try {
       const snap = JSON.parse(lines[0]);
+      isSnapshotWithMessages = Array.isArray(snap?.messages);
       const msgs = Array.isArray(snap?.messages) ? snap.messages : [];
       for (const m of msgs.slice(-6)) {
         if (m && !m.isSelf) {
@@ -317,6 +320,7 @@ function extractActiveUserTextForToolSniff(promptText = '') {
         }
       }
     } catch {}
+    if (isSnapshotWithMessages) return parts.join('\n').trim();
     const rest = lines.slice(1).join('\n').trim();
     if (rest && !rest.startsWith('以上消息已提供')) parts.push(rest.slice(0, 240));
   } else {
@@ -330,7 +334,6 @@ const EXT_SEARCH_INTENT_RE = /搜一下|搜一搜|查一下|查一查|帮我查|
 const EXT_IMAGE_INTENT_RE = /搜图|找图|找张|发张|来张|给张|求张|看看.*(?:图|照片)|壁纸|梗图|配图|美图|猫图/i;
 const EXT_MEMORY_INTENT_RE = /记得|还记不记|忘了吗|忘记|喜好|喜欢吃|最爱吃|爱吃|爱玩|讨厌|忌口|过敏|生日|约定|答应|以前|之前|上次|去年|当时|说过|聊过|档案|印象|我是谁|我叫什么|我的名字/i;
 const EXT_STICKER_INTENT_RE = /表情|贴纸|斗图/i;
-const EXT_REMINDER_INTENT_RE = /提醒|闹钟|叫我|喊我|定时|每天.*点|明早.*点|今晚.*点/i;
 const EXT_BILI_INTENT_RE = /bilibili\.com|b23\.tv|bili2233\.cn|\bBV[0-9A-Za-z]{10}\b|\bav\d{4,}\b|B站|哔哩哔哩|UP主|弹幕/i;
 const EXT_COMPOSE_INTENT_RE = /(?:编曲|作曲|写(?:一)?首(?:曲|歌|BGM|旋律|钢琴|音乐)|编(?:一)?首|弹(?:一)?首|配乐|伴奏|八音盒|\bmidi\b|hakimi_score)/i;
 
@@ -352,7 +355,7 @@ export function sniffExternalToolIntents(promptText = '', { hasBridgeSessionAuth
     matchedTools.add('qq_list_stickers');
     matchedTools.add('qq_send_sticker');
   }
-  if (hasBridgeSessionAuth && EXT_REMINDER_INTENT_RE.test(activeText)) {
+  if (hasBridgeSessionAuth && sniffOptionalChatToolIntents(activeText).needsReminder) {
     matchedTools.add('qq_reminder_add');
     matchedTools.add('get_current_time');
   }
@@ -375,6 +378,7 @@ export function buildDefaultExternalChatToolset({
   sqliteMemory = null,
   fetchImpl = fetch,
   intentFilter = null,
+  includeReminder = true,
 } = {}) {
   const cleanSessionKey = String(sessionKey || '').trim();
   const cleanToken = String(boundToken || '').trim();
@@ -509,7 +513,7 @@ export function buildDefaultExternalChatToolset({
           required: ['score'],
         },
       },
-      {
+      ...(includeReminder ? [{
         name: 'qq_reminder_add',
         description: '为当前聊天会话设置跨重启持久化的定时闹钟或提醒（daily=每天，weekdays=工作日，once=单次）。',
         parameters: {
@@ -522,7 +526,7 @@ export function buildDefaultExternalChatToolset({
           },
           required: ['scheduleType', 'time', 'message'],
         },
-      },
+      }] : []),
     );
   }
 

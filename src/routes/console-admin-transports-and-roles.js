@@ -631,15 +631,12 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
       '视频号', '看一看', '微信运动', '腾讯客服', '朋友圈',
       '新朋友', '群通知', '微信游戏',
     ]);
-    const readWechatDiscoveredChats = () => {
-      const stateDir = String(ctx.STATE_DIR || path.join(ROOT, 'state'));
-      const mapFile = path.join(stateDir, 'wechat-id-map.json');
-      if (!fs.existsSync(mapFile)) return [];
+    const readWechatDiscoveredChats = async ({ query = '', page = 1, paged = false } = {}) => {
+      const mapFile = path.join(String(ctx.STATE_DIR || path.join(ROOT, 'state')), 'wechat-id-map.json');
+      const pageSize = 50;
       try {
-        const raw = JSON.parse(fs.readFileSync(mapFile, 'utf8'));
+        const raw = JSON.parse(await fs.promises.readFile(mapFile, 'utf8'));
         const entries = raw?.entries && typeof raw.entries === 'object' ? raw.entries : {};
-        const ownerWx = typeof ctx.resolveOwnerWechatUid === 'function' ? String(ctx.resolveOwnerWechatUid() || '').trim() : '';
-        const rawOwnerCfg = String(cfg.wechat?.ownerWechatId || '').trim().toLowerCase();
         const out = [];
         const seen = new Set();
         for (const [scopedKey, item] of Object.entries(entries)) {
@@ -655,26 +652,42 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
           const idStr = String(id);
           const itemWxid = String(item.wxid || item.key || '').trim().toLowerCase();
           const itemWechatId = String(item.wechatId || '').trim().toLowerCase();
-          const isOwner = !isGroup && Boolean(
-            (ownerWx && ownerWx === idStr)
-            || (rawOwnerCfg && (
-              rawOwnerCfg === idStr.toLowerCase()
-              || (itemWxid && rawOwnerCfg === itemWxid)
-              || (itemWechatId && rawOwnerCfg === itemWechatId)
-              || rawOwnerCfg === name.toLowerCase()
-            )),
-          );
-          const whitelisted = typeof ctx.allowed === 'function'
-            ? Boolean(ctx.allowed(isGroup ? 'group' : 'private', idStr, cfg, 'wechat'))
-            : false;
-          out.push({ id: idStr, sessionKey, name, isGroup, whitelisted, isOwner });
+          if (query && ![idStr, name.toLowerCase(), itemWxid, itemWechatId, String(item.remark || '').toLowerCase()].some(v => v.includes(query))) continue;
+          out.push({ id: idStr, sessionKey, name, isGroup });
         }
-        out.sort((a, b) => Number(a.isGroup !== b.isGroup) * (a.isGroup ? -1 : 1) || a.name.localeCompare(b.name, 'zh-CN'));
-        return out;
+        out.sort((a, b) => Number(b.isGroup) - Number(a.isGroup) || a.name.localeCompare(b.name, 'zh-CN'));
+        const total = out.length;
+        page = Math.max(1, Math.min(page, Math.ceil(total / pageSize)));
+        const rows = paged ? out.slice((page - 1) * pageSize, page * pageSize) : out;
+        // Resolve identity from this same snapshot. Real message authorization still
+        // resolves current identity normally; the snapshot is only for UI labels.
+        const ownerWx = typeof ctx.resolveOwnerWechatUid === 'function'
+          ? String(ctx.resolveOwnerWechatUid(entries) || '').trim()
+          : '';
+        const ownerSnapshot = { ownerWechatUid: ownerWx };
+        const discoveredChats = rows.map(row => {
+          const whitelisted = typeof ctx.allowed === 'function'
+            ? Boolean(ctx.allowed(row.isGroup ? 'group' : 'private', row.id, cfg, 'wechat', ownerSnapshot))
+            : false;
+          // Use resolved identity, not ambiguous raw names; deny still wins.
+          return { ...row, whitelisted, isOwner: !row.isGroup && row.id === ownerWx };
+        });
+        return { discoveredChats, total, page, pageSize };
       } catch {
-        return [];
+        return { discoveredChats: [], total: 0, page: 1, pageSize };
       }
     };
+
+    if (req.method === 'GET' && url.pathname === '/api/wechat/discovered-chats') {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      const query = String(url.searchParams.get('q') || '').trim().toLowerCase().slice(0, 120);
+      const page = Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.trunc(Number(url.searchParams.get('page'))) || 1));
+      sendJson({ ok: true, ...await readWechatDiscoveredChats({ query, page, paged: true }) });
+      return true;
+    }
 
     if (req.method === 'GET' && url.pathname === '/api/wechat/status') {
       if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
@@ -717,7 +730,7 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
         status: ctx.wechatLauncher ? ctx.wechatLauncher.getStatus() : { running: false, pid: null, logCount: 0 },
         logs: ctx.wechatLauncher ? ctx.wechatLauncher.getLogs(120) : [],
         env: envInfo,
-        discoveredChats: readWechatDiscoveredChats(),
+        discoveredChats: url.searchParams.get('includeContacts') === '1' ? (await readWechatDiscoveredChats()).discoveredChats : [],
       });
       return true;
     }
@@ -770,7 +783,7 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
         whale: ctx.whaleWechatAdapter ? ctx.whaleWechatAdapter.getStatus({ consolePort }) : null,
         status: ctx.wechatLauncher ? ctx.wechatLauncher.getStatus() : { running: false },
         logs: ctx.wechatLauncher ? ctx.wechatLauncher.getLogs(120) : [],
-        discoveredChats: readWechatDiscoveredChats(),
+        discoveredChats: url.searchParams.get('includeContacts') === '1' ? (await readWechatDiscoveredChats()).discoveredChats : [],
       });
       return true;
     }
@@ -818,7 +831,7 @@ export function createConsoleAdminTransportsAndRolesRoutes(ctx) {
           whale: ctx.whaleWechatAdapter ? ctx.whaleWechatAdapter.getStatus({ consolePort }) : null,
           status: ctx.wechatLauncher.getStatus(),
           logs: ctx.wechatLauncher.getLogs(120),
-          discoveredChats: readWechatDiscoveredChats(),
+          discoveredChats: url.searchParams.get('includeContacts') === '1' ? (await readWechatDiscoveredChats()).discoveredChats : [],
         });
       } catch (err) {
         sendJson({ ok: false, error: err?.message ?? String(err) }, 400, { safeError: true });

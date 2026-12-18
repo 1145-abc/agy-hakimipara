@@ -140,16 +140,16 @@ export function createIdentityResolver({
     return /^\d+$/.test(raw) ? raw : '';
   }
 
-  function resolveWechatUid(rawRef) {
+  function resolveWechatUid(rawRef, idMapEntries) {
     return resolveWechatUidFromSources(rawRef, {
       friends: typeof getWechatFriends === 'function' ? getWechatFriends() : [],
-      idMapEntries: typeof getWechatIdMap === 'function' ? getWechatIdMap() : null,
+      idMapEntries: idMapEntries === undefined ? (typeof getWechatIdMap === 'function' ? getWechatIdMap() : null) : idMapEntries,
     });
   }
 
-  function resolveOwnerWechatUid() {
+  function resolveOwnerWechatUid(idMapEntries) {
     const cfg = getCfg() || {};
-    return resolveWechatUid(cfg.wechat?.ownerWechatId ?? '');
+    return resolveWechatUid(cfg.wechat?.ownerWechatId ?? '', idMapEntries);
   }
 
   function isOwnerQqSessionKey(key) {

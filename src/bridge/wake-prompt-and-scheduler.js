@@ -18,6 +18,7 @@ import {
   buildOwnerProactivePrompt,
   buildOwnerProactiveToolGuide,
   classifyOwnerProactiveEvent,
+  containsGoodnightKeyword,
   deriveOwnerSleepWindow,
   normalizeOwnerEventAlarm,
   resolveOwnerProactiveSlot,
@@ -685,16 +686,14 @@ export function createWakePromptAndScheduler(deps) {
       activeRole,
       ...(typeof getSelfNickCandidates === 'function' ? (getSelfNickCandidates(key) || []) : []),
     ].map((s) => String(s || '').trim()).filter((s) => s.length >= 2);
-    const intentSniff = typeof sniffWakePromptIntents === 'function'
-      ? sniffWakePromptIntents({
-          unreadMessages: st.unread,
-          recentMessages: scopedSt.recentMessages,
-          wakeReason: reason,
-          contextQuery,
-          selfNames: selfNameCandidates,
-          lazyEnabled: cfg.socialV2?.fastPath?.lazyToolGuides !== false && studioCfg.proactiveStrategy !== 'contextual',
-        })
-      : { needsBili: true, needsImageGen: true, needsMusic: true, needsReminder: true, needsVoice: true, compactLazyHint: '' };
+    const intentSniff = sniffWakePromptIntents({
+      unreadMessages: st.unread,
+      recentMessages: scopedSt.recentMessages,
+      wakeReason: reason,
+      contextQuery,
+      selfNames: selfNameCandidates,
+      lazyEnabled: cfg.socialV2?.fastPath?.lazyToolGuides !== false && studioCfg.proactiveStrategy !== 'contextual',
+    });
     const isAgyNativeStudio = studioCfg.provider === 'agy-native';
     const hasOpenAiStudio = studioCfg.provider === 'openai-compat' && Boolean(studioCfg.apiKey);
     const hasComfyUiStudio = studioCfg.provider === 'comfyui' && Boolean(studioCfg.comfyuiBaseUrl);
@@ -777,7 +776,7 @@ export function createWakePromptAndScheduler(deps) {
     const reminderLine = (intentSniff.needsReminder && v2ToolEnabled('reminders'))
       ? '【持久化闹钟/定时提醒】当对方让你「每天/工作日/某天几点叫起床或提醒某事」时，调用 `qq_reminder_add(key, token, scheduleType="daily|weekdays|once", time="HH:MM", message)`（配套 `qq_reminder_list` / `qq_reminder_remove`），写入跨会话持久化闹钟（重启、换窗均不丢失）。\n\n'
       : '';
-    const musicLine = (intentSniff.needsMusic && v2ToolEnabled('music'))
+    const musicLine = (intentSniff.needsSongTools && v2ToolEnabled('music'))
       ? '【听歌与点歌】当消息里出现网易云音乐 / QQ 音乐链接、短链或 `[音乐分享 | ...]` 卡片时，先调 `music_listen(target, audioUrl?, token)` 获取双语歌词、封面、热评与受控音轨 `audio.filePath`，若 `audio.available` 为 true 则紧接着调 `read_file(Path=audio.filePath)` 真用耳朵听旋律、唱腔和编曲后再聊；想主动推歌/点歌时直接调 `qq_share_music(key, token, target="歌名 歌手", comment?, throughSeq?)` 一步发出音乐卡片。\n\n'
       : '';
     st.lastWakeOwnerCtx = resolveTurnComposerOwnerContext({ st, cfg, key, isOwnerSession: checkOwnerChat(key) });
@@ -917,9 +916,16 @@ export function createWakePromptAndScheduler(deps) {
       : '';
     const skipLegacyTimeSense = checkOwnerChat(key) && (reason === 'proactiveCheck' || reason === 'ownerEventAlarm' || reason === 'ownerMorningAlarm');
     const timeSenseLine = skipLegacyTimeSense ? '' : buildTimeSenseLine(scopedSt, useDiet ? { compact: true } : undefined);
-    const ownerProactiveGuideLine = checkOwnerChat(key)
-      ? (useDiet ? '' : buildOwnerProactiveToolGuide(getOwnerProactiveSchedule(), ensureOwnerProactiveState(st)))
-      : '';
+    let ownerProactiveGuideLine = '';
+    if (checkOwnerChat(key) && cfg.socialV2?.proactive?.ownerPrivateEnabled === true) {
+      const schedule = getOwnerProactiveSchedule();
+      const hasCustomGoodnight = (Array.isArray(st.unread) ? st.unread : []).slice(-4).some(
+        (m) => m && !m.isSelf && containsGoodnightKeyword(m.plain || m.text, schedule?.goodnightKeywords),
+      );
+      if (intentSniff.needsOwnerControl || hasCustomGoodnight) {
+        ownerProactiveGuideLine = buildOwnerProactiveToolGuide(schedule, ensureOwnerProactiveState(st));
+      }
+    }
     const isReadOnlyFastTurn = Boolean(fastTagEnabled && turnRoPolicy.enforceTextReadOnly && !preSleepEnabled);
     const effectiveTokenLine = isReadOnlyFastTurn
       ? (isCliProcessIdentityBound()
