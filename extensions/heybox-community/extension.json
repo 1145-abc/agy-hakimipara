@@ -1,0 +1,27 @@
+{
+  "id": "heybox-community",
+  "name": "小黑盒社区 · 逛贴、游戏库与记忆联动",
+  "version": "1.1.0",
+  "description": "自包含小黑盒（Heybox）社区热插拔扩展：支持按内容喜好与屏蔽词刷信息流、解析帖子正文与热评、查游戏库、主人小黑盒 ID 识别、0-Token 逛贴/互动记忆沉淀（适配发帖与回评论上下文，不额外消耗大模型额度），以及默认关闭的受控点赞、评论与发帖能力。",
+  "module": "channels",
+  "capsuleId": "heybox-community",
+  "capsuleLabel": "小黑盒社区",
+  "tags": [
+    "小黑盒",
+    "Heybox",
+    "游戏社区",
+    "记忆联动",
+    "游戏库"
+  ],
+  "author": "1145-abc",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "3.2.0",
+  "requires": [],
+  "capabilities": [
+    "network",
+    "filesystem"
+  ],
+  "entry": "index.mjs",
+  "homepage": ""
+}
