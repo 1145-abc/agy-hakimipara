@@ -450,6 +450,8 @@ async function main() {
     turnTimeoutMs: cfg.agy.turnTimeoutMs,
     maxThinkingMs: cfg.agy.maxThinkingMs,
     maxThinkingChars: cfg.agy.maxThinkingChars,
+    toolStallTimeoutMs: cfg.agy.toolStallTimeoutMs,
+    toolStallSlowTimeoutMs: cfg.agy.toolStallSlowTimeoutMs,
     warmIdleTtlMs: cfg.agy.warmIdleTtlMs,
     maxConcurrentTurns: cfg.agy?.maxConcurrentTurns ?? 2,
     contextGuard: cfg.agy.contextGuard,

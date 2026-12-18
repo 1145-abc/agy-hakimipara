@@ -190,6 +190,8 @@ export async function executeClientLsTurnMethod(session, job) {
         timeoutMs: this.turnTimeoutMs,
         maxThinkingMs: this.maxThinkingMs,
         maxThinkingChars: this.maxThinkingChars,
+        toolStallTimeoutMs: this.toolStallTimeoutMs,
+        toolStallSlowTimeoutMs: this.toolStallSlowTimeoutMs,
         standbyBootstrap,
         standbyCascadeConfig,
         turnState,
@@ -402,7 +404,8 @@ export async function executeClientLsTurnMethod(session, job) {
       turnState.finished = true;
       const durationSeconds = Number(((Date.now() - startedAt) / 1000).toFixed(3));
       const errMsg = error?.message || String(error);
-      const fbFromLs = (!error?.thinkingGuardTripped && !error?.timedOut)
+      const toolStallTripped = Boolean(error?.toolStallTripped);
+      const fbFromLs = (!toolStallTripped && !error?.thinkingGuardTripped && !error?.timedOut)
         ? this._canSeamlessFallbackToExternal(errMsg, {
             emittedToolCallsCount: emittedToolCalls.size,
             emittedAnyAssistantText,
@@ -432,7 +435,7 @@ export async function executeClientLsTurnMethod(session, job) {
           reuseTurn: { turnNumber, turnId, startedAt, fromBackend: 'client-ls' },
         });
       }
-      const isThirdPartyQuotaOnGemini = hadExistingConv
+      const isThirdPartyQuotaOnGemini = !toolStallTripped && hadExistingConv
         && Boolean(session.conversationId)
         && /third[-_\s]?party\s+quota|please\s+switch\s+to\s+gemini/i.test(errMsg)
         && /gemini|flash/i.test(turnModel);
@@ -453,7 +456,7 @@ export async function executeClientLsTurnMethod(session, job) {
         session.updatedAt = Date.now();
         this._saveState();
         this.log(`[agy-client] 会话 ${this._resolveSessionKey(sessionId) || sessionId} 续聊旧 conversationId (${staleConvId}) 命中第三方模型 429 配额上限，已自动归档并解绑旧会话，下一轮将使用当前模型 (${turnModel}) 重建且不触发全局熔断`);
-      } else {
+      } else if (!toolStallTripped) {
         this._tripCircuitIfMatched(errMsg);
       }
       this._emitLive({
@@ -463,7 +466,7 @@ export async function executeClientLsTurnMethod(session, job) {
         model: turnModel,
         effort: turnEffort,
         conversationId: session.conversationId,
-        status: error?.thinkingGuardTripped ? 'THINKING_GUARD' : (error?.timedOut ? 'TIMEOUT' : 'ERROR'),
+        status: toolStallTripped ? 'TOOL_STALL' : error?.thinkingGuardTripped ? 'THINKING_GUARD' : (error?.timedOut ? 'TIMEOUT' : 'ERROR'),
         durationSeconds,
         error: errMsg,
       });
@@ -475,7 +478,8 @@ export async function executeClientLsTurnMethod(session, job) {
           kind: 'error',
           message: errMsg,
           thinkingGuardTripped: Boolean(error?.thinkingGuardTripped),
-          error: { message: errMsg, thinkingGuardTripped: Boolean(error?.thinkingGuardTripped) },
+          toolStallTripped,
+          error: { message: errMsg, thinkingGuardTripped: Boolean(error?.thinkingGuardTripped), toolStallTripped },
         },
       });
     }
