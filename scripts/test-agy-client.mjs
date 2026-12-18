@@ -8,6 +8,7 @@ import {
   AgyApiClient,
   AGY_BACKEND_MODES,
   AGY_EFFORT_OPTIONS,
+  buildAgyCliEnv,
   classifyUpstreamError,
   DEFAULT_AGY_MODEL,
   FALLBACK_AGY_MODELS,
@@ -226,6 +227,36 @@ async function test(name, fn) {
 
 try {
   console.log('Running agy-client & guard-hook offline tests...');
+
+  await test('only Windows background AGY processes opt out of CLI auto-updates', () => {
+    const key = 'AGY_CLI_DISABLE_AUTO_UPDATE';
+    const alias = key.toLowerCase();
+    const envFor = (platform, baseEnv, extra = {}) =>
+      buildAgyCliEnv({ platform, baseEnv, injectSystemProxy: false, ...extra });
+
+    // Normal non-isolated wake, with no pre-existing updater setting.
+    const clean = Object.freeze({ KEEP_ME: 'yes' });
+    assert.equal(envFor('win32', clean)[key], 'true');
+    assert.equal(envFor('linux', clean)[key], undefined);
+    const parent = Object.freeze({ [key]: 'false', [alias]: '0', KEEP_ME: 'yes' });
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-win-wake-'));
+    try {
+      const scoped = envFor('win32', parent, { botAgyHome: home, boundKey: 'group:test' });
+      assert.equal(scoped[key], 'true');
+      assert.equal(scoped[alias], undefined);
+      assert.equal(scoped.KEEP_ME, 'yes');
+      assert.equal(scoped.AGY_HOME, home);
+      assert.equal(scoped.QQ_BRIDGE_SELF_KEY, 'group:test');
+      for (const platform of ['linux', 'darwin']) {
+        const untouched = envFor(platform, parent);
+        assert.equal(untouched[key], 'false');
+        assert.equal(untouched[alias], '0');
+      }
+      assert.equal(parent[key], 'false'); // no effect on terminals or future manual updates
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
 
   await test('exports & parseAgyModelsOutput', async () => {
     assert.deepEqual(AGY_EFFORT_OPTIONS, ['low', 'medium', 'high', 'xhigh']);
